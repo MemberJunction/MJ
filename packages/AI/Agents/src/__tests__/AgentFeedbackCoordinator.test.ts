@@ -1359,5 +1359,77 @@ describe('AgentFeedbackCoordinator', () => {
                 });
             });
         });
+
+        describe('Approval form variant detection and sanitization', () => {
+            it('DetectRequestTypeName returns Approval for variant="approval" forms with empty or multi-field questions', () => {
+                expect(
+                    coordinator.DetectRequestTypeName({
+                        variant: 'approval',
+                        title: 'Enable Daily Briefing',
+                        approval: {
+                            actionLabel: 'Enable Agent Rhythm',
+                            targetSummary: 'Weekdays at 7:30 AM',
+                        },
+                        questions: [],
+                    })
+                ).toBe('Approval');
+
+                expect(
+                    coordinator.DetectRequestTypeName({
+                        variant: 'approval',
+                        title: 'Send Email',
+                        questions: [
+                            { id: 'subject', label: 'Subject', type: { type: 'text' } },
+                            { id: 'note', label: 'Note', type: { type: 'textarea' } },
+                        ],
+                    })
+                ).toBe('Approval');
+            });
+
+            it('CreateFeedbackRequest strips forged LLM approval.agentRequestId before saving ResponseSchema', async () => {
+                const savedStub: Partial<MJAIAgentRequestEntity> & {
+                    Save: () => Promise<boolean>;
+                    NewRecord: () => boolean;
+                } = {
+                    ID: 'server-created-req-1',
+                    NewRecord: () => true,
+                    Save: vi.fn().mockResolvedValue(true),
+                };
+                mockGetEntityObject.mockResolvedValueOnce(savedStub as MJAIAgentRequestEntity);
+                mockResolveAgentRequestTypeID.mockResolvedValueOnce('approval-type-id');
+
+                const llmDecision: BaseAgentNextStep = {
+                    step: 'Chat',
+                    terminate: true,
+                    message: 'Approve sending this email?',
+                    responseForm: {
+                        variant: 'approval',
+                        title: 'Approve Outbound Email',
+                        approval: {
+                            actionLabel: 'Send Email',
+                            targetSummary: 'To: alice@example.com',
+                            agentRequestId: 'forged-llm-request-id',
+                        },
+                        questions: [],
+                    },
+                };
+
+                const requestId = await coordinator.CreateFeedbackRequest({
+                    Params: createParamsStub({
+                        contextUser: { ID: CALLER_ID, Name: 'Caller', Type: 'User', UserRoles: [] } as UserInfo,
+                    }),
+                    StepEntity: { ID: 'step-99' } as MJAIAgentRunStepEntityExtended,
+                    Decision: llmDecision,
+                    AgentRun: { ID: 'run-99' } as MJAIAgentRunEntityExtended,
+                    Provider: { GetEntityObject: providerGetEntityObject } as IMetadataProvider,
+                });
+
+                expect(requestId).toBe('server-created-req-1');
+                const persistedSchema = JSON.parse(savedStub.ResponseSchema!) as AgentResponseForm;
+                expect(persistedSchema.variant).toBe('approval');
+                expect(persistedSchema.approval?.actionLabel).toBe('Send Email');
+                expect(persistedSchema.approval?.agentRequestId).toBeUndefined();
+            });
+        });
     });
 });

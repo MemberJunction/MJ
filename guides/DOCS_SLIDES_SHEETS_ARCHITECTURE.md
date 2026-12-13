@@ -292,7 +292,7 @@ step: its passages attach to concepts, durable record-mention links (inserted vi
 using `ConversationUtility.CreateRecordLink`) become `LinksTo` Record Links, and docs that
 share concepts become related. Visibility follows the doc's own sharing; nothing in the graph shows a
 reader text from a doc they cannot open. Full path, seeds and access rules:
-[Canon & Semantic Graphs §7](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md#7-mj-docs-in-the-graph).
+[Canon & Semantic Graphs — MJ Docs in the Graph](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md#mj-docs-in-the-graph).
 
 **In the viewer.** `<mj-artifact-viewer-panel>` shows a **Related** tab when an active graph projects
 document relations. The tab hosts `<mj-artifact-related-panel>` (standalone, L2, in

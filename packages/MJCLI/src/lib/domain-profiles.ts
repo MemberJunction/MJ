@@ -135,6 +135,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Generate, validate, and export stored queries.',
     Runtime: { class: 'slow', typicalSeconds: 120, note: 'LLM-driven generation; validation alone is fast' },
   },
+  rls: {
+    Summary: 'Reconcile database-level Row-Level Security enforcement policies with metadata and config.',
+    Runtime: { class: 'moderate', typicalSeconds: 20, note: 'introspects live policies and applies or drops only drifted entities' },
+  },
   rubric: {
     Summary: 'List, show, diff, validate, and evaluate versioned scoring rubrics.',
     Runtime: { class: 'moderate', typicalSeconds: 20, note: 'validate is instant; evaluate invokes the configured evaluator' },

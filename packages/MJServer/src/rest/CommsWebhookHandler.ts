@@ -48,6 +48,7 @@ import { CheckSendGridWebhookTimestamp, VerifySendGridWebhookSignature } from '@
 import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import { CommsTrackingEventBuffer, type CommsTrackingEventBufferOptions } from './CommsTrackingEventBuffer.js';
 import { CreateRouteRateLimiter } from './routeRateLimit.js';
+import { CreateCommsInboundHandler } from './CommsInboundHandler.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import {
     CommsHostSecurityHeaders,
@@ -296,6 +297,14 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
     const unsubscribeLimiter = CreateRouteRateLimiter(
         'commsUnsubscribe',
         MergeRouteRateLimit(options.RateLimit, options.UnsubscribeRateLimit),
+    );
+
+    // Mount fail-closed inbound provider ingress at /comms/inbound/:providerKey/:credentialId
+    router.use(
+        '/inbound',
+        CreateCommsInboundHandler({
+            RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+        }),
     );
 
     // Every response on these routes is either capability-bearing (tokens in the URL or body) or

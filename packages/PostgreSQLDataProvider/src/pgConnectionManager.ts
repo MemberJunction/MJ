@@ -63,6 +63,22 @@ export interface PGConnectionConfig {
 }
 
 /**
+ * Builds the libpq `options` startup string for pooled PostgreSQL backends.
+ *
+ * Defaults `-c jit=off` unless the caller already specified a `jit` GUC: PostgreSQL's LLVM
+ * JIT compiler triggers on multi-view RLS queries (such as `GetAgentRunTree`, which expands to
+ * >3,000 plan nodes across `security_barrier` views) and can spend 30–60s compiling IR for a
+ * query that executes in <20ms without JIT.
+ */
+export function BuildPGStartupOptions(explicitOptions?: string): string {
+    const trimmed = explicitOptions?.trim() ?? '';
+    if (/(?:^|\s)(?:-c\s*|--)?jit\s*=/i.test(trimmed)) {
+        return trimmed;
+    }
+    return trimmed.length > 0 ? `${trimmed} -c jit=off` : '-c jit=off';
+}
+
+/**
  * Manages the PostgreSQL connection pool lifecycle.
  * Provides a clean API for acquiring and releasing connections.
  */
@@ -127,9 +143,10 @@ export class PGConnectionManager {
             min: config.MinConnections ?? 2,
             idleTimeoutMillis: config.IdleTimeoutMillis ?? 30000,
             connectionTimeoutMillis: config.ConnectionTimeoutMillis ?? 30000,
-            // Parse NUMERIC/DECIMAL and BIGINT to JS numbers (pg's default is strings) —
-            // see MJPostgresTypes. Pools passed to InitializeWithExistingPool must set
-            // this themselves; type parsers can't be retrofitted onto an existing pool.
+            // Parse NUMERIC/DECIMAL and BIGINT to JS numbers (pg's default is strings) and
+            // DATE to UTC midnight (pg's default is server-local midnight) — see
+            // MJPostgresTypes. Pools passed to InitializeWithExistingPool must set this
+            // themselves; type parsers can't be retrofitted onto an existing pool.
             types: MJPostgresTypes,
             // TCP keepalive (SO_KEEPALIVE) on every pooled socket. A long CodeGen run leaves
             // pooled connections idle for minutes at a time; without keepalive probes, a NAT
@@ -139,9 +156,9 @@ export class PGConnectionManager {
             // 10s keeps the mapping alive well inside every common idle window.
             keepAlive: true,
             keepAliveInitialDelayMillis: 10000,
-            // Optional libpq startup options (e.g. `-c statement_timeout=30000`) — applied
-            // by every backend from connection #1, including the verify-SELECT-1 below.
-            ...(config.Options ? { options: config.Options } : {}),
+            // libpq startup options — defaults `-c jit=off` (and preserves any caller options
+            // such as `-c statement_timeout=30000`), applied by every backend from connection #1.
+            options: BuildPGStartupOptions(config.Options),
             ...PGConnectionManager.serverTimeouts(config),
         });
 

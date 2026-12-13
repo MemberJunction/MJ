@@ -11,7 +11,7 @@ describe('rubric catalog standards', () => {
         const scalesHtml = readFileSync(join(directory, 'scales-dashboard.component.html'), 'utf8');
         const rubrics = readFileSync(join(directory, 'rubrics-dashboard.component.ts'), 'utf8');
         const scales = readFileSync(join(directory, 'scales-dashboard.component.ts'), 'utf8');
-        const drift = readFileSync(join(directory, '../AI/components/rubric-drift.component.ts'), 'utf8');
+        const drift = readFileSync(join(directory, 'rubric-drift.component.ts'), 'utf8');
         for (const html of [rubricsHtml, scalesHtml]) {
             expect(html).toContain('<mj-loading');
             expect(html).toContain('<ag-grid-angular');

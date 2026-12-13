@@ -197,6 +197,20 @@
               <i [class]="IsDefault ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
               <span>{{ IsDefault ? 'Default View' : 'Set as Default' }}</span>
             </button>
+
+            @if (ViewCategories.length > 0) {
+              <select
+                class="mj-input studio-category-select"
+                aria-label="View category"
+                [value]="CategoryID ?? ''"
+                [disabled]="!CanEdit"
+                (change)="OnCategoryChanged($any($event.target).value)">
+                <option value="">Uncategorized</option>
+                @for (cat of ViewCategories; track cat.ID) {
+                  <option [value]="cat.ID" [selected]="cat.ID === CategoryID">{{ cat.Name }}</option>
+                }
+              </select>
+            }
           </div>
         </div>
 
@@ -208,100 +222,43 @@
   </div>
 
   <!-- ============================================================ -->
-  <!-- STUDIO BODY: LEFT NAVIGATION RAIL + WIDE 2-COLUMN WORKBENCH  -->
+  <!-- STUDIO BODY: MODE A TAKEOVER OR MODE B/C RAIL + WORKBENCH    -->
   <!-- ============================================================ -->
+  @if (IsCustomTakeoverMode) {
+    <div class="custom-propsheet-takeover" data-testid="custom-propsheet-takeover">
+      <ng-container #customTakeoverHost></ng-container>
+    </div>
+  } @else {
   <div class="studio-body">
-    <!-- Left Navigation Rail -->
+    <!-- Left Navigation Rail (100% metadata-driven by EffectiveViewTypeConfig.PropSheetTabs) -->
     <div class="studio-rail">
       <div class="rail-nav-list" role="tablist" aria-label="View studio sections">
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'columns'"
-          [attr.aria-selected]="ActiveTab === 'columns'"
-          (click)="SetActiveTab('columns')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-table-columns"></i>
-            <span>{{ IsAdvancedMode ? 'Columns & Format' : 'Columns' }}</span>
-          </span>
-          <span class="rail-badge">{{ VisibleColumns.length }}</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'filters'"
-          [attr.aria-selected]="ActiveTab === 'filters'"
-          (click)="SetActiveTab('filters')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-filter"></i>
-            <span>{{ IsAdvancedMode ? 'Filters & Source' : 'Filters' }}</span>
-          </span>
-          @if (HasActiveFilterChip || AlternateBaseView) {
-            <span class="rail-badge active-dot">•</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'sorting'"
-          [attr.aria-selected]="ActiveTab === 'sorting'"
-          (click)="SetActiveTab('sorting')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-arrow-up-wide-short"></i>
-            <span>Sorting</span>
-          </span>
-          @if (SortItems.length > 0) {
-            <span class="rail-badge">{{ SortItems.length }}</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'aggregates'"
-          [attr.aria-selected]="ActiveTab === 'aggregates'"
-          (click)="SetActiveTab('aggregates')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-chart-simple"></i>
-            <span>Aggregates</span>
-          </span>
-          @if (EnabledAggregatesCount > 0) {
-            <span class="rail-badge">{{ EnabledAggregatesCount }}</span>
-          }
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          class="rail-nav-btn"
-          [class.active]="ActiveTab === 'display'"
-          [attr.aria-selected]="ActiveTab === 'display'"
-          (click)="SetActiveTab('display')">
-          <span class="rail-btn-left">
-            <i class="fa-solid fa-display"></i>
-            <span>{{ IsAdvancedMode ? 'Display & Modes' : 'Display' }}</span>
-          </span>
-        </button>
-
-        @if (ViewEntity || DefaultSaveAsNew || IsCreatingNamedView) {
+        @for (tab of VisibleStudioTabs; track tab.Key) {
           <button
             type="button"
             role="tab"
             class="rail-nav-btn"
-            [class.active]="ActiveTab === 'properties'"
-            [attr.aria-selected]="ActiveTab === 'properties'"
-            (click)="SetActiveTab('properties')">
+            [attr.data-testid]="'rail-tab-' + tab.Key"
+            [class.active]="ActiveTab === tab.Key"
+            [attr.aria-selected]="ActiveTab === tab.Key"
+            (click)="SetActiveTab(tab.Key)">
             <span class="rail-btn-left">
-              <i class="fa-solid fa-sliders"></i>
-              <span>Properties</span>
+              <i [class]="tab.Icon" aria-hidden="true"></i>
+              <span>{{ tab.Label }}</span>
             </span>
-            @if (Properties.length > 0) {
+            @if (tab.Key === 'view-type' && ActiveViewTypeRow) {
+              <span class="rail-badge rail-badge-text">{{ ActiveViewTypeRow.ViewType.DisplayName || ActiveViewTypeRow.Descriptor.DisplayName }}</span>
+            } @else if (tab.Key === 'columns') {
+              <span class="rail-badge">{{ VisibleColumns.length }}</span>
+            } @else if (tab.Key === 'filters' && (HasActiveFilterChip || AlternateBaseView)) {
+              <span class="rail-badge active-dot">•</span>
+            } @else if (tab.Key === 'sorting' && SortItems.length > 0) {
+              <span class="rail-badge">{{ SortItems.length }}</span>
+            } @else if (tab.Key === 'aggregates' && EnabledAggregatesCount > 0) {
+              <span class="rail-badge">{{ EnabledAggregatesCount }}</span>
+            } @else if (tab.Key === 'sharing' && (IsShared || PendingStagedGrants.length > 0)) {
+              <span class="rail-badge active-dot">•</span>
+            } @else if (tab.Key === 'properties' && Properties.length > 0) {
               <span class="rail-badge">{{ Properties.length }}</span>
             }
           </button>
@@ -312,6 +269,12 @@
       @if (IsAdvancedMode) {
         <div class="rail-recipe-box">
           <div class="rail-recipe-title">Active View Recipe</div>
+          @if (ActiveViewTypeRow && HasTab('view-type')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('view-type')">
+              <i [class]="ActiveViewTypeRow.ViewType.Icon || ActiveViewTypeRow.Descriptor.Icon || 'fa-solid fa-shapes'" aria-hidden="true"></i>
+              <span>{{ ActiveViewTypeRow.ViewType.DisplayName || ActiveViewTypeRow.Descriptor.DisplayName }}</span>
+            </button>
+          }
           @if (AvailableAlternateBaseViews.length > 0 || IsCurrentAlternateBaseViewUnavailable || AlternateBaseView) {
             <button type="button" class="rail-recipe-item" (click)="SetActiveTab('filters')">
               <i class="fa-solid fa-database"></i>
@@ -322,20 +285,142 @@
             <i class="fa-solid fa-filter"></i>
             <span>{{ FilterChipLabel }}</span>
           </button>
-          <button type="button" class="rail-recipe-item" (click)="SetActiveTab('columns')">
-            <i class="fa-solid fa-table-columns"></i>
-            <span>{{ VisibleColumns.length }} Visible{{ PinnedColumnsCount > 0 ? ' (' + PinnedColumnsCount + ' Pinned)' : '' }}</span>
-          </button>
-          <button type="button" class="rail-recipe-item" (click)="SetActiveTab('sorting')">
-            <i class="fa-solid fa-arrow-up-wide-short"></i>
-            <span>{{ SortSummaryLabel }}</span>
-          </button>
+          @if (HasTab('columns')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('columns')">
+              <i class="fa-solid fa-table-columns"></i>
+              <span>{{ VisibleColumns.length }} Visible{{ PinnedColumnsCount > 0 ? ' (' + PinnedColumnsCount + ' Pinned)' : '' }}</span>
+            </button>
+          }
+          @if (HasTab('sorting')) {
+            <button type="button" class="rail-recipe-item" (click)="SetActiveTab('sorting')">
+              <i class="fa-solid fa-arrow-up-wide-short"></i>
+              <span>{{ SortSummaryLabel }}</span>
+            </button>
+          }
         </div>
       }
     </div>
 
     <!-- Right Wide Workbench Content -->
     <div class="panel-content">
+    <!-- ========================================================== -->
+    <!-- TAB 0: VIEW TYPE SELECTOR (NON-DESTRUCTIVE SWITCHER)       -->
+    <!-- ========================================================== -->
+    @if (ActiveTab === 'view-type') {
+      <div class="tab-content studio-single-col" data-testid="view-type-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>View Type</h4>
+                @if (AvailableViewTypeRows.length > 0) {
+                  <span class="column-count">{{ AvailableViewTypeRows.length }}</span>
+                }
+              </div>
+              <p>Choose how records are visualized in this view. Switching view types preserves your columns, sorting, filters, and other view-type settings.</p>
+            </div>
+          </div>
+
+          <div class="display-card-body">
+            @if (AvailableViewTypeRows.length > 0) {
+              <div class="view-type-card-grid" role="radiogroup" aria-label="Select view type" data-testid="view-type-selector-grid">
+                @for (row of AvailableViewTypeRows; track row.ViewType.ID) {
+                  <button
+                    type="button"
+                    role="radio"
+                    class="view-type-choice-card"
+                    [class.active]="IsViewTypeSelected(row.ViewType.ID)"
+                    [attr.aria-checked]="IsViewTypeSelected(row.ViewType.ID)"
+                    [attr.data-testid]="'view-type-card-' + row.ViewType.DriverClass"
+                    [disabled]="!CanEdit"
+                    (click)="SelectViewType(row.ViewType.ID)">
+                    <div class="view-type-card-top">
+                      <div class="view-type-card-icon" [class.active]="IsViewTypeSelected(row.ViewType.ID)">
+                        <i [class]="row.ViewType.Icon || row.Descriptor.Icon || 'fa-solid fa-table'" aria-hidden="true"></i>
+                      </div>
+                      <div class="view-type-card-heading">
+                        <span class="view-type-card-name">{{ row.ViewType.DisplayName || row.Descriptor.DisplayName }}</span>
+                      </div>
+                      @if (IsViewTypeSelected(row.ViewType.ID)) {
+                        <span class="view-type-active-badge" data-testid="view-type-active-badge">
+                          <i class="fa-solid fa-check" aria-hidden="true"></i>
+                          <span>Active</span>
+                        </span>
+                      }
+                    </div>
+                    @if (row.ViewType.Description) {
+                      <p class="view-type-card-desc">{{ row.ViewType.Description }}</p>
+                    }
+                  </button>
+                }
+              </div>
+            } @else {
+              <mj-alert Variant="info" Size="sm">No additional view types are registered for this entity. Using standard Grid layout.</mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ========================================================== -->
+    <!-- TAB: TYPE-SPECIFIC SETTINGS (MODE B DYNAMIC PROP-SHEET)    -->
+    <!-- ========================================================== -->
+    @if (ActiveTab === 'type-settings') {
+      <div class="tab-content studio-single-col" data-testid="type-settings-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i [class]="EffectiveViewTypeConfig.TypeSettingsTabIcon" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>{{ EffectiveViewTypeConfig.TypeSettingsTabLabel }}</h4>
+              </div>
+              @if (ActiveViewTypeRow?.ViewType?.Description) {
+                <p>{{ ActiveViewTypeRow?.ViewType?.Description }}</p>
+              }
+            </div>
+          </div>
+          <div class="display-card-body type-settings-host-body" data-testid="type-settings-host">
+            <ng-container #typeSettingsHost></ng-container>
+            @if (!HasTypeSettingsComponent) {
+              <mj-alert Variant="info" Size="sm">This view type has no additional configurable settings.</mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- ========================================================== -->
+    <!-- TAB: MODE C PLUGGABLE CUSTOM TAB COMPONENT                 -->
+    <!-- ========================================================== -->
+    @if (ActiveCustomTabDefinition; as customTab) {
+      <div class="tab-content studio-single-col" data-testid="custom-tab-panel">
+        <div class="display-mode-card">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i [class]="customTab.Icon || 'fa-solid fa-puzzle-piece'" aria-hidden="true"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>{{ customTab.Label }}</h4>
+              </div>
+            </div>
+          </div>
+          <div class="display-card-body custom-tab-host-body" [attr.data-testid]="'custom-tab-host-' + customTab.Key">
+            <ng-container #customTabHost></ng-container>
+            @if (ActiveCustomTabResolutionError) {
+              <mj-alert Variant="warning" Size="sm">
+                Unable to load tab plugin <code>{{ customTab.DriverClass }}</code>. Confirm the component is registered with ClassFactory.
+              </mj-alert>
+            }
+          </div>
+        </div>
+      </div>
+    }
     <!-- ========================================================== -->
     <!-- TAB 1: FILTERS & SOURCE                                    -->
     <!-- ========================================================== -->
@@ -529,9 +614,13 @@
               <div class="inline-filter-builder-wrap">
                 <mj-filter-builder
                   [fields]="FilterFields"
+                  [RelatedOptions]="FilterRelatedOptions"
+                  [ListOptions]="FilterListOptions"
+                  [AllowListFilters]="CanAllowListFilters"
                   [filter]="FilterState"
                   [disabled]="!CanEdit"
                   [showSummary]="true"
+                  (RequestListOptions)="OnRequestListOptions()"
                   (filterChange)="OnFilterChange($event)">
                 </mj-filter-builder>
               </div>
@@ -1289,162 +1378,185 @@
     <!-- TAB 3: SORTING                                             -->
     <!-- ========================================================== -->
     @if (ActiveTab === 'sorting') {
-      <div class="tab-content">
-        <div class="config-section sorting-section">
-          <div class="sorting-header">
-            <p class="sorting-description">
-              Define how records should be ordered. Add multiple levels to sort by secondary fields when values are equal.
-            </p>
+      <div class="tab-content studio-single-col">
+        <div class="display-mode-card sorting-section">
+          <div class="display-card-header columns-card-header">
+            <div class="display-card-icon">
+              <i class="fa-solid fa-arrow-up-wide-short"></i>
+            </div>
+            <div class="display-card-title-group">
+              <div class="columns-title-row">
+                <h4>Record Ordering</h4>
+                <span class="column-count">{{ SortItems.length }}</span>
+              </div>
+              <p>Define how records should be ordered. Add multiple levels to sort by secondary fields when values are equal.</p>
+            </div>
+            @if (CanEdit) {
+              <div class="columns-header-actions">
+                <button
+                  type="button"
+                  class="add-columns-cta-btn add-sort-btn-header"
+                  (click)="AddSortLevel()"
+                  [disabled]="SortItems.length >= SortableFields.length"
+                  title="Add another sort level">
+                  <i class="fa-solid fa-plus"></i>
+                  <span>Add Sort Level</span>
+                </button>
+              </div>
+            }
           </div>
 
-          <!-- Add Sort Button -->
-          <button
-            type="button"
-            class="add-sort-btn"
-            (click)="AddSortLevel()"
-            [disabled]="!CanEdit || SortItems.length >= SortableFields.length"
-            title="Add another sort level">
-            <i class="fa-solid fa-plus"></i>
-            <span>Add Sort Level</span>
-          </button>
+          <div class="display-card-body">
+            <!-- Sort Items List -->
+            @if (SortItems.length > 0) {
+              <div class="sort-items-list">
+                @for (sortItem of SortItems; track $index; let i = $index) {
+                  <!-- Drop indicator before -->
+                  @if (IsSortDropBefore(sortItem)) {
+                    <div class="sort-drop-indicator"></div>
+                  }
+                  <div
+                    class="sort-item"
+                    [class.dragging]="DraggedSortItem === sortItem"
+                    [class.drop-target]="DropTargetSortItem === sortItem"
+                    [class.dropdown-open]="OpenSortFieldDropdownIndex === i"
+                    draggable="true"
+                    (dragstart)="OnSortDragStart($event, sortItem)"
+                    (dragover)="OnSortDragOver($event, sortItem)"
+                    (dragleave)="OnSortDragLeave($event)"
+                    (drop)="OnSortDrop($event, sortItem)"
+                    (dragend)="OnSortDragEnd($event)">
+                    <!-- Priority Badge -->
+                    <div class="sort-priority-badge">{{ i + 1 }}</div>
+                    <!-- Drag Handle -->
+                    <div class="sort-drag-handle" title="Drag to reorder">
+                      <i class="fa-solid fa-grip-vertical"></i>
+                    </div>
+                    <!-- Custom Searchable Field Dropdown -->
+                    <div class="sort-field-custom-select" [class.open]="OpenSortFieldDropdownIndex === i">
+                      <button
+                        type="button"
+                        class="sort-field-trigger"
+                        [class.open]="OpenSortFieldDropdownIndex === i"
+                        [disabled]="!CanEdit"
+                        [attr.aria-expanded]="OpenSortFieldDropdownIndex === i"
+                        (click)="ToggleSortFieldDropdown(i, $event)"
+                        (keydown)="OnSortTriggerKeydown($event, sortItem, i)">
+                        <span class="sort-field-trigger-main">
+                          <span class="sort-field-trigger-name">{{ GetFieldDisplayName(sortItem.field) }}</span>
+                          @if (IsAdvancedMode && GetSortFieldInfo(sortItem.field)?.Type) {
+                            <span class="sort-field-type-badge">{{ GetSortFieldInfo(sortItem.field)?.Type }}</span>
+                          }
+                        </span>
+                        <i class="fa-solid fa-chevron-down sort-field-chevron" [class.rotated]="OpenSortFieldDropdownIndex === i"></i>
+                      </button>
 
-          <!-- Sort Items List -->
-          @if (SortItems.length > 0) {
-            <div class="sort-items-list">
-              @for (sortItem of SortItems; track $index; let i = $index) {
-                <!-- Drop indicator before -->
-                @if (IsSortDropBefore(sortItem)) {
-                  <div class="sort-drop-indicator"></div>
-                }
-                <div
-                  class="sort-item"
-                  [class.dragging]="DraggedSortItem === sortItem"
-                  [class.drop-target]="DropTargetSortItem === sortItem"
-                  [class.dropdown-open]="OpenSortFieldDropdownIndex === i"
-                  draggable="true"
-                  (dragstart)="OnSortDragStart($event, sortItem)"
-                  (dragover)="OnSortDragOver($event, sortItem)"
-                  (dragleave)="OnSortDragLeave($event)"
-                  (drop)="OnSortDrop($event, sortItem)"
-                  (dragend)="OnSortDragEnd($event)">
-                  <!-- Priority Badge -->
-                  <div class="sort-priority-badge">{{ i + 1 }}</div>
-                  <!-- Drag Handle -->
-                  <div class="sort-drag-handle" title="Drag to reorder">
-                    <i class="fa-solid fa-grip-vertical"></i>
-                  </div>
-                  <!-- Custom Searchable Field Dropdown -->
-                  <div class="sort-field-custom-select" [class.open]="OpenSortFieldDropdownIndex === i">
-                    <button
-                      type="button"
-                      class="sort-field-trigger"
-                      [class.open]="OpenSortFieldDropdownIndex === i"
-                      [disabled]="!CanEdit"
-                      [attr.aria-expanded]="OpenSortFieldDropdownIndex === i"
-                      (click)="ToggleSortFieldDropdown(i, $event)"
-                      (keydown)="OnSortTriggerKeydown($event, sortItem, i)">
-                      <span class="sort-field-trigger-main">
-                        <span class="sort-field-trigger-name">{{ GetFieldDisplayName(sortItem.field) }}</span>
-                        @if (IsAdvancedMode && GetSortFieldInfo(sortItem.field)?.Type) {
-                          <span class="sort-field-type-badge">{{ GetSortFieldInfo(sortItem.field)?.Type }}</span>
-                        }
-                      </span>
-                      <i class="fa-solid fa-chevron-down sort-field-chevron" [class.rotated]="OpenSortFieldDropdownIndex === i"></i>
-                    </button>
-
-                    @if (OpenSortFieldDropdownIndex === i) {
-                      <div
-                        class="sort-field-dropdown-menu"
-                        [class.drop-up]="SortDropdownDropUp"
-                        (click)="$event.stopPropagation()">
-                        <div class="sort-field-search-box">
-                          <i class="fa-solid fa-magnifying-glass"></i>
-                          <input
-                            type="text"
-                            class="sort-field-search-input"
-                            placeholder="Search fields by name or description..."
-                            [(ngModel)]="SortFieldSearchText"
-                            (ngModelChange)="SortHighlightIndex = 0"
-                            (keydown)="OnSortSearchKeydown($event, sortItem)"
-                          />
-                        </div>
-                        <div class="sort-field-options-list" role="listbox">
-                          @for (field of GetFilteredSortableFields(sortItem); track field.ID; let optIdx = $index) {
-                            <button
-                              type="button"
-                              class="sort-field-option"
-                              role="option"
-                              [class.selected]="sortItem.field === field.Name"
-                              [class.highlighted]="optIdx === SortHighlightIndex"
-                              [attr.aria-selected]="sortItem.field === field.Name"
-                              (mouseenter)="SortHighlightIndex = optIdx"
-                              (click)="SelectSortField(sortItem, field.Name, $event)">
-                              <div class="sort-field-option-header">
-                                <span class="sort-field-option-name">{{ field.DisplayNameOrName }}</span>
-                                @if (IsAdvancedMode && field.Type) {
-                                  <span class="sort-field-type-badge">{{ field.Type }}</span>
+                      @if (OpenSortFieldDropdownIndex === i) {
+                        <div
+                          class="sort-field-dropdown-menu"
+                          [class.drop-up]="SortDropdownDropUp"
+                          (click)="$event.stopPropagation()">
+                          <div class="sort-field-search-box">
+                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <input
+                              type="text"
+                              class="sort-field-search-input"
+                              placeholder="Search fields by name or description..."
+                              [(ngModel)]="SortFieldSearchText"
+                              (ngModelChange)="SortHighlightIndex = 0"
+                              (keydown)="OnSortSearchKeydown($event, sortItem)"
+                            />
+                          </div>
+                          <div class="sort-field-options-list" role="listbox">
+                            @for (field of GetFilteredSortableFields(sortItem); track field.ID; let optIdx = $index) {
+                              <button
+                                type="button"
+                                class="sort-field-option"
+                                role="option"
+                                [class.selected]="sortItem.field === field.Name"
+                                [class.highlighted]="optIdx === SortHighlightIndex"
+                                [attr.aria-selected]="sortItem.field === field.Name"
+                                (mouseenter)="SortHighlightIndex = optIdx"
+                                (click)="SelectSortField(sortItem, field.Name, $event)">
+                                <div class="sort-field-option-header">
+                                  <span class="sort-field-option-name">{{ field.DisplayNameOrName }}</span>
+                                  @if (IsAdvancedMode && field.Type) {
+                                    <span class="sort-field-type-badge">{{ field.Type }}</span>
+                                  }
+                                </div>
+                                @if (field.Description) {
+                                  <div class="sort-field-option-desc">{{ field.Description }}</div>
                                 }
-                              </div>
-                              @if (field.Description) {
-                                <div class="sort-field-option-desc">{{ field.Description }}</div>
-                              }
-                            </button>
-                          }
-                          @if (GetFilteredSortableFields(sortItem).length === 0) {
-                            <div class="sort-field-empty">No matching fields found</div>
-                          }
+                              </button>
+                            }
+                            @if (GetFilteredSortableFields(sortItem).length === 0) {
+                              <div class="sort-field-empty">No matching fields found</div>
+                            }
+                          </div>
                         </div>
-                      </div>
-                    }
-                  </div>
-                  <!-- Direction Toggle -->
-                  <div class="sort-direction-toggle">
+                      }
+                    </div>
+                    <!-- Direction Toggle -->
+                    <div class="sort-direction-toggle">
+                      <button
+                        type="button"
+                        class="direction-btn"
+                        [class.active]="sortItem.direction === 'asc'"
+                        (click)="OnSortDirectionChange(sortItem, 'asc')"
+                        [disabled]="!CanEdit"
+                        title="Ascending (A-Z, 1-9)">
+                        <i class="fa-solid fa-arrow-up"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="direction-btn"
+                        [class.active]="sortItem.direction === 'desc'"
+                        (click)="OnSortDirectionChange(sortItem, 'desc')"
+                        [disabled]="!CanEdit"
+                        title="Descending (Z-A, 9-1)">
+                        <i class="fa-solid fa-arrow-down"></i>
+                      </button>
+                    </div>
+                    <!-- Remove Button -->
                     <button
                       type="button"
-                      class="direction-btn"
-                      [class.active]="sortItem.direction === 'asc'"
-                      (click)="OnSortDirectionChange(sortItem, 'asc')"
+                      class="sort-remove-btn"
+                      (click)="RemoveSortLevel(sortItem)"
                       [disabled]="!CanEdit"
-                      title="Ascending (A-Z, 1-9)">
-                      <i class="fa-solid fa-arrow-up"></i>
-                    </button>
-                    <button
-                      type="button"
-                      class="direction-btn"
-                      [class.active]="sortItem.direction === 'desc'"
-                      (click)="OnSortDirectionChange(sortItem, 'desc')"
-                      [disabled]="!CanEdit"
-                      title="Descending (Z-A, 9-1)">
-                      <i class="fa-solid fa-arrow-down"></i>
+                      title="Remove sort level">
+                      <i class="fa-solid fa-times"></i>
                     </button>
                   </div>
-                  <!-- Remove Button -->
+                  <!-- Drop indicator after (only for last item) -->
+                  @if (IsSortDropAfter(sortItem) && i === SortItems.length - 1) {
+                    <div class="sort-drop-indicator"></div>
+                  }
+                }
+              </div>
+              <!-- Multi-sort hint -->
+              @if (SortItems.length > 1) {
+                <mj-alert Variant="info" Size="sm">Drag items to change priority. Records sort by first level, then second, etc.</mj-alert>
+              }
+            } @else {
+              <div class="agg-empty-card">
+                <div class="agg-empty-icon">
+                  <i class="fa-solid fa-arrow-up-wide-short"></i>
+                </div>
+                <h5>No sorting configured</h5>
+                <p>Add one or more sort levels to control the default order of records in this view.</p>
+                @if (CanEdit) {
                   <button
                     type="button"
-                    class="sort-remove-btn"
-                    (click)="RemoveSortLevel(sortItem)"
-                    [disabled]="!CanEdit"
-                    title="Remove sort level">
-                    <i class="fa-solid fa-times"></i>
+                    class="add-columns-cta-btn"
+                    (click)="AddSortLevel()"
+                    [disabled]="SortItems.length >= SortableFields.length">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add First Sort Level</span>
                   </button>
-                </div>
-                <!-- Drop indicator after (only for last item) -->
-                @if (IsSortDropAfter(sortItem) && i === SortItems.length - 1) {
-                  <div class="sort-drop-indicator"></div>
                 }
-              }
-            </div>
-            <!-- Multi-sort hint -->
-            @if (SortItems.length > 1) {
-              <mj-alert Variant="info" Size="sm">Drag items to change priority. Records sort by first level, then second, etc.</mj-alert>
+              </div>
             }
-          } @else {
-            <mj-empty-state
-              Size="compact"
-              Icon="fa-solid fa-arrow-up-wide-short"
-              Title="No sorting configured"
-              Message='Click "Add Sort Level" to define how records should be ordered' />
-          }
+          </div>
         </div>
       </div>
     }
@@ -2095,21 +2207,53 @@
     }
       <!-- Properties Tab -->
       @if (ActiveTab === 'properties') {
-        <div class="tab-content">
+        <div class="tab-content studio-single-col">
+          <div class="display-mode-card">
+            <div class="display-card-header columns-card-header">
+              <div class="display-card-icon">
+                <i class="fa-solid fa-sliders"></i>
+              </div>
+              <div class="display-card-title-group">
+                <div class="columns-title-row">
+                  <h4>View Properties</h4>
+                  <span class="column-count">{{ Properties.length }}</span>
+                </div>
+                <p>Define named input parameters that filter a field at runtime using caller values, defaults, or context tokens.</p>
+              </div>
+            </div>
+            <div class="display-card-body">
+              <mj-view-properties-editor [Entity]="Entity" [(Properties)]="Properties" [Disabled]="!CanEdit"></mj-view-properties-editor>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Sharing Tab -->
+      @if (ActiveTab === 'sharing') {
+        <div class="tab-content studio-single-col">
           <div class="config-section">
             <div class="section-header">
-              <i class="fa-solid fa-sliders"></i>
-              <span>Properties</span>
+              <i class="fa-solid fa-share-nodes"></i>
+              <span>Permissions &amp; Visibility</span>
             </div>
-            <mj-view-properties-editor [Entity]="Entity" [(Properties)]="Properties" [Disabled]="!CanEdit"></mj-view-properties-editor>
+            <mj-view-sharing-panel
+              #sharingPanelRef
+              [Provider]="Provider"
+              [ViewEntity]="ViewEntity"
+              [IsShared]="IsShared"
+              [CanEdit]="CanEdit"
+              (IsSharedChange)="OnSharingIsSharedChanged($event)"
+              (StagedGrantsChange)="OnStagedGrantsChanged($event)">
+            </mj-view-sharing-panel>
           </div>
         </div>
       }
     </div>
   </div>
+  }
 
   <!-- Validation Errors Banner -->
-  @if (ValidationErrors.length > 0 && VisibleColumns.length === 0) {
+  @if (ValidationErrors.length > 0 && EffectiveViewTypeConfig.RequiresVisibleColumns && VisibleColumns.length === 0) {
     <mj-alert Variant="error" Size="sm" class="view-config-validation-pos">At least one column must be visible</mj-alert>
   }
 
@@ -2176,7 +2320,7 @@
           type="button"
           class="footer-btn save-btn primary"
           (click)="OnSaveDefaults()"
-          [disabled]="IsSaving">
+          [disabled]="!CanSave">
           @if (IsSaving) {
             <i class="fa-solid fa-spinner fa-spin"></i>
           } @else {

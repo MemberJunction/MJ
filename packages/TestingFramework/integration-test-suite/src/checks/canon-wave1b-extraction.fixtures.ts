@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RunView, UserInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import {
     KnowledgeHubMetadataEngine,
     MJContentFileTypeEntity,
@@ -463,7 +463,9 @@ async function createSourceItemAndChunks(
     source.URL = `https://canon.integration.test/${options.suffix}`;
     source.GraphID = options.graphID;
     source.Configuration = options.sourceConfiguration ? JSON.stringify(options.sourceConfiguration) : null;
-    Assert(await source.Save(), `Failed saving ContentSource: ${source.LatestResult?.CompleteMessage}`);
+    // Fixture creation simulates a direct human steward configuring the Content Source (Finding 657).
+    const sourceSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => source.Save());
+    Assert(sourceSaved, `Failed saving ContentSource: ${source.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
         await DeleteRecordChangesForRecord(ctx, 'MJ: Content Sources', source.ID);
         await source.Delete();

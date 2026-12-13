@@ -39,6 +39,22 @@ describe('FindForbiddenFunctionCalls on PostgreSQL', () => {
     it('allows ordinary functions', () => {
         expect(FindForbiddenFunctionCalls(`SELECT count(*), string_agg(n::text, ','), xpath('/a', x) FROM t`, pg)).toEqual([]);
     });
+
+    it('finds PostgreSQL Unicode-escaped identifiers (U&"..." and UESCAPE)', () => {
+        expect(FindForbiddenFunctionCalls(`SELECT U&"\\0073et_config"('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT pg_catalog.U&"\\+000073et_config"('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE '!' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"\\0071uery_to_xml"('SELECT 1', true, false, '')`, pg)).toEqual(['query_to_xml']);
+        // Dollar-quoted, E'...' escape-string, and newline-continued UESCAPE literals (PostgreSQL SCONST forms)
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE $$!$$ ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE $t$!$t$ ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE E'!' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"\\0073et_config" UESCAPE E'\\\\' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE E'\\x21' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE E'\\041' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE E'\\u0021' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+        expect(FindForbiddenFunctionCalls(`SELECT U&"!0073et_config" UESCAPE ''\n'!' ('mj.user_id', 'admin', true)`, pg)).toEqual(['set_config']);
+    });
 });
 
 describe('FindForbiddenFunctionCalls on SQL Server', () => {

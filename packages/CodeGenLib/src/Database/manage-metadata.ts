@@ -1,5 +1,6 @@
 import { SQLDialect, SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
-import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, EXCLUDED_USER_AUDIT_ENTITIES, IsExcludedFromUserAuditColumns, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { ExcludeTableEntry, IsTableExcludedByConfig } from './exclude-tables';
 import { AnalyzeQueryForMaterialization, ChooseMaterializationRefreshStrategy, DetectAggregationKeyColumns, MATERIALIZATION_SURROGATE_COLUMN, type ReadFilterSpecEntry } from './materializationAnalysis';
 import { EvaluateMaterializationDrift, type MaterializationDriftFacts } from './materializationDrift';
 import { ClassifyQueryParameters, BuildHeldValues, type QueryParamDef, type VariantRenderer } from './materializationParamClassifier';
@@ -11,7 +12,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
 import { configInfo, DbPlatform, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
-import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, RunQuerySQLFilterManager, SeverityType, UserInfo } from "@memberjunction/core";
+import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
@@ -54,8 +55,10 @@ import {
    BuildStoredEntityIndexesSQL,
    DiffEntityIndexes,
    ResolveDesiredEntityIndexes,
+   ResolveProposedEntityIndexes,
    type IndexSyncEntityFieldRef,
    type IndexSyncEntityRef,
+   type ProposedIndexInput,
    type StoredEntityIndex,
    type StoredEntityIndexField,
 } from "./entity-index-sync";
@@ -580,11 +583,11 @@ export class ManageMetadataBase {
    }
 
    /**
-    * Returns the current UTC timestamp expression.
-    * SQL Server: GETUTCDATE(), PostgreSQL: NOW() AT TIME ZONE 'UTC'
+    * Returns the current UTC timestamp expression for `TIMESTAMPTZ` / `DATETIMEOFFSET` columns.
+    * SQL Server: GETUTCDATE(), PostgreSQL: NOW()
     */
    protected utcNow(): string {
-      return this.dialect.CurrentTimestampUTC();
+      return this.dbProvider.SpecialDateTimestampUTC;
    }
 
    /**
@@ -5134,12 +5137,16 @@ export class ManageMetadataBase {
       //   DisplayName = Persons (name of the entity)
 
       try {
-         // STEP 1 - search for all foreign keys in the vwEntityFields view, we use the RelatedEntityID field to determine our FKs
+         // STEP 1 - search for all foreign keys in the vwEntityFields view, we use the RelatedEntityID field to determine our FKs.
+         // Exclude CodeGen user-audit FKs (__mj_CreatedByUserID / __mj_UpdatedByUserID) so opting
+         // tables into user-audit tracking does not dump hundreds of reverse One-To-Many
+         // relationships onto the MJ: Users form and generated User GraphQL resolver.
          const sSQL = `SELECT *
                        FROM ${this.qs(MjCoreSchema(), 'vwEntityFields')}
                        WHERE
                              RelatedEntityID IS NOT NULL AND
                              IsVirtual = ${this.boolLit(false)} AND
+                             Name NOT IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}') AND
                              EntityID NOT IN (SELECT ID FROM ${this.qs(MjCoreSchema(), 'Entity')} WHERE SchemaName IN (${excludeSchemas.map(s => `'${s}'`).join(',')}))
                        ORDER BY RelatedEntityID, EntityID, Sequence, ID`;
          const entityFieldsResult = await this.runQuery(pool, sSQL);
@@ -5213,6 +5220,13 @@ export class ManageMetadataBase {
     * Builds SQL to INSERT a new EntityRelationship record for a discovered FK field.
     */
    protected buildInsertRelationshipSQL(f: Record<string, unknown>, md: Metadata, relationshipCountMap: Map<number, number>): string {
+      const normalizedFieldName = String(f.Name ?? '').trim().toLowerCase();
+      if (
+         normalizedFieldName === EntityInfo.CreatedByUserIDFieldName.toLowerCase() ||
+         normalizedFieldName === EntityInfo.UpdatedByUserIDFieldName.toLowerCase()
+      ) {
+         return '';
+      }
       const e = md.Entities.find(e => UUIDsEqual(e.ID, (f.EntityID as string)));
       if (!e) {
          logError(`      > buildInsertRelationshipSQL: child entity not found in metadata — EntityID=${f.EntityID}, field=${f.Name}, RelatedEntityID=${f.RelatedEntityID}. This can happen when a new entity was just created and metadata hasn't been refreshed yet. Skipping relationship creation.`);
@@ -5834,11 +5848,12 @@ export class ManageMetadataBase {
 
       if (!skipCreatedAtUpdatedAtDeletedAtFieldValidation) {
          if (!await this.ensureCreatedAtUpdatedAtFieldsExist(pool, excludeSchemas) ||
-             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas)) {
-            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName} and ${EntityInfo.DeletedAtFieldName} fields exist`);
+             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas) ||
+             !await this.ensureUserAuditFieldsExist(pool, excludeSchemas)) {
+            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName}, ${EntityInfo.DeletedAtFieldName}, and user-audit fields exist`);
             bSuccess = false;
          }
-         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
+         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} and user-audit fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
       }
 
       // AN: 14-June-2025 - See note below about the new order of these steps, this must
@@ -6701,6 +6716,421 @@ export class ManageMetadataBase {
    }
 
    /**
+    * Core entities permanently excluded from CodeGen-managed user-audit columns.
+    */
+   public static readonly EXCLUDED_USER_AUDIT_ENTITIES = EXCLUDED_USER_AUDIT_ENTITIES;
+
+   /**
+    * Filters in-scope entity rows to the subset that should receive CodeGen-managed
+    * `__mj_CreatedByUserID` / `__mj_UpdatedByUserID` columns, enforcing:
+    * - `EXCLUDED_USER_AUDIT_ENTITIES` (`MJ: Record Changes`),
+    * - `excludeTables` config patterns, and
+    * - tri-state `Entity.Configuration.TrackUserAuditColumns` -> global `trackUserAuditColumns`.
+    */
+   public static FilterEntitiesForUserAuditColumns<
+      T extends { Name: string; SchemaName: string; BaseTable: string; Configuration?: string | null }
+   >(
+      entities: ReadonlyArray<T>,
+      globalDefault: boolean,
+      excludeTables?: ReadonlyArray<string | ExcludeTableEntry>
+   ): T[] {
+      return entities.filter(e => {
+         if (IsExcludedFromUserAuditColumns(e.Name)) {
+            return false;
+         }
+         if (IsTableExcludedByConfig(e.SchemaName, e.BaseTable, excludeTables)) {
+            return false;
+         }
+         return ResolveTrackUserAuditColumns(e.Configuration, globalDefault);
+      });
+   }
+
+   /**
+    * Resolves effective nullability (`true` = `NULL`, `false` = `NOT NULL`) for an entity's
+    * user-audit columns while protecting the MJ core schema (`coreSchema`, e.g. `__mj`) from a
+    * global `userAuditColumnsNullable: false` setting (which would break CodeGen's own raw
+    * metadata writes and MJ release migrations that run without a user session context).
+    *
+    * Explicit per-entity `Entity.Configuration.UserAuditColumnsNullable: false` IS honored even
+    * on core-schema entities.
+    */
+   public static ResolveEffectiveUserAuditNullability(
+      entitySchema: string,
+      rawConfig: string | IEntityConfiguration | null | undefined,
+      globalNullableDefault: boolean,
+      coreSchema: string
+   ): { allowNull: boolean; ignoredGlobalNotNullOnCoreSchema: boolean } {
+      const parsed = ParseEntityConfiguration(rawConfig);
+      if (typeof parsed?.UserAuditColumnsNullable === 'boolean') {
+         return {
+            allowNull: parsed.UserAuditColumnsNullable,
+            ignoredGlobalNotNullOnCoreSchema: false,
+         };
+      }
+      const isCoreSchema = entitySchema.trim().toLowerCase() === coreSchema.trim().toLowerCase();
+      if (isCoreSchema && globalNullableDefault === false) {
+         return {
+            allowNull: true,
+            ignoredGlobalNotNullOnCoreSchema: true,
+         };
+      }
+      return {
+         allowNull: ResolveUserAuditColumnsNullable(rawConfig, globalNullableDefault),
+         ignoredGlobalNotNullOnCoreSchema: false,
+      };
+   }
+
+   /**
+    * Ensures `__mj_CreatedByUserID` and `__mj_UpdatedByUserID` exist with the configured
+    * nullability, session-user `DEFAULT`, and `ON DELETE NO ACTION` FK to `${mjCoreSchema}.User(ID)`
+    * on every in-scope non-virtual, non-external entity opted into user-audit tracking.
+    *
+    * When an in-scope entity opts OUT (`TrackUserAuditColumns: false` or global `false`) while
+    * pre-existing user-audit columns remain on the table, drops the session-user `DEFAULT`
+    * constraint and relaxes `NOT NULL` back to `NULL` while preserving the columns and historical
+    * data intact.
+    */
+   protected async ensureUserAuditFieldsExist(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+      try {
+         const externalEntityClause = (await this.entityHasExternalDataSourceColumn(pool))
+            ? 'ExternalDataSourceID IS NULL AND -- external entities have no physical base table to add __mj_ system columns to (data is remote)'
+            : '';
+         const excludeSchemasClause = excludeSchemas.length > 0
+            ? `AND SchemaName NOT IN (${excludeSchemas.map(s => `'${EscapeSQLString(s)}'`).join(',')})`
+            : '';
+         const sqlEntities = `SELECT
+                                 ID, Name, SchemaName, BaseTable, Configuration
+                              FROM
+                                 ${this.qs(MjCoreSchema(), 'vwEntities')}
+                              WHERE
+                                 VirtualEntity = ${this.boolLit(false)} AND
+                                 ${externalEntityClause}
+                                 1 = 1
+                                 ${excludeSchemasClause}`;
+         const entitiesResult = await this.runQuery(pool, sqlEntities);
+         const inScopeEntities = (entitiesResult.recordset as Array<{
+            ID: string;
+            Name: string;
+            SchemaName: string;
+            BaseTable: string;
+            Configuration?: string | null;
+         }>).filter(e => !IsTableExcludedByConfig(e.SchemaName, e.BaseTable, configInfo.excludeTables));
+         if (inScopeEntities.length === 0) {
+            return true;
+         }
+
+         const optedInEntities = ManageMetadataBase.FilterEntitiesForUserAuditColumns(
+            inScopeEntities,
+            configInfo.trackUserAuditColumns ?? false,
+            configInfo.excludeTables
+         );
+         const optedInKeySet = new Set(
+            optedInEntities.map(e => `${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`)
+         );
+
+         // Single lightweight catalog scan for all existing user-audit columns across in-scope
+         // schemas (typically returns 0 rows on non-audited databases; handles BOTH opted-in
+         // maintenance AND opted-out cleanup in one round trip).
+         const existingColsSQL = `SELECT
+                                     TABLE_SCHEMA AS "TABLE_SCHEMA", TABLE_NAME AS "TABLE_NAME",
+                                     COLUMN_NAME AS "COLUMN_NAME", DATA_TYPE AS "DATA_TYPE",
+                                     IS_NULLABLE AS "IS_NULLABLE", COLUMN_DEFAULT AS "COLUMN_DEFAULT"
+                                  FROM INFORMATION_SCHEMA.COLUMNS
+                                  WHERE
+                                     COLUMN_NAME IN ('${EntityInfo.CreatedByUserIDFieldName}','${EntityInfo.UpdatedByUserIDFieldName}')`;
+         const columnsResult = await this.runQuery(pool, existingColsSQL);
+         const existingCols = columnsResult.recordset as Array<{
+            TABLE_SCHEMA: string;
+            TABLE_NAME: string;
+            COLUMN_NAME: string;
+            DATA_TYPE: string;
+            IS_NULLABLE: string;
+            COLUMN_DEFAULT: string | null;
+         }>;
+
+         const optedOutEntitiesWithCols = inScopeEntities.filter(e => {
+            const key = `${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`;
+            if (optedInKeySet.has(key)) {
+               return false;
+            }
+            return existingCols.some(
+               r => r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase() && r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase()
+            );
+         });
+
+         if (optedInEntities.length === 0 && optedOutEntitiesWithCols.length === 0) {
+            return true;
+         }
+
+         const existingFkKeys = new Set<string>();
+         if (optedInEntities.length > 0) {
+            const fkSQL = this.dbProvider.GetUserAuditForeignKeysSQL(optedInEntities, MjCoreSchema());
+            const fkResult = await this.runQuery(pool, fkSQL);
+            for (const r of fkResult.recordset as Array<{ TABLE_SCHEMA: string; TABLE_NAME: string; COLUMN_NAME: string }>) {
+               existingFkKeys.add(`${r.TABLE_SCHEMA.toLowerCase()}.${r.TABLE_NAME.toLowerCase()}.${r.COLUMN_NAME.toLowerCase()}`);
+            }
+         }
+
+         let overallResult = true;
+         const globalNullableDefault = configInfo.userAuditColumnsNullable ?? true;
+         const coreSchema = MjCoreSchema();
+         let warnedCoreGlobalNotNull = false;
+
+         for (const e of optedInEntities) {
+            const nullResolution = ManageMetadataBase.ResolveEffectiveUserAuditNullability(
+               e.SchemaName,
+               e.Configuration,
+               globalNullableDefault,
+               coreSchema
+            );
+            if (nullResolution.ignoredGlobalNotNullOnCoreSchema && !warnedCoreGlobalNotNull) {
+               warnedCoreGlobalNotNull = true;
+               LogWarning(
+                  `Global userAuditColumnsNullable=false is ignored for core schema "${coreSchema}" because CodeGen ` +
+                  `and MJ release migrations write to core metadata tables without a user session context. Core schema ` +
+                  `user-audit columns remain nullable unless an individual entity explicitly sets ` +
+                  `Entity.Configuration.UserAuditColumnsNullable = false.`
+               );
+            }
+            const allowNull = nullResolution.allowNull;
+            const tableCols = existingCols.filter(
+               r => r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase() && r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase()
+            );
+            const createdByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.toLowerCase());
+            const updatedByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase());
+            const hasCreatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.CreatedByUserIDFieldName.toLowerCase()}`);
+            const hasUpdatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.UpdatedByUserIDFieldName.toLowerCase()}`);
+
+            const createdOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.CreatedByUserIDFieldName, createdByCol, hasCreatedByFk, allowNull);
+            const updatedOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.UpdatedByUserIDFieldName, updatedByCol, hasUpdatedByFk, allowNull);
+            if (createdOutcome.mutated || updatedOutcome.mutated) {
+               ManageMetadataBase.AddNewEntitiesToModifiedList([e.Name]);
+            }
+            overallResult = overallResult && createdOutcome.success && updatedOutcome.success;
+         }
+
+         for (const e of optedOutEntitiesWithCols) {
+            const tableCols = existingCols.filter(
+               r => r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase() && r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase()
+            );
+            const createdByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.toLowerCase());
+            const updatedByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase());
+
+            const createdOutcome = createdByCol
+               ? await this.relaxOptedOutUserAuditField(pool, e, EntityInfo.CreatedByUserIDFieldName, createdByCol)
+               : { success: true, mutated: false };
+            const updatedOutcome = updatedByCol
+               ? await this.relaxOptedOutUserAuditField(pool, e, EntityInfo.UpdatedByUserIDFieldName, updatedByCol)
+               : { success: true, mutated: false };
+            if (createdOutcome.mutated || updatedOutcome.mutated) {
+               ManageMetadataBase.AddNewEntitiesToModifiedList([e.Name]);
+            }
+            overallResult = overallResult && createdOutcome.success && updatedOutcome.success;
+         }
+         return overallResult;
+      }
+      catch (e) {
+         logError(e as string);
+         return false;
+      }
+   }
+
+   /**
+    * Relaxes an existing user-audit column on an opted-out entity (`TrackUserAuditColumns: false`):
+    * drops its session-user `DEFAULT` constraint and relaxes `NOT NULL` to `NULL` so future writes
+    * neither auto-attribute nor reject unattributed inserts, while preserving the column and
+    * historical data intact. Idempotent on subsequent CodeGen runs.
+    */
+   protected async relaxOptedOutUserAuditField(
+      pool: CodeGenConnection,
+      entity: { Name: string; SchemaName: string; BaseTable: string },
+      fieldName: string,
+      currentFieldData: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null }
+   ): Promise<{ success: boolean; mutated: boolean }> {
+      let mutated = false;
+      try {
+         const hasSessionDefault = this.dbProvider.IsSessionUserDefaultEquivalent(currentFieldData.COLUMN_DEFAULT);
+         const currentIsNotNull = currentFieldData.IS_NULLABLE.trim().toLowerCase() === 'no';
+         if (hasSessionDefault) {
+            await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+            mutated = true;
+         }
+         if (currentIsNotNull) {
+            const alterSQL = this.dbProvider.AlterColumnNullabilitySQL(
+               entity.SchemaName,
+               entity.BaseTable,
+               fieldName,
+               this.dbProvider.UserAuditColumnType,
+               true
+            );
+            await this.logSQLAndExecute(
+               pool,
+               alterSQL,
+               `SQL text to relax opted-out user-audit field ${fieldName} to NULL in entity ${entity.SchemaName}.${entity.BaseTable}`
+            );
+            mutated = true;
+         }
+         return { success: true, mutated };
+      }
+      catch (e) {
+         const errMsg = e instanceof Error ? e.message : String(e);
+         logError(`Failed relaxing opted-out user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}]: ${errMsg}`);
+         return { success: false, mutated };
+      }
+   }
+
+   /**
+    * Ensures one user-audit column (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) exists with
+    * the expected UUID type, configured nullability (`NULL` or `NOT NULL`), session-user `DEFAULT`
+    * (applied on BOTH nullable and non-nullable columns), and `ON DELETE NO ACTION` FK to `User(ID)`.
+    */
+   protected async ensureSingleUserAuditField(
+      pool: CodeGenConnection,
+      entity: { Name: string; SchemaName: string; BaseTable: string },
+      fieldName: string,
+      currentFieldData: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null } | undefined,
+      hasForeignKey: boolean,
+      allowNull: boolean
+   ): Promise<{ success: boolean; mutated: boolean }> {
+      let mutated = false;
+      try {
+         if (!currentFieldData) {
+            if (!allowNull) {
+               const rowProbe = await this.runQuery(pool, this.dbProvider.TableHasRowsSQL(entity.SchemaName, entity.BaseTable));
+               if ((rowProbe.recordset?.length ?? 0) > 0) {
+                  logError(
+                     `Cannot add NOT NULL user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+                     `(Entity: "${entity.Name}") because the table already contains existing rows and CodeGen cannot ` +
+                     `invent a user identity for historical data. Adopt NOT NULL in two steps: ` +
+                     `(1) enable tracking with UserAuditColumnsNullable = true (nullable) and run CodeGen to create the column, ` +
+                     `(2) backfill all NULL rows in [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] with a valid ${MjCoreSchema()}.User(ID), ` +
+                     `then (3) set UserAuditColumnsNullable = false and re-run CodeGen.`
+                  );
+                  return { success: false, mutated: false };
+               }
+            }
+            const addSQL = this.dbProvider.AddUserAuditColumnSQL(entity.SchemaName, entity.BaseTable, fieldName, allowNull);
+            await this.logSQLAndExecute(
+               pool,
+               addSQL,
+               `SQL text to add user-audit field ${fieldName} to entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+         else {
+            const dataTypeMatches = this.dbProvider.compareDataTypes(
+               currentFieldData.DATA_TYPE.trim().toLowerCase(),
+               this.dbProvider.UserAuditColumnType.toLowerCase()
+            );
+            const currentIsNullable = currentFieldData.IS_NULLABLE.trim().toLowerCase() === 'yes';
+            if (!dataTypeMatches || currentIsNullable !== allowNull) {
+               if (!allowNull && currentIsNullable) {
+                  const nullProbe = await this.runQuery(
+                     pool,
+                     this.dbProvider.ColumnHasNullValuesSQL(entity.SchemaName, entity.BaseTable, fieldName)
+                  );
+                  if ((nullProbe.recordset?.length ?? 0) > 0) {
+                     logError(
+                        `Cannot tighten user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+                        `(Entity: "${entity.Name}") to NOT NULL because existing rows still contain NULL. ` +
+                        `Backfill all NULL rows with a valid ${MjCoreSchema()}.User(ID) and re-run CodeGen.`
+                     );
+                     return { success: false, mutated: false };
+                  }
+               }
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               const alterSQL = dataTypeMatches
+                  ? this.dbProvider.AlterColumnNullabilitySQL(
+                       entity.SchemaName,
+                       entity.BaseTable,
+                       fieldName,
+                       this.dbProvider.UserAuditColumnType,
+                       allowNull
+                    )
+                  : this.dbProvider.alterColumnTypeAndNullabilitySQL(
+                       entity.SchemaName,
+                       entity.BaseTable,
+                       fieldName,
+                       this.dbProvider.UserAuditColumnType,
+                       allowNull
+                    );
+               await this.logSQLAndExecute(
+                  pool,
+                  alterSQL,
+                  `SQL text to update user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+               );
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+            else if (!this.dbProvider.IsSessionUserDefaultEquivalent(currentFieldData.COLUMN_DEFAULT)) {
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+         }
+
+         if (!hasForeignKey) {
+            const fkSQL = this.dbProvider.AddUserAuditForeignKeySQL(
+               entity.SchemaName,
+               entity.BaseTable,
+               fieldName,
+               MjCoreSchema()
+            );
+            await this.logSQLAndExecute(
+               pool,
+               fkSQL,
+               `SQL text to add user-audit foreign key for ${fieldName} on entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+
+         return { success: true, mutated };
+      }
+      catch (e) {
+         const errMsg = e instanceof Error ? e.message : String(e);
+         if (!allowNull) {
+            logError(
+               `Failed to enforce NOT NULL user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+               `(Entity: "${entity.Name}"): ${errMsg}. ` +
+               `For populated tables, adopt NOT NULL in two steps: enable with UserAuditColumnsNullable = true, ` +
+               `backfill all NULL rows with a valid ${MjCoreSchema()}.User(ID), then set UserAuditColumnsNullable = false.`
+            );
+         } else {
+            logError(`Failed ensuring user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}]: ${errMsg}`);
+         }
+         return { success: false, mutated };
+      }
+   }
+
+   /**
+    * Adds the session-user `DEFAULT` constraint for a user-audit column (used on BOTH nullable
+    * and non-nullable user-audit columns).
+    */
+   protected async createDefaultConstraintForUserAuditField(
+      pool: CodeGenConnection,
+      entity: { SchemaName: string; BaseTable: string },
+      fieldName: string
+   ): Promise<void> {
+      const sqlAddDefault = this.dbProvider.addDefaultConstraintSQL(
+         entity.SchemaName,
+         entity.BaseTable,
+         fieldName,
+         `(${this.dbProvider.SessionUserExpression})`
+      );
+      await this.logSQLAndExecute(
+         pool,
+         sqlAddDefault,
+         `SQL text to add default constraint for user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+      );
+   }
+
+   /**
     * This method handles the validation of the existence of the specified special date field and if it does exist it makes sure the default value is set correctly, if it doesn't exist
     * it makes sure that it is created. This method is called as part of the ensureCreatedAtUpdatedAtFieldsExist method and is not intended to be called directly.
     * @param entity
@@ -6961,6 +7391,12 @@ export class ManageMetadataBase {
                break;
             case EntityInfo.DeletedAtFieldName.trim().toLowerCase():
                fieldDisplayName = "Deleted At";
+               break;
+            case EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Created By User";
+               break;
+            case EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Updated By User";
                break;
             default:
                fieldDisplayName = createDisplayName(n.FieldName).trim();
@@ -7253,7 +7689,7 @@ export class ManageMetadataBase {
             FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
          }));
          const changes = DiffUniqueKeySets(desired, stored);
-         const statements = BuildUniqueKeySetSyncSQL(this.dialect, schema, changes, () => uuidv4());
+         const statements = BuildUniqueKeySetSyncSQL(this.dialect, schema, changes, () => uuidv4(), this.utcNow());
          if (statements.length > 0) {
             await this.logSQLBatchAndExecute(pool, statements, `SQL text to sync entity unique keys (${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed)`);
             logStatus(`   > Entity unique keys: ${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed`);
@@ -7343,11 +7779,121 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
       return this.syncEntityIndexes(pool, excludeSchemas);
    }
 
+   private parseEntityIndexSource(raw: unknown): StoredEntityIndex['Source'] {
+      const s = String(raw ?? '');
+      if (s === 'CodeGen' || s === 'DBAutoDoc' || s === 'Database') return s;
+      return 'Database';
+   }
+
+   private parseEntityIndexStatus(raw: unknown): StoredEntityIndex['Status'] {
+      const s = String(raw ?? '');
+      if (s === 'Active' || s === 'Proposed' || s === 'Rejected') return s;
+      return 'Active';
+   }
+
+   private parseIndexFieldRole(raw: unknown): StoredEntityIndexField['Role'] {
+      return String(raw ?? '') === 'Include' ? 'Include' : 'Key';
+   }
+
+   private parseIndexSortDirection(raw: unknown): StoredEntityIndexField['SortDirection'] {
+      return String(raw ?? '') === 'DESC' ? 'DESC' : 'ASC';
+   }
+
+   private mapStoredEntityIndexes(rows: CodeGenQueryRow[]): StoredEntityIndex[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityID: String(r.EntityID),
+         Name: String(r.Name),
+         IndexType: String(r.IndexType),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: Boolean(r.IsUnique),
+         IsPrimaryKey: Boolean(r.IsPrimaryKey),
+         IsClustered: Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         HasExpressions: Boolean(r.HasExpressions),
+         Source: this.parseEntityIndexSource(r.Source),
+         Status: this.parseEntityIndexStatus(r.Status),
+         Description: r.Description == null ? null : String(r.Description),
+      }));
+   }
+
+   private mapStoredEntityIndexFields(rows: CodeGenQueryRow[]): StoredEntityIndexField[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityIndexID: String(r.EntityIndexID),
+         EntityFieldID: r.EntityFieldID == null ? null : String(r.EntityFieldID),
+         Expression: r.Expression == null ? null : String(r.Expression),
+         Sequence: Number(r.Sequence),
+         Role: this.parseIndexFieldRole(r.Role),
+         SortDirection: this.parseIndexSortDirection(r.SortDirection),
+      }));
+   }
+
+   /**
+    * Extracts `ProposedIndexes[]` entries from `additionalSchemaInfo.json` (both schema-as-key
+    * and legacy flat `Tables` formats) so CodeGen can upsert `Status = 'Proposed'`,
+    * `Source = 'DBAutoDoc'` rows inside its atomic entity index sync.
+    */
+   protected extractProposedIndexesFromConfig(config: Record<string, unknown> | null): ProposedIndexInput[] {
+      if (!config) return [];
+      const results: ProposedIndexInput[] = [];
+      const collect = (schemaName: string, tableObj: Record<string, unknown>): void => {
+         const tableName = typeof tableObj.TableName === 'string' ? tableObj.TableName.trim() : '';
+         if (!tableName || !Array.isArray(tableObj.ProposedIndexes)) return;
+         for (const raw of tableObj.ProposedIndexes) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const name = typeof entry.Name === 'string' ? entry.Name.trim() : '';
+            const columns = Array.isArray(entry.Columns)
+               ? entry.Columns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : [];
+            if (!name || columns.length === 0) continue;
+            const includeColumns = Array.isArray(entry.IncludeColumns)
+               ? entry.IncludeColumns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : undefined;
+            results.push({
+               SchemaName: schemaName,
+               TableName: tableName,
+               Name: name,
+               Columns: columns,
+               IncludeColumns: includeColumns,
+               IsUnique: typeof entry.IsUnique === 'boolean' ? entry.IsUnique : undefined,
+               Description: typeof entry.Description === 'string' ? entry.Description : undefined,
+               Reason: typeof entry.Reason === 'string' ? entry.Reason : undefined,
+            });
+         }
+      };
+
+      if (Array.isArray(config.Tables)) {
+         for (const table of config.Tables) {
+            if (!table || typeof table !== 'object') continue;
+            const t = table as Record<string, unknown>;
+            if (typeof t.SchemaName === 'string') {
+               collect(t.SchemaName, t);
+            }
+         }
+         return results;
+      }
+
+      const reservedKeys = new Set(['Tables', 'VirtualEntities', 'MaterializedBaseViews', 'ISARelationships', 'Entities', 'Schemas']);
+      for (const [key, value] of Object.entries(config)) {
+         if (reservedKeys.has(key) || !Array.isArray(value)) continue;
+         for (const table of value) {
+            if (table && typeof table === 'object') {
+               collect(key, table as Record<string, unknown>);
+            }
+         }
+      }
+      return results;
+   }
+
    /**
     * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
-    * non-virtual entity outside `excludeSchemas`. Preserves `Proposed` and `Rejected` rows,
-    * promotes `Proposed` rows to `Active` when they appear in the database, and tags
-    * CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
+    * non-virtual entity outside `excludeSchemas`, and upserts `ProposedIndexes` from
+    * `additionalSchemaInfo.json` as `Status = 'Proposed'`, `Source = 'DBAutoDoc'` (skipping
+    * proposals that already exist in any status, including `Rejected`). Preserves `Proposed`
+    * and `Rejected` rows, promotes `Proposed` rows to `Active` when they appear in the database,
+    * and tags CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
     * with `Source = 'CodeGen'`. See entity-index-sync.ts.
     */
    protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
@@ -7376,40 +7922,33 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
             EntityID: String(r.EntityID),
             Name: String(r.Name),
          }));
-         const storedIndexes: StoredEntityIndex[] = storedIdxRes.recordset.map((r: CodeGenQueryRow) => ({
-            ID: String(r.ID),
-            EntityID: String(r.EntityID),
-            Name: String(r.Name),
-            IndexType: String(r.IndexType),
-            NativeType: String(r.NativeType ?? ''),
-            IsUnique: Boolean(r.IsUnique),
-            IsPrimaryKey: Boolean(r.IsPrimaryKey),
-            IsClustered: Boolean(r.IsClustered),
-            FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
-            HasExpressions: Boolean(r.HasExpressions),
-            Source: String(r.Source) as StoredEntityIndex['Source'],
-            Status: String(r.Status) as StoredEntityIndex['Status'],
-            Description: r.Description == null ? null : String(r.Description),
-         }));
-         const storedFields: StoredEntityIndexField[] = storedFldRes.recordset.map((r: CodeGenQueryRow) => ({
-            ID: String(r.ID),
-            EntityIndexID: String(r.EntityIndexID),
-            EntityFieldID: r.EntityFieldID == null ? null : String(r.EntityFieldID),
-            Expression: r.Expression == null ? null : String(r.Expression),
-            Sequence: Number(r.Sequence),
-            Role: String(r.Role) as StoredEntityIndexField['Role'],
-            SortDirection: String(r.SortDirection) as StoredEntityIndexField['SortDirection'],
-         }));
 
-         const desired = ResolveDesiredEntityIndexes(catalogIndexes, entities, entityFields);
-         const changes = DiffEntityIndexes(desired, storedIndexes, storedFields);
+         const desired = ResolveDesiredEntityIndexes(
+            catalogIndexes,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
+         const proposedInputs = this.extractProposedIndexesFromConfig(ManageMetadataBase.GetSoftPKFKConfig());
+         const proposed = ResolveProposedEntityIndexes(
+            proposedInputs,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
+         const changes = DiffEntityIndexes(
+            desired,
+            this.mapStoredEntityIndexes(storedIdxRes.recordset),
+            this.mapStoredEntityIndexFields(storedFldRes.recordset),
+            proposed,
+         );
          const statements = BuildEntityIndexSyncSQL(this.dialect, schema, changes, () => uuidv4());
          if (statements.length > 0) {
             const promotedCount = changes.Updates.filter((u) => u.PromotedFromProposed).length;
             const summary = `${changes.Inserts.length} added, ${changes.Updates.length} updated` +
                (promotedCount > 0 ? ` (${promotedCount} promoted from Proposed)` : '') +
                `, ${changes.Deletes.length} removed`;
-            await this.logSQLBatchAndExecute(pool, statements, `SQL text to sync entity indexes (${summary})`);
+            await this.logSQLBatchAndExecuteAtomically(pool, statements, `SQL text to sync entity indexes (${summary})`);
             logStatus(`   > Entity indexes: ${summary}`);
          }
          return true;

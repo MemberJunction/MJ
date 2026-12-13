@@ -352,7 +352,12 @@ describe('RemoveApp from a local folder', () => {
         const result = await RemoveApp({ AppName: 'analytics' }, buildContext());
 
         expect(result.Success).toBe(true);
-        expect(executeSQL).toHaveBeenCalledWith("DELETE FROM [__mj].[Integration] WHERE ID = 'analytics';");
+        expect(executeSQL).toHaveBeenCalledWith(
+            "DELETE FROM [__mj].[Integration] WHERE ID = 'analytics';",
+            undefined,
+            expect.objectContaining({ isMutation: true }),
+            expect.anything(),
+        );
         expect(gitHubCalls).toEqual([]);
     });
 

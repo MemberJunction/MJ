@@ -192,4 +192,10 @@ describe('OpenRouterLLM', () => {
       expect(e.usage).toEqual({ include: true });
     });
   });
+
+  describe('SupportsResponseFormatWithTools', () => {
+    it('disables combining response_format with native tools across heterogeneous upstream routes', () => {
+      expect((llm as unknown as { SupportsResponseFormatWithTools: boolean }).SupportsResponseFormatWithTools).toBe(false);
+    });
+  });
 });

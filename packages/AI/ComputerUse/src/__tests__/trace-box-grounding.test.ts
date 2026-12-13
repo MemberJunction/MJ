@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ResolveElementByBox, IsRecordableRun, RecordTrace } from '../engine/trace.js';
+import { ResolveElementByBox, ResolveElementAtPoint, ResolveElementForClick, IsRecordableRun, RecordTrace } from '../engine/trace.js';
 import { ComputerUseResult } from '../types/results.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import {
@@ -199,5 +199,61 @@ describe('recordTrace — the region an element lives in', () => {
         const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
 
         expect(trace.Steps[0].Action.Target?.Scope).toBeUndefined();
+    });
+});
+
+describe('live element-at-point & point-in-box grounding for coordinate clicks', () => {
+    it('accepts and records a coordinate click grounded via ActionExecutionResult.GroundedElement', () => {
+        const click = new ClickAction();
+        click.X = 110;
+        click.Y = 260;
+
+        const grounded = element(-1, 'treeitem', 'Members', 'xpath=/html/body[1]/nav[1]/div[3]', box(20, 245, 220, 275));
+        grounded.Scope = 'navigation:Record Types';
+
+        const actionRes = ok(click);
+        actionRes.GroundedElement = grounded;
+
+        const step = new StepRecord();
+        step.StepNumber = 5;
+        step.ActionResults = [actionRes];
+        step.InteractiveElements = []; // Absent from pre-step snapshot — grounded at click time!
+        step.Url = 'http://localhost:4200/app/data-explorer/Data';
+        step.UrlAfter = 'http://localhost:4200/app/data-explorer/Data/Members';
+
+        const run = completedResult([step]);
+        expect(IsRecordableRun(run).recordable).toBe(true);
+
+        const trace = RecordTrace({ result: run, testId: 'T006', goal: 'Open Members', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Target?.Selector).toBe('xpath=/html/body[1]/nav[1]/div[3]');
+        expect(trace.Steps[0].Action.Target?.Role).toBe('treeitem');
+        expect(trace.Steps[0].Action.Target?.Name).toBe('Members');
+        expect(trace.Steps[0].Action.Target?.Scope).toBe('navigation:Record Types');
+    });
+
+    it('falls back to point-in-box containment against extracted interactive elements when click has no BoundingBox', () => {
+        const outer = element(1, 'navigation', 'Sidebar', 'xpath=/html/body[1]/nav[1]', box(0, 0, 260, 720));
+        const item = element(2, 'treeitem', 'Members', 'xpath=/html/body[1]/nav[1]/div[2]', box(12, 240, 240, 272));
+
+        const click = new ClickAction();
+        click.X = 80;
+        click.Y = 255;
+
+        expect(ResolveElementAtPoint(80, 255, [outer, item])?.Name).toBe('Members');
+        expect(ResolveElementForClick(click, [outer, item])?.Selector).toBe('xpath=/html/body[1]/nav[1]/div[2]');
+
+        const run = completedResult([completedStep(click, [outer, item])]);
+        expect(IsRecordableRun(run).recordable).toBe(true);
+    });
+
+    it('still refuses a coordinate click in empty space inside a generic navigation container', () => {
+        const nav = element(1, 'navigation', 'Sidebar', 'xpath=/html/body[1]/nav[1]', box(0, 0, 260, 720));
+        const click = new ClickAction();
+        click.X = 80;
+        click.Y = 650;
+
+        expect(ResolveElementAtPoint(80, 650, [nav])).toBeUndefined();
+        expect(IsRecordableRun(completedResult([completedStep(click, [nav])])).recordable).toBe(false);
     });
 });

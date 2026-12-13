@@ -1,7 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { By } from '@angular/platform-browser';
 import { describe, expect, it, vi } from 'vitest';
-import { RenderComponentFixture, Click, Query, QueryAll, Text, Attr } from '@memberjunction/ng-test-utils';
+import {
+    RenderComponentFixture,
+    Click,
+    Query,
+    QueryAll,
+    Text,
+    Attr,
+    ExpectNoAxeViolations,
+} from '@memberjunction/ng-test-utils';
+import { MJDialogComponent } from '@memberjunction/ng-ui-components';
 import {
     DashboardLayerBarComponent,
     type ConfirmResetOverridesEvent,
@@ -107,20 +117,27 @@ describe('DashboardLayerBarComponent (DOM)', () => {
         fixture.detectChanges();
         expect(onReset).not.toHaveBeenCalled();
 
-        const dialog = Query(fixture, '.layer-reset-dialog');
+        const dialog = Query(fixture, '.mj-dialog-container[role="alertdialog"]');
         expect(dialog).not.toBeNull();
         expect(dialog?.getAttribute('role')).toBe('alertdialog');
-        expect(Text(fixture, '.reset-dialog-title')).toContain('Role Default (Sales)');
+        expect(dialog?.getAttribute('aria-modal')).toBe('true');
+        expect(dialog?.getAttribute('aria-describedby')).toBe('layer-reset-dialog-desc');
+        expect(Text(fixture, '#layer-reset-dialog-desc')).toContain('customizations');
+        expect(Text(fixture, '.mj-dialog-title')).toContain('Role Default (Sales)');
 
         // Save-snapshot checkbox is checked by default
         const checkbox = Query(fixture, '.reset-snapshot-checkbox') as HTMLInputElement;
         expect(checkbox.checked).toBe(true);
 
-        // Confirm button is on the LEFT, Cancel button is on the RIGHT
-        const actionBtns = QueryAll(fixture, '.reset-dialog-actions button');
+        // Confirm button (primary) is on the LEFT, Cancel button (secondary) is on the RIGHT at default size
+        const actionBtns = QueryAll(fixture, 'mj-dialog-actions button');
         expect(actionBtns).toHaveLength(2);
         expect(actionBtns[0].classList.contains('layer-reset-confirm-btn')).toBe(true);
+        expect(actionBtns[0].classList.contains('mj-btn--primary')).toBe(true);
+        expect(actionBtns[0].classList.contains('mj-btn--sm')).toBe(false);
         expect(actionBtns[1].classList.contains('layer-reset-cancel-btn')).toBe(true);
+        expect(actionBtns[1].classList.contains('mj-btn--secondary')).toBe(true);
+        expect(actionBtns[1].classList.contains('mj-btn--sm')).toBe(false);
 
         // Type an optional snapshot name and confirm
         const nameInput = Query(fixture, '.reset-snapshot-name-input') as HTMLInputElement;
@@ -136,7 +153,7 @@ describe('DashboardLayerBarComponent (DOM)', () => {
             SaveSnapshot: true,
             SnapshotName: 'Before Clean Slate',
         });
-        expect(Query(fixture, '.layer-reset-dialog')).toBeNull();
+        expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).toBeNull();
     });
 
     it('supports unchecking snapshot in Confirm Reset dialog and cancelling via Cancel or Escape', () => {
@@ -155,10 +172,10 @@ describe('DashboardLayerBarComponent (DOM)', () => {
         // Open and cancel with Escape
         Click(fixture, '.layer-reset-btn');
         fixture.detectChanges();
-        expect(Query(fixture, '.layer-reset-dialog')).not.toBeNull();
+        expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).not.toBeNull();
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         fixture.detectChanges();
-        expect(Query(fixture, '.layer-reset-dialog')).toBeNull();
+        expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).toBeNull();
         expect(onReset).not.toHaveBeenCalled();
 
         // Open, uncheck save snapshot, confirm
@@ -176,6 +193,75 @@ describe('DashboardLayerBarComponent (DOM)', () => {
             SaveSnapshot: false,
             SnapshotName: '',
         });
+    });
+
+    it('uses sheet phone mode, traps focus, fires Escape once, restores focus to Reset trigger, and passes axe', async () => {
+        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+            inputs: {
+                Mode: 'edit',
+                BaseScope: 'global',
+                OverrideBreakdown: CUSTOMIZED_BREAKDOWN,
+            },
+        });
+        if (!fixture.nativeElement.isConnected) {
+            document.body.appendChild(fixture.nativeElement);
+        }
+        try {
+            const resetBtn = Query(fixture, '.layer-reset-btn') as HTMLButtonElement;
+            resetBtn.focus();
+            expect(document.activeElement).toBe(resetBtn);
+
+            resetBtn.click();
+            fixture.detectChanges();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            const mjDialog = fixture.debugElement.query(By.directive(MJDialogComponent)).componentInstance as MJDialogComponent;
+            expect(mjDialog.PhoneMode).toBe('sheet');
+            expect(Query(fixture, '.mj-dialog-container--sheet')).not.toBeNull();
+
+            // AutoFocus moves focus inside the alertdialog onto the first form input (snapshot checkbox).
+            const checkbox = Query(fixture, '.reset-snapshot-checkbox') as HTMLInputElement;
+            expect(document.activeElement).toBe(checkbox);
+
+            // Tab wraps from Cancel back to close button and Shift+Tab wraps back to Cancel.
+            const closeBtn = Query(fixture, '.mj-dialog-close') as HTMLButtonElement;
+            const cancelBtn = Query(fixture, '.layer-reset-cancel-btn') as HTMLButtonElement;
+            cancelBtn.focus();
+            const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+            Query(fixture, '.mj-dialog-container')?.dispatchEvent(forwardTab);
+            expect(document.activeElement).toBe(closeBtn);
+            expect(forwardTab.defaultPrevented).toBe(true);
+
+            const reverseTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+            Query(fixture, '.mj-dialog-container')?.dispatchEvent(reverseTab);
+            expect(document.activeElement).toBe(cancelBtn);
+            expect(reverseTab.defaultPrevented).toBe(true);
+
+            // Axe accessibility scan passes with Reset Confirm open.
+            await ExpectNoAxeViolations(fixture);
+
+            // Escape closes via mj-dialog exactly once (no double-Escape from DashboardLayerBarComponent) and restores focus.
+            const closeSpy = vi.spyOn(fixture.componentInstance, 'CloseResetDialog');
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            fixture.detectChanges();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(closeSpy).toHaveBeenCalledTimes(1);
+            expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).toBeNull();
+            expect(document.activeElement).toBe(resetBtn);
+
+            // Backdrop click also closes cleanly.
+            resetBtn.click();
+            fixture.detectChanges();
+            expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).not.toBeNull();
+            (Query(fixture, '.mj-dialog-backdrop') as HTMLElement).click();
+            fixture.detectChanges();
+            expect(Query(fixture, '.mj-dialog-container[role="alertdialog"]')).toBeNull();
+        } finally {
+            fixture.nativeElement.remove();
+        }
     });
 
     it('renders Versions popover with save snapshot form, saved version badges, Restore, and Delete', () => {

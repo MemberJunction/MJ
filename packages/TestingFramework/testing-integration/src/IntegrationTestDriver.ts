@@ -30,10 +30,11 @@ import {
     OracleResult,
     SuiteFixtureContext
 } from '@memberjunction/testing-engine';
-import { DatabaseProviderBase, Metadata, ProviderType } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, ProviderType, RLSSessionContext, StartupManager } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled, type RLSStampingCensusScope } from './rls-census';
 import type sql from 'mssql';
 import {
     getActiveIntegrationStorage,
@@ -42,6 +43,7 @@ import {
     BootstrapIntegrationServer,
     serverProcessAlreadyClaimed
 } from './bootstrap';
+import { AssertIntegrationStartupSucceeded } from './bootstrap-shared';
 import { BootstrapIntegrationClient } from './bootstrap-client';
 import type { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import type { IntegrationCheckContext, NamedCheck, RlsFixture } from './check';
@@ -320,10 +322,27 @@ export class IntegrationTestDriver extends BaseTestDriver {
         const firstOutcome = outcomes.length;
         const firstOracle = oracleResults.length;
         let setupFailed = false;
+        const censusScope: RLSStampingCensusScope | null =
+            IsRLSStampingCensusEnabled() &&
+            transport === 'server' &&
+            checkCtx.Provider instanceof GenericDatabaseProvider
+                ? ArmRLSStampingCensus(checkCtx.Provider)
+                : null;
+        const stampingActive =
+            censusScope !== null ||
+            (transport === 'server' &&
+                checkCtx.Provider instanceof GenericDatabaseProvider &&
+                checkCtx.Provider.EnableRLSSessionStamping);
+        const runWithEntryUser = async <R>(fn: () => Promise<R>): Promise<R> => {
+            if (stampingActive && checkCtx.User && !RLSSessionContext.Instance.GetAmbientUser()) {
+                return RLSSessionContext.Instance.RunWithUser(checkCtx.User, fn);
+            }
+            return fn();
+        };
         try {
             if (lifecycle) {
                 setupFailed = true;
-                await lifecycle.Setup(checkCtx);
+                await runWithEntryUser(() => lifecycle.Setup(checkCtx));
                 setupFailed = false;
             }
             for (const check of bundle) {
@@ -342,7 +361,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         LIVE_MODEL_GATE_ALLOWANCE);
                     continue;
                 }
-                await this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline);
+                await runWithEntryUser(() =>
+                    this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline)
+                );
             }
 
             // A bundle whose every check was gated out ran NOTHING, and used to report PASS for it.
@@ -379,6 +400,24 @@ export class IntegrationTestDriver extends BaseTestDriver {
                     await lifecycle.Teardown(checkCtx);
                 } catch (tdErr) {
                     this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                }
+            }
+            if (censusScope) {
+                const unstamped = censusScope.DrainUniqueLabels();
+                censusScope.Restore();
+                if (unstamped.length > 0) {
+                    const censusId = `${bundleType}.rls-stamping-census`;
+                    const censusMsg =
+                        `RLS Stamping Census FAILED in bundle '${bundleType}': ${unstamped.length} unstamped SQL caller label(s) observed: [${unstamped.join(', ')}]`;
+                    oracleResults.push({
+                        oracleType: censusId,
+                        passed: false,
+                        score: 0,
+                        message: censusMsg,
+                        details: { DurationMs: 0, UnstampedLabels: unstamped },
+                    });
+                    outcomes.push({ Name: censusId, Passed: false, DurationMs: 0, Error: censusMsg });
+                    this.logToTestRun(context, 'error', `✗ ${censusMsg}`);
                 }
             }
         }
@@ -528,6 +567,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.recordSkippedCheck(context, oracleResults, outcomes, id, name, budgetSkipReason(id), undefined);
             return;
         }
+        const perfStartIndex = checkCtx.PerfMetrics?.length ?? 0;
         let failure: string | undefined;
         let skipReason: string | undefined;
         try {
@@ -539,6 +579,10 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 failure = (checkErr as Error).message;
             }
         }
+        const recordedPerfMetrics =
+            checkCtx.PerfMetrics && checkCtx.PerfMetrics.length > perfStartIndex
+                ? checkCtx.PerfMetrics.slice(perfStartIndex)
+                : undefined;
         const leftOpen = await this.rollBackLeftoverTransaction(context, checkCtx, id);
         if (leftOpen) {
             failure = failure ? `${failure}; ${leftOpen}` : leftOpen;
@@ -550,7 +594,16 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
         const durationMs = Date.now() - checkStart;
         if (failure !== undefined) {
-            oracleResults.push({ oracleType: id, passed: false, score: 0, message: failure, details: { DurationMs: durationMs } });
+            oracleResults.push({
+                oracleType: id,
+                passed: false,
+                score: 0,
+                message: failure,
+                details: {
+                    DurationMs: durationMs,
+                    ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+                }
+            });
             outcomes.push({ Name: name, Passed: false, DurationMs: durationMs, Error: failure });
             this.logToTestRun(context, 'error', `✗ ${id}: ${failure}`);
             return;
@@ -560,7 +613,11 @@ export class IntegrationTestDriver extends BaseTestDriver {
             passed: true,
             score: 1,
             message: name,
-            details: { DurationMs: durationMs, runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache') }
+            details: {
+                DurationMs: durationMs,
+                runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache'),
+                ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+            }
         });
         outcomes.push({ Name: name, Passed: true, DurationMs: durationMs });
         this.logToTestRun(context, 'info', `✓ ${id}`);
@@ -618,7 +675,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 Provider: this.Provider,
                 Storage: client.Storage,
                 Pool: undefined,
-                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj'
+                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj',
+                PerfMetrics: []
             };
         }
 
@@ -664,12 +722,17 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 `Server-transport bundles must be sequenced BEFORE all client-transport bundles in a ` +
                 `suite, or run in their own process. (issue #3251)`);
         }
+        // Flush any deferred @RegisterForStartup timers (e.g. ConversationsRuntime 5s, AIEngine 15s)
+        // before any check runs, so delayed background engine loads never pollute InstrumentedLocalStorageProvider.
+        const flushedDeferred = await StartupManager.Instance.FlushDeferredEngines();
+        AssertIntegrationStartupSucceeded('integration', null, flushedDeferred);
         return {
             User: context.contextUser,
             Provider: provider,
             Storage: storage,
             Pool: pool,
-            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj')
+            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj'),
+            PerfMetrics: []
         };
     }
 

@@ -1,0 +1,133 @@
+[
+  {
+    "fields": {
+      "Name": "Export Canon Bundle",
+      "Description": "Exports a caller-visible Canon graph into a portable JSON bundle (Wave 8 Slice 8.1 / MJ#6811) containing Approved concepts, typed edges, authority tiers, and provenance pointers (never raw private source text).",
+      "DriverClass": "Export Canon Bundle",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-file-export",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name or ID of an active Canon graph the caller has Read permission on.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000011"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.108Z",
+            "checksum": "a823a8646f0f90f3adabf6a445121393186ac11e6cd0c37d8e8ee8411cb0c7d1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeProvisional",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, includes Provisional concepts alongside Approved (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000012"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.120Z",
+            "checksum": "fdd614552a5daae6c7e3ddcfb0261774813b97f73f6039db585db344993bbce5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BundleJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Serialized MJ-Canon-Bundle 1.0.0 JSON document.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000013"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.133Z",
+            "checksum": "b67517e9a5003d0d63826d0b0204eb9d9389341ee99f1efa1a45992aa6d4ed06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConceptCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of visible concepts exported.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000014"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.148Z",
+            "checksum": "7b178206f5aa2b549bb069651f6af650304fc8e67344f8a3a1397688edfb4144"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EdgeCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of typed concept edges exported.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000015"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.159Z",
+            "checksum": "a5c934011ed4a9bb013f049da8c05e3adc44d9a9c0e38395b337e03f72d9aaf9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RedactedOrHiddenCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of concepts omitted because the caller lacks full visibility.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8100001-8A11-4F1A-9B01-000000000016"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.172Z",
+            "checksum": "19fd1468b779ab53f49e2ac68d660289484de545f65d4f5b28db47ed11e39a11"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F8100001-8A11-4F1A-9B01-000000000010"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:47.098Z",
+      "checksum": "8d7b13e358139be30ff5a3e6fb25523f615b36441221012a9d8e680f209fa5a6"
+    }
+  }
+]

@@ -37,6 +37,7 @@ import {
     CODE_FALLBACK_LIMITS,
     LimitsConfigResolver,
     Metadata,
+    RLSSessionContext,
     ServerOperationScopeManager,
     type IMetadataProvider,
     type UserInfo,
@@ -278,7 +279,12 @@ export class BaseAgent extends BaseAgentContextBase {
             // helperPlugins apply on Run 1 and never leak across runs on a reused instance.
             const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
             this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
-            return await ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
+            const runBody = (): Promise<ExecuteAgentResult<R>> =>
+                ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
+            if (params.contextUser) {
+                return await RLSSessionContext.Instance.RunWithUser(params.contextUser, runBody);
+            }
+            return await runBody();
         } catch (error) {
             if (error instanceof AgentHelperResolutionError) {
                 return {

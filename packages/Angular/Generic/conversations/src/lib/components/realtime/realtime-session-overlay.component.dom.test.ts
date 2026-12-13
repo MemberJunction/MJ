@@ -22,6 +22,7 @@ import {
   type RealtimeDelegationNarration,
   type RealtimeDelegationProgress,
   type RealtimeMicrophoneState,
+  type ParsedDelegationArtifact,
 } from '@memberjunction/realtime-runtime';
 import { renderComponentFixture, query, queryAll, click, overlayQueryAll, clearOverlayContainers, ExpectNoAxeViolations, capture } from '@memberjunction/ng-test-utils';
 import { By } from '@angular/platform-browser';
@@ -2231,6 +2232,109 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       await settle();
       expect(f.componentInstance.DetailsPeek).toBe(true);
       expect(activeTabTitle(f)).toContain('Media');
+    });
+
+    describe('a reveal that arrives while the panel is hidden lands on its channel, not the first tab (#6390)', () => {
+      /** Every deferred step of a fresh panel (the setter's reveal, OpenSurfacePanel's own timer) runs inside this. */
+      const settleLong = async (): Promise<void> => {
+        await settle();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await settle();
+      };
+
+      /** A live call where the Whiteboard and the Browser have been used, so the Whiteboard's tab leads the strip. */
+      const mountWithBothUsedAndPanelHidden = async () => {
+        const session = fakeSession();
+        const board = new TestWhiteboardChannel();
+        const browser = new TestSurfaceChannel('Remote Browser', 'Browser', 'browser_');
+        const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
+          providers: [
+            { provide: RealtimeSessionService, useValue: session.service },
+            { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+          ],
+          inputs: { Chrome: 'console' },
+          autoDetect: true,
+        });
+        session.active$.next(true);
+        session.channels$.next([board, browser]);
+        await settle();
+        session.activity$.next(board);
+        session.activity$.next(browser);
+        await settleLong();
+        f.componentInstance.CollapseSurfacePanel();
+        await settleLong();
+        expect(query(f, '.call-panel')).toBeNull();
+        return { f, board, browser, ...session };
+      };
+
+      it("the agent's activity on a channel recreates the panel on that channel", async () => {
+        const { f, browser, activity$ } = await mountWithBothUsedAndPanelHidden();
+
+        activity$.next(browser);
+        await settleLong();
+
+        expect(f.componentInstance.StageSlot?.Key).toBe('Remote Browser');
+        expect(activeTabTitle(f)).toContain('Browser');
+      });
+
+      it('OpenSurfacePanel(channel) opens the hidden panel on that channel', async () => {
+        const { f } = await mountWithBothUsedAndPanelHidden();
+
+        f.componentInstance.OpenSurfacePanel('Remote Browser');
+        await settleLong();
+
+        expect(f.componentInstance.StageSlot?.Key).toBe('Remote Browser');
+        expect(activeTabTitle(f)).toContain('Browser');
+      });
+
+      it('OpenSurfacePanel(channel) on an open panel switches to that channel', async () => {
+        const { f } = await mountWithBothUsedAndPanelHidden();
+        f.componentInstance.OpenSurfacePanel();
+        await settleLong();
+        expect(activeTabTitle(f)).toContain('Whiteboard');
+
+        f.componentInstance.OpenSurfacePanel('Remote Browser');
+        await settleLong();
+
+        expect(activeTabTitle(f)).toContain('Browser');
+      });
+
+      it('OpenSurfacePanel() with no channel still opens on the first tab', async () => {
+        const { f } = await mountWithBothUsedAndPanelHidden();
+
+        f.componentInstance.OpenSurfacePanel();
+        await settleLong();
+
+        expect(activeTabTitle(f)).toContain('Whiteboard');
+      });
+
+      it('a later channel request wins over an earlier one queued for the same hidden panel', async () => {
+        const { f } = await mountWithBothUsedAndPanelHidden();
+
+        f.componentInstance.OpenSurfacePanel('Remote Browser');
+        f.componentInstance.OpenSurfacePanel('Whiteboard');
+        await settleLong();
+        expect(activeTabTitle(f)).toContain('Whiteboard');
+
+        f.componentInstance.CollapseSurfacePanel();
+        await settleLong();
+        f.componentInstance.OpenSurfacePanel('Remote Browser');
+        await settleLong();
+        expect(activeTabTitle(f)).toContain('Browser');
+      });
+
+      it("a run card's artifact opens the hidden panel on the Activity tab", async () => {
+        // The Activity rail scrolls to the artifact it opens; jsdom has no scrollIntoView.
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => undefined });
+        const { f } = await mountWithBothUsedAndPanelHidden();
+        const artifact: ParsedDelegationArtifact = { ArtifactID: 'a1', ArtifactVersionID: 'v1', Name: 'Renewal Report' };
+
+        f.componentInstance.OnOpenArtifactRequested(artifact);
+        await settleLong();
+
+        // The Activity tab shows only its icon, so its title names it.
+        expect(query(f, '.s-tab--active')?.getAttribute('title')).toBe('Activity');
+      });
     });
 
     it('ignores activity from headless channels with no surface', async () => {

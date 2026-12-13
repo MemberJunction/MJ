@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PostgreSQLTransactionGroup } from '../PostgreSQLTransactionGroup.js';
-import { Metadata } from '@memberjunction/core';
+import { BuildRLSSessionStamp, Metadata, UserInfo } from '@memberjunction/core';
 import type { IMetadataProvider, TransactionItem } from '@memberjunction/core';
 
 type QueryCall = { text: string; params?: unknown[] };
@@ -179,5 +179,32 @@ describe('PostgreSQLTransactionGroup.BatchedSubmit', () => {
         await expect(makeGroup().executeBatched(items, client, Metadata.Provider, results)).rejects.toThrow(/rolled back/);
         expect(results.length).toBe(2);
         expect(results.every(r => r.Success === false)).toBe(true);
+    });
+
+    it('falls back to sequential execution when batched items share UserID but differ in IsAnonymous', async () => {
+        const { client, calls } = makeClient({
+            multiResult: () => [{ rows: [] }],
+        });
+        const regularSameId = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' });
+        const widgetGuestSameId = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', Email: 'guest@example.com' });
+        widgetGuestSameId.WidgetGuestContext = { WidgetID: 'w-1', PinnedAgentID: 'a-1' } as UserInfo['WidgetGuestContext'];
+
+        const item0 = makeItem('SELECT * FROM sp_a($1)', ['a'], 'A');
+        item0.BaseEntity = { EntityInfo: { Name: 'A' }, ContextCurrentUser: regularSameId } as unknown as TransactionItem['BaseEntity'];
+        const item1 = makeItem('SELECT * FROM sp_b($1)', ['b'], 'B');
+        item1.BaseEntity = { EntityInfo: { Name: 'B' }, ContextCurrentUser: widgetGuestSameId } as unknown as TransactionItem['BaseEntity'];
+
+        const stampingProvider = {
+            EnableRLSSessionStamping: true,
+            ResolveRLSSessionStamp: (u: UserInfo | undefined) => BuildRLSSessionStamp(u),
+            ProcessEntityRows: async (rows: Record<string, unknown>[]) => rows,
+        };
+
+        await makeGroup().executeBatched([item0, item1], client, stampingProvider, []);
+        // 2 stamp calls + 2 item queries = 4 sequential queries rather than 1 combined batch
+        expect(calls.filter((c) => c.text.includes('__mj_batch_item'))).toHaveLength(0);
+        expect(calls.filter((c) => c.text.includes('set_config'))).toHaveLength(2);
+        expect(calls.find((c) => c.text.includes('sp_a'))).toBeDefined();
+        expect(calls.find((c) => c.text.includes('sp_b'))).toBeDefined();
     });
 });

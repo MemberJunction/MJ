@@ -19,7 +19,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { ActionEngineServer } from '@memberjunction/actions';
-import { EntityIndexInfo, RunView } from '@memberjunction/core';
+import { EntityIndexInfo, MarkInternalRLSSessionStampSkip, RunView, type ExecuteSQLOptions, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
     GraphEngine,
@@ -42,7 +42,7 @@ interface IdRow {
 
 interface SqlExecProvider {
     PlatformKey?: string;
-    ExecuteSQL?<T>(query: string): Promise<T[]>;
+    ExecuteSQL?<T>(query: string, params?: unknown[], options?: ExecuteSQLOptions, contextUser?: UserInfo): Promise<T[]>;
 }
 
 function pathContainsRecord(nodes: readonly { RecordID: string }[], targetId: string): boolean {
@@ -661,7 +661,12 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                         `CREATE TABLE ${qObj(tableName)} ([ID] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [PK_${tableName}] PRIMARY KEY ([ID]), [DropMe] NVARCHAR(100) NULL)`,
                     );
                     await p.ExecuteSQL(`CREATE INDEX [${indexName}] ON ${qObj(tableName)} ([DropMe])`);
-                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT [ID], [DropMe] FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(
+                        `CREATE VIEW ${qObj(viewName)} AS SELECT [ID], [DropMe] FROM ${qObj(tableName)}`,
+                        undefined,
+                        MarkInternalRLSSessionStampSkip({ description: 'W2P5 create temp view' }, 'ddl-or-non-tx'),
+                        ctx.User,
+                    );
                     await p.ExecuteSQL(
                         `INSERT INTO ${qObj('Entity')} ([ID], [Name], [SchemaName], [BaseTable], [BaseView], [VirtualEntity], [IncludeInAPI]) VALUES ('${entityId}', N'W2P5 Temp ${tag}', N'${schema}', N'${tableName}', N'${viewName}', 0, 0)`,
                     );
@@ -679,7 +684,12 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                     await p.ExecuteSQL(`DROP VIEW ${qObj(viewName)}`);
                     await p.ExecuteSQL(`DROP INDEX [${indexName}] ON ${qObj(tableName)}`);
                     await p.ExecuteSQL(`ALTER TABLE ${qObj(tableName)} DROP COLUMN [DropMe]`);
-                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT [ID] FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(
+                        `CREATE VIEW ${qObj(viewName)} AS SELECT [ID] FROM ${qObj(tableName)}`,
+                        undefined,
+                        MarkInternalRLSSessionStampSkip({ description: 'W2P5 recreate temp view' }, 'ddl-or-non-tx'),
+                        ctx.User,
+                    );
                     await p.ExecuteSQL(
                         `EXEC ${qObj('spDeleteUnneededEntityFields')} @ExcludedSchemaNames = N'', @EntityIDs = N'${entityId}'`,
                     );

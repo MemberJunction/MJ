@@ -19,8 +19,9 @@ import { ProviderBase } from "./providerBase";
 import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 import { CompositeFilter } from "./filters/compositeFilter";
-import type { CompositeFilterDescriptor, FilterDescriptor } from "./filters/filter.types";
+import { RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor } from "./filters/filter.types";
 
 /** The primary-key columns a key index is built for. */
 type PrimaryKeyColumn = Pick<EntityFieldInfo, 'Name' | 'IsUniqueIdentifier'>;
@@ -1090,8 +1091,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // Register with the engine registry
                 BaseEngineRegistry.Instance.RegisterEngine(this);
 
-                await this.LoadConfigs(configs, this._contextUser, forceRefresh);
-                await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                // Run shared-cache loads inside this engine's resolved identity (the System user on
+                // servers) so any internal SQL/helper call that omits contextUser NEVER inherits an
+                // end-user's ambient AsyncLocalStorage identity and poisons the process-global cache.
+                await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
+                    await this.LoadConfigs(configs, this._contextUser, forceRefresh);
+                    await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                });
                 await this.SetupGlobalEventListener();
 
                 // Only mark as loaded if all configs loaded successfully.
@@ -2175,6 +2181,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         if (typeof config.Filter === 'string' && config.Filter.trim().length > 0) {
             return false;
         }
+        // Structured filters containing related-entity hops, list memberships, or rolling dates
+        // cannot be evaluated against a single saved row in memory.
+        if (this.isStructuredFilter(config.Filter) && RequiresRuntimeFilterCompilation(config.Filter)) {
+            return false;
+        }
 
         // An AlternateBaseView applies a canonical SQL WHERE/JOIN in the database view;
         // immediate in-memory mutations cannot evaluate that SQL predicate.
@@ -2774,10 +2785,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param bypassCache - When true, bypasses server-side cache to get fresh data from the database
      */
     protected async LoadSingleConfig(config: BaseEnginePropertyConfig, contextUser: UserInfo, bypassCache: boolean = false, suppressEmit: boolean = false): Promise<void> {
-        if (config.Type === 'dataset')
-            return await this.LoadSingleDatasetConfig(config, contextUser, bypassCache);
-        else
-            return await this.LoadSingleEntityConfig(config, contextUser, bypassCache, suppressEmit);
+        const effectiveUser = this._systemUserApplied ? (this._contextUser ?? contextUser) : (contextUser ?? this._contextUser);
+        return RLSSessionContext.Instance.RunWithUser(effectiveUser ?? null, async () => {
+            if (config.Type === 'dataset')
+                return await this.LoadSingleDatasetConfig(config, effectiveUser, bypassCache);
+            else
+                return await this.LoadSingleEntityConfig(config, effectiveUser, bypassCache, suppressEmit);
+        });
     }
 
     /**

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ConvertMigration, ExtractKeptTSQL, type TSQLToPGTranspiler } from '../MigrationConverter.js';
+import { SplitByStatement } from '../MigrationStatementSplitter.js';
 
 const codegenItem = (title: string, body: string) =>
   [
@@ -467,6 +468,31 @@ describe('convertMigration', () => {
     expect(r.status).toBe('converted');
   });
 
+  it('converts a file of only description updates instead of emitting an empty marker', async () => {
+    const sql = [
+      '-- Descriptions only',
+      "EXEC sp_updateextendedproperty @name = N'MS_Description', @value = N'New text',",
+      "    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',",
+      "    @level1type = N'TABLE', @level1name = N'AIAgent',",
+      "    @level2type = N'COLUMN', @level2name = N'PayloadUpstreamPaths';",
+      'GO',
+      "EXEC sp_addextendedproperty @name = N'MS_Description', @value = N'Added text',",
+      "    @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',",
+      "    @level1type = N'TABLE', @level1name = N'AIAgent';",
+    ].join('\n');
+    const kept = ExtractKeptTSQL(sql, 'V_Field_Descriptions.sql');
+    expect(kept.status).not.toBe('reseed-or-regen-only');
+    expect(kept.tsql).toContain('sp_updateextendedproperty');
+    expect(kept.tsql).toContain('sp_addextendedproperty');
+  });
+
+  it('classifies a description update batch as a comment (kept), like an add', () => {
+    const batches = SplitByStatement(
+      "EXEC sp_updateextendedproperty @name = N'MS_Description', @value = N'x', @level0type = N'SCHEMA', @level0name = N'__mj', @level1type = N'TABLE', @level1name = N'AIAgent'"
+    );
+    expect(batches.map((b) => [b.kind, b.evidence])).toEqual([['comment', 'sp_updateextendedproperty']]);
+  });
+
   it('treats a pure CodeGen-only file as reseed-or-regen-only', async () => {
     const sql = [
       '-- regen only',
@@ -915,5 +941,24 @@ describe('convertMigration — sp_refreshview warnings (issue #5649)', () => {
       "V5__Size.sql: sp_refreshview '${flyway:defaultSchema}.vwWidgets' has no PostgreSQL equivalent; rebuild the view with CREATE OR REPLACE VIEW so it carries the new columns",
       "V5__Size.sql: sp_refreshview '${flyway:defaultSchema}.vwGadgets' has no PostgreSQL equivalent; rebuild the view with CREATE OR REPLACE VIEW so it carries the new columns",
     ]);
+  });
+
+  it('transpiles standalone hand-authored REVOKE/GRANT hardening migrations instead of dropping them to empty markers', async () => {
+    const dclOnly = [
+      'REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[Transcript] FROM PUBLIC;',
+      'REVOKE SELECT ON [${flyway:defaultSchema}].[vwTranscripts] FROM [cdp_Developer], [cdp_Integration];',
+      'GRANT SELECT ON [${flyway:defaultSchema}].[vwTranscripts] TO [cdp_UI];',
+      'GO',
+    ].join('\n');
+    const kept = ExtractKeptTSQL(dclOnly, 'V202612070915__v6.3.x__Sensitive_Entity_Database_Role_Grants.sql');
+    expect(kept.status).toBe('converted');
+    expect(kept.tsql).toContain('REVOKE SELECT');
+
+    const r = await ConvertMigration(dclOnly, 'V202612070915__v6.3.x__Sensitive_Entity_Database_Role_Grants.sql', {
+      transpiler: passthrough,
+    });
+    expect(r.status).toBe('converted');
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).toContain('REVOKE SELECT');
   });
 });

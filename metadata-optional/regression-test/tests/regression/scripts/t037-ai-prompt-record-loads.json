@@ -1,0 +1,96 @@
+{
+  "TestId": "5715E8E0-C6EF-48A2-80A8-B073CC564F57",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "9f3510f7",
+  "RecordedAt": "2026-12-05T15:14:38.365Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Navigating directly to the MJ: AI Prompts entity grid URL as suggested in the instructions.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    },
+    {
+      "Instruction": "The MJ: AI Prompts entity grid is loaded with 159 records. I will click the first prompt row ('ActionSmith Agent Prompt') to open its preview.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "ActionSmith Agent Prompt\nSystem prompt for ActionSmith — the meta-agent that builds Runtime actions by defining a contra",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 282,
+            "YMin": 406,
+            "XMax": 1982,
+            "YMax": 446
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    },
+    {
+      "Instruction": "The preview panel for 'ActionSmith Agent Prompt' is open on the right. I will click 'Open Full Record' (index 140) to load the full record form.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 664,
+            "XMax": 1260,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

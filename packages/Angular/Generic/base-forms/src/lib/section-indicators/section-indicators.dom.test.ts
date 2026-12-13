@@ -41,6 +41,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   transform(value: string): string { return value; }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 class TestWidgetEntity extends BaseEntity {}
 
 const WIDGET_ID = '11111111-2222-3333-4444-555555555555';
@@ -129,7 +135,7 @@ interface HostSetup {
 
 function render(setup: HostSetup = {}) {
   return renderComponentFixture(HostComponent, {
-    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     declarations: [HostComponent, MjCollapsiblePanelComponent, MjFormFieldComponent],
     providers: [FormSectionIndicatorCoordinator],
     setup: (host) => {

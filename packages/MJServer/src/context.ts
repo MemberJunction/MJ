@@ -14,10 +14,13 @@ import {
   StampImpersonationSession,
 } from './auth/impersonationGuard.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
+import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
   EvaluateExternalEmailVerification,
   IsInviteOnlyMode,
+  IsVerifiedEmailRequired,
+  ReadTokenEmailVerifiedStatus,
 } from './auth/inviteOnlyPolicy.js';
 import {
   InviteOnlyAuthenticationError,
@@ -37,9 +40,10 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
 import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -632,22 +636,30 @@ export const GetUserPayload = async (
       AuthCache.set(authCacheKey, payload);
     }
 
-    // Enforce invite-only / verified-email gate before user lookup/provisioning.
+    // Enforce global invite-only / verified-email gate before user lookup/provisioning.
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
-    const emailVerification = EvaluateExternalEmailVerification({
-      Payload: payload,
-      UserHandling: configInfo.userHandling,
-      ProviderName: matchedProvider?.name,
-      Issuer: issuer,
-    });
-    if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
-      throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+    if (IsVerifiedEmailRequired(configInfo.userHandling)) {
+      const emailVerification = EvaluateExternalEmailVerification({
+        Payload: payload,
+        UserHandling: configInfo.userHandling,
+        ProviderName: matchedProvider?.name,
+        Issuer: issuer,
+      });
+      if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+        throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+      }
     }
 
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
-    const loginEmail = ResolveUserLookupEmail(userInfo, userEmailMap);
+    // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
+    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    if (!screened.Claims) {
+      console.warn(`Token refused: ${screened.Reason}`);
+      throw new AuthenticationError('Email address not verified');
+    }
+    const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
     const email = loginEmail.LookupEmail;
     
     const userRecord = await VerifyUserRecord(
@@ -707,9 +719,8 @@ export const GetUserPayload = async (
       });
     }
 
-    // The IdP's OIDC email_verified assertion, read off the JWKS-verified payload. Standard
-    // claim name across Auth0/Okta/Cognito/WorkOS; MSAL and others simply omit it (undefined).
-    const emailVerified = typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
+    // Normalized verification status from the verified payload (`email_verified` or Entra ID `xms_edov`).
+    const emailVerified = ReadTokenEmailVerifiedStatus(payload);
 
     // Automatic claim-on-login — once per issued token (deduped, own prefix so it can't eat the
     // audit's first-seen slot), fire-and-forget so it never adds latency. Discovers pending
@@ -906,11 +917,18 @@ export function CreateUnifiedAuthMiddleware(
       (req as unknown as Record<string, unknown>)['mjUser'] = userPayload.userRecord;
 
       const proceed = (): void => {
-        if (typeof RunWithRequestSessionId === 'function') {
-          RunWithRequestSessionId(userPayload.sessionId, () => next());
-        } else {
-          next();
-        }
+        const invokeNext = (): void => {
+          if (typeof RunWithRequestSessionId === 'function') {
+            RunWithRequestSessionId(userPayload.sessionId, () => next());
+          } else {
+            next();
+          }
+        };
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, () =>
+          typeof RunWithServerRequestCache === 'function'
+            ? RunWithServerRequestCache(invokeNext)
+            : invokeNext()
+        );
       };
       RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {
@@ -1034,11 +1052,24 @@ export const ContextFunction =
     };
   };
 
+/**
+ * Propagates process-wide native RLS session-stamping configuration from `Metadata.Provider`
+ * onto a newly created per-request or read-only provider so per-request GraphQL providers
+ * sharing the same database pool never silently run unstamped when stamping is enabled.
+ */
+function inheritRLSSessionStampingConfig(provider: DatabaseProviderBase): void {
+  const globalProvider = Metadata.Provider; // global-provider-ok: per-request providers inherit process-wide RLS stamping configuration
+  if (globalProvider instanceof GenericDatabaseProvider && provider instanceof GenericDatabaseProvider) {
+    provider.CopyRLSSessionStampingConfigFrom(globalProvider);
+  }
+}
+
 function stampAndTrackMaterializedProvider(
   provider: DatabaseProviderBase,
   sessionId: string | undefined,
   materializedProviders: DatabaseProviderBase[],
 ): DatabaseProviderBase {
+  inheritRLSSessionStampingConfig(provider);
   if (typeof StampProviderOriginSessionId === 'function') {
     StampProviderOriginSessionId(provider, sessionId);
   }
@@ -1278,6 +1309,7 @@ async function createPerRequestProviders(
     p = sqlProvider as unknown as DatabaseProviderBase;
   }
 
+  inheritRLSSessionStampingConfig(p);
   const providers: Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' | 'Adhoc-Read-Only' }> = [
     { provider: p, type: 'Read-Write' }
   ];
@@ -1290,6 +1322,7 @@ async function createPerRequestProviders(
   if (isPostgres) {
     const adhocRo = await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.AdhocPool, 'adhoc-read-only');
     if (adhocRo) {
+      inheritRLSSessionStampingConfig(adhocRo);
       providers.push({ provider: adhocRo, type: 'Adhoc-Read-Only' });
     }
   }
@@ -1303,9 +1336,13 @@ async function createPerRequestProviders(
  * @param dataSources the data sources MJAPI opened at startup
  */
 export async function CreateReadOnlyProvider(dataSources: DataSourceInfo[]): Promise<DatabaseProviderBase | null> {
-  return resolveDbPlatformFromEnv() === 'postgresql'
-    ? tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
-    : tryCreateReadOnlyProvider(dataSources);
+  const roProvider = resolveDbPlatformFromEnv() === 'postgresql'
+    ? await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
+    : await tryCreateReadOnlyProvider(dataSources);
+  if (roProvider) {
+    inheritRLSSessionStampingConfig(roProvider);
+  }
+  return roProvider;
 }
 
 /**

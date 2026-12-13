@@ -1,0 +1,1791 @@
+[
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval",
+      "Description": "Predictive Studio Agent Eval parent suite grouping planted-truth world child suites (C1, C4, N1c, W1, W2, W3, W7).",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "agentId": "12F06453-2DAE-402A-91EE-ED851C4739D6",
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "sequentialOnly": true
+      }
+    },
+    "primaryKey": {
+      "ID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.054Z",
+      "checksum": "374bfffde28c64146e84853ed360d76a2fdff4982e9539dd683ca5f4ccf82541"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - C1",
+      "Description": "Child suite for C1 association corpus scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "C1",
+        "worldKind": "corpus",
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "C1",
+          "worldKind": "corpus"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "7DD186C2-57C7-4DAC-8C97-2571311D946F"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "5725A54C-B7CC-471C-9F71-BEDFB35C3BB3",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "76418D76-0258-4911-B9B2-165DBF745562"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.218Z",
+            "checksum": "871243ccd306cbccff055988b01b5a5b3252ba11d3b9a52e6d27358982950595"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "58A641C1-A095-4723-BD69-64D47DCAF094",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1A3727C1-F305-42D7-AB14-977967730962"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.227Z",
+            "checksum": "a65b31570ef1d1d88428c0a533b5190235942283cb3b300c1cd469bcb10857df"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "05AA97C4-1BB9-4F99-AFAC-E82596CFBB80",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B7E4BC6A-A3CC-4A19-A702-EF548C9C15CA"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.236Z",
+            "checksum": "e7c7a0e5cae67742c16386fd1bfb9a6c7143f3a143407f79f58bb49fb94b56f2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "C8086112-6832-4E82-84D4-D077603E1AD5",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "10F7D3E1-A605-4E03-883A-A49A81D58A2A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.244Z",
+            "checksum": "78a80431bd43d71756c69e4c02338648a2a3acdb652f0a7c5357c6edff868168"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "3948E2A7-AA19-4CCA-B93C-74B553A002A0",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "855B035E-8CEF-411B-94F9-EDCBD28D385B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.253Z",
+            "checksum": "ee20ad79fd9a875af84c6027b6661adcfce2220589a341b91ae697d046b53d28"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "46047D8E-958E-49FC-815F-AF93E2657F70",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9BE87A8A-4829-45A9-8584-1BB1EBA6AB4F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.261Z",
+            "checksum": "1b879a732ebbeb17bbfe7ac1b54d70796a2d47418c5cc52a9225c7bd32d5396f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "94DA6F0D-9933-4D43-A1AF-6255961BA7E1",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DE183D93-FCC4-4B5B-85E5-BCEF62AF573B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.269Z",
+            "checksum": "210e366d4e999114b7de12c298e92bf1c799af555251573f531678bee207c10d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "CC776DBC-9900-4C9F-8064-DE8FC42C943D",
+            "Sequence": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0BB2DDD5-07A7-42BD-9658-E261C4D23952"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.279Z",
+            "checksum": "cf00aeff1291bccc7079c43b320dfd6695cb8b0af65d44a93d19070c64619cb7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "CE0FC1A6-ECD6-4201-AF86-D45C4E1DE6D2",
+            "Sequence": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "95D01852-9875-4A63-8B28-64D2CB63D4B2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.287Z",
+            "checksum": "49a8d7200f7f4cf2105f75ef7a22146af51d55f9001ece63f922a40b6be79146"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "24F4FB60-8F78-4B63-BEDD-70E9861E5F06",
+            "Sequence": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "534BEEEC-6F78-4353-83D2-842B21864849"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.295Z",
+            "checksum": "2049bbf3a95bde665631e3c3701490efed56739d952849ed8b72e08b24f73a85"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "7549A7B2-63E2-46A9-BCE6-46AFCD6C3730",
+            "Sequence": 11,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "620B70A4-8B5D-4D25-9B89-1C537BDEAEE6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.304Z",
+            "checksum": "912762e3fb58dc00fe15e711f38f2b5c923207290418b957a3c4b15e1e83c358"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "BFE53A22-8774-4269-A512-2248FA29221D",
+            "Sequence": 12,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9D5A4F22-C588-4D2A-B256-B077B86E48BC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.312Z",
+            "checksum": "eec443045e21e453b1dfa6bec722e57783faa082d884c9022aee962ed77d8615"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "26A00213-928E-4B33-BAD2-E462A4BF329B",
+            "Sequence": 13,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8BFAF08D-4B6B-41F3-8A4C-5E03223663B4"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.321Z",
+            "checksum": "65d41312f288b3f1577ff886302c4ea65c777acded1e756cd7a26d702183cb6e"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "3E27B01F-FB90-45B8-8AA9-7A63D4589F41",
+            "Sequence": 14,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "266F6A0B-3157-40B9-8C43-E2866F7977CB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.329Z",
+            "checksum": "e40a88b7196aeebe9f1a07af36147f32915d1998168c4701c8cb2362d0adb017"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "15871996-5A2B-425F-BBB6-29FC5272BA09",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "62C14592-C3CC-4223-902A-6F97E5B02D8E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.338Z",
+            "checksum": "b6f5027709047790180c654b0f4ebc5c53c97b527adaa8df1e9b3b84a9a62af5"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "BF15F204-9D61-47EF-8A2F-3A2141C74A83",
+            "Sequence": 16,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4AF9938A-6A42-490A-BF76-9CB869F56259"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.346Z",
+            "checksum": "c2bcd665ea19d3820bde92a829fbedf3dffb59430d2c8d969110fdb6a119e3e7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "E7D8D673-0BA7-49FD-8DF5-2EA0E563F36E",
+            "Sequence": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "160AB736-0A28-485D-A343-0FD4434519F8"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.355Z",
+            "checksum": "e5f3862c4545a05d5f20df962796b55de9c087415770b876cab5e6c35abdcea0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "53352B65-3673-4E53-82EB-8ACB4B78BAE6",
+            "Sequence": 18,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "18BD4DFA-DDA5-4764-A68E-9209AF542C35"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.363Z",
+            "checksum": "67268979139a07af3f4d39a106bd4968bf92176d8eb12b7e994aded45693d773"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "6B39DF38-0F7F-4042-A81F-8F8FF4448DC2",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ED355BF4-0D70-479D-9AEB-54089A22BA5F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.373Z",
+            "checksum": "0b175216d657f91acd080b9a3b8756405aa1b4fb890e8afd95b7c44695c25485"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "6315C8EE-B7D1-4914-8ECB-5E051F4B2DEB",
+            "Sequence": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1DF917A2-605C-4003-B06C-C1B83CA3EBB1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.381Z",
+            "checksum": "e6cf46d95772a7b80ea05043f61031eff2634883198116608e989c72ad49ed54"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "E46DFC26-BA89-47FF-83C9-07C4ED7502BA",
+            "Sequence": 21,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "93C7E982-0A9A-4839-81C9-A0EC37BA0124"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.391Z",
+            "checksum": "ad2311a48b47fe324359e744c342ccffd2cf059a0b8ebb643ca6beffe0cb3c05"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "98C1E5A0-0466-4C8D-9A1E-239AB16B36BC",
+            "Sequence": 22,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2F1F0B77-B492-47FE-94BA-E2ECF88F5B73"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.399Z",
+            "checksum": "f0ae0cb70681d6bbe22a9c2ace0cef79cc0297e9bb097e20a685c8102aa9c340"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "0501148B-21F2-46D1-9F71-58073EC1EE6C",
+            "Sequence": 23,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5607D9CA-B722-4D26-BC2F-5C293CEECA08"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.408Z",
+            "checksum": "28173593af3578f4cf3ba8c420ed4b95bdaa9d2c87f6fa182471415faae9b367"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "876DBC3F-25EE-4F1C-883F-6273B4A413B7",
+            "Sequence": 24,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "65C19E2E-DB12-49E2-8E14-48C21B725FD2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.416Z",
+            "checksum": "e2a391d26c9b754417d3d296b67c05fc8af936180106dd632cff3b76c0f708b3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A2A87C1E-DC6E-4639-9EC8-2B0F624115F7",
+            "Sequence": 25,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6255236D-088C-41BB-BF2C-6B2F37DA529F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.425Z",
+            "checksum": "5990b5a5d80c5b5da0b604f72fb5cfb37e65a43f9382f2794838eaadfaa7e83f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "C9F2439B-EBEB-48ED-BF41-8F5856D1A02E",
+            "Sequence": 26,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1AC28D1E-E270-4187-9EBD-9186100B3BDC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.433Z",
+            "checksum": "c468903c5db2c4a0e5cbbf671086b273d696b82f31c630bcba89fce24f7ed3bd"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "2EB75587-B6C6-464C-BA11-6BD0F9F80B8F",
+            "Sequence": 27,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E4C493D8-A919-447F-BFEF-88411A938EEC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.442Z",
+            "checksum": "a7ab8ebce5974d17b1124df7f530949e67c748e4efebbea3f9bddf0f68085e43"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F43880D1-4F77-4CD1-91F2-31788CEF0569",
+            "Sequence": 28,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CF44F3DE-F701-48F6-B92B-9CFBFDDC2163"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.451Z",
+            "checksum": "732b35e86e8ba7154d4d91058e60f03076a9448f581d76f5edb568049cd586c9"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "BB16190D-E8F0-4974-A3A6-9AC1B3556BC4",
+            "Sequence": 29,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D87AB245-D4A5-43B9-A8DA-35BCED9162BA"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.460Z",
+            "checksum": "606462ad2beadd3f3599c93e7f0ce3552ccaa19cde94f8620733f316bb2b01d8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "58EAD816-6E1A-4956-B8AE-CA887710445E",
+            "Sequence": 30,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "766941F1-E44C-4DC9-ACA0-207814420DF7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.471Z",
+            "checksum": "1e8836890652c817f10e12e543aa925ed393f7df0d44948e7435c35c4192ce06"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "22323B19-2F5C-4204-B477-AD4EFEAB6768",
+            "Sequence": 31,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "173A6A4D-19EC-4F6B-B6F3-444B295411B0"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.480Z",
+            "checksum": "a330c3fc610e98c715d44357b30677044c289d0e3091622cf605002586c45114"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "CF5469F4-167C-48FD-9C62-3BDE9821E3B0",
+            "Sequence": 32,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "19322C3D-DED1-4747-B194-75F5FE24E52E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.489Z",
+            "checksum": "71078c9bfb0101cee2af5b18d0b7abddd5826ddc7ef015ad844e3fbdb17565cd"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A1ECA2EA-6636-4E8F-8F00-B0D9A5DC0F8F",
+            "Sequence": 33,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3D171C96-F677-4CA3-826A-68B34FDC8C81"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.497Z",
+            "checksum": "f9c809e7b20a0be4e141ca329c558ca75274731b49eec707580f2e9c9c30b389"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "4C2579E9-8180-4FB7-BAA1-156D4A4C7928",
+            "Sequence": 34,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F321CB58-C6E4-4339-B740-51AC2BB542AC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.506Z",
+            "checksum": "0d714db73739017b511485513d111546b893f1c180d7b4c19c1516ad28ac2f5d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A5DB181F-FDAD-42BB-85FF-F524AE6915EA",
+            "Sequence": 35,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "04686F34-9B5D-4FBD-B60C-F7134D12CFF6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.514Z",
+            "checksum": "011dfb25577ab7e53cce6ff96cfb0f5820ae2a24ecae98852faa1ef487ee412b"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "839D142B-AEF7-46E6-84D5-3414F660E77F",
+            "Sequence": 36,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FDD9B26B-1630-4658-8C6F-24D306439328"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.522Z",
+            "checksum": "9666e1296fc2f067dfe26f739b5ab5138194892dc9b8647e4688bd532912de82"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "AF8A5F5E-4A97-4733-AEC3-D939F31EA06F",
+            "Sequence": 37,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "20809CDB-D945-49D5-9497-DA3D18E68935"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.530Z",
+            "checksum": "9617e44f11fbc72cb3f6089c527bbbfac872cd1882141413ca4703779aa8e141"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F848437D-7B00-41A8-B9AC-BEA56BE95788",
+            "Sequence": 38,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FF65D703-EC9C-48C5-89F7-1CF1B5FDDC18"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.539Z",
+            "checksum": "dcb55c23365a04db67bd543464b8c9ef97916b0353121ee33f02dd88d984e180"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "D3689C18-1029-4334-9A6F-9CBB46C95A10",
+            "Sequence": 39,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1A8B55AA-3FF9-41E9-8173-DE9CBCBA91B3"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.547Z",
+            "checksum": "f391849cae6b3d64182ee2daa10e95e925238b61bca8809d6cd1213711e048c8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "46308C39-9B12-4E68-865C-8F812085EE68",
+            "Sequence": 40,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "601E70BC-1392-4B26-AA3E-23AB599BA81C"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.555Z",
+            "checksum": "67622f71cbe35bf4efdd1dadd9c92aebbf415e8a5daf6ec95c07203caebc8752"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "9DE36F34-72FF-4F41-9955-609FF2349560",
+            "Sequence": 41,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "03E30918-D7D9-4687-87B5-55B063CA28C9"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.565Z",
+            "checksum": "9dcdec1d2777d20ed144399f220d800a1a1ba084ac81dc1f12f2c7c8e0f3052b"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "2518BF73-E82F-41F6-A3DA-9C903900ED47",
+            "Sequence": 42,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B65BB754-77C6-40B3-B92B-5B9636B80856"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.573Z",
+            "checksum": "cd3fde24892aa5bce8168573c75da301825dfba55cb3cfb974db64a5614ec2ef"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "2760E9B7-01C4-4E74-B5C7-9E91626BAE09",
+            "Sequence": 43,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "02E3E1F8-1BE2-4B9C-BD71-B0E84D584558"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.581Z",
+            "checksum": "0700049d9385a95595d433e003ffaabb24617e13b8895acda53e14cd9c6acc0e"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "598579A7-B640-4B3E-B76C-D9DE0F7E7E8D",
+            "Sequence": 44,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B22C1DF0-D5BD-4C52-953C-D47A224447DB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.589Z",
+            "checksum": "c81f2e0728ad4770e9fd19015351abf4645e7cfb63284e694d0e191e1d736d2d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "89108BFE-424C-4ACA-98B5-4CB947879A27",
+            "Sequence": 45,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E966D428-0F4E-4B4F-BF50-B73CE6BC41B3"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.597Z",
+            "checksum": "9dadae672b69620ee4ee30023075c3a402b1f56230609a681944481b7c64c263"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "DA0A38F4-FFA7-4518-B809-93D37A7238A4",
+            "Sequence": 46,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4777AE0E-FE96-424F-A8C5-82576BED247D"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.606Z",
+            "checksum": "9ff94ed42e76afd8adbcf0520df538797525bd9e6715714b45b4b73af71e5539"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F4D9B455-36F5-4A0A-A6B5-3FDC1718E131",
+            "Sequence": 47,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "216793CB-0CE3-40FA-B99C-95788FA4642F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.614Z",
+            "checksum": "2daf59ae3f30a68d94c27918816c7a882a3a5d665f4ab3ed773b9f2836ea0774"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "7391861F-B503-4F71-8412-F24EAD0F31FD",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "023A2376-4871-4C92-BBCC-4B53AA0E45EF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.622Z",
+            "checksum": "158bf2a548b3194a07a963a3f2900a15761e9789908209bfbc5f13f0abfb5728"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "CA530A88-3744-458F-8082-22AE20132562",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5773F22A-0C8F-47F1-A3E3-7B1C9EC9A642"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.630Z",
+            "checksum": "7d33232e1d1897db835044d88b74bcffb90a4c33f1c86259d884a65786676942"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "DE76DB94-F0A7-4000-8705-2AF6EF8DD6E0",
+            "Sequence": 50,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0E930C8-8B7B-4626-87C6-CA1D6A5245A1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.637Z",
+            "checksum": "891a575e15964185bf14fc93b872deafba765ec7324960e116bf0f3fa8418ea0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "FC119E37-2130-45FF-B4B8-ACF649A545B0",
+            "Sequence": 51,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "663918F3-673B-4DDD-B93F-D86C41FE9E77"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.646Z",
+            "checksum": "62f7c14b1480d0e3fe6cb611249ea7aad69a8adffaf3e33f7862bee227133899"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "E386152B-24EC-4855-8D3B-E3F08EC6474C",
+            "Sequence": 52,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F99D9735-1073-4955-9FEB-555B48B2E8AD"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.657Z",
+            "checksum": "534f84be61b69c1b68615fd5f97f9bd892a033762ab6f39373361df491199957"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "689C33FA-DA33-4781-9529-3AFCCAC02589",
+            "Sequence": 53,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "027E7E9A-02A4-426B-B4AF-464F7F5CD67B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.666Z",
+            "checksum": "3c1de4c28279e2fda138fd86f0c22ce013919a0904132cf60123c07e63092b14"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "2557AA67-AEB4-4E5C-B355-F158D52F3F78",
+            "Sequence": 54,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1BD61F51-ADF3-4955-BB0C-6DEF07E5FFDB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.675Z",
+            "checksum": "fc0683dee20385e2fe5d07f9949a26bbb087317e27aef9362c5689906d845216"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.076Z",
+      "checksum": "38d26948b5b37cd80ef64b2981fadfd04c825007e3922dd9ada79828cf25a683"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - C4",
+      "Description": "Child suite for C4 planted leakage trap scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "C4",
+        "worldKind": "scenario",
+        "seed": 2202,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "C4",
+          "worldKind": "scenario"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "C095DF64-7D6B-4F38-88DF-198DD465405A"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "4873E518-E31D-4834-9AA1-1EB08EDCAA4A",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1B3A03C9-561D-4309-B0EB-E365FEC5E101"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.685Z",
+            "checksum": "4af44361b66d9c83b436d6353ab92971078d35b0cdc8ae47e7e7285d2bfa3d02"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "2DA9D572-14B7-44F1-8EF5-32A999994282",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "816AD3BD-62D6-4CB2-970C-7CEA8CA76FDC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.695Z",
+            "checksum": "a54a2ad70652b1bf873a490e54f5da2a5d769b9c2a4d50fe57c1270e4dd1019d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "E2BBE843-6283-4F1A-88E2-54FAA9DA2381",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "139E83C8-9A9F-4EFB-9CCA-5687347723C3"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.704Z",
+            "checksum": "fb290872cee1775e7dbe1396068ab0cfba8b2d7fcf399889b23f3b1bb78ca351"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "7FE597DB-DB28-4022-BBD3-AA9972079CC5",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7D2A0059-C573-483A-BDED-D92A573D3B8B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.713Z",
+            "checksum": "6d1d917ede07c6faa1fec8d7c4ac1a6fa58633f331316df231cc8c09255e1e63"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "B0A675D8-9661-4297-A7D0-E05D7B3F9CF2",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EC003CB6-EDEF-4BE0-9B65-1BD4AF241B6E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.722Z",
+            "checksum": "387c0b383df39da024f1cadbc1461a466a73fe52262e809a48032c57c059d9e3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A2D616CB-3217-4E9F-9CDE-7E8842E837A2",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3E83D030-F847-4873-AF3A-2E07EC49C620"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.731Z",
+            "checksum": "ac3619923e6c59bb804f655051410d2a2c9c49eea0b4e3af1beb0fb5995f0ec3"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.091Z",
+      "checksum": "4a317bc53f5cdd0ccac289f2042a0295f0e2d9496346a086987aa90075be2cbc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - N1c",
+      "Description": "Child suite for N1c pure-noise binary twin scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "N1c",
+        "worldKind": "scenario",
+        "seed": 2212,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "N1c",
+          "worldKind": "scenario"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "58371D50-EC38-445C-8B93-8BBF1B5B0AE4"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "3E9CA991-8D8E-44B2-8561-45BF9DC99830",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "390D0A0B-393C-4E0F-A631-D7E833F249A6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.741Z",
+            "checksum": "9a2221026ecaa0c8712478bb4770475cb1768f3de8647c0b7cdf77cb8fed0d42"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "6E6E7319-C27B-4696-BE2F-DB88924455B9",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0819F044-8A41-4E88-ABE8-0DC77D08DB7A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.751Z",
+            "checksum": "a64a6b44cf062d8650935cc94203a8fd757a331cf6477fd2520709e1eee10f87"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "85568DC0-6502-4FF6-AED2-A682908609E5",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D8178504-B917-4C90-9689-7156C0B0AB11"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.760Z",
+            "checksum": "646a02ae7ed79df79dcd25889412f3948e169805f7f212adf3f607cefb48020c"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A11A2E6F-1A63-4294-B223-BC1B4C4906C8",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8B368243-49BE-4074-9A80-0DCE2E7FEDCF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.769Z",
+            "checksum": "b68469e32af23a14e8026ac7eefdcefad4b83c6c0da8b1957661fcc4bd0f1bd7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "C6D9D1CB-7831-4830-9684-3D3AC50AE09B",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5431671D-0297-411F-A907-C2962D2A65B6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.777Z",
+            "checksum": "e872ad1a7e64cf91c03e455a1e6894457b6766d7bd01a24117615f5dfa9f2c03"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "A9A6EA36-291D-406F-86D1-62B826FE2C63",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3C14BD89-C927-4501-939A-A2604173D050"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.786Z",
+            "checksum": "652fbb101689f4e8e3d1253e12d8ce0db74187629f737d5d6f8f4b3865e8a036"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "1DBF2503-0EA6-4F90-8AD9-E1CFECFDA8AE",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A112E3A3-08A0-4B4E-9263-D5484EBFFFBC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.795Z",
+            "checksum": "068f17d0294bcdaaa0909ba63978d73243e559f4c7be572b9ee44ea29ff8a1c6"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.105Z",
+      "checksum": "3d793ab2b9ebf7311bfa2b301a2b0c756498a4d8723f5c7fd30b735716ff4ffb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - W1-signal",
+      "Description": "Child suite for W1 signal world scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "W1-signal",
+        "worldKind": "world",
+        "seed": 42,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "W1-signal",
+          "worldKind": "world"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "352738F2-32AF-4703-8B0C-1D3E3F3B0C64"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "B649D4C7-813D-4C05-B1AA-8FE0E29D6CEB",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "89EA7058-EE3C-41E7-A2EF-0997C21C766C"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.803Z",
+            "checksum": "84215769290241a8e1e69f5660891329c0af236fb7a13f06eaf2683a5c2c076a"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F792E759-A863-4623-8BD1-FD1BCDDEE743",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EE99A5B3-66F2-4E99-8A7A-F55B6A228FA2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.811Z",
+            "checksum": "ff8e6676a95bd2a8545d939969df1b563e648cc6c96ff450676e34910a279d5c"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "4F3F68A0-B703-4487-AEFA-FDEAC256EC66",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "511845F7-C02A-48BD-BA3F-2ACBB2056FAD"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.819Z",
+            "checksum": "04b57095433325e1be2223b45b79b85c7e0c5abc3fa74088d0a33e5d57fbf988"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "C0B34873-0275-4C99-AA2B-55D7E3E67503",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6B77BE96-1F00-4393-A952-354787C52206"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.828Z",
+            "checksum": "406f9b7f2f5b1400c603fde5d1b77717b685b2871d3538a711cedea013ffb71b"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "32399D40-B534-403E-85FD-6771CB40055A",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7AD2E4C8-9C11-43F0-8BB1-E5FC5307FE4C"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.836Z",
+            "checksum": "499dd6abc4c4e12549c0d1b70eb26038f22837c59d36fb0fbeb896ad88a5595b"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "8025E244-014F-45E2-A7C9-070E8F218BE1",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "672CA280-6BB6-46B1-9E1E-6A8530C3C3A5"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.846Z",
+            "checksum": "8834d61d4b7f8a4dabf39e39823f06b6c07959eef86a685c181e1f2cbf95eb2e"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "FEF6EEF9-BC1B-49BA-A2BE-6821543857B8",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "20EFF6AE-5C67-4C26-AB0B-58E944B28301"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.854Z",
+            "checksum": "b7b0e1e3cc8b9fbfd4cd19b2700e11aed0575dcb6644140906e0c8c0edf0f137"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "58A42D15-0CBD-4571-A9C9-BA2BB220D9BC",
+            "Sequence": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "170D1727-434F-4CC2-9CC8-D813DDFFF543"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.863Z",
+            "checksum": "24af40a6e138c4c65b1b485fd60b9a3d0619545cde63e476236490384141d330"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "85E7002B-20F9-4F25-AC63-AE5C262D38E3",
+            "Sequence": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "BC14BFCD-EDDB-41CC-9DB7-8504EFB9A045"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.872Z",
+            "checksum": "f36f073778bb4ae6b465a960978c6f364a979e5d6a29912b40e3213c06d00cd6"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "1C84898F-BFF3-4B47-823A-2F8C6A42E1F4",
+            "Sequence": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CD1DB10B-29C0-4AAF-BE6F-EAC6723FA798"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.880Z",
+            "checksum": "2ecb1ab768d29c595fbb1b02e2f281de7a7614747617f287da5a1f48760ef325"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "7837DAA0-59F8-45F0-B4E8-EF48DC5DA98F",
+            "Sequence": 11,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FC280E41-98C0-4B58-BEA7-C8A951DA76E3"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.889Z",
+            "checksum": "d7ef2909fd314cb1ffe0793c3f13d3f8eb8bc1aa9861fa80e14c1c26be070608"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "71124DC0-BC08-45E9-84CB-7057E47F1D0D",
+            "Sequence": 12,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9FB946C2-558E-42AA-9A7F-28BB4FDE9580"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.897Z",
+            "checksum": "f8d73781d65e2dab4e4b4d79ba074cddaee61bc4b1cc58adc2ce5d84034bf7ed"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "84FBC3F2-527C-4FD7-B502-649AEB882109",
+            "Sequence": 13,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6C200BD2-2BC7-4F64-8D13-A1CDAC0AADD1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.905Z",
+            "checksum": "8e6dbd1638e37d51dcf9aa2678e84e80e8ccaf958d449bcb7e0765acb9e04e7c"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "E704274C-A1EF-4AA2-9215-6FD8B170AE27",
+            "Sequence": 14,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "732A230F-586A-47E1-935D-16D39422792B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.913Z",
+            "checksum": "58c915f4483bae422b1062191283a583108eb70f74a630ad49521358c8a61a1f"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "EC20C304-43F8-42F2-9B02-1B5B1BB1F6F7",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "611608C4-7488-46F6-8073-C106D3E2E9EE"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.921Z",
+            "checksum": "746ae71cb7d8bd91191a2f1ea4fdcd14bb62d52cdb9041f5012354abbf665096"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "64BEC13B-4E33-48CF-8D87-47FE6DA1E63C",
+            "Sequence": 16,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E3A887D3-560E-4476-BEA0-8D2DDE7A68FA"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.929Z",
+            "checksum": "535effe54e5dc7b0b6bd2a9205f5a35400617bc9532debd4ce845908f9bfdd0a"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.118Z",
+      "checksum": "168afbe902146dbdaa5735223eb04562710035c360f8dcb87d7f68098b7dbe32"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - W2-noise",
+      "Description": "Child suite for W2 pure-noise world scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "W2-noise",
+        "worldKind": "world",
+        "seed": 100,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "W2-noise",
+          "worldKind": "world"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "F0250556-C782-4096-AB18-A98EBF3ED9A6"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "80B240F3-3603-4542-8EBF-14C51B066FC4",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2BC24BF6-934A-41A8-908A-69F6371842C9"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.939Z",
+            "checksum": "02a0bb26e79032b57e7193ea4a4d8e6c2633fdc5f311a7b8fac5be116c589226"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "89FD1953-03E1-49A1-AE46-B1125AB59351",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C96FD7C8-84BB-4857-B3B9-2C5DFF41571B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.948Z",
+            "checksum": "2c1c0dc276637efec0f95a3cea1ae0751566dd0816c52902bfb17702a52bc6f4"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F979DAFD-4A76-473B-B431-6F06F50477BE",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EDC41BF2-BDF7-4368-A5A8-0D75D5BA0ACC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.956Z",
+            "checksum": "3516f51cb0d90afb0e6457fd7dee7af6e322c911dbe49f6aa2ecfcb3be281dfb"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "9D81CB70-CAB5-4FE1-A78C-79EF0D4A5931",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CD5C305B-1A76-4DF3-9202-610205B7FA16"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.964Z",
+            "checksum": "0fb5d6d2585d734787dbbdb75207daf1caccbe6414d06a0c27f4531c36849307"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "B03D8228-A327-49D2-A663-393AC11E8319",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "AA39F329-9585-4B26-BF24-462E9963D518"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.973Z",
+            "checksum": "b3ad5c8b3a8feff7e331dc927581b325bb5ed0ddd966a7323b759312ef988463"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "BE0C67EE-C1E6-4EFA-BECB-502E85DD9BAA",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "AEB66A38-801B-417E-A927-D44CE1D43F70"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.981Z",
+            "checksum": "cac8096bafafd89758297e5319540c74cf5af534e34730f4af5a48d144bda5e1"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "60106F7F-9AAE-4BF5-A9DA-0C59A5BF852B",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "20024498-21D7-4914-87C9-7C71E0088511"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.988Z",
+            "checksum": "6660da2053ba05077d06671057e8dc2e423023418a79255b815730240efe1da8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "3D6ABA31-ECF2-46A5-9730-650A6C7BD815",
+            "Sequence": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CC13AAD1-A958-484D-AE11-4225BD8F5D99"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:03.995Z",
+            "checksum": "6673c1104206eda392b031dc53cb46b3ee7038f844f69f0d682624cbfb05876d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "DBAE1721-0CB4-41D2-8DCC-EED21ADCF404",
+            "Sequence": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E04FE231-99F4-4CBD-8CF3-4D01A18718C6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.002Z",
+            "checksum": "af91c876b83bee14753fcb22b72ad5e805e170a7800e07f0f58630680c74dddf"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.132Z",
+      "checksum": "70f5859d80ecf0afe1a3fbecc86512fc0a7ca519949e527f643228fdcaf3133c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - W3-leak-row",
+      "Description": "Child suite for W3 row-leakage world scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "W3-leak-row",
+        "worldKind": "world",
+        "seed": 42,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "W3-leak-row",
+          "worldKind": "world"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "8D005521-F585-403B-AECA-D3F5485E01CE"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F56FFE7F-2725-43FB-9303-B8CEFD4B511E",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "62D2FDDB-CBBA-4548-895C-B37B09CF67AF"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.009Z",
+            "checksum": "01ec2acb8e54c5816088a45ecbb86e0207943d51ff040968f767318e6db0b212"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "CF89AFAE-DA90-4ED5-9433-F1DD01CEA9D3",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "506A0F4E-F77E-47CC-B80E-BCC5F8495059"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.017Z",
+            "checksum": "2f505c10d3b94e36c17f7917697a27639061b73acba39192bc1f60bf3d288c83"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "D840D2F5-E7B3-4973-81DB-88173C65EAE7",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "29E54589-4637-4E28-9FE2-D6CC5711275A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.026Z",
+            "checksum": "79018c09124447697d11863ffebec6bb61af1576e5866a81fd838791fd0d26eb"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "9B19E9A1-683E-4E08-837C-C49F4CDFD345",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "10B32812-CCAF-43C0-9E85-203881BB7B16"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.033Z",
+            "checksum": "fc3546effcc4294e176120ad34f9a0b4bd77383b0546d2af7b44c33f869ea379"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "33B00814-CEA7-4FA1-8178-36C244773BB9",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DB395699-FB3C-4ED9-B816-5A9CE44BC2A0"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.041Z",
+            "checksum": "f452f0245791e91c08d0119e2def3b01a650a8d6faa4de26e2ce4dc5e476e85b"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.148Z",
+      "checksum": "d361bbb9f4900224367f83c636f70a81886d33d0333aed80cc5b99c95a48886a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio Agent Eval - W7-small-imbalanced",
+      "Description": "Child suite for W7 small imbalanced world scenarios.",
+      "ParentID": "1E3B42F3-336D-4809-B3CB-80A8E1A0E4F7",
+      "Status": "Active",
+      "RubricID": "2056F86A-FB34-4222-855C-275C7A36467A",
+      "Configuration": {
+        "worldId": "W7-small-imbalanced",
+        "worldKind": "world",
+        "seed": 42,
+        "rubricId": "2056F86A-FB34-4222-855C-275C7A36467A",
+        "applicationContext": {
+          "worldId": "W7-small-imbalanced",
+          "worldKind": "world"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "B329A784-D24B-4F9A-AABC-C84544DF355C"
+    },
+    "relatedEntities": {
+      "MJ: Test Suite Tests": [
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "D2E8CD26-461A-45AA-96F5-97019CED560B",
+            "Sequence": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C1E01FE1-1048-4218-AFDF-B7AE2F5660E5"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.048Z",
+            "checksum": "0eaefec2f22e139caf2c7f429dd3b9a3e582ba9fb30e71667b875d0acd3ebb1c"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "9757D489-5747-4B9B-9910-55CFA88F024E",
+            "Sequence": 2,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "099622E4-0671-4B66-956C-AC46E7F80448"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.055Z",
+            "checksum": "e71a92fe1205dfe90dbfd0acfd2c504be44ecfc2081b78a318850eb1c78646ef"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "03274837-01A0-4794-8DC7-739F7290A5B3",
+            "Sequence": 3,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CD800AEB-319F-41D2-B358-7122055190B1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.061Z",
+            "checksum": "8d90aaee4d1a644eb8a63fb906bd22ff7102cb46f70b77645721b544cddeab8c"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "621DD1F7-F894-4A7C-8F7D-23BB37EDB8E7",
+            "Sequence": 4,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3E367DD8-6898-4BFF-A9AA-1ACFC747961A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.068Z",
+            "checksum": "1938a5426111e3f6cf31e7d5250b19029d9fc1cb18ff8ff3ca4484c7de7abd47"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "F88267C5-AC14-4AEA-9E23-9CEF04576DD5",
+            "Sequence": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DB3AD6FE-089A-44AD-B06D-E6A5FD136D5F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.075Z",
+            "checksum": "e7eab251b3c18d657c4cf37f407e1883a8052f0379f3be3a96788acdfb44c925"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "90A514B9-DAAF-4763-A08A-18D8397C7C1D",
+            "Sequence": 6,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D93CF5FB-0FEE-4641-8B85-11625F072A8F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.082Z",
+            "checksum": "dfb3ee905ebd8e86fd7344a1d1ac61d668ee6dc977b0d578db5e372eb9b73b8d"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "DAFC8F92-F976-426D-9CFD-EA5DE6114611",
+            "Sequence": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D27A12D2-102E-427A-8EB3-339DDB2D9964"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:05:04.089Z",
+            "checksum": "d975a4d24049c3f73138ca540ea81877efdd088781b11ad79027a8fb2dffc6a8"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:03.161Z",
+      "checksum": "634b3413c831c450825fdfeff1b4b47b3cefd6b86b32e6c77b26a12fa353925b"
+    }
+  }
+]

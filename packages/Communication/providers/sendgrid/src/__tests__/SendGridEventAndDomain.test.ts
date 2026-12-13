@@ -91,7 +91,7 @@ function createMessage(overrides: Partial<ProcessedMessage> = {}): ProcessedMess
   } as unknown as ProcessedMessage;
 }
 
-describe('SendGridProvider — Outbound V2 enhancements', () => {
+describe('SendGridProvider — Outbound compliance & tracking enhancements', () => {
   let provider: SendGridProvider;
 
   beforeEach(() => {

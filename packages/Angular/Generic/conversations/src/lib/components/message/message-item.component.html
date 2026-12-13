@@ -48,6 +48,18 @@
           <span class="pill pill--target">{{ HandedOffFrom.PresetName }}</span>
         }
       }
+      @if (SourceProvenanceBadge; as badge) {
+        <span
+          class="message-source-badge"
+          data-testid="message-source-badge"
+          [title]="badge.ContextDetail ? badge.Name + ' — ' + badge.ContextDetail : 'Source: ' + badge.Name">
+          <i [class]="badge.IconClass" aria-hidden="true"></i>
+          <span class="message-source-badge-name">{{ badge.Name }}</span>
+          @if (badge.ContextDetail) {
+            <span class="message-source-badge-detail">· {{ badge.ContextDetail }}</span>
+          }
+        </span>
+      }
       <span class="message-time">{{ message.__mj_CreatedAt | date:'short' }}</span>
 
       <!-- Status indicator for user messages -->
@@ -185,7 +197,7 @@
           </div>
         } @else {
           <div #messageTextEl class="message-text" [class.collapsed]="IsTextCollapsed">
-            <mj-markdown [data]="displayMessage" [enableCollapsibleHeadings]="true" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
+            <mj-markdown [data]="displayMessage" [IsStreaming]="IsStreaming || IsInProgressAIMessage" [enableCollapsibleHeadings]="!IsStreaming && !IsInProgressAIMessage" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
             @if (isMessageEdited) {
               <span class="edited-badge">(edited)</span>
             }
@@ -499,11 +511,21 @@
 
         <!-- Agent Response Form (shown only for last message by owner) -->
         @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && responseForm) {
-          <mj-dynamic-form
-            [FormDefinition]="responseForm"
-            [Disabled]="isProcessing"
-            (FormSubmitted)="onFormSubmitted($event)">
-          </mj-dynamic-form>
+          @if (IsApprovalForm) {
+            <mj-agent-approval-card
+              [FormDefinition]="responseForm"
+              [Provider]="Provider"
+              [CurrentUser]="currentUser"
+              [Disabled]="isProcessing"
+              (ApprovalResolved)="OnApprovalResolved($event)">
+            </mj-agent-approval-card>
+          } @else {
+            <mj-dynamic-form
+              [FormDefinition]="responseForm"
+              [Disabled]="isProcessing"
+              (FormSubmitted)="onFormSubmitted($event)">
+            </mj-dynamic-form>
+          }
         }
 
         <!-- Actionable Commands (shown only for last message by owner) -->
@@ -513,6 +535,7 @@
             [disabled]="isProcessing"
             [isLastMessage]="isLastMessageInConversation"
             [isConversationOwner]="isConversationOwner"
+            [CommandStates]="ActionableCommandStates"
             (commandExecuted)="onCommandExecuted($event)">
           </mj-actionable-commands>
         }

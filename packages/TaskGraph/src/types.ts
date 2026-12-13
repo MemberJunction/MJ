@@ -612,6 +612,24 @@ export type TaskGraphDispatcherConfig = {
      */
     PollIntervalSeconds: number;
 
+    /**
+     * The longest a poll skips an idle graph — one whose last two passes loaded identical rows and
+     * claimed nothing. The rest doubles from twice {@link PollIntervalSeconds} up to this.
+     *
+     * Bounds how late a change made by ANOTHER process is noticed; local changes (submit, retry,
+     * resume, a step finishing here, a person's answer saved here) wake the graph at once. A value no
+     * greater than {@link PollIntervalSeconds} (for example `0`) turns resting off, so every active
+     * graph is re-read on every poll.
+     *
+     * In a split deployment (MJServer with `MJ_SERVER_ROLE=api` replicas and `worker` replicas), the
+     * dispatcher runs only on the workers while every person-driven action (answering a Human step,
+     * Cancel, Retry, Skip, ForceComplete, UpdateTaskInput, debugger Pause/Resume/Step/breakpoints)
+     * runs on an api replica. None of those wake this dispatcher, so there the cap also bounds how late
+     * a user action is seen. MJServer reads this from `mj.config` `taskGraphDispatcher.
+     * idleGraphMaxBackoffSeconds` or `MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS`.
+     */
+    IdleGraphMaxBackoffSeconds: number;
+
     /** How often the reconciliation sweep runs. */
     ReconciliationIntervalSeconds: number;
 
@@ -653,6 +671,9 @@ export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'Instanc
     HeartbeatIntervalSeconds: 60,
     MaxConcurrentTasks: 5,
     PollIntervalSeconds: 5,
+    // 60s: an idle graph is re-read about once a minute instead of 12 times; a change made by another
+    // process (the only kind nothing here wakes the graph for) is noticed within a minute.
+    IdleGraphMaxBackoffSeconds: 60,
     ReconciliationIntervalSeconds: 120,
 };
 

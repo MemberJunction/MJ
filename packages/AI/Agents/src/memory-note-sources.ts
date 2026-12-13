@@ -714,7 +714,7 @@ export function PrepareDynamicLaneMatches(
 /**
  * Appends the 5-tier `<memory_policy>` preamble explaining canonical behavioural rules and recency precedence.
  *
- * Per Decision D27 (`plans/agent-memory-sleep-and-canon.md:21`), canonical notes govern agent behaviour
+ * Per Decision D27 (`plans/complete/canon/agent-memory-sleep-and-canon.md:21`), canonical notes govern agent behaviour
  * only (definitions of terms, metrics, policies, processes, roles, and domains belong in `MJ: Graph Concepts`).
  * Relative precedence between an approved Graph Concept and a canonical note is owned by
  * `CanonContextResolver` (Slice 4.3) and is intentionally not decided here.

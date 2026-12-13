@@ -38,6 +38,7 @@ import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { PromptWithholding, RunContextScope } from '../base-agent-types';
 import type { BaseAgentActionPolicyHelper } from './BaseAgentActionPolicyHelper';
+import { IsUntrustedExternalSenderRun } from './AgentActionPolicyHelper';
 
 /**
  * Collaborator owned by {@link AgentActionPolicyHelper} implementing audience hydration,
@@ -228,6 +229,9 @@ export class AgentRunScopeAndAudienceHelper {
         policy: BaseAgentActionPolicyHelper,
         params: ExecuteAgentParams
     ): string | null {
+        if (IsUntrustedExternalSenderRun(params)) {
+            return 'a run originating from an unverified external sender';
+        }
         const constraint = this.TaskGraphConstraint(ctx, policy, params);
         if (!constraint) {
             return null;
@@ -282,7 +286,8 @@ export class AgentRunScopeAndAudienceHelper {
             Boolean(params.parentRun) ||
             !params.conversationDetailId ||
             !Array.isArray(params.handoffChain) ||
-            isUnscopedGuest
+            isUnscopedGuest ||
+            IsUntrustedExternalSenderRun(params)
         );
     }
 

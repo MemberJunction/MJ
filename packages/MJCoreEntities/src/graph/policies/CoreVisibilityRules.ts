@@ -13,6 +13,7 @@
 import {
     BaseVisibilityRule,
     CompositeKey,
+    type IMetadataProvider,
     LogError,
     WellKnownUserSource,
     type IRunViewProvider,
@@ -27,6 +28,7 @@ import { EscapeSQLString, IndexByUUID, NormalizeUUID, RegisterClass, UUIDMap, UU
 import type { MJGraphConceptEntityType, MJGraphEdgeEntityType } from '../../generated/entities/__mj';
 import { ArtifactPermissionEngine } from '../../custom/ArtifactPermissionDelegate';
 import { BuildSqlInClause } from '../BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../CanonProposalOverrule';
 import { GraphEngine } from '../GraphEngine';
 import {
     FilterViewableAIAgentIds,
@@ -41,8 +43,12 @@ const AI_AGENTS_ENTITY = 'MJ: AI Agents';
 const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
+const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
 const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
+const VISIBILITY_ID_BATCH_SIZE = 500; // Bounds SQL IN (...) parameter counts per visibility query batch
 const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Findings 386 & 402)
+const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
+const PROPOSAL_SOURCE_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
 /** Reason surfaced on {@link VisibilityDecision.Reason} when a visibility read exceeds the 100k row ceiling (D38 / Finding 402). */
 export const VISIBILITY_PROVENANCE_ROW_LIMIT_REASON =
     `Visibility provenance read exceeded the ${MAX_VISIBILITY_PROVENANCE_ROWS.toLocaleString('en-US')}-row safety ceiling (D38); failing closed.`;
@@ -135,6 +141,9 @@ export class ArtifactVisibilityRule extends BaseVisibilityRule {
  *     stays bound to its sources' permissions unless every principal holds `Approve` on the graph (D43).
  *     If no sources remain, hidden from non-approvers (D43).
  *   - Otherwise (`ApprovalMode === 'Person'` or legacy pre-D42 approved concept, or `PublishNonHumanApprovals === true`): `'Allowed'`.
+ * - `Provisional` in an active Canon graph with `ApprovalMode === 'Person'` and zero `SourcedFrom` edges
+ *   materialized from an unbacked `Taxonomy Import` proposal (D28 / D61 Q4): `'Allowed'`
+ *   (if `SourcedFrom` edges exist, or if sources were retracted/backed, source permissions / fail-closed rules govern).
  * - `Declared` with no recorded `SourcedFrom` edges: `'Allowed'`.
  * - `Inferred` with no recorded `SourcedFrom` edges: `'Hidden'`.
  * - Otherwise, evaluates all `SourcedFrom` target nodes via `ctx.ResolveSubNodes` across the FULL audience
@@ -170,12 +179,13 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         // Read concept metadata and SourcedFrom edges as EVERY principal (intersection).
         const perPrincipalConcepts = await Promise.all(
             ctx.Principals.map((p) =>
-                readRuleRows<ConceptVisibilityRow>(
+                readRuleRowsByIdChunks<ConceptVisibilityRow>(
                     ctx,
                     p,
                     GRAPH_CONCEPTS_ENTITY,
                     ['ID', 'GraphID', 'Status', 'Origin', 'ApprovalMode'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -207,19 +217,68 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             return out;
         }
 
-        // Load SourcedFrom edges across principals. Note: SourcedFrom edges are read as the primary
-        // principal (and intersected if audience > 1); if any principal cannot read MJ: Graph Edges, fail closed.
-        const sourcedFromFilter =
-            `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND ` +
-            BuildSqlInClause('SourceRecordID', survivingConceptIds);
+        // Fast-path D38 optimization: resolve Canon graph flags for Approved concepts FIRST so
+        // Approved concepts in an active Canon graph with human approval (or PublishNonHumanApprovals=true)
+        // settle immediately as Allowed WITHOUT scanning MJ: Graph Edges for SourcedFrom rows.
+        const approvedGraphIds = new UUIDSet();
+        for (const id of survivingConceptIds) {
+            const c = firstConceptMap.Get(id);
+            if (c?.Status === 'Approved' && c.GraphID) {
+                approvedGraphIds.Add(c.GraphID);
+            }
+        }
+        const approvedGraphResult = approvedGraphIds.Size > 0
+            ? await loadGraphCanonFlags(Array.from(approvedGraphIds), ctx)
+            : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
+        if (approvedGraphResult.LimitExceeded) {
+            markRemainingHiddenForRowLimit(nodes, out);
+            return out;
+        }
+        const liveGraphInfo = approvedGraphResult.Flags;
+
+        const conceptIdsNeedingSources: string[] = [];
+        for (const node of nodes) {
+            if (out.has(node.Key)) {
+                continue;
+            }
+            const concept = firstConceptMap.Get(node.CanonicalRecordID);
+            if (!concept) {
+                continue;
+            }
+            if (concept.Status === 'Approved') {
+                const graphFlags = liveGraphInfo.Get(concept.GraphID);
+                if (graphFlags?.IsActiveCanon) {
+                    const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
+                    if (!isNonHumanApproval || graphFlags.PublishNonHumanApprovals) {
+                        out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
+                        continue;
+                    }
+                }
+            }
+            conceptIdsNeedingSources.push(node.CanonicalRecordID);
+        }
+        if (conceptIdsNeedingSources.length === 0) {
+            return out;
+        }
+
+        // Load SourcedFrom edges across principals only for concepts whose visibility depends on sources.
+        // Resolve ALL matching SourcedFrom EdgeTypeIDs (global + graph-scoped) strictly for ctx.Provider.
+        const sourcedFromIds = await resolveSourcedFromEdgeTypeIds(ctx);
+        const sourcedFromEdgeFilter =
+            sourcedFromIds.length > 0
+                ? BuildSqlInClause('EdgeTypeID', sourcedFromIds)
+                : `[EdgeType] = '${SOURCED_FROM_EDGE_TYPE}'`;
+        const sourcedFromPredicate = `[SourceEntityID] = '${EscapeSQLString(conceptEntity.ID)}' AND ${sourcedFromEdgeFilter}`;
         const perPrincipalEdges = await Promise.all(
             ctx.Principals.map((p) =>
-                readRuleRows<SourcedFromEdgeRow>(
+                readRuleRowsByIdChunks<SourcedFromEdgeRow>(
                     ctx,
                     p,
                     'MJ: Graph Edges',
                     ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
-                    sourcedFromFilter,
+                    'SourceRecordID',
+                    conceptIdsNeedingSources,
+                    sourcedFromPredicate,
                 ),
             ),
         );
@@ -252,25 +311,53 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
         }
 
-        // Load live graph settings (Status, IsCanon, PublishNonHumanApprovals) for any Approved
-        // concepts so plain RunView calls work even before GraphEngine.Config() has run and pick up
-        // live D31 PublishNonHumanApprovals toggles immediately.
-        const approvedGraphIds = Array.from(
-            new Set(
-                survivingConceptIds
-                    .map((id) => firstConceptMap.Get(id))
-                    .filter((c): c is ConceptVisibilityRow => c != null && c.Status === 'Approved' && Boolean(c.GraphID))
-                    .map((c) => c.GraphID),
-            ),
-        );
-        const liveGraphResult = approvedGraphIds.length > 0
-            ? await loadGraphCanonFlags(approvedGraphIds, ctx)
-            : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
-        if (liveGraphResult.LimitExceeded) {
+        // Zero-overhead gate (1333): collect ONLY Provisional candidates that match
+        // ApprovalMode='Person' + Origin='Inferred' with 0 SourcedFrom edges, so backed/Policy/non-Provisional
+        // concepts pay ZERO extra queries (no MJ: Graphs probe or system-user ledger lookup).
+        const zeroSourceProvisionalCandidates: ConceptVisibilityRow[] = [];
+        const provisionalGraphFlagIds = new UUIDSet();
+        for (const id of conceptIdsNeedingSources) {
+            const c = firstConceptMap.Get(id);
+            if (!c || !c.GraphID) {
+                continue;
+            }
+            if (c.Status === 'Provisional' && c.ApprovalMode === 'Person' && c.Origin === 'Inferred') {
+                const sources = sourcesByConcept.Get(id);
+                if (!sources || sources.Refs.length + sources.Unresolved === 0) {
+                    zeroSourceProvisionalCandidates.push(c);
+                    if (!liveGraphInfo.Has(c.GraphID)) {
+                        provisionalGraphFlagIds.Add(c.GraphID);
+                    }
+                }
+            }
+        }
+        const extraGraphIds = Array.from(provisionalGraphFlagIds);
+        if (extraGraphIds.length > 0) {
+            const extraGraphResult = await loadGraphCanonFlags(extraGraphIds, ctx);
+            if (extraGraphResult.LimitExceeded) {
+                markRemainingHiddenForRowLimit(nodes, out);
+                return out;
+            }
+            for (const [gid, flags] of extraGraphResult.Flags) {
+                liveGraphInfo.Set(gid, flags);
+            }
+        }
+
+        // H5 / D28 / Q4: Only zero-source Person-approved Provisional Inferred Canon concepts whose
+        // materialized ledger row is an unbacked Taxonomy Import qualify for Allowed visibility; retracted-source
+        // ProcessDocumentation / Agent Note concepts with 0 remaining sources stay fail-closed Hidden.
+        const provisionalPersonZeroSourceIds = zeroSourceProvisionalCandidates
+            .filter((c) => liveGraphInfo.Get(c.GraphID)?.IsActiveCanon === true)
+            .map((c) => c.ID);
+        const unbackedTaxonomyProvisionalResult =
+            provisionalPersonZeroSourceIds.length > 0
+                ? await resolveUnbackedTaxonomyProvisionalConceptIds(provisionalPersonZeroSourceIds, ctx)
+                : { ConceptIDs: new UUIDSet(), LimitExceeded: false };
+        if (unbackedTaxonomyProvisionalResult.LimitExceeded) {
             markRemainingHiddenForRowLimit(nodes, out);
             return out;
         }
-        const liveGraphInfo = liveGraphResult.Flags;
+        const unbackedTaxonomyProvisionalIds = unbackedTaxonomyProvisionalResult.ConceptIDs;
 
         // Collect all source refs for concepts that actually need source checking.
         const approverCache = new Map<string, boolean>();
@@ -287,12 +374,11 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
             }
             const sources = sourcesByConcept.Get(concept.ID) ?? { Refs: [], Unresolved: 0 };
             const graphFlags = liveGraphInfo.Get(concept.GraphID);
-            const isCanon = graphFlags ? graphFlags.IsActiveCanon : isActiveCanonGraph(concept.GraphID);
+            const isCanon = graphFlags?.IsActiveCanon === true;
 
             if (concept.Status === 'Approved' && isCanon) {
                 const isNonHumanApproval = concept.ApprovalMode === 'Policy' || concept.ApprovalMode === 'AI Reviewer';
-                const publishNonHuman = graphFlags ? graphFlags.PublishNonHumanApprovals : isPublishNonHumanEnabled(concept.GraphID);
-                if (!isNonHumanApproval || publishNonHuman) {
+                if (!isNonHumanApproval || graphFlags.PublishNonHumanApprovals) {
                     out.set(node.Key, { Outcome: 'Allowed', DecidingStep: 'Allowed' });
                     continue;
                 }
@@ -310,9 +396,14 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
 
             const total = sources.Refs.length + sources.Unresolved;
             if (total === 0) {
+                const unbackedTaxonomyProvisional =
+                    concept.Status === 'Provisional' &&
+                    isCanon &&
+                    concept.ApprovalMode === 'Person' &&
+                    unbackedTaxonomyProvisionalIds.Has(concept.ID);
                 out.set(
                     node.Key,
-                    concept.Origin === 'Inferred'
+                    concept.Origin === 'Inferred' && !unbackedTaxonomyProvisional
                         ? { Outcome: 'Hidden', DecidingStep: 'DerivedContent', Reason: 'Inferred concept has no verifiable sources' }
                         : { Outcome: 'Allowed', DecidingStep: 'Allowed' },
                 );
@@ -395,12 +486,13 @@ export class AIAgentVisibilityRule extends BaseVisibilityRule {
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
         const perPrincipalReads = await Promise.all(
             ctx.Principals.map((principal) =>
-                readRuleRows<AIAgentAccessRow>(
+                readRuleRowsByIdChunks<AIAgentAccessRow>(
                     ctx,
                     principal,
                     AI_AGENTS_ENTITY,
                     ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -453,12 +545,13 @@ export class AISkillVisibilityRule extends BaseVisibilityRule {
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
         const perPrincipalReads = await Promise.all(
             ctx.Principals.map((principal) =>
-                readRuleRows<AISkillAccessRow>(
+                readRuleRowsByIdChunks<AISkillAccessRow>(
                     ctx,
                     principal,
                     AI_SKILLS_ENTITY,
                     ['ID', 'CreatedByUserID'],
-                    BuildSqlInClause('ID', ids),
+                    'ID',
+                    ids,
                 ),
             ),
         );
@@ -568,6 +661,29 @@ function markRemainingHiddenForRowLimit(
     }
 }
 
+function populateFlagsFromGraphEngine(
+    graphIds: readonly string[],
+    provider: IMetadataProvider,
+    out: UUIDMap<GraphCanonFlags>,
+): void {
+    if (!GraphEngine.Instance.Loaded || GraphEngine.Instance.ProviderToUse !== provider) {
+        return;
+    }
+    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
+    const graphTypesById = IndexByUUID(GraphEngine.Instance.GraphTypes);
+    for (const gid of graphIds) {
+        const graph = graphsById.Get(gid);
+        if (!graph) {
+            continue;
+        }
+        const graphType = graphTypesById.Get(graph.GraphTypeID);
+        out.Set(gid, {
+            IsActiveCanon: graph.Status === 'Active' && graphType?.IsCanon === true,
+            PublishNonHumanApprovals: graph.PublishNonHumanApprovals === true,
+        });
+    }
+}
+
 async function loadGraphCanonFlags(
     graphIds: readonly string[],
     ctx: VisibilityRuleContext,
@@ -576,7 +692,8 @@ async function loadGraphCanonFlags(
     if (graphIds.length === 0) {
         return { Flags: out, LimitExceeded: false };
     }
-    if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types')) {
+    if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types') || !isRunViewProvider(ctx.Provider)) {
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     let systemUser: UserInfo | null = null;
@@ -587,6 +704,7 @@ async function loadGraphCanonFlags(
     }
     const readUser = systemUser ?? ctx.Principals[0];
     if (!readUser) {
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     const [graphRes, typeRes] = await Promise.all([
@@ -602,7 +720,9 @@ async function loadGraphCanonFlags(
     if (graphRes.LimitExceeded || typeRes.LimitExceeded) {
         return { Flags: out, LimitExceeded: true };
     }
-    if (!graphRes.Rows || !typeRes.Rows || graphRes.Rows.length === 0) {
+    if (!graphRes.Rows || !typeRes.Rows) {
+        LogError('CoreVisibilityRules: failed reading MJ: Graphs or MJ: Graph Types for graph Canon flags.');
+        populateFlagsFromGraphEngine(graphIds, ctx.Provider, out);
         return { Flags: out, LimitExceeded: false };
     }
     const canonTypeIds = new UUIDSet(typeRes.Rows.filter((t) => Boolean(t.IsCanon)).map((t) => t.ID));
@@ -618,20 +738,52 @@ async function loadGraphCanonFlags(
     return { Flags: out, LimitExceeded: false };
 }
 
-function isActiveCanonGraph(graphID: string): boolean {
-    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
-    const graph = graphsById.Get(graphID);
-    if (!graph || graph.Status !== 'Active') {
-        return false;
+async function resolveSourcedFromEdgeTypeIds(ctx: VisibilityRuleContext): Promise<string[]> {
+    const targetLower = SOURCED_FROM_EDGE_TYPE.toLowerCase();
+    if (GraphEngine.Instance.Loaded && GraphEngine.Instance.ProviderToUse === ctx.Provider) {
+        const ids = Array.from(
+            new UUIDSet(
+                GraphEngine.Instance.EdgeTypes
+                    .filter((et) => Boolean(et.Name && et.Name.trim().toLowerCase() === targetLower && et.ID))
+                    .map((et) => et.ID),
+            ),
+        );
+        if (ids.length > 0) {
+            return ids;
+        }
     }
-    const graphTypesById = IndexByUUID(GraphEngine.Instance.GraphTypes);
-    const graphType = graphTypesById.Get(graph.GraphTypeID);
-    return graphType?.IsCanon === true;
-}
-
-function isPublishNonHumanEnabled(graphID: string): boolean {
-    const graphsById = IndexByUUID(GraphEngine.Instance.Graphs);
-    return graphsById.Get(graphID)?.PublishNonHumanApprovals === true;
+    if (!ctx.Provider.EntityByName(GRAPH_EDGE_TYPES_ENTITY) || !isRunViewProvider(ctx.Provider)) {
+        return [];
+    }
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
+    } catch (err: unknown) {
+        LogError(
+            `CoreVisibilityRules: failed resolving system user for SourcedFrom edge type lookup: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        systemUser = null;
+    }
+    if (!systemUser) {
+        return [];
+    }
+    const res = await readRuleRows<{ ID: string; Name?: string | null }>(
+        ctx,
+        systemUser,
+        GRAPH_EDGE_TYPES_ENTITY,
+        ['ID', 'Name'],
+        '',
+    );
+    if (res.LimitExceeded || !res.Rows || res.Rows.length === 0) {
+        return [];
+    }
+    return Array.from(
+        new UUIDSet(
+            res.Rows
+                .filter((r) => Boolean(r.Name && r.Name.trim().toLowerCase() === targetLower && r.ID))
+                .map((r) => r.ID),
+        ),
+    );
 }
 
 async function allPrincipalsApproveGraph(
@@ -657,6 +809,111 @@ async function allPrincipalsApproveGraph(
     return true;
 }
 
+async function resolveUnbackedTaxonomyProvisionalConceptIds(
+    conceptIds: readonly string[],
+    ctx: VisibilityRuleContext,
+): Promise<{ readonly ConceptIDs: UUIDSet; readonly LimitExceeded: boolean }> {
+    const out = new UUIDSet();
+    if (
+        conceptIds.length === 0 ||
+        !isRunViewProvider(ctx.Provider) ||
+        !ctx.Provider.EntityByName(PROPOSAL_LEDGER_ENTITY) ||
+        !ctx.Provider.EntityByName(PROPOSAL_SOURCE_ENTITY)
+    ) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+    let systemUser: UserInfo | null = null;
+    try {
+        systemUser = (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? null;
+    } catch (err: unknown) {
+        LogError(
+            `CoreVisibilityRules: failed resolving system user for Provisional taxonomy lookup: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+    if (!systemUser) {
+        LogError('CoreVisibilityRules: system user unavailable for Provisional taxonomy lookup; failing closed.');
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const proposalRes = await readRuleRowsByIdChunks<{ ID: string; AppliedGraphConceptID: string | null }>(
+        ctx,
+        systemUser,
+        PROPOSAL_LEDGER_ENTITY,
+        ['ID', 'AppliedGraphConceptID'],
+        'AppliedGraphConceptID',
+        conceptIds,
+        `[Status] = 'Applied' AND [ProposalType] = 'Create Canon Concept' AND [SamplerStrategy] = '${EscapeSQLString(TAXONOMY_IMPORT_SAMPLER_STRATEGY)}'`,
+    );
+    if (proposalRes.LimitExceeded) {
+        return { ConceptIDs: out, LimitExceeded: true };
+    }
+    if (!proposalRes.Rows || proposalRes.Rows.length === 0) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const proposalIds = proposalRes.Rows.map((r) => r.ID).filter((id): id is string => Boolean(id));
+    const sourceRes = await readRuleRowsByIdChunks<{ ID: string; ProposalID: string | null }>(
+        ctx,
+        systemUser,
+        PROPOSAL_SOURCE_ENTITY,
+        ['ID', 'ProposalID'],
+        'ProposalID',
+        proposalIds,
+    );
+    if (sourceRes.LimitExceeded) {
+        return { ConceptIDs: out, LimitExceeded: true };
+    }
+    if (!sourceRes.Rows) {
+        return { ConceptIDs: out, LimitExceeded: false };
+    }
+
+    const backedProposalIds = new UUIDSet(
+        sourceRes.Rows.map((s) => s.ProposalID).filter((id): id is string => Boolean(id)),
+    );
+    for (const row of proposalRes.Rows) {
+        if (row.ID && row.AppliedGraphConceptID && !backedProposalIds.Has(row.ID)) {
+            out.Add(row.AppliedGraphConceptID);
+        }
+    }
+    return { ConceptIDs: out, LimitExceeded: false };
+}
+
+async function readRuleRowsByIdChunks<T extends WithID>(
+    ctx: VisibilityRuleContext,
+    principal: UserInfo,
+    entityName: string,
+    fields: string[],
+    idColumn: string,
+    ids: readonly string[],
+    extraPredicate?: string,
+): Promise<RuleRowReadResult<T>> {
+    if (ids.length === 0) {
+        return { Rows: [], LimitExceeded: false };
+    }
+    const collected: T[] = [];
+    for (let offset = 0; offset < ids.length; offset += VISIBILITY_ID_BATCH_SIZE) {
+        const chunk = ids.slice(offset, offset + VISIBILITY_ID_BATCH_SIZE);
+        const inClause = BuildSqlInClause(idColumn, chunk);
+        const filter = extraPredicate ? `${extraPredicate} AND ${inClause}` : inClause;
+        const res = await readRuleRows<T>(ctx, principal, entityName, fields, filter);
+        if (res.LimitExceeded) {
+            return { Rows: null, LimitExceeded: true };
+        }
+        if (res.Rows === null) {
+            return { Rows: null, LimitExceeded: false };
+        }
+        collected.push(...res.Rows);
+        if (collected.length > MAX_VISIBILITY_PROVENANCE_ROWS) {
+            LogError(
+                `CoreVisibilityRules: "${entityName}" exceeded cumulative safety ceiling of ${MAX_VISIBILITY_PROVENANCE_ROWS} rows; failing closed.`,
+            );
+            return { Rows: null, LimitExceeded: true };
+        }
+    }
+    return { Rows: collected, LimitExceeded: false };
+}
+
 async function readRuleRows<T extends WithID>(
     ctx: VisibilityRuleContext,
     principal: UserInfo,
@@ -673,7 +930,8 @@ async function readRuleRows<T extends WithID>(
     // Findings 386 & 402: keyset-page via AfterKey on [ID] ASC so mid-read deletes can never
     // shift offsets and skip a private SourcedFrom edge, failing closed with an explicit D38
     // limit reason if the 100k safety ceiling is exceeded.
-    while (true) {
+    let hasMore = true;
+    while (hasMore) {
         const res: RunViewResult<T> = await rv.RunView<T>(
             {
                 EntityName: entityName,
@@ -700,7 +958,8 @@ async function readRuleRows<T extends WithID>(
             return { Rows: null, LimitExceeded: true };
         }
         if (page.length < VISIBILITY_PROVENANCE_PAGE_SIZE) {
-            return { Rows: collected, LimitExceeded: false };
+            hasMore = false;
+            break;
         }
         const lastRow = page[page.length - 1];
         const nextId = typeof lastRow?.ID === 'string' ? lastRow.ID.trim() : '';
@@ -712,6 +971,7 @@ async function readRuleRows<T extends WithID>(
         lastIdNorm = nextIdNorm;
         afterKey = CompositeKey.FromID(nextId); // first-pk-ok: all core visibility entities use single GUID PK 'ID'
     }
+    return { Rows: collected, LimitExceeded: false };
 }
 
 /** Tree-shaking anchor registering all core {@link BaseVisibilityRule} classes. */

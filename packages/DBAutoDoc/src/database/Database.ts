@@ -155,6 +155,8 @@ export class Introspector {
           isNullable: col.isNullable,
           isPrimaryKey: col.isPrimaryKey,
           isForeignKey: col.isForeignKey,
+          isCatalogPrimaryKey: col.isPrimaryKey,
+          isCatalogForeignKey: col.isForeignKey,
           ...(declaredTargets.has(col.name) ? { foreignKeyReferences: declaredTargets.get(col.name) } : {}),
           checkConstraint: col.checkConstraint,
           defaultValue: col.defaultValue,

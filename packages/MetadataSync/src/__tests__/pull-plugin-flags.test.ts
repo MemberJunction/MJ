@@ -120,4 +120,14 @@ describe('mj sync pull forwards its field flags', () => {
     expect((SyncPullPlugin.flags['update-existing'] as { allowNo?: boolean }).allowNo).toBe(true);
     expect((SyncPullPlugin.flags['create-new'] as { allowNo?: boolean }).allowNo).toBe(true);
   });
+
+  it('defaults --include-overrides to false and forwards true when set', async () => {
+    expect(SyncPullPlugin.flags['include-overrides'].default).toBe(false);
+
+    await runPull({});
+    expect(received?.includeOverrides).toBeUndefined();
+
+    await runPull({ 'include-overrides': true });
+    expect(received?.includeOverrides).toBe(true);
+  });
 });

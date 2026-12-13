@@ -13,7 +13,6 @@ import { createHash } from 'node:crypto';
 import {
     LogError,
     LogWarning,
-    Metadata,
     WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
@@ -80,12 +79,11 @@ export function SanitizeStructuralEdgesForPrincipals(
     if (edges.length === 0) {
         return [];
     }
-    const hasEntityByName = typeof provider?.EntityByName === 'function';
-    const graphEdgesEntity = hasEntityByName ? provider.EntityByName(GRAPH_EDGES_ENTITY) : undefined;
+    const graphEdgesEntity = provider ? provider.EntityByName(GRAPH_EDGES_ENTITY) : undefined;
     const canReadStoredEdgeDesc = graphEdgesEntity ? IsFieldReadableByAll(graphEdgesEntity, 'Description', principals) : false;
-    const entitiesEntity = hasEntityByName ? provider.EntityByName(ENTITIES_ENTITY_NAME) : undefined;
+    const entitiesEntity = provider ? provider.EntityByName(ENTITIES_ENTITY_NAME) : undefined;
     const canReadEntitiesName = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Name', principals) : false;
-    const entityFieldsEntity = hasEntityByName ? provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME) : undefined;
+    const entityFieldsEntity = provider ? provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME) : undefined;
     const canReadEntityFieldsName = entityFieldsEntity ? IsFieldReadableByAll(entityFieldsEntity, 'Name', principals) : false;
     const entitiesById = IndexByUUID(provider?.Entities ?? []);
 
@@ -138,8 +136,21 @@ export function SanitizeStructuralEdgesForPrincipals(
             IsDirected: edge.IsDirected,
             Weight: edge.Weight,
             Description: description,
+            Status: edge.Status,
         };
     });
+}
+
+/** D34 random-holdout telemetry payload persisted on BOTH Holdout and Control arms (Findings 597 & 1172). */
+export interface PersistRandomHoldoutTelemetry {
+    readonly Arm: 'Holdout' | 'Control';
+    readonly Bucket: number;
+    readonly WithheldConcepts: readonly CanonResolvedConceptItem[];
+    readonly DecisionClass: string;
+    readonly HoldoutRate: number;
+    readonly Seed: string;
+    /** Optional graph ID anchoring the arm-marker row when a holdout-enabled run resolves zero concepts. */
+    readonly AnchorGraphID?: string | null;
 }
 
 /** Parameters for writing `'Injected'`, `'Withheld'`, and optional `'Retrieved'` telemetry rows. */
@@ -154,43 +165,152 @@ export interface PersistContextTelemetryParams {
     /** Rendered structural subgraph edges to record as `'Injected'` (Finding 559 / D13). */
     readonly InjectedStructuralEdges?: readonly CanonStructuralEdgeItem[];
     readonly WithheldConcepts: readonly CanonWithheldConceptTrace[];
+    /** D34 per-decision-class random-holdout withholdings persisted with the run (Finding 597). */
+    readonly RandomHoldout?: PersistRandomHoldoutTelemetry | null;
     readonly RetrievedConcepts?: readonly CanonResolvedConceptItem[];
     readonly RecordRetrieved: boolean;
     readonly ContextUser: UserInfo;
     readonly Provider?: IMetadataProvider;
 }
 
-/**
- * Persists `MJ: AI Agent Context Items` rows for:
- * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`)
- * - Every withheld/hidden/redacted concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
- *   storing ZERO hidden concept text — only `GraphConceptID` and structured outcome metadata; Frozen Test #7)
- * - Optionally every retrieved concept (`EventType = 'Retrieved'`) when `RecordRetrieved` is `true`
- *
- * Requires either `AgentRunID` or `AgentSessionID` (entity table-level validation rule).
- * Returns the IDs of all persisted rows.
- */
-export async function PersistCanonContextItems(
-    params: PersistContextTelemetryParams,
-): Promise<string[]> {
-    const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
-    if (!hasRunOrSession) {
-        return [];
-    }
-    const provider = params.Provider ?? Metadata.Provider;
-    if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
-        return [];
-    }
-    const writer = await resolveTelemetryWriter(provider, params.ContextUser);
-    const createdIds: string[] = [];
+interface TelemetryRunScope {
+    readonly AgentRunID: string | null;
+    readonly AgentRunStepID: string | null;
+    readonly AgentSessionID: string | null;
+    readonly ConversationDetailID: string | null;
+}
 
-    // 1. Optional Retrieved rows
+type ContextItemSavePayload =
+    | ({ readonly Kind: 'Concept' } & SaveConceptContextItemInput)
+    | ({ readonly Kind: 'Structural' } & SaveStructuralContextItemInput);
+
+function buildTelemetryRunScope(params: {
+    readonly AgentRunID?: string | null;
+    readonly AgentRunStepID?: string | null;
+    readonly AgentSessionID?: string | null;
+    readonly ConversationDetailID?: string | null;
+}): TelemetryRunScope {
+    return {
+        AgentRunID: params.AgentRunID ?? null,
+        AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
+        AgentSessionID: params.AgentSessionID ?? null,
+        ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+    };
+}
+
+function buildHoldoutDetailsFragment(
+    holdout: PersistRandomHoldoutTelemetry | null | undefined,
+): Partial<CanonContextItemDetails> {
+    if (!holdout) {
+        return {};
+    }
+    return {
+        HoldoutArm: holdout.Arm,
+        HoldoutBucket: holdout.Bucket,
+        HoldoutDecisionClass: holdout.DecisionClass,
+        HoldoutRate: holdout.HoldoutRate,
+        HoldoutSeed: holdout.Seed,
+    };
+}
+
+function buildAllowedConceptPayload(
+    concept: CanonResolvedConceptItem,
+    eventType: 'Retrieved' | 'Injected',
+    rank: number,
+    scope: TelemetryRunScope,
+    holdout?: PersistRandomHoldoutTelemetry | null,
+): ContextItemSavePayload {
+    const details: CanonContextItemDetails = {
+        Version: 1,
+        Strategy: concept.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
+        Lane: 'Canon',
+        EffectiveScore: roundScore4(concept.Score),
+        StatusAtInjection: concept.Status,
+        IsCanonicalAtInjection: concept.Status === 'Approved',
+        VisibilityOutcome: 'Allowed',
+        GraphID: concept.GraphID,
+        OriginRoute: concept.OriginRoute,
+        ...(eventType === 'Injected' ? buildHoldoutDetailsFragment(holdout) : {}),
+    };
+    return {
+        Kind: 'Concept',
+        ...scope,
+        EventType: eventType,
+        GraphConceptID: concept.ConceptID,
+        Rank: rank,
+        Similarity: clampDecimal54(concept.Score),
+        Details: details,
+    };
+}
+
+function buildConceptContextItemPayloads(
+    params: PersistContextTelemetryParams,
+    scope: TelemetryRunScope,
+): {
+    readonly Retrieved: ContextItemSavePayload[];
+    readonly Injected: ContextItemSavePayload[];
+    readonly Withheld: ContextItemSavePayload[];
+    readonly InjectedConceptCount: number;
+    readonly HoldoutRowRecorded: boolean;
+} {
+    const retrieved: ContextItemSavePayload[] = [];
     if (params.RecordRetrieved && params.RetrievedConcepts && params.RetrievedConcepts.length > 0) {
         const seenRetrieved = new UUIDSet();
         for (let i = 0; i < params.RetrievedConcepts.length; i++) {
             const c = params.RetrievedConcepts[i];
             if (seenRetrieved.Has(c.ConceptID)) continue;
             seenRetrieved.Add(c.ConceptID);
+            retrieved.push(buildAllowedConceptPayload(c, 'Retrieved', i + 1, scope));
+        }
+    }
+
+    const injected: ContextItemSavePayload[] = [];
+    const seenInjected = new UUIDSet();
+    for (let i = 0; i < params.InjectedConcepts.length; i++) {
+        const c = params.InjectedConcepts[i];
+        if (seenInjected.Has(c.ConceptID)) continue;
+        seenInjected.Add(c.ConceptID);
+        injected.push(buildAllowedConceptPayload(c, 'Injected', i + 1, scope, params.RandomHoldout));
+    }
+
+    // Frozen Test #7 — visibility outcome recorded with ZERO hidden concept text.
+    const withheld: ContextItemSavePayload[] = [];
+    const seenWithheld = new UUIDSet();
+    for (const w of params.WithheldConcepts) {
+        if (!w.ConceptID || seenWithheld.Has(w.ConceptID) || seenInjected.Has(w.ConceptID)) {
+            continue;
+        }
+        seenWithheld.Add(w.ConceptID);
+        const details: CanonContextItemDetails = {
+            Version: 1,
+            Strategy: w.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
+            Lane: 'Canon',
+            VisibilityOutcome: w.VisibilityOutcome,
+            WithholdReason: 'Permission',
+            GraphID: w.GraphID,
+            OriginRoute: w.OriginRoute,
+        };
+        withheld.push({
+            Kind: 'Concept',
+            ...scope,
+            EventType: 'Withheld',
+            GraphConceptID: w.ConceptID,
+            Rank: null,
+            Similarity: clampDecimal54(w.Score),
+            Details: details,
+        });
+    }
+
+    // D34 / Findings 597 & 1172 — persist random-holdout withholdings AND arm/bucket metadata on BOTH arms.
+    let holdoutWithheldCount = 0;
+    if (params.RandomHoldout && params.RandomHoldout.WithheldConcepts.length > 0) {
+        const holdoutFragment = buildHoldoutDetailsFragment(params.RandomHoldout);
+        for (const c of params.RandomHoldout.WithheldConcepts) {
+            if (!c.ConceptID || seenWithheld.Has(c.ConceptID) || seenInjected.Has(c.ConceptID)) {
+                continue;
+            }
+            seenWithheld.Add(c.ConceptID);
+            holdoutWithheldCount++;
             const details: CanonContextItemDetails = {
                 Version: 1,
                 Strategy: c.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
@@ -199,60 +319,80 @@ export async function PersistCanonContextItems(
                 StatusAtInjection: c.Status,
                 IsCanonicalAtInjection: c.Status === 'Approved',
                 VisibilityOutcome: 'Allowed',
+                WithholdReason: 'Random Holdout',
+                ...holdoutFragment,
                 GraphID: c.GraphID,
                 OriginRoute: c.OriginRoute,
             };
-            const id = await saveConceptContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-                EventType: 'Retrieved',
+            withheld.push({
+                Kind: 'Concept',
+                ...scope,
+                EventType: 'Withheld',
                 GraphConceptID: c.ConceptID,
-                Rank: i + 1,
+                Rank: null,
                 Similarity: clampDecimal54(c.Score),
                 Details: details,
             });
-            if (id) createdIds.push(id);
         }
     }
 
-    // 2. Injected rows (shown concepts)
-    const seenInjected = new UUIDSet();
-    for (let i = 0; i < params.InjectedConcepts.length; i++) {
-        const c = params.InjectedConcepts[i];
-        if (seenInjected.Has(c.ConceptID)) continue;
-        seenInjected.Add(c.ConceptID);
-        const details: CanonContextItemDetails = {
-            Version: 1,
-            Strategy: c.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
-            Lane: 'Canon',
-            EffectiveScore: roundScore4(c.Score),
-            StatusAtInjection: c.Status,
-            IsCanonicalAtInjection: c.Status === 'Approved',
-            VisibilityOutcome: 'Allowed',
-            GraphID: c.GraphID,
-            OriginRoute: c.OriginRoute,
-        };
-        const id = await saveConceptContextItem(provider, writer, {
-            AgentRunID: params.AgentRunID ?? null,
-            AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-            AgentSessionID: params.AgentSessionID ?? null,
-            ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-            EventType: 'Injected',
-            GraphConceptID: c.ConceptID,
-            Rank: i + 1,
-            Similarity: clampDecimal54(c.Score),
-            Details: details,
-        });
-        if (id) createdIds.push(id);
-    }
+    return {
+        Retrieved: retrieved,
+        Injected: injected,
+        Withheld: withheld,
+        InjectedConceptCount: seenInjected.Size,
+        HoldoutRowRecorded: Boolean(params.RandomHoldout) && (injected.length > 0 || holdoutWithheldCount > 0),
+    };
+}
 
-    // 2b. Injected rows for admitted structural subgraph nodes (Finding 542 / D13)
+function buildHoldoutArmMarkerPayload(
+    holdout: PersistRandomHoldoutTelemetry | null | undefined,
+    alreadyRecorded: boolean,
+    scope: TelemetryRunScope,
+    provider: IMetadataProvider,
+): ContextItemSavePayload[] {
+    if (!holdout || alreadyRecorded) {
+        return [];
+    }
+    const anchorGraphId = holdout.AnchorGraphID?.trim() || null;
+    const graphsEntityId = anchorGraphId ? provider.EntityByName(GRAPHS_ENTITY)?.ID?.trim() || '' : '';
+    const runsEntityId = provider.EntityByName('MJ: AI Agent Runs')?.ID?.trim() || '';
+    const itemEntityId = graphsEntityId || runsEntityId || provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)?.ID?.trim() || '';
+    const itemRecordId = (graphsEntityId && anchorGraphId) || scope.AgentRunID || scope.AgentSessionID || holdout.Seed;
+    if (!itemEntityId || !itemRecordId) {
+        return [];
+    }
+    return [
+        {
+            Kind: 'Structural',
+            ...scope,
+            EventType: 'Other',
+            ItemEntityID: itemEntityId,
+            ItemRecordID: itemRecordId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH),
+            Rank: null,
+            Similarity: null,
+            Details: {
+                Version: 1,
+                Strategy: 'Other',
+                Lane: 'Canon',
+                VisibilityOutcome: 'Allowed',
+                ...buildHoldoutDetailsFragment(holdout),
+                ...(anchorGraphId ? { GraphID: anchorGraphId } : {}),
+            },
+        },
+    ];
+}
+
+function buildStructuralContextItemPayloads(
+    params: PersistContextTelemetryParams,
+    scope: TelemetryRunScope,
+    provider: IMetadataProvider,
+    conceptRankOffset: number,
+): ContextItemSavePayload[] {
+    const payloads: ContextItemSavePayload[] = [];
     const injectedStructuralNodes = params.InjectedStructuralNodes ?? [];
     if (injectedStructuralNodes.length > 0) {
         const seenStructural = new Set<string>();
-        const rankOffset = seenInjected.Size;
         for (let i = 0; i < injectedStructuralNodes.length; i++) {
             const node = injectedStructuralNodes[i];
             const entityId = node.EntityID?.trim() || provider.EntityByName(node.EntityName)?.ID?.trim() || '';
@@ -262,36 +402,31 @@ export async function PersistCanonContextItems(
             if (seenStructural.has(dedupKey)) continue;
             seenStructural.add(dedupKey);
             const score = typeof node.PathWeight === 'number' && Number.isFinite(node.PathWeight) ? node.PathWeight : 1;
-            const details: CanonContextItemDetails = {
-                Version: 1,
-                Strategy: 'Graph Expansion',
-                Lane: 'Canon',
-                EffectiveScore: roundScore4(score),
-                VisibilityOutcome: 'Allowed',
-                OriginRoute: 'Subgraph',
-            };
-            const id = await saveStructuralContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+            payloads.push({
+                Kind: 'Structural',
+                ...scope,
                 EventType: 'Injected',
                 ItemEntityID: entityId,
                 ItemRecordID: recordId,
-                Rank: rankOffset + i + 1,
+                Rank: conceptRankOffset + i + 1,
                 Similarity: clampDecimal54(score),
-                Details: details,
+                Details: {
+                    Version: 1,
+                    Strategy: 'Graph Expansion',
+                    Lane: 'Canon',
+                    EffectiveScore: roundScore4(score),
+                    VisibilityOutcome: 'Allowed',
+                    OriginRoute: 'Subgraph',
+                },
             });
-            if (id) createdIds.push(id);
         }
     }
 
-    // 2c. Injected rows for rendered structural subgraph edges (Finding 559 / D13)
     const injectedStructuralEdges = params.InjectedStructuralEdges ?? [];
     if (injectedStructuralEdges.length > 0) {
         const graphEdgesEntityId = provider.EntityByName(GRAPH_EDGES_ENTITY)?.ID?.trim() || '';
         const seenEdges = new Set<string>();
-        const edgeRankOffset = seenInjected.Size + injectedStructuralNodes.length;
+        const edgeRankOffset = conceptRankOffset + injectedStructuralNodes.length;
         for (let i = 0; i < injectedStructuralEdges.length; i++) {
             const edge = injectedStructuralEdges[i];
             const entityId =
@@ -312,60 +447,96 @@ export async function PersistCanonContextItems(
             if (seenEdges.has(dedupKey)) continue;
             seenEdges.add(dedupKey);
             const score = typeof edge.Weight === 'number' && Number.isFinite(edge.Weight) ? edge.Weight : 1;
-            const details: CanonContextItemDetails = {
-                Version: 1,
-                Strategy: 'Graph Expansion',
-                Lane: 'Canon',
-                EffectiveScore: roundScore4(score),
-                VisibilityOutcome: 'Allowed',
-                OriginRoute: 'Subgraph',
-            };
-            const id = await saveStructuralContextItem(provider, writer, {
-                AgentRunID: params.AgentRunID ?? null,
-                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-                AgentSessionID: params.AgentSessionID ?? null,
-                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+            payloads.push({
+                Kind: 'Structural',
+                ...scope,
                 EventType: 'Injected',
                 ItemEntityID: entityId,
                 ItemRecordID: recordId,
                 Rank: edgeRankOffset + i + 1,
                 Similarity: clampDecimal54(score),
-                Details: details,
+                Details: {
+                    Version: 1,
+                    Strategy: 'Graph Expansion',
+                    Lane: 'Canon',
+                    EffectiveScore: roundScore4(score),
+                    VisibilityOutcome: 'Allowed',
+                    OriginRoute: 'Subgraph',
+                },
             });
-            if (id) createdIds.push(id);
         }
     }
 
-    // 3. Withheld rows (Frozen Test #7 — visibility outcome recorded with ZERO hidden text)
-    const seenWithheld = new UUIDSet();
-    for (const w of params.WithheldConcepts) {
-        if (!w.ConceptID || seenWithheld.Has(w.ConceptID) || seenInjected.Has(w.ConceptID)) {
-            continue;
-        }
-        seenWithheld.Add(w.ConceptID);
-        const details: CanonContextItemDetails = {
-            Version: 1,
-            Strategy: w.OriginRoute === 'Semantic' ? 'Semantic' : 'Graph Expansion',
-            Lane: 'Canon',
-            VisibilityOutcome: w.VisibilityOutcome,
-            GraphID: w.GraphID,
-            OriginRoute: w.OriginRoute,
-        };
-        const id = await saveConceptContextItem(provider, writer, {
-            AgentRunID: params.AgentRunID ?? null,
-            AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
-            AgentSessionID: params.AgentSessionID ?? null,
-            ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
-            EventType: 'Withheld',
-            GraphConceptID: w.ConceptID,
-            Rank: null,
-            Similarity: clampDecimal54(w.Score),
-            Details: details,
-        });
+    return payloads;
+}
+
+async function persistContextItemBatch(
+    provider: IMetadataProvider,
+    writer: UserInfo,
+    payloads: readonly ContextItemSavePayload[],
+): Promise<string[]> {
+    const createdIds: string[] = [];
+    for (const payload of payloads) {
+        const id =
+            payload.Kind === 'Concept'
+                ? await saveConceptContextItem(provider, writer, payload)
+                : await saveStructuralContextItem(provider, writer, payload);
         if (id) createdIds.push(id);
     }
-
     return createdIds;
+}
+
+/**
+ * Persists `MJ: AI Agent Context Items` rows for:
+ * - Every shown concept (`EventType = 'Injected'`, `VisibilityOutcome = 'Allowed'`, stamped with
+ *   `HoldoutArm`/`HoldoutBucket`/`HoldoutRate`/`HoldoutSeed`/`HoldoutDecisionClass` on both arms when holdout is enabled)
+ * - Every admitted structural subgraph node/edge (`EventType = 'Injected'`, `ItemType = 'Other'`)
+ * - Every permission-withheld concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Hidden' | 'Redacted'`,
+ *   `WithholdReason = 'Permission'`, storing ZERO hidden concept text; Frozen Test #7)
+ * - Every D34 random-holdout concept (`EventType = 'Withheld'`, `VisibilityOutcome = 'Allowed'`,
+ *   `WithholdReason = 'Random Holdout'`, plus arm/bucket/rate/seed/class metadata) and an arm-marker row
+ *   when holdout is enabled on a zero-concept run (Findings 597 & 1172)
+ * - Optionally every retrieved concept (`EventType = 'Retrieved'`) when `RecordRetrieved` is `true`
+ *
+ * Requires either `AgentRunID` or `AgentSessionID` (entity table-level validation rule).
+ * Returns the IDs of all persisted rows.
+ */
+export async function PersistCanonContextItems(
+    params: PersistContextTelemetryParams,
+): Promise<string[]> {
+    if (!params.AgentRunID && !params.AgentSessionID) {
+        return [];
+    }
+    const provider = params.Provider ?? params.ContextUser?.OwningProvider;
+    if (!provider) {
+        LogWarning('CanonContextTelemetry: skipping PersistCanonContextItems because no metadata provider or ContextUser.OwningProvider is available.');
+        return [];
+    }
+    if (!provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+        return [];
+    }
+    const writer = await resolveTelemetryWriter(provider, params.ContextUser);
+    const scope = buildTelemetryRunScope(params);
+    const conceptPayloads = buildConceptContextItemPayloads(params, scope);
+    const structuralPayloads = buildStructuralContextItemPayloads(
+        params,
+        scope,
+        provider,
+        conceptPayloads.InjectedConceptCount,
+    );
+    const armMarkerPayloads = buildHoldoutArmMarkerPayload(
+        params.RandomHoldout,
+        conceptPayloads.HoldoutRowRecorded,
+        scope,
+        provider,
+    );
+    return persistContextItemBatch(provider, writer, [
+        ...conceptPayloads.Retrieved,
+        ...conceptPayloads.Injected,
+        ...structuralPayloads,
+        ...conceptPayloads.Withheld,
+        ...armMarkerPayloads,
+    ]);
 }
 
 /**
@@ -435,9 +606,12 @@ export async function RecordCitedCanonConcepts(
 
     const createdContextItemIDs: string[] = [];
     const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
-    const provider = params.Provider ?? Metadata.Provider;
+    const provider = params.Provider ?? params.ContextUser?.OwningProvider;
     const hasAnyCited = citedIds.length > 0 || citedStructuralNodes.length > 0;
-    if (hasRunOrSession && hasAnyCited && provider && typeof provider.EntityByName === 'function' && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+    if (hasRunOrSession && hasAnyCited && !provider) {
+        LogWarning('CanonContextTelemetry: skipping RecordCitedCanonConcepts persistence because no metadata provider or ContextUser.OwningProvider is available.');
+    }
+    if (hasRunOrSession && hasAnyCited && provider && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         const writer = await resolveTelemetryWriter(provider, params.ContextUser);
         const citationSource = params.CitationSource ?? 'Agent Response';
         for (let i = 0; i < citedIds.length; i++) {
@@ -534,8 +708,12 @@ export async function EmitCanonGapAlerts(params: EmitGapAlertsParams): Promise<s
     if (params.UnknownTerms.length === 0 && params.AmbiguousTerms.length === 0) {
         return [];
     }
-    const provider = params.Provider ?? Metadata.Provider;
-    if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName(AUDIT_LOGS_ENTITY)) {
+    const provider = params.Provider ?? params.ContextUser?.OwningProvider;
+    if (!provider) {
+        LogWarning('CanonContextTelemetry: skipping EmitCanonGapAlerts because no metadata provider or ContextUser.OwningProvider is available.');
+        return [];
+    }
+    if (!provider.EntityByName(AUDIT_LOGS_ENTITY)) {
         return [];
     }
 

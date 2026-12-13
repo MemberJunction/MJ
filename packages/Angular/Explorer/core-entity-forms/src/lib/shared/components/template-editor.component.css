@@ -107,7 +107,7 @@
 
 .content-version-tab .delete-btn:hover {
     background-color: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
 }
 
 /* New content tab (adding state) */

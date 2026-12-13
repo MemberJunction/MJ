@@ -71,7 +71,7 @@ const mcpServerAgentToolInfoSchema = z.object({
 const oauthProxySettingsSchema = z.object({
     enabled: z.boolean().default(false),
     upstreamProvider: z.string().optional(),
-    clientTtlMs: z.number().default(24 * 60 * 60 * 1000),
+    clientTtlMs: z.number().nonnegative().optional(),
     stateTtlMs: z.number().default(10 * 60 * 1000),
     jwtSigningSecret: z.string().optional(),
     jwtExpiresIn: z.string().default('1h'),
@@ -302,7 +302,9 @@ describe('OAuth Proxy Settings Schema', () => {
     it('should parse empty object with all defaults', () => {
         const result = oauthProxySettingsSchema.parse({});
         expect(result.enabled).toBe(false);
-        expect(result.clientTtlMs).toBe(86400000); // 24h
+        // Unset on purpose: the default depends on whether registrations are signed (never
+        // expire) or held in memory (24h), which the client registry decides.
+        expect(result.clientTtlMs).toBeUndefined();
         expect(result.stateTtlMs).toBe(600000); // 10m
         expect(result.jwtExpiresIn).toBe('1h');
         expect(result.jwtIssuer).toBe('urn:mj:mcp-server');

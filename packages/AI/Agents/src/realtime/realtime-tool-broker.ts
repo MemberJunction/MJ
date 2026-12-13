@@ -23,7 +23,7 @@
  */
 
 import { RealtimeToolCall } from '@memberjunction/ai';
-import { AgentExecutionProgressCallback } from '@memberjunction/ai-core-plus';
+import { AgentExecutionProgressCallback, type RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
 import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
 
 /**
@@ -192,6 +192,16 @@ export interface DelegateToTargetRequest {
      * alongside their own progress plumbing; delegates without progress support may ignore it.
      */
     OnProgress?: AgentExecutionProgressCallback;
+    /**
+     * Server-enforced tool-policy ceiling stamped by the broker (`'read-only'` blocks all mutations
+     * across the delegated target agent and any nested sub-agents).
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /**
+     * When `true` (e.g. multi-party remote call audio is active), marks the delegated turn as carrying
+     * untrusted external input so outbound/governed mutations are additionally gated.
+     */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -340,6 +350,15 @@ export interface RealtimeToolBrokerDeps {
 
     /** Optional error logger. */
     LogError?: RealtimeErrorLogger;
+
+    /**
+     * Server-enforced tool policy ceiling for this broker (`'full'` default, or `'read-only'`).
+     * Stamped onto every {@link DelegateToTargetRequest}.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+
+    /** When `true`, stamps `UntrustedExternalSender: true` onto delegated target requests. */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -365,6 +384,16 @@ export class RealtimeToolBroker {
      */
     constructor(deps: RealtimeToolBrokerDeps) {
         this.deps = deps;
+    }
+
+    /** Effective tool policy ceiling enforced by this broker (`'full'` or `'read-only'`). */
+    public get EffectiveToolPolicy(): RealtimeToolPolicy {
+        return this.deps.ToolPolicy === 'read-only' ? 'read-only' : 'full';
+    }
+
+    /** `true` when this broker runs under a server-enforced `'read-only'` tool-policy ceiling. */
+    public get IsReadOnlyMode(): boolean {
+        return this.EffectiveToolPolicy === 'read-only';
     }
 
     /**
@@ -413,7 +442,9 @@ export class RealtimeToolBroker {
             const result = await this.deps.DelegateToTarget({
                 CallID: call.CallID,
                 Arguments: call.Arguments,
-                AbortSignal: controller.signal
+                AbortSignal: controller.signal,
+                ToolPolicy: this.EffectiveToolPolicy,
+                ...(this.deps.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
             });
             return this.serializeResult(result.Success, result.Output, result.PausedRunID, result.RunID, result.Artifacts);
         } catch (error) {

@@ -136,6 +136,7 @@
     "fields": {
       "Name": "Server Installed Version History",
       "CategoryID": "@lookup:MJ: Query Categories.Name=Admin",
+      "Description": "Owner-only diagnostic query (refused for non-Owner callers under MJ's saved-query security gate A39 because it reads __mj.flyway_schema_history without per-row entity IDs). Lists database migrations installed on the server, most recent first.",
       "UserQuestion": "Show me a list of versions installed on the server in order of most recent version first",
       "SQL": "@file:SQL/server-installed-version-history.sql",
       "Status": "Approved",
@@ -280,8 +281,8 @@
       "ID": "23F8423E-F36B-1410-8D9C-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:02.246Z",
-      "checksum": "0818ef0e819f8c78e0d20245f7a5c1b7966a086c1dbcc8545eef7479743fd01c"
+      "lastModified": "2026-12-10T03:04:55.485Z",
+      "checksum": "f1a9d650781398e8efe3f809d9849616435eda3a2099228604354ea36ccddd88"
     }
   }
 ]

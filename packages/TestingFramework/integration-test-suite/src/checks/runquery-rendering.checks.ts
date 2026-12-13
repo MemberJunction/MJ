@@ -413,6 +413,11 @@ const PARAM_CASES: ParamCase[] = [
     { Label: 'sqlIn numbers', Parameters: { Ids: [3, 5, 7, 240] }, Matches: i => new Set([3, 5, 7, 240]).has(i.ID) },
     { Label: 'sqlDate', Parameters: { Since: '2026-02-15' }, Matches: i => i.CreatedOn >= '2026-02-15' },
     { Label: 'sqlBoolean', Parameters: { OnlyActive: true }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 1', Parameters: { OnlyActive: '1' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text TRUE, padded', Parameters: { OnlyActive: ' TRUE ' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 0', Parameters: { OnlyActive: '0' }, Matches: () => true },
+    { Label: 'boolean from text false', Parameters: { OnlyActive: 'false' }, Matches: () => true },
+    { Label: 'boolean blank text is not given', Parameters: { OnlyActive: '   ' }, Matches: () => true },
     { Label: 'apostrophes', Parameters: { Exact: "O'Brien's note" }, Matches: i => i.Notes === "O'Brien's note" },
     { Label: 'percent sign', Parameters: { Exact: '100% sure' }, Matches: i => i.Notes === '100% sure' },
     { Label: 'underscore', Parameters: { Exact: 'under_score' }, Matches: i => i.Notes === 'under_score' },
@@ -791,11 +796,14 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR3',
-        Name: 'RR3: a required parameter that is missing fails the run; a template default applies when its parameter is omitted',
+        Name: 'RR3: a required parameter that is missing, or a boolean that is not true / false / 1 / 0, fails the run; a template default applies when its parameter is omitted',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const missing = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required') }, ctx.User);
             AssertEqual(missing.Success, false, 'a required parameter that is omitted must fail the run');
+            const unreadable = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Filters'), Parameters: { OnlyActive: 'yes' } }, ctx.User);
+            Assert(!unreadable.Success && /'OnlyActive' must be a boolean \(true, false, 1 or 0\)/.test(unreadable.ErrorMessage ?? ''),
+                `a boolean parameter given 'yes' must fail the run, not read as false; got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
             const supplied = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required'), Parameters: { Category: 'Beta' } }, ctx.User);
             const failures = compareRows('required supplied', supplied, ids(items.filter(i => i.Category === 'Beta')), ['ID'], true);
             const defaulted = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Default') }, ctx.User);
@@ -863,7 +871,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR8',
-        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters and inline dependencies',
+        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters (sqlBoolean reading their text) and inline dependencies',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const rq = new RunQuery();
@@ -876,6 +884,19 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('parameter', templated, ids(items.filter(i => i.Category === 'Gamma')), ['ID'], true));
+            for (const [text, active] of [['false', false], ['0', false], ['True', true], ['1', true]] as const) {
+                const flagged = await rq.ExecuteFromSpec({
+                    SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }} ORDER BY ID`,
+                    UsesTemplate: true,
+                    Parameters: { Active: text },
+                    MaxRows: 1000
+                }, ctx.User);
+                failures.push(...compareRows(`sqlBoolean text '${text}'`, flagged, ids(items.filter(i => i.IsActive === active)), ['ID'], true));
+            }
+            const unreadable = await rq.ExecuteFromSpec({ SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }}`, UsesTemplate: true, Parameters: { Active: 'yes' }, MaxRows: 10 }, ctx.User);
+            if (unreadable.Success || !/Invalid boolean/i.test(unreadable.ErrorMessage ?? '')) {
+                failures.push(`sqlBoolean text 'yes' must fail the run, got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
+            }
             const dependency: QueryDependencySpec = {
                 Name: 'Inline Dep', CategoryPath: '/Inline/', SQL: `SELECT ID, Category FROM ${T} WHERE ID <= 40`
             };
@@ -885,7 +906,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('inline dependency', composed, ids(items.filter(i => i.ID <= 40 && i.Category === 'Delta')), ['ID'], true));
-            FailOnMismatches('RR8', failures, 3);
+            FailOnMismatches('RR8', failures, 8);
         }
     },
     {
@@ -905,12 +926,12 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
 
             if (platform !== 'postgresql') return;
             const changed = await rq.ExecuteFromSpec({ SQL: "SELECT set_config('statement_timeout', '3s', false) AS Changed", MaxRows: 1 }, ctx.User);
-            Assert(changed.Success, `set_config call failed: ${changed.ErrorMessage}`);
+            Assert(!changed.Success, `caller SQL set_config must be refused on PostgreSQL, got success`);
             const failures: string[] = [];
             for (let i = 0; i < 10; i++) {
                 const read = await rq.ExecuteFromSpec({ SQL: "SELECT current_setting('statement_timeout') AS StatementTimeout", MaxRows: 1 }, ctx.User);
                 const value = read.Success ? String(ProjectRows(read.Results, ['StatementTimeout'])[0]?.StatementTimeout) : `error: ${read.ErrorMessage}`;
-                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout set by an earlier call`);
+                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout`);
             }
             FailOnMismatches('RR9 session isolation', failures, 10);
         }

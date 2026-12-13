@@ -46,6 +46,11 @@ const bizAppsItems = ['guides/bizapps.mdx', 'guides/bizapps.md'].some((file) => 
 const cliRefItems = existsSync(path.join(CONTENT_DIR, 'packages/MJCLI/index.md'))
   ? [{ label: 'CLI Reference (mj)', slug: 'packages/mjcli' }]
   : [];
+// Starlight automatically prepends `base` (e.g. `/v6`) to root-relative sidebar links.
+// Guarded on `guides/CHIEF_OF_STAFF_GUIDE.md` so v5 LTS builds (which overlay docs-site/) omit it.
+const cosShowcaseItems = existsSync(path.join(REPO_ROOT, 'guides/CHIEF_OF_STAFF_GUIDE.md'))
+  ? [{ label: 'Chief of Staff Showcase ↗', link: '/chief-of-staff/' }]
+  : [];
 
 export default defineConfig({
   site,
@@ -109,6 +114,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', slug: 'ai-and-agents' },
             { label: 'Agent Skills', slug: 'ai-and-agents/skills' },
+            ...cosShowcaseItems,
           ],
         },
         { label: 'Packages', collapsed: true, autogenerate: { directory: 'packages', collapsed: true } },

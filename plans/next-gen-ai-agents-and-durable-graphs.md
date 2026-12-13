@@ -5,9 +5,9 @@
 - **Created**: 2026-10-29 (Updated 2026-11-02 post-merge of PR #6279)
 - **Reviewed against**: `next` @ `4da222e6aa` (includes merged PR #6279 Semantic Graph schema, Content Pipeline `GraphStage`, `ai-core-plus` DAG similarity/telemetry, and Knowledge Hub `Graphs & Canon` UI)
 - **Related plans**:
-  - [`plans/canon-semantic-graph.md`](canon-semantic-graph.md) — Semantic Graph substrate (`@memberjunction/core-entities` `GraphEngine`) & MJ Canon
-  - [`plans/canon-first-onboarding-and-ambient-health.md`](canon-first-onboarding-and-ambient-health.md) — Shipped in PR #6279 (9 `Graph*` tables, `ContentSource.GraphID`, `GraphStage`, `ai-core-plus` workflow canon)
-  - [`plans/agent-memory-sleep-and-canon.md`](agent-memory-sleep-and-canon.md) — Companion v6.3 plan (PR #6213, `@arie-glazier-bcc`) for SLEEP memory consolidation, REM dreaming, and *Harness²* recursive improvement
+  - [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md) — Semantic Graph substrate (`@memberjunction/core-entities` `GraphEngine`) & MJ Canon
+  - [`plans/complete/canon/canon-first-onboarding-and-ambient-health.md`](complete/canon/canon-first-onboarding-and-ambient-health.md) — Shipped in PR #6279 (9 `Graph*` tables, `ContentSource.GraphID`, `GraphStage`, `ai-core-plus` workflow canon)
+  - [`plans/complete/canon/agent-memory-sleep-and-canon.md`](complete/canon/agent-memory-sleep-and-canon.md) — Companion v6.3 plan (PR #6213, `@arie-glazier-bcc`) for SLEEP memory consolidation, REM dreaming, and *Harness²* recursive improvement
   - [`plans/embeddinggemma-2-local-embeddings.md`](embeddinggemma-2-local-embeddings.md) — Local vector embeddings & Knowledge Hub search pipeline
   - [`packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md`](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) — Additive-only schema and contract evolution rules
 
@@ -186,14 +186,14 @@ sequenceDiagram
 > 4. **Knowledge Hub UI (`@memberjunction/ng-graph-view` + `@memberjunction/ng-dashboards`)**: Interactive `Graphs & Canon` explorer under **Knowledge Hub → Visualize → Graphs & Canon**.
 
 **What Remains for WS-4.2 (Phase 5 Runtime Scope)**:
-1. `GraphEngine`, `CanonGraphEngine`, `BaseGraphEdgeProvider`, the 7 built-in derived edge providers (`ForeignKeyEdgeProvider`, `JoinEntityEdgeProvider`, `QueryEdgeProvider`, `RecordLinkEdgeProvider`, `EntityMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `AlternateBaseViewEdgeProvider`), and the `Get Graph Context` action specified in [`plans/canon-semantic-graph.md`](canon-semantic-graph.md) Phases G1.3–G1.5 & G2 have not yet been implemented on top of PR #6279's merged tables.
+1. `GraphEngine`, `CanonGraphEngine`, `BaseGraphEdgeProvider`, the 7 built-in derived edge providers (`ForeignKeyEdgeProvider`, `JoinEntityEdgeProvider`, `QueryEdgeProvider`, `RecordLinkEdgeProvider`, `EntityMetadataEdgeProvider`, `QueryMetadataEdgeProvider`, `AlternateBaseViewEdgeProvider`), and the `Get Graph Context` action specified in [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md) Phases G1.3–G1.5 & G2 have not yet been implemented on top of PR #6279's merged tables.
 2. `AgentPreExecutionRAG` (`packages/AI/Agents/src/agent-pre-execution-rag.ts`) and `SearchEngine` (`packages/AI/Knowledge/Search/...`) currently fuse vector similarity and full-text lexical lanes via Reciprocal Rank Fusion (RRF), without a structural graph neighborhood lane over `MJ: Graph Concepts` and `MJ: Graph Edges`.
 3. Deterministic pipelines (`packages/AI/Agents/src/pipeline/pipeline-executor.ts`) lack a declarative graph-expansion stage, forcing agents to spend an LLM tool-call turn to discover canonical definitions, narrower/broader `GraphConcept`s, and governing queries.
 
 ### Design (3 Remaining Runtime Deliverables)
 
 #### 1. `GraphEngine` & Built-In `BaseGraphEdgeProvider`s in `@memberjunction/core-entities` + `Get Graph Context` Action
-Following the exact package location and method contract in [`plans/canon-semantic-graph.md`](canon-semantic-graph.md) (reconciling earlier references to `@memberjunction/graph-engine`):
+Following the exact package location and method contract in [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md) (reconciling earlier references to `@memberjunction/graph-engine`):
 - Implement in `packages/MJCoreEntities/src/graph/` and `packages/MJCoreEntities/src/engines/CanonGraphEngine.ts`:
   - `BaseGraphEdgeProvider` (`GetEdges(node, options, contextUser): Promise<GraphEdgeSlice[]>`) + the 7 built-in derived edge providers registered via `@RegisterClass(BaseGraphEdgeProvider, ...)`.
   - `GraphEngine` (`extends BaseEngine<GraphEngine>`):

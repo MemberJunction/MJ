@@ -7,12 +7,15 @@ import {
   MJDatepickerComponent,
   MJWindowComponent,
   MJWindowTitlebarComponent,
+  MJDialogComponent,
+  MJDialogActionsComponent,
   MJDropdownComponent,
   MJComboboxComponent,
   MJPageHeaderComponent,
   MJPageLayoutComponent,
   MJPageBodyComponent,
   MJPageSearchComponent,
+  MJSplitPaneComponent,
   MJFilterPopoverComponent,
   MJFilterPanelComponent,
   MJFilterChipComponent,
@@ -79,6 +82,7 @@ import {
 } from './SystemDiagnostics/system-health-widget.component';
 import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
 import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
+import { AdminMetadataOverridesResourceComponent } from './AdminOverrides/admin-metadata-overrides-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
 import { ThemeStudioResourceComponent } from './ThemeStudio/theme-studio-resource.component';
 import { ThemeManagerDashboardComponent } from './ThemeStudio/theme-manager-dashboard.component';
@@ -156,6 +160,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SystemDiagnosticsComponent,
     HealthObservatoryComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,
@@ -208,12 +213,15 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     MJDatepickerComponent,
     MJWindowComponent,
     MJWindowTitlebarComponent,
+    MJDialogComponent,
+    MJDialogActionsComponent,
     MJDropdownComponent,
     MJComboboxComponent,
     MJPageHeaderComponent,
     MJPageLayoutComponent,
     MJPageBodyComponent,
     MJPageSearchComponent,
+    MJSplitPaneComponent,
     MJFilterPopoverComponent,
     MJFilterPanelComponent,
     MJFilterChipComponent,
@@ -278,6 +286,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SystemHealthWidgetComponent,
     HealthObservatoryComponent,
     AdminLimitsResourceComponent,
+    AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
     ClassRegistryInspectorComponent,

@@ -1,6 +1,6 @@
 /**
  * Guards `guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md` against documentation drift:
- * 1. Verifies every required Canon feature section (Slice 0.8) is documented.
+ * 1. Verifies every required Canon feature section is documented.
  * 2. Indexes TypeScript AST declarations (classes, interfaces, types, functions, constants,
  *    and class/interface members) across the Canon packages and asserts that every symbol,
  *    qualified `Owner.Member` reference, `SCREAMING_SNAKE_CASE` constant / result code,
@@ -30,10 +30,13 @@ const SOURCE_ROOTS = [
     'packages/ContentPipeline/base/src',
     'packages/ContentPipeline/engine/src',
     'packages/Actions/CoreActions/src',
+    'packages/Actions/ContentAutotag/src',
     'packages/Actions/Engine/src',
+    'packages/AI/Agents/src',
     'packages/AI/CorePlus/src',
     'packages/SearchEngine/src',
     'packages/MJCore/src',
+    'packages/MJServer/src',
     'packages/Global/src',
     'packages/GenericDatabaseProvider/src',
 ];
@@ -367,6 +370,7 @@ const NON_TS_CAMEL_OR_PASCAL_TOKENS = new Set([
     'FieldRules',
     'GovernedBy',
     'GraphID',
+    'GraphMaxSectionConcurrency',
     'GraphName',
     'GraphOverlay',
     'GraphRAG',
@@ -451,15 +455,15 @@ describe('CANON_AND_SEMANTIC_GRAPHS_GUIDE.md symbol and feature coverage', () =>
     const guideText = readFileSync(guidePath, 'utf8');
     const index = buildSymbolIndex();
 
-    it('contains dedicated sections for all Slice 0.8 Canon features', () => {
+    it('contains dedicated sections for all core Canon governance and traversal features', () => {
         const requiredSections: Array<{ label: string; pattern: RegExp }> = [
-            { label: 'Find Graph Path / Path Finding', pattern: /^##\s+9\.\s+Path Finding.*Find Graph Path/m },
-            { label: 'RenderCanonDocument', pattern: /^##\s+10\.\s+.*RenderCanonDocument/m },
-            { label: 'Approval Gate (Workstream 5a)', pattern: /^##\s+11\.\s+.*Approval Gate.*Workstream 5a/m },
-            { label: 'Ambiguity Codes (AMBIGUOUS_CONCEPT, NO_MATCH)', pattern: /^##\s+12\.\s+.*AMBIGUOUS_CONCEPT.*NO_MATCH/m },
-            { label: 'Redaction & Provenance Access Policies', pattern: /^##\s+13\.\s+Redaction & Provenance Access Policies/m },
-            { label: 'Artifact -> Concept Edge Direction Contract', pattern: /^##\s+14\.\s+Artifact.*Concept Edge Direction Contract/m },
-            { label: 'Post-Upgrade Edge-Flip Record Processes', pattern: /^##\s+15\.\s+Post-Upgrade Edge-Flip.*Record Processes/m },
+            { label: 'Find Graph Path / Path Finding', pattern: /^#{2,3}\s+.*Path Finding.*Find Graph Path/m },
+            { label: 'RenderCanonDocument', pattern: /^#{2,3}\s+.*RenderCanonDocument/m },
+            { label: 'Approval Gate', pattern: /^#{2,3}\s+.*Approval Gate/m },
+            { label: 'Ambiguity Codes (AMBIGUOUS_CONCEPT, NO_MATCH)', pattern: /^#{2,3}\s+.*AMBIGUOUS_CONCEPT.*NO_MATCH/m },
+            { label: 'Redaction & Provenance Access Policies', pattern: /^#{2,3}\s+.*Redaction & Provenance Access Policies/m },
+            { label: 'Artifact -> Concept Edge Direction Contract', pattern: /^#{2,3}\s+.*Artifact.*Concept Edge Direction Contract/m },
+            { label: 'Edge Maintenance Record Processes', pattern: /^#{2,3}\s+.*Edge Maintenance Record Processes/m },
         ];
         for (const section of requiredSections) {
             expect(guideText, `missing guide section: ${section.label}`).toMatch(section.pattern);

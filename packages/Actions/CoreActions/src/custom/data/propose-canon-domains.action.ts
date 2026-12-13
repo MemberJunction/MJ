@@ -3,6 +3,7 @@ import { BaseAction } from '@memberjunction/actions';
 import { LogError, Metadata } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    DomainProposalConfigurationError,
     DomainProposalSaveError,
     GraphEngine,
     SaveDomainProposals,
@@ -50,7 +51,15 @@ export class ProposeCanonDomainsAction extends BaseAction {
             const provider = params.Provider ?? Metadata.Provider;
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const graphName = GetGraphActionString(params, 'GraphName') ?? ProposeCanonDomainsAction.DEFAULT_GRAPH_NAME;
-            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, params.ContextUser, undefined, provider, 'Read');
+            // Finding 713: standing rule — the user an action run acts for needs Use ('Execute') permission on the graph.
+            const dryRun = GetGraphActionBoolean(params, 'DryRun', true);
+            const graph = await GraphEngine.Instance.GetGraphForUser(
+                graphName,
+                params.ContextUser,
+                undefined,
+                provider,
+                'Execute',
+            );
             if (!graph) {
                 return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${graphName}' was not found or is not active.` };
             }
@@ -59,7 +68,7 @@ export class ProposeCanonDomainsAction extends BaseAction {
             if (proposals.length === 0) {
                 return { Success: true, ResultCode: 'NO_PROPOSALS', Message: `No new domains to propose for '${graph.Name}'.`, Proposals: [] };
             }
-            if (GetGraphActionBoolean(params, 'DryRun', true)) {
+            if (dryRun) {
                 return { Success: true, ResultCode: 'SUCCESS', Message: this.summarize(proposals, 'Would propose'), Proposals: proposals };
             }
             const saved = await SaveDomainProposals(graph, proposals, params.ContextUser, provider);
@@ -93,10 +102,14 @@ export class ProposeCanonDomainsAction extends BaseAction {
                     conceptsCreated > 0
                         ? ` (${conceptsCreated} concept${conceptsCreated === 1 ? '' : 's'} and ${edgesCreated} edge${edgesCreated === 1 ? '' : 's'} saved before failure)`
                         : '';
+                const isConfigErr = error instanceof DomainProposalConfigurationError;
+                const remedy = isConfigErr
+                    ? ' Remedy: ensure the server system user account is configured and active before running Propose Canon Domains with DryRun=false.'
+                    : '';
                 return {
                     Success: false,
-                    ResultCode: 'UNEXPECTED_ERROR',
-                    Message: `Propose Canon Domains failed${partialNote}: ${msg}`,
+                    ResultCode: isConfigErr ? 'CONFIGURATION_ERROR' : 'UNEXPECTED_ERROR',
+                    Message: `Propose Canon Domains failed${partialNote}: ${msg}${remedy}`,
                     ConceptsCreated: conceptsCreated,
                     EdgesCreated: edgesCreated,
                 };

@@ -463,75 +463,66 @@
   </section>
 
   <!-- Confirm Reset Modal Dialog (role="alertdialog", MJ button convention: Confirm LEFT, Cancel RIGHT) -->
-  @if (ResetDialogOpen) {
-    <div class="layer-reset-backdrop" (click)="CloseResetDialog()">
-      <div
-        class="layer-reset-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="layer-reset-dialog-title"
-        aria-describedby="layer-reset-dialog-desc"
-        (click)="$event.stopPropagation()">
-        <div class="reset-dialog-header">
-          <div class="reset-dialog-icon" aria-hidden="true">
-            <i class="fa-solid fa-rotate-left"></i>
-          </div>
-          <div class="reset-dialog-heading">
-            <h3 id="layer-reset-dialog-title" class="reset-dialog-title">
-              Reset layout to {{ BaseDefaultLabel }}?
-            </h3>
-            <p id="layer-reset-dialog-desc" class="reset-dialog-desc">
-              {{ ResetSummaryText }}
-            </p>
-          </div>
+  <mj-dialog
+    [Visible]="ResetDialogOpen"
+    [Role]="'alertdialog'"
+    [Title]="'Reset layout to ' + BaseDefaultLabel + '?'"
+    [AriaDescribedBy]="'layer-reset-dialog-desc'"
+    [Width]="440"
+    (Close)="CloseResetDialog()">
+    <div class="reset-dialog-body">
+      <div class="reset-dialog-header">
+        <div class="reset-dialog-icon" aria-hidden="true">
+          <i class="fa-solid fa-rotate-left"></i>
         </div>
-
-        <label class="reset-snapshot-option">
-          <input
-            type="checkbox"
-            class="reset-snapshot-checkbox"
-            [checked]="SaveSnapshotBeforeReset"
-            (change)="SaveSnapshotBeforeReset = ReadCheckboxChecked($event)" />
-          <span class="reset-snapshot-label">
-            Save a snapshot of my current layout before resetting
-          </span>
-        </label>
-
-        @if (SaveSnapshotBeforeReset) {
-          <div class="reset-snapshot-name-wrap">
-            <input
-              type="text"
-              class="reset-snapshot-name-input"
-              aria-label="Pre-reset snapshot name"
-              placeholder="Optional snapshot name (defaults to timestamp)"
-              [(ngModel)]="ResetSnapshotName"
-              (keydown.enter)="OnConfirmReset()" />
-          </div>
-        }
-
-        <div class="reset-dialog-actions">
-          <button
-            type="button"
-            mjButton
-            Variant="primary"
-            Size="sm"
-            class="layer-reset-confirm-btn"
-            [disabled]="IsSaving"
-            (click)="OnConfirmReset()">
-            <i [class]="SaveSnapshotBeforeReset ? 'fa-solid fa-floppy-disk' : 'fa-solid fa-rotate-left'" aria-hidden="true"></i>
-            {{ SaveSnapshotBeforeReset ? 'Save Snapshot & Reset' : 'Reset Layout' }}
-          </button>
-          <button
-            type="button"
-            mjButton
-            Variant="outline"
-            Size="sm"
-            class="layer-reset-cancel-btn"
-            (click)="CloseResetDialog()">
-            Cancel
-          </button>
-        </div>
+        <p id="layer-reset-dialog-desc" class="reset-dialog-desc">
+          {{ ResetSummaryText }}
+        </p>
       </div>
+
+      <label class="reset-snapshot-option">
+        <input
+          type="checkbox"
+          class="reset-snapshot-checkbox"
+          [checked]="SaveSnapshotBeforeReset"
+          (change)="SaveSnapshotBeforeReset = ReadCheckboxChecked($event)" />
+        <span class="reset-snapshot-label">
+          Save a snapshot of my current layout before resetting
+        </span>
+      </label>
+
+      @if (SaveSnapshotBeforeReset) {
+        <div class="reset-snapshot-name-wrap">
+          <input
+            type="text"
+            class="reset-snapshot-name-input"
+            aria-label="Pre-reset snapshot name"
+            placeholder="Optional snapshot name (defaults to timestamp)"
+            [(ngModel)]="ResetSnapshotName"
+            (keydown.enter)="OnConfirmReset()" />
+        </div>
+      }
     </div>
-  }
+
+    <mj-dialog-actions>
+      <button
+        type="button"
+        mjButton
+        Variant="primary"
+        class="layer-reset-confirm-btn"
+        [Disabled]="IsSaving"
+        (click)="OnConfirmReset()">
+        <i [class]="SaveSnapshotBeforeReset ? 'fa-solid fa-floppy-disk' : 'fa-solid fa-rotate-left'" aria-hidden="true"></i>
+        {{ SaveSnapshotBeforeReset ? 'Save Snapshot & Reset' : 'Reset Layout' }}
+      </button>
+      <button
+        type="button"
+        mjButton
+        Variant="secondary"
+        class="layer-reset-cancel-btn"
+        (click)="CloseResetDialog()">
+        Cancel
+      </button>
+    </mj-dialog-actions>
+  </mj-dialog>
 }

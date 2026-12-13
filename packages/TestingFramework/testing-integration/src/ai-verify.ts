@@ -19,6 +19,20 @@ type Row = Record<string, unknown>;
 const TERMINAL = new Set(['Completed', 'Failed', 'Cancelled']);
 /** An agent run "ran without error" if it completed or intentionally suspended (awaiting feedback/paused). */
 const RAN_OK = new Set(['Completed', 'AwaitingFeedback', 'Paused']);
+/** Tool-calling modes where a turn may legitimately answer with tool calls and empty assistant text. */
+const NATIVE_TOOL_CALLING_MODES = new Set(['Native', 'NativeImplicit', 'NativeRecovered']);
+
+/**
+ * True when a persisted prompt run represents a legitimate pure native tool-call turn: the model
+ * answered via native tool calls with empty assistant text, so `AIPromptRunner.applyChatResultFields`
+ * recorded a native `ToolCallingMode` and deliberately left `ErrorMessage` unset. Empty non-tool-call
+ * turns still populate `ErrorMessage` (or run in a non-native mode) and must keep failing verification.
+ */
+function isNativeToolCallTurnWithEmptyText(row: Row): boolean {
+    const mode = row.ToolCallingMode != null ? String(row.ToolCallingMode) : '';
+    const hasErrorMessage = row.ErrorMessage != null && String(row.ErrorMessage).trim().length > 0;
+    return NATIVE_TOOL_CALLING_MODES.has(mode) && !hasErrorMessage;
+}
 
 /** Fixed inter-attempt delay (ms) for the bounded poll. */
 const FETCH_POLL_INTERVAL_MS = 500;
@@ -83,7 +97,11 @@ export async function VerifyPromptRun(promptRunID: string, user: UserInfo): Prom
     Assert(TERMINAL.has(String(row.Status)), `Prompt run ${promptRunID}: non-terminal Status '${row.Status}' (stuck at Running?)`);
     Assert(row.CompletedAt != null, `Prompt run ${promptRunID}: CompletedAt is null while Status='${row.Status}' (finalize save lost)`);
     if (row.Success === true) {
-        Assert(row.Result != null && String(row.Result).length > 0, `Prompt run ${promptRunID}: succeeded but Result is empty`);
+        const hasResult = row.Result != null && String(row.Result).length > 0;
+        Assert(
+            hasResult || isNativeToolCallTurnWithEmptyText(row),
+            `Prompt run ${promptRunID}: succeeded but Result is empty`
+        );
         Assert(Number(row.ExecutionTimeMS) > 0, `Prompt run ${promptRunID}: succeeded but ExecutionTimeMS not recorded`);
     }
     return row;

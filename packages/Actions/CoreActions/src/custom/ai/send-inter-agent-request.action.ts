@@ -6,7 +6,13 @@ import { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { VerifyApprovedAgentRequest } from './chief-of-staff-approval-helper';
+import {
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
+    ResolveUserInfoForTemplateRouting,
+    VerifyApprovedAgentRequest,
+} from './chief-of-staff-approval-helper';
 
 
 /**
@@ -121,7 +127,12 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
 
-            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId);
+            const targetUserInfo = await ResolveUserInfoForTemplateRouting(
+                targetUserId,
+                contextUser,
+                params.Provider ?? Metadata.Provider
+            );
+            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId, targetUserInfo);
             if ('errorResult' in targetResolution) {
                 return targetResolution.errorResult;
             }
@@ -179,15 +190,16 @@ export class SendInterAgentRequestAction extends BaseAction {
                 }
                 const callingAgentId =
                     (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-                    AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID();
+                    GetSafeActiveExecutingAgentID();
                 const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
                 if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Coordinator' && callingAgentId) {
                     const approvalMd = params.Provider ?? Metadata.Provider;
+                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(senderAgent.ID, callingAgentId);
                     const approved = confirmedApprovalRequestId
                         ? await VerifyApprovedAgentRequest(
                               confirmedApprovalRequestId,
                               contextUser.ID,
-                              senderAgent.ID,
+                              allowedAgentIds,
                               contextUser,
                               approvalMd
                           )
@@ -392,82 +404,64 @@ export class SendInterAgentRequestAction extends BaseAction {
     private resolveSenderAgent(
         params: RunActionParams
     ): { agent: (typeof AIEngine.Instance.Agents)[number] } | { errorResult: ActionResultSimple } {
-        const rawAgentId = this.getStringParam(params, 'AgentID');
-        const rawAgentName = this.getStringParam(params, 'AgentName');
-        const contextAgentId = (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() || null;
-
-        let agent: (typeof AIEngine.Instance.Agents)[number] | undefined;
-        let requestedLabel: string;
-        if (contextAgentId) {
-            requestedLabel = contextAgentId;
-            agent = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, contextAgentId));
-            if (agent) {
-                if (rawAgentId && !UUIDsEqual(rawAgentId, agent.ID)) {
-                    return {
-                        errorResult: {
-                            Success: false,
-                            ResultCode: 'PERMISSION_DENIED',
-                            Message: `Sender agent cannot spoof AgentID "${rawAgentId}" while running as "${agent.Name}".`,
-                            Params: params.Params,
-                        },
-                    };
-                }
-                if (rawAgentName && rawAgentName.trim().toLowerCase() !== agent.Name.trim().toLowerCase()) {
-                    return {
-                        errorResult: {
-                            Success: false,
-                            ResultCode: 'PERMISSION_DENIED',
-                            Message: `Sender agent cannot spoof AgentName "${rawAgentName}" while running as "${agent.Name}".`,
-                            Params: params.Params,
-                        },
-                    };
-                }
-            }
-        } else if (rawAgentName) {
-            requestedLabel = rawAgentName;
-            agent = AIEngine.Instance.Agents.find(
-                (a) => a.Name.trim().toLowerCase() === rawAgentName.trim().toLowerCase()
-            );
-        } else {
-            const byId = rawAgentId
-                ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, rawAgentId))
-                : undefined;
-            const defaultCos = AIEngine.Instance.Agents.find(
-                (a) => a.Name.trim().toLowerCase() === 'chief of staff'
-            );
-            agent = byId ?? defaultCos;
-            requestedLabel = rawAgentId ?? 'Chief of Staff';
+        const contextAgentId =
+            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+            GetSafeActiveExecutingAgentID();
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: AIEngine.Instance.Agents,
+            CallingAgentId: contextAgentId,
+            ExplicitAgentId: this.getStringParam(params, 'AgentID'),
+            ExplicitAgentName: this.getStringParam(params, 'AgentName'),
+            DefaultAgentName: 'Chief of Staff',
+        });
+        if (resolution.Status === 'resolved') {
+            return { agent: resolution.Agent };
         }
-
-        if (!agent) {
+        if (resolution.Status === 'denied') {
             return {
                 errorResult: {
                     Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: `Agent "${ requestedLabel }" not found.`,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
                     Params: params.Params,
                 },
             };
         }
-        return { agent };
+        return {
+            errorResult: {
+                Success: false,
+                ResultCode: 'AGENT_NOT_FOUND',
+                Message: `Agent "${resolution.RequestedLabel}" not found.`,
+                Params: params.Params,
+            },
+        };
     }
 
     private resolveRecipientAgent(
         params: RunActionParams,
         senderAgent: (typeof AIEngine.Instance.Agents)[number],
-        targetUserId: string
+        targetUserId: string,
+        targetUserInfo?: UserInfo
     ): { agent: (typeof AIEngine.Instance.Agents)[number] } | { errorResult: ActionResultSimple } {
         const targetAgentId = this.getStringParam(params, 'TargetAgentID');
         const targetAgentName = this.getStringParam(params, 'TargetAgentName');
         const resolveForUser = (
             candidate: (typeof AIEngine.Instance.Agents)[number]
         ): (typeof AIEngine.Instance.Agents)[number] => {
-            if (
-                !candidate.BaseAgentID &&
-                targetUserId &&
-                typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function'
-            ) {
-                return AIEngine.Instance.ResolvePrimaryUserAgentInstance(candidate.ID, targetUserId) ?? candidate;
+            const isRootOrTemplate = !candidate.BaseAgentID || (candidate.InstantiationMode ?? 'None') !== 'None';
+            if (isRootOrTemplate && targetUserId) {
+                if (typeof AIEngine.Instance.ResolvePrimaryUserAgentInstance === 'function') {
+                    const primary = AIEngine.Instance.ResolvePrimaryUserAgentInstance(candidate.ID, targetUserId);
+                    if (primary) {
+                        return primary;
+                    }
+                }
+                if (targetUserInfo && typeof AIEngine.Instance.ResolveNearestTemplateFallback === 'function') {
+                    const nearestTemplate = AIEngine.Instance.ResolveNearestTemplateFallback(candidate.ID, targetUserInfo);
+                    if (nearestTemplate) {
+                        return nearestTemplate;
+                    }
+                }
             }
             return candidate;
         };
@@ -478,8 +472,17 @@ export class SendInterAgentRequestAction extends BaseAction {
             );
             const found =
                 (preferredOwnerId
+                    ? matches.find(
+                          (a) =>
+                              a.OwnerUserID &&
+                              UUIDsEqual(a.OwnerUserID, preferredOwnerId) &&
+                              (a.InstantiationMode ?? 'None') === 'None'
+                      )
+                    : undefined) ??
+                (preferredOwnerId
                     ? matches.find((a) => a.OwnerUserID && UUIDsEqual(a.OwnerUserID, preferredOwnerId))
-                    : undefined) ?? matches[0];
+                    : undefined) ??
+                matches[0];
             if (!found) {
                 return {
                     errorResult: {

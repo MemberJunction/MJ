@@ -240,3 +240,49 @@ describe('EntityCardsComponent — rebuild trigger matrix (content vs selection-
     expect(component.cardViewModels.map((vm) => vm.isSelected)).toEqual([true, false]);
   });
 });
+
+describe('EntityCardsComponent.HighlightMatch — HTML escaping', () => {
+  let component: EntityCardsComponent;
+
+  beforeEach(() => {
+    component = makeComponent();
+    component.entity = richEntity();
+  });
+
+  it('escapes HTML tags and special characters when filterText is empty', () => {
+    component.filterText = '';
+    const result = component.HighlightMatch('<b>Sample & "Item"</b>');
+
+    expect(result).toBe('&lt;b&gt;Sample &amp; &quot;Item&quot;&lt;/b&gt;');
+    expect(result).not.toContain('<b>');
+  });
+
+  it('escapes HTML tags while still rendering highlight spans on matches', () => {
+    component.filterText = 'Sample';
+    const result = component.HighlightMatch('<div data-tag="1">Sample & Notes</div>');
+
+    expect(result).toBe('&lt;div data-tag=&quot;1&quot;&gt;<span class="highlight-match">Sample</span> &amp; Notes&lt;/div&gt;');
+    expect(result).not.toContain('<div');
+  });
+
+  it('escapes HTML in card view model title, subtitle, description, and text fields', () => {
+    component.filterText = 'Alpha';
+    component.records = [
+      {
+        ID: 'aaaa',
+        Name: '<em>Alpha</em> & Co',
+        Status: '<span>Alpha Status</span>',
+        Description: '<b>Alpha</b> summary',
+        IsActive: true,
+        Amount: 100,
+        DueOn: '2026-01-15',
+      },
+    ];
+    component.ngOnInit();
+
+    const vm = component.cardViewModels[0];
+    expect(vm.highlightedTitle).toBe('&lt;em&gt;<span class="highlight-match">Alpha</span>&lt;/em&gt; &amp; Co');
+    expect(vm.highlightedSubtitle).toBe('&lt;span&gt;<span class="highlight-match">Alpha</span> Status&lt;/span&gt;');
+    expect(vm.highlightedDescription).toBe('&lt;b&gt;<span class="highlight-match">Alpha</span>&lt;/b&gt; summary');
+  });
+});

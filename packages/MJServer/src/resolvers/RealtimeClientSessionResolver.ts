@@ -33,7 +33,7 @@
  *
  * @module @memberjunction/server
  */
-import { Resolver, Mutation, Arg, Ctx, Int, Float, ObjectType, Field, PubSub, PubSubEngine } from 'type-graphql';
+import { Resolver, Query, Mutation, Arg, Ctx, Int, Float, ObjectType, InputType, Field, PubSub, PubSubEngine } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
 import { AuthorizationEvaluator, UserInfo, IMetadataProvider, DatabaseProviderBase, LogError, LogErrorEx, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual, IsValidUUID, NormalizeUUID, MJLruCache, GetGlobalObjectStore } from '@memberjunction/global';
@@ -58,6 +58,10 @@ import {
     type PersistedRealtimeMintSnapshot,
     DelegatedRunArtifact,
     RealtimeChannelServerHost,
+    ValidateRealtimeCardEntityLinks,
+    IsNotetakerEnabledByOrg,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    IsNotetakerLiveCallAgentMintTarget,
     RealtimeCoAgentConfig,
     EvaluateRuntimeOverrideAuthorization,
     FindIgnoredRealtimeConfigKeys,
@@ -78,17 +82,27 @@ import {
 import {
     AgentExecutionProgressCallback,
     AppContextSnapshot,
+    IsRealtimeToolPolicy,
     IsValidRealtimeToolDefinition,
+    MinRealtimeToolPolicy,
+    NarrowRealtimeHostNarrowing,
     NormalizeChannelKey,
+    NormalizeRealtimeHostNarrowing,
     ParseRealtimeChannelCandidates,
+    ParseRealtimeHostNarrowing,
     type RealtimeChannelCandidate,
-    type RealtimeSessionClientPolicy
+    type RealtimeHostNarrowing,
+    type RealtimeSessionClientPolicy,
+    type RealtimeToolPolicy,
 } from '@memberjunction/ai-core-plus';
 import {
     ChatMessage,
     ExtractRealtimeTimingConfig,
+    IsRealtimeOutputMode,
+    MinRealtimeOutputMode,
     REALTIME_MAX_SOFT_WINDOW_DURATION_SHARE,
     RealtimeToolDefinition,
+    type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
@@ -310,6 +324,12 @@ interface RealtimeSessionConfig {
      * but readable by the owner, so it is the owner-safe copy (see `PersistedRealtimeMintSnapshot`).
      */
     realtimeMintSnapshot?: PersistedRealtimeMintSnapshot;
+    /** Server-protected output modality (`'audio-and-text'` or `'listen-only'`). */
+    outputMode?: RealtimeOutputMode;
+    /** Server-protected tool-policy ceiling (`'full'` or `'read-only'`). */
+    toolPolicy?: RealtimeToolPolicy;
+    /** Server-protected host narrowing constraints re-applied on token refresh. */
+    hostNarrowing?: RealtimeHostNarrowing;
 }
 
 /**
@@ -416,6 +436,14 @@ export class StartRealtimeClientSessionResult {
      */
     @Field(() => String, { nullable: true })
     EffectiveConfigJson?: string;
+
+    /** Server-resolved effective output modality (`'audio-and-text'` or `'listen-only'`). */
+    @Field(() => String, { nullable: true })
+    OutputMode?: string;
+
+    /** Server-resolved effective tool policy ceiling (`'full'` or `'read-only'`). */
+    @Field(() => String, { nullable: true })
+    ToolPolicy?: string;
 
     /**
      * JSON of the server's resolved channel policy for this session (`RealtimeSessionClientPolicy`):
@@ -581,6 +609,32 @@ export class RefreshRealtimeClientSessionTokenResult {
     ErrorMessage?: string;
 }
 
+/** Input link pair for {@link RealtimeClientSessionResolver.ValidateRealtimeCardLinks}. */
+@InputType()
+export class RealtimeCardLinkInput {
+    @Field(() => String)
+    EntityName: string;
+
+    @Field(() => String)
+    RecordID: string;
+}
+
+/** Per-link server verification result for {@link RealtimeClientSessionResolver.ValidateRealtimeCardLinks}. */
+@ObjectType()
+export class RealtimeCardLinkVerificationOutput {
+    @Field(() => String)
+    EntityName: string;
+
+    @Field(() => String)
+    RecordID: string;
+
+    @Field(() => Boolean)
+    Verified: boolean;
+
+    @Field(() => String, { nullable: true })
+    Reason?: string;
+}
+
 const REFRESH_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 /**
  * Mints per window allowed on top of the planned connection moves: reconnects after a lost connection (OpenAI and xAI
@@ -718,8 +772,17 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         @Arg('channelCandidatesJson', () => String, { nullable: true }) channelCandidatesJson?: string,
         @Arg('showsAgentVideo', () => Boolean, { nullable: true }) showsAgentVideo?: boolean,
         @Arg('conversationBranchId', () => String, { nullable: true }) conversationBranchId?: string,
+        @Arg('hostNarrowingJson', () => String, { nullable: true }) hostNarrowingJson?: string,
     ): Promise<StartRealtimeClientSessionResult> {
         const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
+        if (IsNotetakerLiveCallAgentMintTarget(applicationId)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                throw new Error('Notetaker is disabled for this organization.');
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                throw new Error('Live Call Agent is disabled for this organization.');
+            }
+        }
 
         const coAgentID = await ResolveRealtimeCoAgentID(targetAgentId, coAgentId, contextUser, provider);
         // PAIRING CONSTRAINTS: a co-agent with pairing rows is restricted to that target list
@@ -799,10 +862,11 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             await this.loadConversationHistoryAndArtifacts(
                 verifiedConversationId, prior?.LegIDs ?? [], contextUser, provider, sessionBranchId,
             );
+        const hostNarrowing = ParseRealtimeHostNarrowing(hostNarrowingJson);
         const result = await this.prepareClientSessionOrClose(
             session, coAgentID, effectiveTargetId, contextUser, provider, preferredModelId, clientTools, prior?.Text,
             configOverridesJson, maxSessionSeconds, applicationId, this.parseAppContext(appContextJson), conversationMessages,
-            channelCandidates, showsAgentVideo, conversationArtifacts,
+            channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing,
         );
         await this.stampVerificationPolicy(session, result.EffectiveConfigJson, lastSessionId, contextUser, provider);
         // Best-effort restore of the PRIOR session's persisted channel states (e.g. the whiteboard
@@ -833,6 +897,14 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         }
 
         const config = this.readSessionConfig(session);
+        if (IsNotetakerLiveCallAgentMintTarget(config.applicationID)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Notetaker is disabled for this organization.' };
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Live Call Agent is disabled for this organization.' };
+            }
+        }
         await this.CheckAPIKeyScopeAuthorization('agent:execute', this.mintedTargetAgentID(session.ID, config), userPayload);
         const maxMints = this.resolveRefreshRateLimit(session.ID, config);
         const reservedAtMs = this.reserveRefreshUnderRateLimit(session.ID, maxMints);
@@ -852,11 +924,21 @@ export class RealtimeClientSessionResolver extends ResolverBase {
 
             const runUser = ResolveScopedAnonymousRunUser(contextUser);
             const remainingSeconds = RemainingSessionSeconds(session.Config_);
+            const persistedSnapshot = config.realtimeMintSnapshot
+                ? {
+                      ...config.realtimeMintSnapshot,
+                      ...(config.outputMode ? { outputMode: MinRealtimeOutputMode(config.realtimeMintSnapshot.outputMode, config.outputMode) } : {}),
+                      ...(config.toolPolicy ? { toolPolicy: MinRealtimeToolPolicy(config.realtimeMintSnapshot.toolPolicy, config.toolPolicy) } : {}),
+                      ...(config.hostNarrowing
+                          ? { hostNarrowing: NarrowRealtimeHostNarrowing(config.realtimeMintSnapshot.hostNarrowing, config.hostNarrowing) }
+                          : {}),
+                  }
+                : undefined;
             refreshed = await this.clientSessionService.RefreshClientSessionCredential(
                 {
                     AgentSessionID: session.ID,
                     CoAgentID: session.AgentID,
-                    ...(config.realtimeMintSnapshot ? { PersistedMintSnapshot: config.realtimeMintSnapshot } : {}),
+                    ...(persistedSnapshot ? { PersistedMintSnapshot: persistedSnapshot } : {}),
                     RemainingSessionSeconds: remainingSeconds,
                     ...(allowFreshReopen === true ? { AllowFreshReopen: true } : {}),
                 },
@@ -1152,6 +1234,12 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 OnProgress: this.buildDelegationProgressCallback(pubSub, userPayload, agentSessionId, callId),
                 // Resume a previously-paused delegated run (if any) with the user's answer.
                 ResumeRunID: runIDs.PendingFeedbackRunID,
+                // Server-protected ToolPolicy ceiling read from protected session config / mint snapshot.
+                ToolPolicy: MinRealtimeToolPolicy(
+                    config.toolPolicy,
+                    config.hostNarrowing?.ToolPolicy,
+                    config.realtimeMintSnapshot?.toolPolicy,
+                ),
             },
             runUser,
             provider,
@@ -1831,6 +1919,30 @@ export class RealtimeClientSessionResolver extends ResolverBase {
     }
 
     /**
+     * Live server-side verification for `Cards` channel entity links: checks `EntityByName`,
+     * `CanRead`, session provenance, and live RLS `RunView` as the authenticated session owner
+     * so hallucinated or unauthorized UUIDs never render as verified one-click links.
+     */
+    @Query(() => [RealtimeCardLinkVerificationOutput])
+    async ValidateRealtimeCardLinks(
+        @Arg('agentSessionId', () => String) agentSessionId: string,
+        @Arg('links', () => [RealtimeCardLinkInput]) links: RealtimeCardLinkInput[],
+        @Ctx() { userPayload, providers }: AppContext,
+    ): Promise<RealtimeCardLinkVerificationOutput[]> {
+        const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
+        const session = await LoadOwnedRealtimeSession(agentSessionId, contextUser, provider);
+        await this.CheckAPIKeyScopeAuthorization('agent:execute', session.AgentID, userPayload);
+
+        const outcomes = await ValidateRealtimeCardEntityLinks(links, session.ID, contextUser, provider);
+        return outcomes.map((o) => ({
+            EntityName: o.EntityName,
+            RecordID: o.RecordID,
+            Verified: o.Verified,
+            ...(o.Reason ? { Reason: o.Reason } : {}),
+        }));
+    }
+
+    /**
      * Routes a landed channel-state save through the session's server-side channel plugin (when
      * one resolved at session start) so it can validate/normalize the payload PRE-persistence.
      * Strictly best-effort: any host/plugin problem — including a replacement that exceeds the
@@ -2238,6 +2350,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         channelCandidates?: RealtimeChannelCandidate[],
         showsAgentVideo?: boolean,
         conversationArtifacts?: ConversationArtifactSummary[],
+        hostNarrowing?: RealtimeHostNarrowing,
     ): Promise<StartRealtimeClientSessionResult> {
         const prep = await this.clientSessionService.PrepareClientSession(
             {
@@ -2274,6 +2387,8 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 ChannelCandidates: channelCandidates,
                 // An app with no channel that shows the agent's video: no avatar is asked for (reason `host`).
                 ShowsAgentVideo: showsAgentVideo ?? undefined,
+                // Monotonic host narrowing (channels, outputMode, toolPolicy) enforced server-side & persisted.
+                ...(hostNarrowing ? { HostNarrowing: hostNarrowing } : {}),
             },
             // SCOPED-ANONYMOUS ELEVATION (issue #3371): the prepare creates the co-agent
             // observability AIAgentRun/AIPromptRun/run-step, which a scoped anonymous caller's role
@@ -2297,6 +2412,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             prep.ClientPolicy?.Channels.map((c) => c.Key),
             appContext,
             prep.MintSnapshot,
+            prep.OutputMode,
+            prep.ToolPolicy,
+            prep.HostNarrowing,
         );
         this.pruneExcludedServerChannels(session.ID, prep.ClientPolicy);
 
@@ -2322,6 +2440,8 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             SessionMaxSeconds: cfg.SessionMaxSeconds,
             ReconnectBufferSeconds: cfg.ReconnectBufferSeconds,
             TrustNativeResumption: cfg.TrustNativeResumption,
+            OutputMode: prep.OutputMode,
+            ToolPolicy: prep.ToolPolicy,
         };
     }
 
@@ -2362,6 +2482,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         channels?: string[],
         appContext?: AppContextSnapshot,
         realtimeMintSnapshot?: PersistedRealtimeMintSnapshot,
+        outputMode?: RealtimeOutputMode,
+        toolPolicy?: RealtimeToolPolicy,
+        hostNarrowing?: RealtimeHostNarrowing,
     ): Promise<void> {
         // Start from the RAW stored config so every key set at session start survives — the
         // server-authoritative voice deadline (`maxSessionDeadlineIso`) and the per-session media-kit
@@ -2378,6 +2501,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             directActions,
             channels,
             ...(realtimeMintSnapshot ? { realtimeMintSnapshot } : {}),
+            ...(outputMode ? { outputMode } : {}),
+            ...(toolPolicy ? { toolPolicy } : {}),
+            ...(hostNarrowing ? { hostNarrowing } : {}),
         };
         session.Config_ = JSON.stringify(config);
         // Every value written here is server-decided (run ids, the resolved target, the in-scope channel
@@ -3544,6 +3670,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                             !Array.isArray(parsed.realtimeMintSnapshot)
                                 ? parsed.realtimeMintSnapshot
                                 : undefined,
+                        outputMode: IsRealtimeOutputMode(parsed.outputMode) ? parsed.outputMode : undefined,
+                        toolPolicy: IsRealtimeToolPolicy(parsed.toolPolicy) ? parsed.toolPolicy : undefined,
+                        hostNarrowing: NormalizeRealtimeHostNarrowing(parsed.hostNarrowing),
                     };
                 }
             } catch {

@@ -33,7 +33,6 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
-    EscapeSQLString,
     GetGlobalObjectStore,
     IsValidUUID,
     MJEventType,
@@ -44,6 +43,8 @@ import {
 } from '@memberjunction/global';
 import { createHash } from 'crypto';
 import {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
+    BuildArtifactChildNativeRlsBypassGate,
     BuildSqlArtifactReadablePredicateAsync,
     CascadeDeleteArtifactGuestShareLinks,
     CascadeDeleteArtifactVersionAttributes,
@@ -82,6 +83,9 @@ const GLOBAL_KEY_TRUSTED_COMPACTION = '__MJ_TRUSTED_COMPACTION_VERSION_ENTITIES_
 const GLOBAL_KEY_INTERNAL_VERSION_PARAMS = '__MJ_INTERNAL_VERSION_SECURITY_QUERY_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_VERSION_FIELDS = '__MJ_ORIGINAL_VERSION_FIELDS_BY_PARAMS__';
 const GLOBAL_KEY_SQL_SCOPED_VERSION_PARAMS = '__MJ_SQL_SCOPED_VERSION_PARAMS__';
+const VERSION_NATIVE_RLS_BYPASS_GATE = BuildArtifactChildNativeRlsBypassGate(
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_VERSIONS
+);
 
 /**
  * Marks an in-process agent run draft `MJ: Artifact Versions` entity so sequential tool calls
@@ -242,15 +246,14 @@ async function fetchVersionArtifactIdsByIds(
     versionIds: readonly string[]
 ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
-    const uniqueEscaped = Array.from(
+    const uniqueIds = Array.from(
         new Set(
             versionIds
                 .map((id) => id.trim())
                 .filter((id) => id.length > 0)
-                .map((id) => `'${EscapeSQLString(id)}'`)
         )
     );
-    if (uniqueEscaped.length === 0) {
+    if (uniqueIds.length === 0) {
         return map;
     }
     try {
@@ -259,9 +262,10 @@ async function fetchVersionArtifactIdsByIds(
         const rv = RunView.FromMetadataProvider(provider);
         const lookupParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID IN (${uniqueEscaped.join(',')})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: uniqueIds },
             Fields: ['ID', 'ArtifactID'],
-            MaxRows: uniqueEscaped.length,
+            MaxRows: uniqueIds.length,
             SkipTotalRowCount: true,
             ResultType: 'simple'
         };
@@ -340,7 +344,8 @@ export const ArtifactVersionPreRunViewHook: PreRunViewHook = async (
             CheckSingleIdReadable: async (prov, artifactId, user) => {
                 const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(prov, artifactId, user);
                 return perms.CanRead;
-            }
+            },
+            NativeRlsBypassGate: VERSION_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         hookProvider
@@ -368,7 +373,8 @@ export const ArtifactVersionPostRunViewHook: PostRunViewHook = async (
         getGlobalWeakSet(GLOBAL_KEY_INTERNAL_VERSION_PARAMS),
         getOriginalVersionFieldsMap(),
         contextUser,
-        provider
+        provider,
+        VERSION_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);
@@ -577,7 +583,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             const result = await rv.RunView<MJArtifactVersionAttributeEntity>(
                 {
                     EntityName: 'MJ: Artifact Version Attributes',
-                    ExtraFilter: `ArtifactVersionID='${EscapeSQLString(this.ID)}'`,
+                    ExtraFilter: 'ArtifactVersionID=@artifactVersionId',
+                    Parameters: { artifactVersionId: this.ID },
                     ResultType: 'entity_object'
                 },
                 this.ContextCurrentUser
@@ -703,7 +710,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 if (canQueryDb && IsValidUUID(authArtifactId)) {
                     const artParams: RunViewParams = {
                         EntityName: 'MJ: Artifacts',
-                        ExtraFilter: `ID='${EscapeSQLString(authArtifactId)}'`,
+                        ExtraFilter: 'ID=@id',
+                        Parameters: { id: authArtifactId },
                         Fields: ['ID', 'UserID'],
                         MaxRows: 1,
                         SkipTotalRowCount: true,
@@ -736,7 +744,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                     if (canQueryDb && IsValidUUID(authArtifactId)) {
                         const priorParams: RunViewParams = {
                             EntityName: ARTIFACT_VERSION_ENTITY_NAME,
-                            ExtraFilter: `ArtifactID='${EscapeSQLString(authArtifactId)}'`,
+                            ExtraFilter: 'ArtifactID=@artifactId',
+                            Parameters: { artifactId: authArtifactId },
                             OrderBy: 'VersionNumber DESC',
                             Fields: ['ID', 'VersionNumber', 'Content', 'Configuration', 'ContentMode', 'FileID'],
                             MaxRows: 1,
@@ -838,7 +847,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         if (!isTrustedCompaction && !isArtifactOwner) {
                             const wsParams: RunViewParams = {
                                 EntityName: 'MJ: Artifact Working States',
-                                ExtraFilter: `ArtifactID='${EscapeSQLString(authArtifactId)}'`,
+                                ExtraFilter: 'ArtifactID=@artifactId',
+                                Parameters: { artifactId: authArtifactId },
                                 Fields: ['ID', 'ArtifactID', 'YjsState'],
                                 IncludeBinaryFields: true,
                                 MaxRows: 1,
@@ -965,7 +975,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                         if (canQueryDb && savedVersionId && IsValidUUID(savedVersionId)) {
                             const linkCheckParams: RunViewParams = {
                                 EntityName: 'MJ: Artifact Guest Share Links',
-                                ExtraFilter: `ArtifactVersionID='${EscapeSQLString(savedVersionId)}'`,
+                                ExtraFilter: 'ArtifactVersionID=@artifactVersionId',
+                                Parameters: { artifactVersionId: savedVersionId },
                                 Fields: ['ID'],
                                 MaxRows: 1,
                                 SkipTotalRowCount: true,
@@ -1213,7 +1224,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
             if (canQueryDb && IsValidUUID(authArtifactId)) {
                 const artParams: RunViewParams = {
                     EntityName: 'MJ: Artifacts',
-                    ExtraFilter: `ID='${EscapeSQLString(authArtifactId)}'`,
+                    ExtraFilter: 'ID=@id',
+                    Parameters: { id: authArtifactId },
                     Fields: ['ID', 'UserID'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
@@ -1239,7 +1251,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
                 if (!isArtifactOwner) {
                     const versionsParams: RunViewParams = {
                         EntityName: ARTIFACT_VERSION_ENTITY_NAME,
-                        ExtraFilter: `ArtifactID='${EscapeSQLString(authArtifactId)}'`,
+                        ExtraFilter: 'ArtifactID=@artifactId',
+                        Parameters: { artifactId: authArtifactId },
                         OrderBy: 'VersionNumber DESC',
                         Fields: ['ID', 'VersionNumber', 'Content', 'Configuration'],
                         IgnoreMaxRows: true,
@@ -1307,8 +1320,9 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         if (versionIdForCascade && IsValidUUID(versionIdForCascade)) {
             const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
                 provider,
-                `ArtifactVersionID='${EscapeSQLString(versionIdForCascade)}'`,
-                actor
+                'ArtifactVersionID=@artifactVersionId',
+                actor,
+                { artifactVersionId: versionIdForCascade }
             );
             if (!cascadeRes.Success) {
                 return this.recordPermissionFailure(
@@ -1481,7 +1495,8 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const existingAttrsResult = await rv.RunView<MJArtifactVersionAttributeEntity>(
             {
                 EntityName: 'MJ: Artifact Version Attributes',
-                ExtraFilter: `ArtifactVersionID='${EscapeSQLString(this.ID)}'`,
+                ExtraFilter: 'ArtifactVersionID=@artifactVersionId',
+                Parameters: { artifactVersionId: this.ID },
                 ResultType: 'entity_object'
             },
             this.ContextCurrentUser

@@ -1,0 +1,234 @@
+{
+  "TestId": "251D138A-EEB2-4E2A-9B68-827A7E2E2435",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "70a491c8",
+  "RecordedAt": "2026-12-05T16:36:42.289Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to switch to the AI application.",
+      "UrlBefore": "%baseUrl%/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'AI' is listed as interactive element [21]. I will click it to switch to the AI application.",
+      "UrlBefore": "%baseUrl%/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "AI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[14]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 667,
+            "XMax": 778,
+            "YMax": 746
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "We are on the AI Administration Overview page. Interactive element [17] is 'Open Configuration'. I will click it to navigate to the Configuration section.",
+      "UrlBefore": "%baseUrl%/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Configuration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-overview-hub[1]/div[1]/div[2]/mj-card[6]",
+          "BoundingBox": {
+            "XMin": 845,
+            "YMin": 595,
+            "XMax": 1216,
+            "YMax": 853
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "We are on the AI Configuration page in Grid View. First, I will click the chevron on the 'Canon Extraction Draft' card header to expand it inline and reveal nested detail.",
+      "UrlBefore": "%baseUrl%/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Canon Extraction Draft\nACTIVE",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 242,
+            "XMax": 627,
+            "YMax": 350
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "The 'Canon Extraction Draft' card is expanded inline, showing nested detail (Linked Prompts and Configuration Parameters). I will set checkpointReached to 'config-card-expansion' and click the chevron",
+      "UrlBefore": "%baseUrl%/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Canon Extraction Draft\nACTIVE",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 238,
+            "XMax": 627,
+            "YMax": 346
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "The 'Canon Extraction Draft' card is now collapsed. Next, I will click the 'List View' button (index 16) to switch from Grid View to List View.",
+      "UrlBefore": "%baseUrl%/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 169,
+            "XMax": 1252,
+            "YMax": 197
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "We are now in List View, confirming the layout changed to a table. Next, I will click the 'Grid View' button (index 15) to switch back to the card grid layout, and then open a configuration's detail p",
+      "UrlBefore": "%baseUrl%/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Grid View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1194,
+            "YMin": 169,
+            "XMax": 1222,
+            "YMax": 197
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    },
+    {
+      "Instruction": "We are back in Grid View, confirming the view toggle works both ways. Next, I will click the 'Details' button (index 17) on the 'Canon Extraction Draft' card to open its detail panel.",
+      "UrlBefore": "%baseUrl%/app/ai/Configuration",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "View Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-system-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 391,
+            "YMin": 458,
+            "XMax": 485,
+            "YMax": 491
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/ai/Configuration"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/ai/Configuration",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

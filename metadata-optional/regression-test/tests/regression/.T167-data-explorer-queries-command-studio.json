@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T167 - Data Explorer Queries Command Studio and SQL Composition",
+    "Description": "Verifies the Data Explorer Queries tab (QueryBrowserResource): Command Studio page header (Queries, stat badge, refresh, New Query), left category tree with search and status filter chips, live query execution showing rows and timing, and QuerySqlViewer rendering SQL with clickable {{query:...}} composition links.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer -> Queries (http://localhost:4200/app/data-explorer/Queries). Wait patiently for the Queries browser to load. Verify the Command Studio header renders cleanly showing 'Queries', the query count stat badge, Refresh button, and '+ New Query' button (when permitted). In the left panel, verify the search box, status filter chips (such as Approved), and hierarchical category tree render cleanly. Search or expand categories in the tree, select an approved query (prefer a composed query containing {{query:...}} references such as under Composition Demos or AI Usage if available, otherwise any approved query without required parameters), and wait for it to execute automatically in the right viewer panel. Confirm the results grid renders with row count and execution timing. Open the SQL / Info drawer or tab to inspect the query SQL rendered in the shared SQL viewer, and if a clickable {{query:\\\"...\\\"}} composition token is present, click it to verify the nested composition preview drawer opens cleanly. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Queries\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer/Queries\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer Queries tab renders the Command Studio header ('Queries', stat badge, refresh, and New Query action) alongside the left category tree, search box, and status filter chips\",\n    \"Selecting an approved query executes it live in the right viewer panel showing result rows (or valid empty result) and execution timing\",\n    \"The SQL viewer displays the query's formatted SQL cleanly (and clicking any {{query:...}} composition token opens the inline composition inspection drawer)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/data-explorer/Queries"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,queries,sql-composition",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "A45A85F1-46EC-4E78-B1B5-2C2F154AC5B8"
+  }
+}

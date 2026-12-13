@@ -15,7 +15,7 @@
 import { EntityPermissionType, Metadata, RunQuery, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { EntitySaveOptions, IRunQueryProvider, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { GetQueryApprovalStateAsync, QUERY_DELETE_IN_USE_REFUSAL, QueryEngine, UserCanApproveQueries } from '@memberjunction/core-entities';
-import type { MJQueryEntity, MJQueryParameterEntity, MJQueryPermissionEntity } from '@memberjunction/core-entities';
+import type { MJDataContextEntity, MJDataContextItemEntity, MJQueryEntity, MJQueryParameterEntity, MJQueryPermissionEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -569,8 +569,68 @@ export const QueryApprovalsChecks: NamedCheck[] = [
             await saveOrThrow(ownAsUI, 'renaming an approved query as its owner', FixtureQuerySaveOptions());
             AssertEqual(await storedStatus(own.ID, ctx.User), 'Pending', 'an owner\'s rename of an approved query must save it as Pending');
         }
+    },
+    {
+        Id: 'query-approvals.QA11',
+        Name: "QA11: a UI user can't delete their own query while an item in another user's data context points at it, and can once that item is gone",
+        // spDeleteQuery unlinks every data context item that points at the query, so a user who may
+        // delete only their own queries must not be able to change another user's data context that way.
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const draft = await createQuery('IT120 UI Owned In Context', `SELECT N FROM ${ROWS}`, ui);
+
+            // Another user's data context has an item that points at the UI user's query. The UI user
+            // shares the harness user's ID, so the context is saved for a different user.
+            const context = await md.GetEntityObject<MJDataContextEntity>('MJ: Data Contexts', ctx.User);
+            context.Name = 'IT120 Other User Context';
+            context.UserID = await anotherUserID(ctx);
+            await saveOrThrow(context, 'saving another user\'s data context');
+            try {
+                const item = await md.GetEntityObject<MJDataContextItemEntity>('MJ: Data Context Items', ctx.User);
+                item.DataContextID = context.ID;
+                item.Type = 'query';
+                item.QueryID = draft.ID;
+                await saveOrThrow(item, 'adding the UI user\'s query to another user\'s data context');
+
+                const ownAsUI = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+                Assert(await ownAsUI.Load(draft.ID), 'the owner must be able to load their query');
+                AssertEqual(await ownAsUI.Delete(), false, 'the owner must not be able to delete a query an item in another user\'s data context points at');
+                AssertEqual(ownAsUI.LatestResult?.Message, QUERY_DELETE_IN_USE_REFUSAL, 'the refusal must say why');
+                AssertEqual(await storedContextItemQueryID(item.ID, ctx.User), draft.ID, 'a refused delete must leave the data context item pointing at the query');
+
+                // Once that item is removed, the owner can delete their query.
+                Assert(await item.Delete(), `the harness user must be able to remove the data context item: ${item.LatestResult?.CompleteMessage}`);
+                Assert(await ownAsUI.Delete(), `the owner must be able to delete their query once nothing else uses it: ${ownAsUI.LatestResult?.CompleteMessage}`);
+                fixtures!.Queries.delete('IT120 UI Owned In Context');
+            } finally {
+                await deleteContextAndItems(context, ctx.User);
+            }
+        }
     }
 ];
+
+/** The QueryID of a data context item, as stored. */
+async function storedContextItemQueryID(itemID: string, user: UserInfo): Promise<string | null> {
+    const result = await new RunView().RunView<{ QueryID: string | null }>({
+        EntityName: 'MJ: Data Context Items', ExtraFilter: `ID='${EscapeSQLString(itemID)}'`,
+        Fields: ['QueryID'], ResultType: 'simple', BypassCache: true,
+    }, user);
+    Assert(result.Success && result.Results.length === 1, `the data context item ${itemID} did not read back: ${result.ErrorMessage}`);
+    return result.Results[0].QueryID;
+}
+
+/** Deletes a fixture data context and any items still in it. */
+async function deleteContextAndItems(context: MJDataContextEntity, user: UserInfo): Promise<void> {
+    const items = await new RunView().RunView<MJDataContextItemEntity>({
+        EntityName: 'MJ: Data Context Items', ExtraFilter: `DataContextID='${EscapeSQLString(context.ID)}'`,
+        ResultType: 'entity_object', BypassCache: true,
+    }, user);
+    for (const item of items.Success ? items.Results : []) {
+        Assert(await item.Delete(), `cleanup could not delete a data context item: ${item.LatestResult?.CompleteMessage}`);
+    }
+    Assert(await context.Delete(), `cleanup could not delete the data context: ${context.LatestResult?.CompleteMessage}`);
+}
 
 for (const check of QueryApprovalsChecks) {
     IntegrationCheckRegistry.Instance.Register(check);

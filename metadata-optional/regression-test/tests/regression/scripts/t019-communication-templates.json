@@ -1,0 +1,111 @@
+{
+  "TestId": "0CFD7FE9-091C-4C2A-8650-05E3D530F01A",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "aab481bd",
+  "RecordedAt": "2026-12-05T16:21:44.258Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are already in the Communication app (Monitor section). Let's click 'More navigation items' (index 4) to find and open the Templates section.",
+      "UrlBefore": "%baseUrl%/app/communication",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 475,
+            "YMin": 13,
+            "XMax": 593,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/communication"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/communication/Monitor?entity=MJ: List Categories"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown is open and shows 'Templates' (index 9). Clicking it will navigate to the Templates section.",
+      "UrlBefore": "%baseUrl%/app/communication/Monitor?entity=MJ: List Categories",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Templates",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 477,
+            "YMin": 174,
+            "XMax": 687,
+            "YMax": 212
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/communication/Monitor?entity=MJ: List Categories"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "The Templates list is rendered with many template cards. I will click on 'Agent Completion - Email' to open its editor/detail view and confirm the 'Contents' section with the template Text.",
+      "UrlBefore": "%baseUrl%/app/communication/Templates",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Agent Completion - Email\nUncategorized\nEmail template for AI agent completion notifications\nContent\nUpdated Feb 6, 2026",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 856,
+            "YMin": 227,
+            "XMax": 1256,
+            "YMax": 370
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/communication/Templates"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/communication/record/MJ:%20Templates/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/communication/record/MJ:%20Templates/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

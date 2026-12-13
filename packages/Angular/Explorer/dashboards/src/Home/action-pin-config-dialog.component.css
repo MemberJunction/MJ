@@ -1,79 +1,4 @@
-.apc-backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--mj-bg-overlay);
-    z-index: 9000;
-    animation: apc-fade-in 0.15s ease;
-}
-
-.apc-dialog {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 9001;
-    width: min(640px, calc(100vw - 32px));
-    max-height: calc(100vh - 48px);
-    background: var(--mj-bg-surface);
-    color: var(--mj-text-primary);
-    border: 1px solid var(--mj-border-default);
-    border-radius: 12px;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
-    display: flex;
-    flex-direction: column;
-    animation: apc-pop-in 0.18s ease;
-}
-
-@keyframes apc-fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-}
-
-@keyframes apc-pop-in {
-    from { opacity: 0; transform: translate(-50%, -48%) scale(0.98); }
-    to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-}
-
-.apc-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--mj-border-subtle);
-}
-
-.apc-header h3 {
-    margin: 0;
-    font-size: 17px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    color: var(--mj-text-primary);
-}
-
-.apc-header h3 i {
-    color: var(--mj-brand-primary);
-}
-
-.apc-close {
-    background: transparent;
-    border: none;
-    color: var(--mj-text-muted);
-    font-size: 16px;
-    cursor: pointer;
-    padding: 6px 10px;
-    border-radius: 6px;
-}
-
-.apc-close:hover {
-    background: var(--mj-bg-surface-hover);
-    color: var(--mj-text-primary);
-}
-
 .apc-body {
-    padding: 20px;
-    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 20px;
@@ -145,7 +70,8 @@
     gap: 8px;
 }
 
-.apc-field > label {
+.apc-field > label,
+.apc-field > .apc-field-label {
     font-size: 13px;
     font-weight: 600;
     color: var(--mj-text-secondary);
@@ -178,6 +104,12 @@
 .apc-color-swatch.selected {
     border-color: var(--mj-text-primary);
     box-shadow: 0 0 0 2px var(--mj-bg-surface), 0 0 0 4px var(--mj-text-primary);
+}
+
+.apc-color-swatch:focus-visible,
+.apc-icon-swatch:focus-visible {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color);
+    outline-offset: 2px;
 }
 
 .apc-icon-grid {
@@ -241,9 +173,6 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 260px;
-    overflow-y: auto;
-    padding-right: 4px;
 }
 
 .apc-param-row {
@@ -294,6 +223,7 @@
 }
 
 .apc-mode-option {
+    position: relative;
     flex: 1;
     display: flex;
     align-items: center;
@@ -308,7 +238,17 @@
 }
 
 .apc-mode-option input {
-    display: none;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    pointer-events: none;
+}
+
+.apc-mode-option:has(input:focus-visible) {
+    outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color);
+    outline-offset: 2px;
 }
 
 .apc-mode-option.selected {
@@ -337,45 +277,22 @@
     gap: 8px;
 }
 
-.apc-footer {
-    display: flex;
-    gap: 8px;
-    padding: 14px 20px;
-    border-top: 1px solid var(--mj-border-subtle);
-    background: var(--mj-bg-surface-card);
-    border-bottom-left-radius: 12px;
-    border-bottom-right-radius: 12px;
-}
+@media (max-width: 768px) {
+    .apc-color-grid {
+        grid-template-columns: repeat(4, 1fr);
+    }
 
-.apc-btn {
-    padding: 8px 16px;
-    border-radius: 6px;
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    border: 1px solid var(--mj-border-default);
-    background: var(--mj-bg-surface);
-    color: var(--mj-text-primary);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
+    .apc-icon-grid {
+        grid-template-columns: repeat(6, 1fr);
+    }
 
-.apc-btn:hover:not(:disabled) {
-    background: var(--mj-bg-surface-hover);
-}
+    .apc-param-row {
+        grid-template-columns: 1fr;
+        align-items: stretch;
+    }
 
-.apc-btn.primary {
-    background: var(--mj-brand-primary);
-    color: var(--mj-text-inverse, white);
-    border-color: var(--mj-brand-primary);
-}
-
-.apc-btn.primary:hover:not(:disabled) {
-    background: var(--mj-brand-primary-hover);
-}
-
-.apc-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
+    .apc-mode-option {
+        min-height: 44px;
+        font-size: 13px;
+    }
 }

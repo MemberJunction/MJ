@@ -16,6 +16,7 @@ import {  } from '@memberjunction/core-entities';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, UserInfo, IMetadataProvider, type MJLimitsOverride } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
 import type { LimitsDiagnosticsSnapshot } from './limits-diagnostics';
+import type { RealtimeToolPolicy } from './realtime-host-narrowing';
 import type { WorkflowBudgetBreachDiagnostic } from './workflow-budget';
 import type {
     BudgetBreachDetail,
@@ -362,6 +363,11 @@ export interface ClientToolMetadata {
     DefaultTimeoutMs?: number;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -443,6 +449,11 @@ export interface ClientToolResultSummary {
     ErrorMessage?: string;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -824,6 +835,13 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
     /** On the payload-only Retry, the call id of the `payload_change_request` being answered. */
     payloadToolCallId?: string;
     /**
+     * When a native loop step-transition tool (`run_foreach`, `run_while`, `run_pipeline`,
+     * `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`,
+     * `run_client_tools`, `expand_message`) initiated this step, carries the tool call's
+     * identity so step execution answers it with a `tool_result` block rather than leaving it unanswered.
+     */
+    stepToolCall?: { toolCallId: string; toolName: string };
+    /**
      * Native calls to the agent's own tools on this turn, in the order the model made them. The
      * loop runs them before the step itself, each as a `Tool` run step, and answers each call with
      * its result. Can accompany any step a tool-call turn produces.
@@ -928,6 +946,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * artifactToolCalls duplicates ArtifactToolCall above.
      */
     conversationToolCalls?: { tool: string; input: Record<string, unknown> }[];
+    /**
+     * In-flight memory search & graph expansion tool calls from the agent's response.
+     * Processed inline (zero turn cost) alongside conversation tool calls; only honored
+     * when the agent has `AllowInFlightMemorySearch` enabled (Wave 6 / Slice 6.3).
+     */
+    memoryToolCalls?: { tool: string; input: Record<string, unknown> }[];
     /**
      * Durable memory writes from the agent's response. Each entry records a
      * fact/preference that persists across runs as a provisional agent note.
@@ -1730,6 +1754,14 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     policyCeilingAgentIDs?: readonly string[];
     /**
+     * Authoritative execution tool policy ceiling for this run (`'full'` or `'read-only'`).
+     * Propagates monotonically to every child sub-agent (`'read-only'` is sticky and can never
+     * widen back to `'full'`). When `'read-only'`, non-read actions are pruned from prompts,
+     * refused at execution time with `POLICY_DENIED`, and enforced via a virtual `'ReadOnly'`
+     * `AgentUserPolicy` ceiling across `TypedActionPolicyGuard` and `AgentDataPolicyGuard`.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /**
      * Set when the PARENT run was tainted (had read untrusted content) when it invoked this sub-agent and
      * runs outside any task graph. It starts this run tainted, so its memory writes land `Pending` and any
      * graph it submits carries the taint, but unlike a tainted {@link SecurityEnvelope} it does not turn on
@@ -1737,6 +1769,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * is. Set by `ExecuteSubAgent`; hosts need not. It only ever adds a constraint.
      */
     ParentRunTainted?: boolean;
+    /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
     /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
@@ -2568,6 +2607,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     maxExecutionTimeMs?: number;
 
     /**
+     * When true, signals that `conversationId` was just created for this run and therefore has no
+     * prior turns, stopped runs, or persisted conversation-scoped skills. `BaseAgent` uses this
+     * hint to skip unnecessary prior-turn DB lookups on turn 1.
+     */
+    isNewConversation?: boolean;
+
+    /**
      * Shared cumulative budget and live usage counters across an entire root-to-leaf
      * agent execution tree (including sequential child/related sub-agents and parallel
      * sub-agent fan-outs).
@@ -2941,6 +2987,12 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

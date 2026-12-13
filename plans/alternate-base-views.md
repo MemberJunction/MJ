@@ -6,7 +6,7 @@
 - **Author**: Claude (Claude Code session), for review
 - **Branch**: `claude/alternate-base-views`
 - **Reviewed against**: `next` @ `ec08f9736b`
-- **Companion**: [`plans/canon-semantic-graph.md`](canon-semantic-graph.md), the extensible semantic graph (any entity record as a node, any edge type), with MJ Canon as its first graph. It is a **design for review only, not scheduled**; this plan does not depend on it.
+- **Companion**: [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md), the extensible semantic graph (any entity record as a node, any edge type), with MJ Canon as its first graph. It is a **design for review only, not scheduled**; this plan does not depend on it.
 - **Supersedes**: Future Phases D–G of [`plans/complete/json-type-and-additional-base-views.md`](complete/json-type-and-additional-base-views.md)
 
 ## Overview
@@ -309,7 +309,7 @@ This work needs migrations, CodeGen and `mj sync push`, so it is built by a loca
 own database. This section is that agent's checklist.
 
 **Scope: build this plan only.** The semantic graph
-([`plans/canon-semantic-graph.md`](canon-semantic-graph.md)) is a design for review by Jordan and
+([`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md)) is a design for review by Jordan and
 Robert and is **not scheduled**. Do not build any of its phases. Nothing here depends on it. Phase 5
 records each query's `AlternateBaseViewID`, which permissions and impact analysis need regardless.
 Phase 7 item 4 builds nothing.
@@ -571,7 +571,7 @@ Gate: `pnpm run test:integration`; `check:guards` and `check:standards` before e
 | `guides/ALTERNATE_BASE_VIEWS_GUIDE.md` (new), `guides/README.md`, `packages/CodeGenLib/CLAUDE.md` | 4, 9 | docs |
 
 ## References
-- Companion: [`plans/canon-semantic-graph.md`](canon-semantic-graph.md)
+- Companion: [`plans/complete/canon/canon-semantic-graph.md`](complete/canon/canon-semantic-graph.md)
 - Old plan: [`plans/complete/json-type-and-additional-base-views.md`](complete/json-type-and-additional-base-views.md), Future Phases D–G
 - Old implementation: `origin/claude/multiple-base-views-R8gzU` @ `3c13faa38`
 - Precedents: `DataSource: 'Materialized'` routing (`GenericDatabaseProvider.ts:1766–1835`); layered base views (`EntityInfo.GeneratedBaseViewName`, `packages/CodeGenLib/CLAUDE.md` § Base views, IT69)

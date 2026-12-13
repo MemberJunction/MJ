@@ -799,6 +799,7 @@ async function checkAec4HelperPluginsAndCodeOnlySeamGuards(ctx: IntegrationCheck
         perm.RoleID = runnerRoleId;
         perm.CanView = true;
         perm.CanRun = true;
+        perm.CanInstantiate = true;
         perm.CanEdit = false;
         perm.CanDelete = false;
         Assert(await perm.Save(), `Failed to grant CanRun permission: ${perm.LatestResult?.CompleteMessage}`);
@@ -875,6 +876,7 @@ async function checkAec5UiRoleRlsAndNonAdminSandbox(ctx: IntegrationCheckContext
         perm.RoleID = allowedRoleId;
         perm.CanView = true;
         perm.CanRun = true;
+        perm.CanInstantiate = true;
         perm.CanEdit = false;
         perm.CanDelete = false;
         Assert(await perm.Save(), `Failed to save CanRun permission: ${perm.LatestResult?.CompleteMessage}`);

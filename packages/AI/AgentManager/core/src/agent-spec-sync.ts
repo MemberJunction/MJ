@@ -17,6 +17,7 @@ import {
     AgentActionSpec,
     AgentStep,
     AgentStepPath,
+    SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
@@ -429,6 +430,9 @@ export class AgentSpecSync {
      * @throws {Error} If agent is not found
      */
     private async loadFromEntities(agentId: string, includeSubAgents: boolean): Promise<void> {
+        if (!isPersistedUUID(agentId)) {
+            throw new Error('Agent ID must be a UUID');
+        }
         const md = this.providerToUse;
         const rv = RunView.FromMetadataProvider(this._provider);
 
@@ -745,7 +749,7 @@ export class AgentSpecSync {
             },
             AgentRelationshipID: relationship.ID,
             SubAgentInputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentInputMapping),
-            SubAgentOutputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentOutputMapping),
+            SubAgentOutputMapping: this.parseJsonField<SubAgentOutputMapping>(relationship.SubAgentOutputMapping),
             SubAgentContextPaths: this.parseJsonField<Record<string, string>>(relationship.SubAgentContextPaths),
             ChatHandlingOption: relationship.ChatHandlingOption || undefined,
             ConfigurationPresetID: relationship.ConfigurationPresetID || undefined
@@ -2003,6 +2007,9 @@ export class AgentSpecSync {
      * @throws {Error} If any query fails
      */
     private async loadCurrentDatabaseState(agentId: string): Promise<DatabaseState> {
+        if (!isPersistedUUID(agentId)) {
+            throw new Error('Agent ID must be a UUID');
+        }
         const rv = RunView.FromMetadataProvider(this._provider);
 
         // Batch load all related records for this agent

@@ -1,0 +1,110 @@
+[
+  {
+    "fields": {
+      "Name": "CWRS Demo - Board Policy Documents",
+      "ContentTypeID": "@lookup:MJ: Content Types.Name=MJ Docs",
+      "ContentSourceTypeID": "@lookup:MJ: Content Source Types.Name=Upload",
+      "ContentFileTypeID": "@lookup:MJ: Content File Types.Name=MD",
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Wildlife Rescue Canon",
+      "URL": "file://metadata-optional/canon-eval-demo/documents/org-policy-cwrs-intake-and-release.md",
+      "ForceDiscovery": false,
+      "Configuration": {
+        "GraphOverlay": {
+          "Enabled": true,
+          "SynthesizeConcepts": true,
+          "ConceptTaxonomyMode": "propose-only",
+          "SourceKind": "OrganizingPolicy",
+          "AuthorityTierName": "Board Policy",
+          "DetectContradictions": true,
+          "TargetGraphNames": [
+            "CWRS Wildlife Rescue Canon"
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "D7500002-C4B0-4F1A-8E2B-100000000001"
+    }
+  },
+  {
+    "fields": {
+      "Name": "CWRS Demo - Standard Operating Procedures",
+      "ContentTypeID": "@lookup:MJ: Content Types.Name=MJ Docs",
+      "ContentSourceTypeID": "@lookup:MJ: Content Source Types.Name=Upload",
+      "ContentFileTypeID": "@lookup:MJ: Content File Types.Name=MD",
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Wildlife Rescue Canon",
+      "URL": "file://metadata-optional/canon-eval-demo/documents/org-sop-marine-mammal-rehab.md",
+      "ForceDiscovery": false,
+      "Configuration": {
+        "GraphOverlay": {
+          "Enabled": true,
+          "SynthesizeConcepts": true,
+          "ConceptTaxonomyMode": "propose-only",
+          "SourceKind": "ProcessDocumentation",
+          "AuthorityTierName": "Executive SOP",
+          "DetectContradictions": true,
+          "TargetGraphNames": [
+            "CWRS Wildlife Rescue Canon"
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "D7500002-C4B0-4F1A-8E2B-100000000002"
+    }
+  },
+  {
+    "fields": {
+      "Name": "CWRS Demo - Staff Field Notes",
+      "ContentTypeID": "@lookup:MJ: Content Types.Name=MJ Docs",
+      "ContentSourceTypeID": "@lookup:MJ: Content Source Types.Name=Upload",
+      "ContentFileTypeID": "@lookup:MJ: Content File Types.Name=MD",
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Wildlife Rescue Canon",
+      "URL": "file://metadata-optional/canon-eval-demo/documents/org-decisions-2026-q1-field-notes.md",
+      "ForceDiscovery": false,
+      "Configuration": {
+        "GraphOverlay": {
+          "Enabled": true,
+          "SynthesizeConcepts": true,
+          "ConceptTaxonomyMode": "propose-only",
+          "SourceKind": "EmployeeStatement",
+          "AuthorityTierName": "Department Practice",
+          "DetectContradictions": true,
+          "TargetGraphNames": [
+            "CWRS Wildlife Rescue Canon"
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "D7500002-C4B0-4F1A-8E2B-100000000003"
+    }
+  },
+  {
+    "fields": {
+      "Name": "CWRS Demo - Public Wildlife Reference",
+      "ContentTypeID": "@lookup:MJ: Content Types.Name=MJ Docs",
+      "ContentSourceTypeID": "@lookup:MJ: Content Source Types.Name=Upload",
+      "ContentFileTypeID": "@lookup:MJ: Content File Types.Name=MD",
+      "GraphID": "@lookup:MJ: Graphs.Name=CWRS Wildlife Rescue Canon",
+      "URL": "file://metadata-optional/canon-eval-demo/documents/",
+      "ForceDiscovery": false,
+      "Configuration": {
+        "GraphOverlay": {
+          "Enabled": true,
+          "SynthesizeConcepts": true,
+          "ConceptTaxonomyMode": "propose-only",
+          "SourceKind": "ReferenceDocumentation",
+          "AuthorityTierName": "Reference",
+          "DetectContradictions": false,
+          "TargetGraphNames": [
+            "CWRS Wildlife Rescue Canon"
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "D7500002-C4B0-4F1A-8E2B-100000000004"
+    }
+  }
+]

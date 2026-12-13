@@ -42,9 +42,30 @@
 
 .greeting-section .date {
   margin: var(--mj-space-1) 0 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mj-space-2);
   font-size: var(--mj-text-sm);
   font-weight: var(--mj-font-medium);
   color: var(--mj-text-muted);
+}
+
+.home-active-dash-sep {
+  color: var(--mj-border-strong);
+}
+
+.home-active-dash-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mj-text-secondary);
+  font-weight: var(--mj-font-semibold);
+}
+
+.home-active-dash-badge > i {
+  font-size: 12px;
+  color: var(--mj-brand-primary);
 }
 
 /* ========================================
@@ -774,7 +795,7 @@
   right: 0;
   bottom: 0;
   background: var(--mj-bg-overlay);
-  z-index: 2000;
+  z-index: var(--mj-z-drawer, 1000);
 }
 
 .slide-panel {
@@ -786,7 +807,7 @@
   background: var(--mj-bg-surface);
   border-left: 1px solid var(--mj-border-default);
   box-shadow: var(--mj-shadow-xl);
-  z-index: 2001;
+  z-index: calc(var(--mj-z-drawer, 1000) + 1);
   display: flex;
   flex-direction: column;
   animation: slideIn 0.3s ease;
@@ -1085,7 +1106,14 @@
   background: transparent;
   color: var(--mj-status-success);
   border: 1px solid var(--mj-status-success);
-  cursor: default !important;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.pinned-badge:hover {
+  background: color-mix(in srgb, var(--mj-status-error) 8%, transparent);
+  color: var(--mj-status-error);
+  border-color: var(--mj-status-error);
 }
 
 
@@ -1151,6 +1179,29 @@
 
 .home-overview--card-grid.home-overview--full-width {
   max-width: none;
+}
+
+.home-overview--golden-layout {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 100%;
+  padding-bottom: var(--mj-space-5);
+}
+
+.home-card-grid-viewer-wrap--golden-layout {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 580px;
+  height: calc(100vh - 200px);
+}
+
+.home-card-grid-viewer-wrap--golden-layout > mj-dashboard-viewer {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .home-header--card-grid {
@@ -1697,7 +1748,11 @@
   }
 
   .customize-add-widget-btn,
-  .home-card-grid-customize-btn {
+  .home-card-grid-customize-btn,
+  .selected-dash-add-part-btn,
+  .selected-dash-properties-btn,
+  .selected-dash-cancel-btn,
+  .selected-dash-save-btn {
     min-height: 44px;
   }
 

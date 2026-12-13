@@ -1285,6 +1285,8 @@ describe('VideoStudioAgent driver lifecycle', () => {
             dummyStep,
         );
         expect(allowedNarratedMotion.step).toBe('Sub-Agent');
+        expect(allowedNarratedMotion.subAgent?.templateParameters?.targetFormatSpecs).toContain('`16:9`');
+        expect(allowedNarratedMotion.subAgent?.templateParameters?.targetFormatSpecs).toContain('data-composition-id="root" data-width="1920" data-height="1080" data-fps="30"');
     });
 
     it('(8) refuses a 3rd Motion Engineer repair round when MaxRepairRounds is 2 (with errorMessage) and populates HumanReviewNotes on final delivery', async () => {

@@ -23,7 +23,9 @@ import {
     CheckProductionRules,
     FrameSizeFor,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
     StillPointsFor,
+    SpecExpectsAudio,
 } from '../render/bundle.js';
 import { ReadVideoStudioOutputSettings } from '../render/render-settings.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
@@ -52,6 +54,9 @@ export function FormatCheckIssue(issue: CheckIssue): string {
     return base;
 }
 
+// Defined in `render/bundle.ts` so the Critic can share it without loading the Render agent.
+export { SpecExpectsAudio };
+
 function formatCheckFailureMessage(format: VideoFormat, issues: readonly CheckIssue[]): string {
     const topIssues = issues.slice(0, 10).map(FormatCheckIssue);
     const lines = [
@@ -59,17 +64,6 @@ function formatCheckFailureMessage(format: VideoFormat, issues: readonly CheckIs
         ...topIssues.map((line) => `- ${line}`),
     ];
     return lines.join('\n');
-}
-
-/**
- * True when the spec asks for any audio: narration lines, music (licensed or synthesized), or sound effects.
- */
-export function SpecExpectsAudio(spec: VideoGenerationSpec): boolean {
-    const narrationEnabled = spec.Audio?.Narration?.Enabled !== false;
-    const hasNarration = narrationEnabled && (spec.Audio?.Narration?.Script?.length ?? 0) > 0;
-    const hasMusic = Boolean(spec.Audio?.Music?.AssetKey?.trim() || spec.Audio?.Music?.Synthesized);
-    const hasSfx = (spec.Audio?.Cues ?? []).some((cue) => cue?.Kind === 'Sfx' && Boolean(cue.AssetKey?.trim() || cue.Synth));
-    return hasNarration || hasMusic || hasSfx;
 }
 
 /**
@@ -199,11 +193,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
 
             const formats: VideoFormat[] = ResolveDeliverableFormats(workingSpec);
 
-            const quality = workingSpec.Render?.Quality ?? settings.RenderQuality;
-            const fps =
-                typeof workingSpec.Render?.Fps === 'number' && workingSpec.Render.Fps > 0
-                    ? workingSpec.Render.Fps
-                    : settings.Fps;
+            const { Quality: quality, Fps: fps } = ResolveRenderParameters(workingSpec, settings);
 
             const contactSheetFileIDs: Partial<Record<VideoFormat, string[]>> = {
                 ...(workingSpec.Output?.ContactSheetFileIDs ?? {}),
@@ -252,7 +242,7 @@ export class VideoStudioRenderAgent extends BaseAgent {
                 });
 
                 const productionIssues = CheckProductionRules(workingSpec, settings);
-                const checkRequest = BuildCheckRequest(workingSpec, fmt, bundle, values);
+                const checkRequest = BuildCheckRequest(workingSpec, fmt, bundle, values, settings);
                 const workerCheckResult = await driver.Check(
                     checkRequest,
                     params.cancellationToken,

@@ -41,7 +41,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, RunView, ServerOperationScopeManager, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
     GraphEngine,
     GraphPermissionProvider,
@@ -350,14 +350,22 @@ export const CanonWave0Checks: NamedCheck[] = [
                 );
 
                 // 3. D41 MJ: Graph Decision Classes: valid insert + unique + mode CHECK
+                // Finding 621 / Frozen Test #12: LastChangedByUserID & LastChangedAt are server-stamped
+                // on direct human client CRUD saves (client-supplied audit stamps are refused).
                 const gdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
                 gdc.NewRecord();
                 gdc.GraphID = graph.ID;
                 gdc.DecisionClass = `concept.Policy.${suffix}`;
                 gdc.Mode = 'Review';
-                gdc.LastChangedByUserID = ctx.User.ID;
-                gdc.LastChangedAt = new Date();
-                Assert(await gdc.Save(), `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
+                const gdcSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gdc.Save());
+                Assert(gdcSaved, `Failed saving GraphDecisionClass: ${gdc.LatestResult?.CompleteMessage}`);
+                const reloadedGdc = await ctx.Provider.GetEntityObject<MJGraphDecisionClassEntity>('MJ: Graph Decision Classes', ctx.User);
+                Assert(await reloadedGdc.InnerLoad(CompositeKey.FromID(gdc.ID)), 'Failed reloading GraphDecisionClass after save');
+                Assert(
+                    UUIDsEqual(reloadedGdc.LastChangedByUserID, ctx.User.ID),
+                    `GraphDecisionClass server must persist LastChangedByUserID = acting user (got '${reloadedGdc.LastChangedByUserID}')`,
+                );
+                Assert(reloadedGdc.LastChangedAt != null, 'GraphDecisionClass server must persist LastChangedAt');
                 cleanups.push(async () => {
                     await deleteRecordChangesForRecord(ctx, 'MJ: Graph Decision Classes', gdc.ID);
                     await gdc.Delete();
@@ -497,7 +505,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 );
                 proposal.NewRecord();
                 proposal.LearningCycleID = null;
-                proposal.ProposalType = 'Revise Concept';
+                proposal.ProposalType = 'Create Canon Concept';
                 proposal.SamplerStrategy = 'Source Retraction'; // D43 proposer value
                 proposal.Title = `CW1 Proposal ${suffix} ${FIXTURE_TAG}`;
                 proposal.Claim = `CW1 test claim ${suffix}`;
@@ -505,13 +513,14 @@ export const CanonWave0Checks: NamedCheck[] = [
                 proposal.ClaimHash = `cw1-hash-${suffix}`;
                 proposal.ProblemKey = `cw1-problem-${suffix}`;
                 proposal.Rationale = `CW1 test rationale ${suffix}`;
-                proposal.SourceTrustCeiling = 'Approved Canon';
-                proposal.ProposingModelID = modelA;
-                proposal.AIReviewerModelID = modelB;
                 Assert(await proposal.Save(), `Valid D43 proposal failed: ${proposal.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => proposal.Delete());
-
+                Assert(proposal.ImpactLevel != null && proposal.ConfidenceScore != null, 'CW1: entity server must auto-stamp ImpactLevel and ConfidenceScore on direct create (Finding 622)');
                 const propTable = qTable(ctx, 'AIAgentLearningCycleProposal');
+                // Finding 451: MJAIAgentLearningCycleProposalEntityServer unconditionally refuses Delete()
+                // on the immutable audit ledger, so test fixture teardown removes this throwaway row via SQL.
+                cleanups.push(async () => {
+                    await execSql(ctx, `DELETE FROM ${propTable} WHERE ${qIdent(ctx, 'ID')} = '${EscapeSQLString(proposal.ID)}'`);
+                });
                 await expectSqlReject(
                     ctx,
                     `INSERT INTO ${propTable} (${qIdent(ctx, 'ProposalType')}, ${qIdent(ctx, 'SamplerStrategy')}, ${qIdent(ctx, 'Title')}, ${qIdent(ctx, 'Claim')}, ${qIdent(ctx, 'ProposedPayload')}, ${qIdent(ctx, 'ClaimHash')}, ${qIdent(ctx, 'ProblemKey')}, ${qIdent(ctx, 'Rationale')}, ${qIdent(ctx, 'ProposingModelID')}, ${qIdent(ctx, 'AIReviewerModelID')})
@@ -765,7 +774,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(pdRes.Success && pdRes.Results.length === 1, 'Seeded Graph Permissions domain must exist');
                 AssertEqual(pdRes.Results[0].SupportsDeny, true, 'Graph Permissions domain must have SupportsDeny = true');
 
-                // 5. D41 & #15 Application Settings: no per-class keys, all 7 capability switches ship 'false'
+                // 5. D41, #15 & Slice 1 Q2 Application Settings: no canon.autonomy.* keys remain; active runtime switches are seeded and ship 'false'
                 const settingsRes = await rv.RunView<MJApplicationSettingEntity>(
                     {
                         EntityName: 'MJ: Application Settings',
@@ -782,18 +791,41 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(!byName.has('canon.autonomy.publishNonHumanApprovals'), 'Deprecated canon.autonomy.publishNonHumanApprovals must not exist');
                 Assert(!byName.has('canon.memory.pendingNoteRoutingEnabled'), 'Finding #15 removes canon.memory.pendingNoteRoutingEnabled');
                 for (const key of byName.keys()) {
-                    Assert(!key.startsWith('canon.autonomy.class.'), `D41 forbids ${key} in Application Settings`);
+                    Assert(!key.startsWith('canon.autonomy.'), `Q2/D41 forbids ${key} in Application Settings`);
                 }
                 for (const sw of [
-                    'canon.autonomy.policyApprovalEnabled',
-                    'canon.autonomy.aiReviewerApprovalEnabled',
-                    'canon.autonomy.randomHoldoutEnabled',
-                    'canon.autonomy.dreamingEnabled',
-                    'canon.autonomy.harnessRefinerEnabled',
-                    'canon.autonomy.contextResolverEnabled',
-                    'canon.autonomy.retrospectiveProposalsEnabled',
+                    'canon.action.governingPoliciesEnabled',
+                    'canon.learning.dreamingEnabled',
+                    'canon.learning.harnessRefinerEnabled',
+                    'canon.contextResolver.enabled',
+                    'canon.randomHoldout.enabled',
+                    'canon.retrospective.enabled',
                 ]) {
-                    AssertEqual(byName.get(sw), 'false', `Switched-off capability '${sw}' must ship as 'false'`);
+                    AssertEqual(byName.get(sw), 'false', `Switched-off runtime capability '${sw}' must be seeded as 'false'`);
+                }
+                for (const seededKey of [
+                    'canon.contextResolver.maxDepth',
+                    'canon.contextResolver.maxNodes',
+                    'canon.contextResolver.maxNotes',
+                    'canon.contextResolver.maxExamples',
+                    'canon.contextResolver.maxConversationMessages',
+                    'canon.contextResolver.maxTerms',
+                    'canon.contextResolver.pipelineDefaultMaxNodes',
+                    'canon.contextResolver.maxTotalItems',
+                    'canon.contextResolver.maxTotalChars',
+                    'canon.contextResolver.maxEntityMatchQuestionLength',
+                    'canon.contextResolver.includeSynonymsInPrompt',
+                    'canon.randomHoldout.rate',
+                    'canon.learning.maxDreamCycleCostUSD',
+                    'canon.learning.maxDreamSampleScanRows',
+                    'canon.memoryTools.maxCallsPerTurn',
+                    'canon.reviewQueue.clusterEpsilon',
+                    'canon.reviewQueue.clusterMinPoints',
+                    'canon.reviewQueue.maxBatchSettleSize',
+                    'canon.nearDuplicate.maxDirectDbscanConcepts',
+                    'canon.nearDuplicate.maxSharedTokenFrequencyRatio',
+                ]) {
+                    Assert(byName.has(seededKey), `Slice 1 runtime setting '${seededKey}' must be seeded in MJ: Application Settings`);
                 }
 
                 // 6. Live GraphPermissionProvider: user-direct None overrides role Read
@@ -1297,6 +1329,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
                 AIConfigurationID: missingConfigurationID,
+                PersistEvaluationRun: false,
             });
             AssertEqual(unconfigured.Documents.length, 10, 'Expected 10 real repository documents processed');
             for (const doc of unconfigured.Documents) {
@@ -1959,8 +1992,8 @@ export const CanonWave0Checks: NamedCheck[] = [
             const guidePath = join(repoRoot, 'guides', 'CANON_AND_SEMANTIC_GRAPHS_GUIDE.md');
             Assert(existsSync(guidePath), 'guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md must exist');
             const guide = readFileSync(guidePath, 'utf8');
-            Assert(guide.includes('seeded, not yet read'), 'Guide must accurately state Graph Permissions are seeded, not yet read');
-            Assert(guide.includes('Wave 3'), 'Guide must state Wave 3 RLS enablement timing');
+            Assert(guide.includes('GraphPermissionProvider'), 'Guide must document GraphPermissionProvider');
+            Assert(guide.includes('ResolveVisibility'), 'Guide must document ResolveVisibility');
             Assert(guide.includes('integration-test-suite'), 'Guide must point to packages/TestingFramework/integration-test-suite');
 
             const rv = RunView.FromMetadataProvider(ctx.Provider);

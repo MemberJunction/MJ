@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..', '..', '..');
 
-export async function buildG6HarnessBundle() {
-  const outfile = resolve(here, 'dist', 'harness.bundle.js');
+async function bundleHarness(entryFileName, outFileName) {
+  const outfile = resolve(here, 'dist', outFileName);
   await build({
-    entryPoints: [resolve(here, 'app.tsx')],
+    entryPoints: [resolve(here, entryFileName)],
     outfile,
     bundle: true,
     format: 'esm',
@@ -22,6 +22,14 @@ export async function buildG6HarnessBundle() {
     },
   });
   return outfile;
+}
+
+export async function buildG6HarnessBundle() {
+  return bundleHarness('app.tsx', 'harness.bundle.js');
+}
+
+export async function buildFocusHarnessBundle() {
+  return bundleHarness('focus-app.tsx', 'focus-harness.bundle.js');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

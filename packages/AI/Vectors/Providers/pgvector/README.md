@@ -4,7 +4,7 @@ MemberJunction vector database provider backed by PostgreSQL with the [pgvector]
 
 ## Prerequisites
 
-- PostgreSQL 14+ with the `pgvector` extension installed
+- PostgreSQL 16+ with the `pgvector` extension installed
 - The extension is auto-created (`CREATE EXTENSION IF NOT EXISTS vector`) on first use
 
 ## Installation

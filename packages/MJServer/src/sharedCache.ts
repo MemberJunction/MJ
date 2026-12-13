@@ -12,7 +12,7 @@
 import { BaseEngineSweeper, CacheCategory, LocalCacheManager, LogError, LogStatusEx } from '@memberjunction/core';
 import type { CacheChangedEvent, ILocalStorageProvider, LocalCacheManagerConfig, ProviderBase } from '@memberjunction/core';
 import type { CacheSettingsConfig } from './config.js';
-import { RedisLocalStorageProvider } from '@memberjunction/redis-provider';
+import { ENTITY_INVALIDATION_FANOUT_CHANNEL, RedisLocalStorageProvider } from '@memberjunction/redis-provider';
 import type { CachePublishMode, RedisProviderConfig } from '@memberjunction/redis-provider';
 import * as RedisProviderModule from '@memberjunction/redis-provider';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
@@ -381,8 +381,7 @@ export async function WirePushStatusFanOut(redis: RedisLocalStorageProvider): Pr
     }
 }
 
-/** Redis channel carrying cross-replica entity cache invalidation payloads. */
-const ENTITY_INVALIDATION_FANOUT_CHANNEL = 'entity-cache-invalidation';
+/** Cross-replica entity cache invalidation channel (shared with CLI via @memberjunction/redis-provider). */
 
 interface EntityInvalidationWirePayload {
     entityName: string;

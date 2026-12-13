@@ -12,6 +12,7 @@ import {
     MAX_CONCEPT_NAME_LENGTH,
     MAX_CONCEPT_TEXT_LENGTH,
     MAX_SYNONYMS_PER_CONCEPT,
+    ParseModelJSONObject,
     ValidateModelExtractionOutput,
     type ModelExtractionValidationContext,
 } from '../../graph/ModelExtractionOutputValidator.js';
@@ -597,5 +598,30 @@ describe('ValidateModelExtractionOutput — untrusted entry cases (findings 96, 
         );
         expect(result.Edges).toHaveLength(0);
         expect(result.Rejected[0].Reason).toContain(`Endpoint name is ${MAX_CONCEPT_NAME_LENGTH + 1} characters`);
+    });
+
+    it('extracts a valid JSON object preceded by thinking-token preambles while rejecting root arrays', () => {
+        const withPreamble = [
+            '생각을',
+            JSON.stringify({
+                concepts: [
+                    {
+                        name: 'Annual Recurring Revenue',
+                        conceptType: 'Metric',
+                        description: 'Normalized annual subscription revenue with {template} note.',
+                    },
+                ],
+                edges: [],
+            }),
+        ].join('\n');
+        const extracted = ValidateModelExtractionOutput(withPreamble, baseContext());
+        expect(extracted.PayloadParsed).toBe(true);
+        expect(extracted.Concepts).toHaveLength(1);
+        expect(extracted.Concepts[0].Name).toBe('Annual Recurring Revenue');
+
+        const withPlaceholderThenFence =
+            'Considering {section} and \'apostrophes\' before output:\n```json\n{"concepts":[],"edges":[]}\n```';
+        expect(ParseModelJSONObject(withPlaceholderThenFence)).toEqual({ concepts: [], edges: [] });
+        expect(ParseModelJSONObject('[{"decision":"distinct"}]')).toBeNull();
     });
 });

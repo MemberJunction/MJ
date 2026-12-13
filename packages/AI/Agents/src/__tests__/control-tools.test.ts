@@ -34,7 +34,7 @@ describe('fixed control tools', () => {
         const props = t.inputSchema.properties as Record<string, { type: string; properties?: Record<string, unknown> }>;
         expect(Object.keys(props).sort()).toEqual(['message', 'responseForm']);
         expect(props.responseForm.type).toBe('object');
-        expect(Object.keys(props.responseForm.properties ?? {}).sort()).toEqual(['description', 'questions', 'submitLabel', 'title']);
+        expect(Object.keys(props.responseForm.properties ?? {}).sort()).toEqual(['approval', 'description', 'questions', 'submitLabel', 'title', 'variant']);
         expect(t.inputSchema.required).toEqual(['message']); // the form stays optional
     });
     it('ask_user tells the model to delegate or act before asking (Plan B, Task 2)', () => {

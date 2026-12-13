@@ -43,5 +43,35 @@
       "lastModified": "2026-12-02T00:03:07.586Z",
       "checksum": "7b182440694925771287bda25fdb44bbd71243ec56131b73932803c6da87cfd9"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.eval.draftTargetConceptRecall",
+      "Value": "0.40",
+      "Comments": "D59 / 7 Dec ruling: Minimum DRAFT-tier gold-set micro concept recall floor asserted by IT202 when CANON_EVAL_TIER=DRAFT. Set below measured DRAFT baselines (wave1b-model-baseline-draft.json: 0.4348-0.4783) and dual-DB IT202 DRAFT runs (SQL Server: 0.4783; PostgreSQL: 0.5000). D50 STRONG target (canon.eval.targetConceptRecall = 0.70) remains unchanged."
+    },
+    "primaryKey": {
+      "ID": "536D8090-818E-4364-AFDF-7911CACEDBBA"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.709Z",
+      "checksum": "0154d039fa264ffdeafb42cf7a764463e2cb2130304f1692061a8da47bd48ed1"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.eval.draftTargetEdgeRecall",
+      "Value": "0.28",
+      "Comments": "D59 / 7 Dec ruling: Minimum DRAFT-tier gold-set micro semantic edge recall floor asserted by IT202 when CANON_EVAL_TIER=DRAFT. Set strictly below the 5-run DRAFT baseline minimum (wave1b-draft-tier-variance.json: 0.2917-0.3750, mean 0.3417) and measured dual-DB IT202 DRAFT runs (SQL Server: 0.4583; PostgreSQL: 0.3333 / 0.4167). D50 STRONG target (canon.eval.targetEdgeRecall = 0.50) remains unchanged."
+    },
+    "primaryKey": {
+      "ID": "D9F76311-8354-493B-B1ED-EB8033E1D74D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.718Z",
+      "checksum": "1892e78357e8ee2ec5ca837a10e5c29216bf381449cd1142ff4ac37bc149c8a1"
+    }
   }
 ]

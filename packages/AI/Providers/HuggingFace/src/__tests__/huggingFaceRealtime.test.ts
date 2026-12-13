@@ -605,13 +605,31 @@ describe('QA hardening regressions (plan A-items, HF-specific)', () => {
         await expect(session.WaitForConfigApplied()).resolves.toBeUndefined();
     });
 
-    it('A2: HF reports CanReconfigureTurnMode false and Reconfigure sends nothing', async () => {
+    it('A2: HF reports CanReconfigureTurnMode false, SupportsTextOnlyOutput false, and Reconfigure sends nothing', async () => {
         const driver = new TestHuggingFaceRealtime('');
         const session = await startSession(driver, makeParams());
-        expect(session.Capabilities).toEqual({ CanReconfigureTurnMode: false });
+        // Upstream huggingface/speech-to-speech ignores session-level `output_modalities`, so HF
+        // declares `SupportsTextOnlyOutput: false` and relies on `SupportsSilentAudioMode: true`.
+        expect(session.Capabilities).toEqual({
+            CanReconfigureTurnMode: false,
+            SupportsTextOnlyOutput: false,
+            SupportsSilentAudioMode: true,
+        });
         const before = driver.Fake.Sent.length;
         session.Reconfigure({ DisableAutoResponse: true });
         expect(driver.Fake.Sent.length).toBe(before);
+    });
+
+    it('A2b: HF listen-only session omits session-level output_modalities and strips audio.output', async () => {
+        const driver = new TestHuggingFaceRealtime('');
+        await startSession(driver, makeParams({ OutputMode: 'listen-only', Voice: 'af_heart' }));
+        const first = driver.Fake.Sent[0];
+        if (first.type === 'session.update' && first.session.type === 'realtime') {
+            expect(first.session.output_modalities).toBeUndefined();
+            expect(first.session.audio?.output).toBeUndefined();
+        } else {
+            throw new Error('expected realtime session.update');
+        }
     });
 
     it('A3: a Config bag `type` key cannot break the strict-endpoint session.update', async () => {

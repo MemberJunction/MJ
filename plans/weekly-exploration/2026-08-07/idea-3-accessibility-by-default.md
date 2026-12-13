@@ -52,7 +52,7 @@ Accessibility conformance is not domain logic — it's a property every generate
 ## Open questions
 
 - Baseline size: an initial full-repo scan is needed to seed the "existing debt" allowlist before the gate can go live — sizing that scan is a Phase 2 prerequisite, not a design blocker.
-- Grid accessibility depends on which grid primitive Explorer is standardized on post the in-flight Kendo-removal effort (`plans/phase-2-kendo-removal.md`); sequencing this after that work avoids fixing accessibility twice.
+- Grid accessibility depends on which grid primitive Explorer is standardized on post the in-flight Kendo-removal effort (`plans/complete/phase-2-kendo-removal.md`); sequencing this after that work avoids fixing accessibility twice.
 
 ## Mockup
 

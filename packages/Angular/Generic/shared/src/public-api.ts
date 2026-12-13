@@ -20,9 +20,11 @@ export * from './lib/ag-grid-theme-params';
 // Components
 export * from './lib/loading/loading.component';
 
-// Rich-text rendering (safe HTML/SVG sanitization)
+// Rich-text rendering (safe HTML/SVG sanitization) & Level 2 realtime card HTML sanitization
 export * from './lib/rich-text/rich-text-sanitize';
 export * from './lib/rich-text/safe-rich-html.pipe';
+export * from './lib/rich-text/realtime-card-sanitize';
+export * from './lib/rich-text/safe-realtime-card-html.pipe';
 
 // Angular GraphQL Provider
 export * from './lib/angular-graphql-data-provider';

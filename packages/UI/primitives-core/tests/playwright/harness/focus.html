@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MJ UI Primitives: Interactive Focus and Forced Colors Harness</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/styles/tokens.css" />
+    <link rel="stylesheet" href="/styles/primitives.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--mj-bg-canvas);
+        color: var(--mj-text-primary);
+        font-family: var(--mj-font-family);
+      }
+      .focus-shell {
+        max-width: 720px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      .focus-list {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .focus-footer {
+        display: flex;
+        justify-content: flex-end;
+      }
+      .focus-theme-btn {
+        min-height: var(--mj-control-height-sm);
+        padding: 0 12px;
+        border-radius: var(--mj-radius-control);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        cursor: pointer;
+        font: inherit;
+      }
+      .focus-theme-btn:focus-visible {
+        outline: 2px solid transparent;
+        outline-offset: 2px;
+        box-shadow: var(--mj-focus-ring);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="focus-shell">
+      <header>
+        <h1>MJ UI Primitives: Focus and Forced-Colors Verification</h1>
+      </header>
+      <main id="focus-root" class="focus-list"></main>
+      <footer class="focus-footer">
+        <button id="toggle-theme-btn" type="button" class="focus-theme-btn">Toggle Dark Mode</button>
+      </footer>
+    </div>
+    <script>
+      document.getElementById('toggle-theme-btn')?.addEventListener('click', () => {
+        const root = document.documentElement;
+        if (root.getAttribute('data-theme') === 'dark') {
+          root.removeAttribute('data-theme');
+        } else {
+          root.setAttribute('data-theme', 'dark');
+        }
+      });
+    </script>
+    <script type="module" src="/focus-harness.bundle.js"></script>
+  </body>
+</html>

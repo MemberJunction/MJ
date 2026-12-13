@@ -329,6 +329,27 @@
               </div>
             }
 
+            <!-- Primary Conversation Selector (edit mode — redirects future activity only) -->
+            @if (Mode === 'edit') {
+              <div class="aie-section" data-testid="agent-primary-conversation-section">
+                <label class="aie-sublabel" for="aie-primary-conversation-select">
+                  <i class="fa-solid fa-star"></i> Change primary conversation
+                </label>
+                <select
+                  id="aie-primary-conversation-select"
+                  class="aie-input"
+                  [(ngModel)]="SelectedHomeConversationId">
+                  <option value="">Default (create automatically when needed)</option>
+                  @for (conv of AvailableHomeConversations; track conv.ID) {
+                    <option [value]="conv.ID">{{ conv.Name || 'Untitled Conversation' }}</option>
+                  }
+                </select>
+                <span class="aie-checkbox-sub">
+                  Routines, wakes, and inbound messages for {{ InstanceName || EditingAgent?.Name || 'this agent' }} land here. Changing this redirects future activity only.
+                </span>
+              </div>
+            }
+
             <!-- Primary Instance Toggle -->
             @if (ShowPrimaryToggle) {
               <div class="aie-primary-row">

@@ -108,3 +108,58 @@ export function RewriteUUIDComparisons(functionText: string, uuidFieldNames: Rea
   }
   return result.slice(VALIDATOR_CLASS_PREFIX.length, result.length - 2);
 }
+
+/** Name of the safe base64-to-bytes helper from `@memberjunction/global`. */
+export const TRY_BASE64_TO_BYTES_FUNCTION_NAME = 'TryBase64ToBytes';
+
+/**
+ * Rewrites `this.<binaryField>.length` (and `this.<binaryField>?.length`) in a generated
+ * validator into `(TryBase64ToBytes(this.<binaryField>)?.byteLength ?? -1)`.
+ *
+ * Binary columns (`varbinary`, `binary`, `image`, `bytea`) are represented as base64-encoded
+ * strings on `BaseEntity`, so SQL `DATALENGTH([Field])` / `octet_length("Field")` checks
+ * translated naively to `this.Field.length` compare the base64 character count rather than the
+ * decoded byte count, rejecting valid payloads on both client and server.
+ *
+ * Text that does not parse, or entities with no binary fields, are returned unchanged.
+ *
+ * @param functionText - The validator method's source (a class member, signature included).
+ * @param binaryFieldNames - Property names of the entity's binary fields as the generated class exposes them.
+ * @returns The rewritten source, or the input unchanged when nothing matched.
+ */
+export function RewriteBinaryLengthAccess(functionText: string, binaryFieldNames: ReadonlySet<string>): string {
+  if (binaryFieldNames.size === 0 || !functionText.includes('.length')) return functionText;
+  const { SourceFile: sourceFile, Wrapped: wrapped, Parses: parses } = parseAsClassMember(functionText);
+  if (!parses) return functionText;
+
+  const isBinaryFieldAccess = (node: ts.Expression): boolean =>
+    ts.isPropertyAccessExpression(node) &&
+    node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+    binaryFieldNames.has(node.name.text);
+
+  const edits: { Start: number; End: number; Text: string }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === 'length' &&
+      isBinaryFieldAccess(node.expression)
+    ) {
+      const targetText = node.expression.getText(sourceFile);
+      edits.push({
+        Start: node.getStart(sourceFile),
+        End: node.getEnd(),
+        Text: `(${TRY_BASE64_TO_BYTES_FUNCTION_NAME}(${targetText})?.byteLength ?? -1)`,
+      });
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  if (edits.length === 0) return functionText;
+
+  let result = wrapped;
+  for (const edit of edits.sort((a, b) => b.Start - a.Start)) {
+    result = result.slice(0, edit.Start) + edit.Text + result.slice(edit.End);
+  }
+  return result.slice(VALIDATOR_CLASS_PREFIX.length, result.length - 2);
+}

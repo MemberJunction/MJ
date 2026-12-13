@@ -168,6 +168,7 @@ async function createBaseAndPersonalInstance(
     perm.UserID = ownerUser.ID;
     perm.CanView = true;
     perm.CanRun = true;
+    perm.CanInstantiate = true;
     Assert(await perm.Save(), `Failed granting CanRun on base agent: ${perm.LatestResult?.CompleteMessage ?? ''}`);
     created.push(perm);
 

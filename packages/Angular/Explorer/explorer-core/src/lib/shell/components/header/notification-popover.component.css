@@ -98,9 +98,9 @@
 .pop-icon-btn:focus-visible,
 .pop-tab:focus-visible,
 .pop-footer-link:focus-visible,
-.notif-row:focus-visible,
+.notif-row-main:focus-visible,
 .notif-row-quick-read:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--mj-focus-ring);
 }
 
@@ -155,7 +155,8 @@
   color: var(--mj-text-primary);
 }
 
-.pop-tab.active {
+.pop-tab.active,
+.pop-tab[aria-pressed="true"] {
   background: var(--mj-bg-surface);
   color: var(--mj-text-primary);
   box-shadow: var(--mj-shadow-sm);
@@ -175,7 +176,8 @@
   color: var(--mj-text-secondary);
 }
 
-.pop-tab.active .pop-tab-badge.unread {
+.pop-tab.active .pop-tab-badge.unread,
+.pop-tab[aria-pressed="true"] .pop-tab-badge.unread {
   background: color-mix(in srgb, var(--mj-brand-primary) 15%, transparent);
   color: var(--mj-brand-primary);
 }
@@ -192,12 +194,7 @@
 
 .notif-row {
   position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 10px 10px 10px 14px;
   border-radius: var(--mj-radius-md);
-  cursor: pointer;
   transition: background var(--mj-transition-fast);
 }
 
@@ -211,6 +208,30 @@
 
 .notif-row.unread:hover {
   background: color-mix(in srgb, var(--mj-brand-primary) 9%, transparent);
+}
+
+.notif-row-main {
+  position: relative;
+  width: 100%;
+  margin: 0;
+  border: none;
+  border-radius: var(--mj-radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  /* Reserve right-side track for the sibling quick-read button (11px gap + 26px button + 10px padding). */
+  padding: 10px 47px 10px 14px;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.notif-row-main:focus-visible {
+  z-index: 1;
 }
 
 .notif-row-dot {
@@ -241,6 +262,7 @@
 }
 
 .notif-row-body {
+  display: block;
   flex: 1;
   min-width: 0;
 }
@@ -316,9 +338,14 @@
 }
 
 .notif-row-quick-read {
-  flex-shrink: 0;
+  position: absolute;
+  top: 12px;
+  right: 10px;
+  z-index: 2;
   width: 26px;
   height: 26px;
+  padding: 0;
+  margin: 0;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -330,7 +357,6 @@
   font-size: 11px;
   opacity: 0;
   transition: opacity var(--mj-transition-fast), background var(--mj-transition-fast), color var(--mj-transition-fast);
-  margin-top: 2px;
 }
 
 .notif-row:hover .notif-row-quick-read,

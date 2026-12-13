@@ -2510,6 +2510,21 @@ export function ApplyCardGridReorderOrder(
     colSpanOverrides?: Readonly<Record<string, number>>,
 ): { Overrides: CardGridUserOverrides; Applied: boolean } {
     let working = cloneUserOverrides(currentOverrides);
+    const base = ResolveLayeredCardGridLayout(config, {
+        userRoleIds,
+        userOverrides: {
+            placements: {},
+            ...(working.addedPlacements ? { addedPlacements: working.addedPlacements } : {}),
+        },
+    });
+    const lockedOrderById = new Map<string, number>();
+    for (const p of base.Placements) {
+        if (p.locked) {
+            lockedOrderById.set(p.placementId, p.order);
+        }
+    }
+    const assignedOrders = computeOrderSequenceForReorder(orderedIds, lockedOrderById);
+
     let anyApplied = false;
     for (let i = 0; i < orderedIds.length; i++) {
         const placementId = orderedIds[i];
@@ -2519,7 +2534,7 @@ export function ApplyCardGridReorderOrder(
             && Object.prototype.hasOwnProperty.call(colSpanOverrides, placementId);
         const patch: CardGridUserPlacementOverride = {
             placementId,
-            order: i + 1,
+            order: assignedOrders[i],
             ...(hasRowFlag ? { startNewRow: startNewRowOverrides[placementId] } : {}),
             ...(hasColFit ? { colSpan: colSpanOverrides[placementId] } : {}),
         };
@@ -2535,4 +2550,48 @@ export function ApplyCardGridReorderOrder(
         }
     }
     return { Overrides: working, Applied: anyApplied };
+}
+
+/**
+ * Computes strictly monotonic `order` values for `orderedIds` while respecting the fixed base
+ * `order` values of locked placements (preserving 1..N when no locked placement blocks it).
+ */
+function computeOrderSequenceForReorder(
+    orderedIds: readonly string[],
+    lockedOrderById: ReadonlyMap<string, number>,
+): number[] {
+    const orders = orderedIds.map((id, i) => lockedOrderById.get(id) ?? (i + 1));
+
+    for (let i = orderedIds.length - 2; i >= 0; i--) {
+        if (lockedOrderById.has(orderedIds[i])) continue;
+        if (orders[i] >= orders[i + 1]) {
+            orders[i] = orders[i + 1] - 1;
+        }
+    }
+
+    for (let i = 1; i < orderedIds.length; i++) {
+        if (lockedOrderById.has(orderedIds[i])) continue;
+        if (orders[i] <= orders[i - 1]) {
+            let nextLockedOrder: number | null = null;
+            for (let j = i + 1; j < orderedIds.length; j++) {
+                const lockedVal = lockedOrderById.get(orderedIds[j]);
+                if (lockedVal !== undefined) {
+                    nextLockedOrder = lockedVal;
+                    break;
+                }
+            }
+            if (nextLockedOrder !== null && orders[i - 1] < nextLockedOrder) {
+                let unlockedCount = 1;
+                while (i + unlockedCount < orderedIds.length && !lockedOrderById.has(orderedIds[i + unlockedCount])) {
+                    unlockedCount++;
+                }
+                const step = (nextLockedOrder - orders[i - 1]) / (unlockedCount + 1);
+                orders[i] = orders[i - 1] + step;
+            } else {
+                orders[i] = orders[i - 1] + 1;
+            }
+        }
+    }
+
+    return orders;
 }

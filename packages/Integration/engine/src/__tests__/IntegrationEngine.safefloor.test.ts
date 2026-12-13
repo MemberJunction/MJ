@@ -14,7 +14,7 @@ import type {
     FetchContext,
     FetchBatchResult,
 } from '../BaseIntegrationConnector.js';
-import type { ExternalRecord } from '../types.js';
+import type { ExternalRecord, WatermarkType } from '../types.js';
 import { IntegrationEngine } from '../IntegrationEngine.js';
 
 // ---------------------------------------------------------------------------
@@ -661,7 +661,7 @@ function createThirtyBatchConnector(): BaseIntegrationConnector {
  * 25 clean batches (so the checkpoint floor fires once), then the page at offset 25 fails
  * persistently (the gap); any later offset ends cleanly-empty so the run finishes fast.
  */
-function createFloorThenGapConnector(): BaseIntegrationConnector {
+function createFloorThenGapConnector(watermarkType?: WatermarkType): BaseIntegrationConnector {
     let call = 0;
     return {
         TestConnection: vi.fn(),
@@ -677,6 +677,7 @@ function createFloorThenGapConnector(): BaseIntegrationConnector {
                 HasMore: true,
                 NextOffset: call === 25 ? 25 : call,
                 NewWatermarkValue: wmAt(call),
+                ...(watermarkType ? { NewWatermarkType: watermarkType } : {}),
             };
         }),
         GetDefaultFieldMappings: vi.fn().mockReturnValue([]),
@@ -820,6 +821,32 @@ describe('IntegrationEngine — mid-run watermark durability floor (§8a)', () =
             // gap resumes from PRIOR_WATERMARK and re-covers the skipped window.
             expect(persistedValues[persistedValues.length - 1]).toBe(PRIOR_WATERMARK);
             expect((existingWatermark as unknown as { WatermarkValue: string | null }).WatermarkValue).toBe(PRIOR_WATERMARK);
+        } finally {
+            ConnectorFactory.Resolve = resolveOrig;
+            MockMetadataClass.prototype.GetEntityObject = origGetEntity;
+        }
+    });
+
+    it('restores the pre-run watermark TYPE as well as the value when it retracts a floor', async () => {
+        // The floor is saved with the type the batches declared; the retraction must undo both,
+        // or the restored timestamp is read back next run under ChangeToken rules.
+        const connector = createFloorThenGapConnector('ChangeToken');
+        const { persistedValues, existingWatermark } = wireRun(connector);
+
+        const { Metadata: MockMetadataClass } = await import('@memberjunction/core');
+        const origGetEntity = MockMetadataClass.prototype.GetEntityObject;
+        MockMetadataClass.prototype.GetEntityObject = vi.fn().mockImplementation(async () => createMockEntity({}));
+        const { ConnectorFactory } = await import('../ConnectorFactory.js');
+        const resolveOrig = ConnectorFactory.Resolve;
+        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+
+        try {
+            await orchestrator.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false });
+
+            expect(persistedValues).toContain(wmAt(25));
+            const row = existingWatermark as unknown as { WatermarkValue: string | null; WatermarkType: WatermarkType };
+            expect(row.WatermarkValue).toBe(PRIOR_WATERMARK);
+            expect(row.WatermarkType).toBe('Timestamp');
         } finally {
             ConnectorFactory.Resolve = resolveOrig;
             MockMetadataClass.prototype.GetEntityObject = origGetEntity;

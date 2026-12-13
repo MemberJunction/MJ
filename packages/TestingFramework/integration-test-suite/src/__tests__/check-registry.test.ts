@@ -96,6 +96,10 @@ import { FlsClientChecks } from '../checks/fls-client.checks';
 import { FlsCloseoutChecks } from '../checks/fls-closeout.checks';
 import { FlsCloseoutPendingChecks } from '../checks/fls-closeout-pending.checks';
 import { FlsCloseoutClientChecks } from '../checks/fls-closeout-client.checks';
+import { FlsCrossDbEnforcementChecks } from '../checks/fls-cross-db-enforcement.checks';
+import { WorkSurfacesSecurityChecks } from '../checks/work-surfaces-security.checks';
+import { NotetakerSecurityChecks } from '../checks/notetaker-security.checks';
+import { InboundCommsLogSecurityChecks } from '../checks/inbound-comms-log-security.checks';
 import { MetadataSyncPushChecks } from '../checks/metadata-sync-push.checks';
 import { TaskGraphExecutionChecks } from '../checks/task-graph-execution.checks';
 import { TaskGraphWaitingStepChecks } from '../checks/task-graph-waiting-steps.checks';
@@ -124,15 +128,16 @@ import { SqlPipeExtractionFixtureChecks } from '../checks/sqlpipe-extraction-fix
 import { AgentExecutionPrimitivesChecks } from '../checks/agent-execution-primitives.checks';
 import { AgentExecutionPrimitivesLiveChecks } from '../checks/agent-execution-primitives-live.checks';
 import { AgentConsultChecks } from '../checks/agent-consult.checks';
+import { AgentRelationshipMappingChecks } from '../checks/agent-relationship-mapping.checks';
 import { AgentHandoffChecks } from '../checks/agent-handoff.checks';
 import { VideoDataSnapshotChecks } from '../checks/video-data-snapshot.checks';
 import { VideoGenerationCostChecks } from '../checks/video-generation-cost.checks';
 import { VideoStudioHandoffChecks } from '../checks/video-studio-handoff.checks';
-import { CommsV2CoreChecks } from '../checks/comms-v2-core.checks';
-import { CommsV2ComplianceChecks } from '../checks/comms-v2-compliance.checks';
-import { CommsV2SendChecks } from '../checks/comms-v2-send.checks';
-import { CommsV2ActivityChecks } from '../checks/comms-v2-activity.checks';
-import { CommsV2WireChecks } from '../checks/comms-v2-wire.checks';
+import { CommsCoreChecks } from '../checks/comms-core.checks';
+import { CommsComplianceChecks } from '../checks/comms-compliance.checks';
+import { CommsSendChecks } from '../checks/comms-send.checks';
+import { CommsActivityChecks } from '../checks/comms-activity.checks';
+import { CommsWireChecks } from '../checks/comms-wire.checks';
 import { VideoStudioProductionChecks } from '../checks/video-studio-production.checks';
 import { VideoStudioLiveSmokeChecks } from '../checks/video-studio-live-smoke.checks';
 import { SemanticGraphChecks } from '../checks/semantic-graph.checks';
@@ -159,6 +164,19 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { CanonWave5BatchReplaySweepChecks, CanonWave5PromotionChecks } from '../checks/canon-wave5-promotion.checks';
+import { CanonWave6TrainingLearningChecks } from '../checks/canon-wave6-training-learning.checks';
+import { CanonWave7HealthAndScaleChecks } from '../checks/canon-wave7-health-and-scale.checks';
+import { CanonWave8ImportersTriggersSkipChecks } from '../checks/canon-wave8-importers-triggers-skip.checks';
+import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
+import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.checks';
+import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
+import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
+import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
+import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
+import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
+import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -224,7 +242,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 21], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14
+        ['runquery-cache', RunQueryCacheChecks, 22], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -254,11 +272,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['list-refresh', ListRefreshChecks, 7], // LR1-LR7 source fingerprint, routine, approval (IT175)
         ['list-from-query', ListFromQueryChecks, 5], // LQ1-LQ5 conversation SQL saved Pending, list linked, refresh, edit stops it (IT179)
         ['open-app-local-source', OpenAppLocalSourceChecks, 11], // OLS1-OLS11 install, upgrade and remove from a local folder (IT178)
-        ['comms-v2-core', CommsV2CoreChecks, 3], // CV2C1-CV2C3 Comms V2 schema, seeds, endpoint resolution (IT187)
-        ['comms-v2-compliance', CommsV2ComplianceChecks, 4], // CV2G1-CV2G4 Comms V2 compliance gate & jurisdiction rollup (IT188)
-        ['comms-v2-send', CommsV2SendChecks, 7], // CV2S1-CV2S7 Comms V2 send pipeline, chunking, templated delivery, suppressed recipient never reaches the provider, run-chunk completion, delivery guarantee on a stuck log, Admin Block uniqueness and append-only audit log on SQL Server (IT189)
-        ['comms-v2-activity', CommsV2ActivityChecks, 4], // CV2A1-CV2A4 Comms V2 activity worker, soft bounce policy, GDPR erasure, verified click (IT190)
-        ['comms-v2-wire', CommsV2WireChecks, 6], // CV2W1-CV2W6 one-click unsubscribe POST, signed webhook POST, V1 RunEntityCommunication and V2 Send to a suppressed recipient, over HTTP and GraphQL (IT191)
+        ['comms-core', CommsCoreChecks, 3], // CV2C1-CV2C3 Communications schema, seeds, endpoint resolution (IT187)
+        ['comms-compliance', CommsComplianceChecks, 4], // CV2G1-CV2G4 Communications compliance gate & jurisdiction rollup (IT188)
+        ['comms-send', CommsSendChecks, 7], // CV2S1-CV2S7 Communications send pipeline, chunking, templated delivery, suppressed recipient never reaches the provider, run-chunk completion, delivery guarantee on a stuck log, Admin Block uniqueness and append-only audit log on SQL Server (IT189)
+        ['comms-activity', CommsActivityChecks, 4], // CV2A1-CV2A4 Communications activity worker, soft bounce policy, GDPR erasure, verified click (IT190)
+        ['comms-wire', CommsWireChecks, 6], // CV2W1-CV2W6 one-click unsubscribe POST, signed webhook POST, direct RunEntityCommunication and compliance-pipeline Send to a suppressed recipient, over HTTP and GraphQL (IT191)
         ['open-app-teardown', OpenAppTeardownChecks, 2],
         ['user-routines', UserRoutinesChecks, 18],
         ['chief-of-staff', ChiefOfStaffChecks, 14], // COS1-COS14 ownership guards, run-now, policy cache, email approval-before-transport, extensible skills, rhythms, agent channels, two-user inter-agent round-trip, sub-agent policy ceiling (IT157)
@@ -318,6 +336,10 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
         ['fls-closeout-pending', FlsCloseoutPendingChecks, 7], // PC1-PC3 cache segmentation + PQ1-PQ4 RunQuery FLS (IT135)
+        ['fls-cross-db-enforcement', FlsCrossDbEnforcementChecks, 3], // FLSX1-FLSX3 cross-DB (PG + SQL Server) FLS enforcement proof (IT226)
+        ['work-surfaces-security', WorkSurfacesSecurityChecks, 4], // WS1-WS4 cross-DB (SQL Server + PG) Work Surfaces & sensitive entity grant audit (IT229)
+        ['notetaker-security', NotetakerSecurityChecks, 3], // NT1-NT3 cross-DB (SQL Server + PG) Notetaker CRUD guards & Remote Ops proof (IT230)
+        ['inbound-comms-log-security', InboundCommsLogSecurityChecks, 2], // ICL1-ICL2 cross-DB (SQL Server + PG) Communication Logs write/delete RLS & Receiving isolation (IT231)
         ['self-avatar-client', SelfAvatarClientChecks, 6], // AV1-AV6 self-service avatar mutation over the wire via per-user API keys (IT106)
         ['view-properties-client', ViewPropertiesClientChecks, 5], // VP1-VP5 User View properties over the wire: values, locked refusal, token default, RLS on top, cache keying (IT136)
         ['calendar-event-links', CalendarEventLinksChecks, 2], // CL1 UI role over GraphQL reads but cannot create; CL2 links, sync with a moved time and an RSVP, resync on a refused token, cancel (IT127)
@@ -331,6 +353,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['search-provider-trust', SearchProviderTrustChecks, 2], // SPT1 external-index hits verified, SPT2 unresolvable scope refused (IT118)
         ['search-scope-bound', SearchScopeBoundChecks, 3], // SSB1-SSB3 a scoped search is bounded by its scope's rows (IT123)
         ['agent-consult', AgentConsultChecks, 1], // AC1 deterministic sub-agent consult, escalation, request resume, open-consult reload, and resumeRunId chain (IT153)
+        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT234)
         ['agent-handoff', AgentHandoffChecks, 6], // AH1-AH6 top-level peer-to-peer handoff, FollowHandoffs, preset precedence, continuity, refusals, and non-handoff host guard (IT125)
         ['video-data-snapshot', VideoDataSnapshotChecks, 3], // VDS1-VDS3 CaptureDataSnapshot + LoadDataSnapshotValues RLS and permission enforcement per contextUser (IT154)
         ['video-generation-cost', VideoGenerationCostChecks, 2], // VGC1-VGC2 AIVideoRunner.RunGenerateVideo server-calculated Per Second cost and driver-reported cost preservation (IT155)
@@ -341,7 +364,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['query-refresh', QueryRefreshChecks, 16], // QR1-QR16 refresh and re-bind against a fixture schema the checks alter, dry run, order, drift, nullability, field deletes, authorization (IT139)
         ['metadata-sync-queries', MetadataSyncQueriesChecks, 11], // MSQ1-MSQ11 declared query children through PushService, re-push, pull, shipped-tree no-ops and the fingerprint after related dialect rows (IT140)
         ['query-api-lifecycle', QueryApiLifecycleChecks, 12], // QAL1-QAL12 create / edit / refresh through GraphQL, every column of every child row (IT141)
-        ['query-security', QuerySecurityChecks, 10], // QS1-QS10 write gate, forbidden functions, injection into shipped queries, EDS screen, FLS on queries (IT142)
+        ['query-security', QuerySecurityChecks, 11], // QS1-QS11 write gate, forbidden functions, injection into shipped queries, EDS screen, FLS on queries, read syntax the strict screen must accept (IT142)
         ['sqlpipe-matrix', SqlPipeMatrixChecks, 2], // SPM1 all pairs over every scenario dimension, SPM5 extraction properties (IT143)
         ['sqlpipe-extraction-fixtures', SqlPipeExtractionFixtureChecks, 40], // EF01-EF40 hand-written expected metadata per fixture query, both platforms (IT144)
         ['sqlpipe-matrix-client', SqlPipeMatrixClientChecks, 2], // SPC1-SPC2 the scenario matrix over GraphQL (IT145)
@@ -377,11 +400,25 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
         ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
-        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 4], // W3A1-W3A4 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, and visibility audit logs (IT211)
+        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 6], // W3A1-W3A6 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, visibility audit logs, RLS-vs-preload parity matrix, and Slice 10 canon.* Application Settings RLS (IT211)
         ['canon-wave4-scope-graphs', CanonWave4ScopeGraphsChecks, 1], // W4S1 Wave 4 Slice 4.1 MJ: Search Scope Graphs governed Graph lane, empty-scope isolation, legacy fallback & ExplainScope (IT212)
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
+        ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
+        ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
+        ['rls-performance', RLSPerformanceChecks, 6], // RP1-RP6 Permanent RLS performance regression gate (I/O, plan, latency, predicate size, UEP parity) on SQL Server & PostgreSQL (IT219)
+        ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
+        ['canon-wave5-promotion', CanonWave5PromotionChecks, 2], // W5P1-W5P2 Wave 5 Slices 5.1-5.3 & Frozen Tests #9-#12 (IT221)
+        ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
+        ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
+        ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
+        ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
+        ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
+        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
+        ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
+        ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -450,6 +487,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'agent-prompt-cancellation': 2,
         'agent-rag-gate': 2,
         'agent-rag-search': 7,
+        'agent-relationship-mapping': 2,
         'agent-run-audience': 9,
         'agent-runner': 1,
         'agent-skills-live': 5,
@@ -473,6 +511,10 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cache-immutability': 15,
         'calendar-event-links': 2,
         'canon-answer-eval-live': 1,
+        'canon-wave5-batch-replay-sweep': 1,
+        'canon-wave5-contradiction-live': 1,
+        'canon-wave6-learning-live': 1,
+        'canon-wave5-promotion': 2,
         'canon-wave0': 8,
         'canon-wave1-u1': 5,
         'canon-wave1-push': 4,
@@ -488,11 +530,15 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave2-graph-links': 4,
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
-        'canon-wave3-access-control': 4,
+        'canon-wave3-access-control': 6,
         'canon-wave4-context-resolver': 4,
         'canon-wave4-instance-precedence': 3,
         'canon-wave4-proposal-ledger': 3,
         'canon-wave4-scope-graphs': 1,
+        'canon-wave5-replay-live': 1,
+        'canon-wave6-training-learning': 3,
+        'canon-wave7-health-and-scale': 3,
+        'canon-wave8-importers-triggers-skip': 3,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -502,18 +548,19 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'cloudflare-clef': 6,
         'codegen-determinism': 6,
         'communication': 5,
-        'comms-v2-activity': 4,
-        'comms-v2-compliance': 4,
-        'comms-v2-core': 3,
-        'comms-v2-send': 7,
-        'comms-v2-wire': 6,
+        'comms-activity': 4,
+        'comms-compliance': 4,
+        'comms-core': 3,
+        'comms-send': 7,
+        'comms-wire': 6,
         'concurrency-conflict-client': 5,
         'concurrent': 2,
-        'content-pipeline': 22,
+        'content-pipeline': 25,
         'content-vectorization': 10,
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
+        'conversation-read-hardening': 12,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 10,
@@ -532,6 +579,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'field-rules-bulk-update': 3,
         'fls-closeout-client': 9,
         'fls-closeout-pending': 7,
+        'fls-cross-db-enforcement': 3,
+        'work-surfaces-security': 4,
+        'inbound-comms-log-security': 2,
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
@@ -551,34 +601,47 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'list-from-query': 5,
         'list-refresh': 7,
         'lists': 4,
+        'lists-and-views-graphql': 6,
         'lists-members-client': 1,
         'livekit-room': 1,
         'materialized-entity-read': 2,
         'materialized-read': 3,
+        'messaging-adapters': 6,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
         'metadata-sync-push': 12,
         'metadata-sync-queries': 11,
+        'native-rls-proof-slice': 11,
         'native-tool-calling-live': 4,
         'native-tool-loop': 14,
         'native-tool-loop-live': 3,
         'nested-transactions': 11,
+        'notetaker-live-call-agent': 4,
+        'notetaker-security': 3,
         'open-app-local-source': 11,
         'open-app-teardown': 2,
         'performance-benchmark': 23,
         'permission-engine': 15,
         'perplexity-decider': 5,
+        'phase1b-sensitive-rls': 7,
         'predictive-shadow-drift': 2,
         'predictive-studio': 5,
         'prompt-eval-harness': 7,
         'prompt-runner': 1,
+        'ps-gate-c1-c1-1': 1,
+        'ps-gate-c1-c1-2': 1,
+        'ps-gate-c1-c1-3': 1,
+        'ps-gate-c1-c2-4': 2,
+        'ps-gate-c1-c3-1': 1,
+        'ps-gate-c1-c3-4': 1,
         'ps-gate-c1-s1-1': 1,
         'ps-gate-c1-s1-3': 1,
         'ps-gate-c1-s2-2': 1,
         'ps-gate-c1-s2-3': 1,
         'ps-gate-c1-s2-6': 1,
         'ps-gate-c1-s3-1': 1,
+        'ps-gate-c1-s3-3': 1,
         'ps-gate-c1-s4-2': 1,
         'ps-gate-c1-s4-2-2': 1,
         'ps-gate-c1-s6-1': 1,
@@ -595,6 +658,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-c2-s6-2-2': 1,
         'ps-gate-c3-s4-1': 1,
         'ps-gate-c3-s9-5': 1,
+        'ps-gate-c4-c1-4': 1,
         'ps-gate-c4-s2-4': 1,
         'ps-gate-d1c-s6-4': 1,
         'ps-gate-d1c-s8-1': 1,
@@ -604,6 +668,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-d1r-s8-2': 1,
         'ps-gate-d1r-s8-5': 1,
         'ps-gate-d2-s8-3': 1,
+        'ps-gate-n1c-c1-4': 1,
         'ps-gate-n1c-s6-5': 1,
         'ps-gate-n1r-s6-5': 1,
         'ps-gate-r1-s6-6': 1,
@@ -628,6 +693,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-t4-s8-4': 1,
         'ps-gate-t4-s8-5': 1,
         'ps-gate-w1-c1-2': 1,
+        'ps-gate-w1-c3-2': 1,
         'ps-gate-w1-s1-4': 1,
         'ps-gate-w1-s3-2': 1,
         'ps-gate-w1-s5-1': 1,
@@ -653,6 +719,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-w2-s6-5': 1,
         'ps-gate-w2-s6-5-2': 1,
         'ps-gate-w3-c1-1': 1,
+        'ps-gate-w3-c1-4': 1,
         'ps-gate-w3-s2-4': 1,
         'ps-gate-w3-s7-2': 1,
         'ps-gate-w4-s2-1': 1,
@@ -660,6 +727,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-w5-s2-2': 1,
         'ps-gate-w6-s6-1': 1,
         'ps-gate-w6-s8-4': 1,
+        'ps-gate-w7-c1-4': 1,
         'ps-gate-w7-s4-2': 1,
         'ps-gate-w7-s4-2-2': 1,
         'ps-gate-w7-s6-2': 1,
@@ -670,11 +738,11 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-prediction-serving': 8,
         'ps-truth-datasets': 68,
         'query-api-lifecycle': 12,
-        'query-approvals': 10,
+        'query-approvals': 11,
         'query-extraction': 17,
         'query-metadata-client': 3,
         'query-refresh': 16,
-        'query-security': 10,
+        'query-security': 11,
         'queue': 7,
         'realtime-deterministic': 20,
         'realtime-session-guard': 2,
@@ -688,9 +756,12 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'remote-operations': 7,
         'rls-isolation': 22,
         'rls-isolation-client': 1,
-        'role-elevation': 6,
+        'rls-performance': 6,
+        'rls-security-pentest': 6,
+        'rls-transaction-perf-guards': 6,
+        'role-elevation': 8,
         'rubrics': 15,
-        'runquery-cache': 21,
+        'runquery-cache': 22,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
@@ -729,9 +800,10 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'transaction-group-concurrency-client': 4,
         'transaction-groups': 6,
         'transaction-groups-batched': 5,
-        'user-elevation': 5,
+        'user-elevation': 6,
         'user-impersonation': 5,
         'user-routines': 18,
+        'user-views-platform': 6,
         'video-data-snapshot': 3,
         'video-generation-cost': 2,
         'video-studio-handoff': 3,
@@ -767,7 +839,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(315);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(350);
     });
 });
 
@@ -866,6 +938,9 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'content-pipeline.CP21',
         'content-pipeline.CP22',
         'content-pipeline.CP23',
+        'content-pipeline.CP24',
+        'content-pipeline.CP25',
+        'content-pipeline.CP26',
         'content-pipeline.CP3',
         'content-pipeline.CP4',
         'content-pipeline.CP5',
@@ -899,6 +974,17 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'conversation-delete-client.CD1',
         'conversation-delete-client.CD2',
         'conversation-delete-client.CD3',
+        'conversation-read-hardening.CRH1',
+        'conversation-read-hardening.CRH10',
+        'conversation-read-hardening.CRH11',
+        'conversation-read-hardening.CRH12',
+        'conversation-read-hardening.CRH2',
+        'conversation-read-hardening.CRH3',
+        'conversation-read-hardening.CRH4',
+        'conversation-read-hardening.CRH5',
+        'conversation-read-hardening.CRH6',
+        'conversation-read-hardening.CRH7',
+        'conversation-read-hardening.CRH8',
         'docs-semantic-graph.DSG2',
         'docs-semantic-graph.DSG3',
         'docs-semantic-graph.DSG4',
@@ -1020,6 +1106,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'jsontype-live-sync.JL8',
         'jsontype-live-sync.JL9',
         'livekit-room.LKR1',
+        'messaging-adapters.MA5',
+        'messaging-adapters.MA6',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',
@@ -1032,6 +1120,17 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'metadata-sync-push.MSP7',
         'metadata-sync-push.MSP8',
         'metadata-sync-push.MSP9',
+        'native-rls-proof-slice.NRP1',
+        'native-rls-proof-slice.NRP10',
+        'native-rls-proof-slice.NRP11',
+        'native-rls-proof-slice.NRP2',
+        'native-rls-proof-slice.NRP3',
+        'native-rls-proof-slice.NRP4',
+        'native-rls-proof-slice.NRP5',
+        'native-rls-proof-slice.NRP6',
+        'native-rls-proof-slice.NRP7',
+        'native-rls-proof-slice.NRP8',
+        'native-rls-proof-slice.NRP9',
         'nested-transactions.NT1',
         'nested-transactions.NT10',
         'nested-transactions.NT2',
@@ -1046,12 +1145,27 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',
+        'phase1b-sensitive-rls.PS1',
+        'phase1b-sensitive-rls.PS2',
+        'phase1b-sensitive-rls.PS3',
+        'phase1b-sensitive-rls.PS4',
+        'phase1b-sensitive-rls.PS5',
+        'phase1b-sensitive-rls.PS6',
+        'phase1b-sensitive-rls.PS7',
+        'ps-gate-c1-c1-1.G4.1',
+        'ps-gate-c1-c1-2.G4.2',
+        'ps-gate-c1-c1-3.G4.3',
+        'ps-gate-c1-c2-4.G7.4',
+        'ps-gate-c1-c2-4.G7.4-pins',
+        'ps-gate-c1-c3-1.G4.9',
+        'ps-gate-c1-c3-4.G4.8',
         'ps-gate-c1-s1-1.G1.1',
         'ps-gate-c1-s1-3.G2.22',
         'ps-gate-c1-s2-2.G1.2',
         'ps-gate-c1-s2-3.G1.6',
         'ps-gate-c1-s2-6.G2.25',
         'ps-gate-c1-s3-1.G1.12',
+        'ps-gate-c1-s3-3.G7.6',
         'ps-gate-c1-s4-2-2.G3.5',
         'ps-gate-c1-s4-2.G2.7',
         'ps-gate-c1-s6-1.G2.6',
@@ -1068,6 +1182,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-c2-s6-2.G2.34',
         'ps-gate-c3-s4-1.G2.18',
         'ps-gate-c3-s9-5.G3.10',
+        'ps-gate-c4-c1-4.G4.5',
         'ps-gate-c4-s2-4.G2.9',
         'ps-gate-d1c-s6-4.G2.37',
         'ps-gate-d1c-s8-1.G6.1',
@@ -1077,6 +1192,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-d1r-s8-2.G6.2',
         'ps-gate-d1r-s8-5.G6.10',
         'ps-gate-d2-s8-3.G6.8',
+        'ps-gate-n1c-c1-4.G4.4',
         'ps-gate-n1c-s6-5.G2.1',
         'ps-gate-n1r-s6-5.G2.2',
         'ps-gate-r1-s6-6.G2.17',
@@ -1101,6 +1217,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-t4-s8-4.G6.4',
         'ps-gate-t4-s8-5.G6.11',
         'ps-gate-w1-c1-2.G3.11',
+        'ps-gate-w1-c3-2.G7.7',
         'ps-gate-w1-s1-4.G1.7',
         'ps-gate-w1-s3-2.G1.11',
         'ps-gate-w1-s5-1.G2.29',
@@ -1126,6 +1243,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-w2-s6-5-2.G3.4',
         'ps-gate-w2-s6-5.G2.3',
         'ps-gate-w3-c1-1.G0.3',
+        'ps-gate-w3-c1-4.G4.6',
         'ps-gate-w3-s2-4.G2.10',
         'ps-gate-w3-s7-2.G3.3',
         'ps-gate-w4-s2-1-2.G1.4',
@@ -1133,6 +1251,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-w5-s2-2.G1.3',
         'ps-gate-w6-s6-1.G2.41',
         'ps-gate-w6-s8-4.G6.5',
+        'ps-gate-w7-c1-4.G4.7',
         'ps-gate-w7-s4-2-2.G2.5',
         'ps-gate-w7-s4-2.G0.12',
         'ps-gate-w7-s6-2.G2.33',
@@ -1232,6 +1351,18 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'rls-isolation.RF1',
         'rls-isolation.RF2',
         'rls-isolation.RF3',
+        'rls-performance.RP1',
+        'rls-performance.RP2',
+        'rls-performance.RP3',
+        'rls-performance.RP4',
+        'rls-performance.RP5',
+        'rls-performance.RP6',
+        'rls-security-pentest.PT1',
+        'rls-security-pentest.PT2',
+        'rls-security-pentest.PT3',
+        'rls-security-pentest.PT4',
+        'rls-security-pentest.PT5',
+        'rls-security-pentest.PT6',
         'role-elevation.RE6',
         'rubrics.R13',
         'rubrics.R14',
@@ -1320,6 +1451,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'transaction-groups.TG5',
         'transaction-groups.TG6',
         'user-elevation.UE4',
+        'user-views-platform.UVP2',
+        'user-views-platform.UVP4',
         'view-execution.V8',
         'view-security.VS1',
         'view-security.VS2',
@@ -1396,10 +1529,14 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'canon-wave1b-extraction-live.DRAFT_REPORTING_LIVE',
         'canon-wave1b-extraction-live.JUDGE_LIVE',
         'canon-wave1b-extraction-live.STRONG_GOLD_SET_LIVE',
+        'canon-wave5-contradiction-live.W5CL1',
+        'canon-wave5-replay-live.W5RL1',
+        'canon-wave6-learning-live.W6L1',
         'chief-of-staff-live.COSL1',
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
+        'content-pipeline.CP26',
         'fp-live-jobtitle.L1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
@@ -1452,7 +1589,6 @@ describe('skip allowlist', () => {
         'conversation-authorship-client.CA12',
         'graph-runtime.GR6',
         'livekit-room.LKR1',
-        'nested-transactions.NT9',
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',

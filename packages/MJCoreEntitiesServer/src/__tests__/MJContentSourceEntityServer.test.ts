@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { BaseEntity, ValidationResult } from '@memberjunction/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BaseEntity, ServerOperationScopeManager, UserInfo, ValidationResult, type IMetadataProvider } from '@memberjunction/core';
+import { GraphPermissionProvider } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import {
     CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE,
+    CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE,
     MJContentSourceEntityServer,
     ValidateContentSourceGraphOverlayConfig,
 } from '../custom/MJContentSourceEntityServer.server';
@@ -228,5 +230,211 @@ describe('MJContentSourceTypeEntityServer (Finding 155)', () => {
         });
         expect(newRow.Success).toBe(false);
         expect(newRow.Errors[0]?.Message).toContain('not read by Canon');
+    });
+});
+
+describe('MJContentSourceEntityServer — Finding 657 authority overlay guard', () => {
+    const OWNER = new UserInfo(undefined, { ID: '11111111-1111-4657-8657-000000000001', Name: 'Owner', Email: 'owner@test.local', Type: 'Owner', IsActive: true, UserRoles: [] });
+    const STEWARD = new UserInfo(undefined, { ID: '11111111-1111-4657-8657-000000000002', Name: 'Steward', Email: 'steward@test.local', Type: 'User', IsActive: true, UserRoles: [] });
+    const ORDINARY = new UserInfo(undefined, { ID: '11111111-1111-4657-8657-000000000003', Name: 'Ordinary', Email: 'user@test.local', Type: 'User', IsActive: true, UserRoles: [] });
+    const MOCK_PROVIDER = {
+        ProviderType: 'Database',
+        EntityByName: (name: string) => (name === 'MJ: Graph Permissions' ? { ID: 'e-gp', Name: name } : undefined),
+        RunView: async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }),
+    } as unknown as IMetadataProvider;
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function makeAuthorityEntity(opts: {
+        IsSaved: boolean;
+        GraphID?: string | null;
+        Configuration: string | null;
+        OldConfiguration?: string | null;
+        DirtyFields?: ReadonlySet<string>;
+        User: UserInfo;
+    }): MJContentSourceEntityServer {
+        const entity = Object.create(MJContentSourceEntityServer.prototype) as MJContentSourceEntityServer;
+        const resultHistory: unknown[] = [];
+        Object.defineProperties(entity, {
+            IsSaved: { value: opts.IsSaved, configurable: true },
+            GraphID: { value: opts.GraphID ?? GRAPH_A, configurable: true },
+            Configuration: { value: opts.Configuration, configurable: true },
+            ContextCurrentUser: { value: opts.User, configurable: true },
+            ProviderToUse: { value: MOCK_PROVIDER, configurable: true },
+            ResultHistory: { value: resultHistory, configurable: true },
+            LatestResult: { get: () => resultHistory[resultHistory.length - 1], configurable: true },
+            GetFieldByName: {
+                value: (name: string) => ({
+                    Dirty: opts.DirtyFields?.has(name) ?? false,
+                    OldValue: name === 'Configuration' ? (opts.OldConfiguration ?? null) : null,
+                }),
+                configurable: true,
+            },
+        });
+        vi.spyOn(BaseEntity.prototype, 'ValidateAsync').mockImplementation(async () => {
+            const r = new ValidationResult();
+            r.Success = true;
+            return r;
+        });
+        vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        return entity;
+    }
+
+    it('refuses authority overlay writes outside direct human CRUD (bare call, RunAsServerWork, ReplayOnly, SkipAsyncValidation)', async () => {
+        const authConfig = JSON.stringify({ GraphOverlay: { Enabled: true, GraphID: GRAPH_A, SourceTrustTier: 'Approved Canon' } });
+
+        // 1. Bare call outside ClientCrudBoundary (even as Owner!) -> REFUSED
+        const bare = makeAuthorityEntity({ IsSaved: false, Configuration: authConfig, User: OWNER });
+        const bareVal = await bare.ValidateAsync();
+        expect(bareVal.Success).toBe(false);
+        expect(bareVal.Errors[0]?.Message).toBe(CONTENT_SOURCE_AUTHORITY_CONFIG_DENIED_MESSAGE);
+        expect(await bare.Save({ ReplayOnly: true })).toBe(false);
+        expect(await bare.Save({ SkipAsyncValidation: true })).toBe(false);
+
+        // 2. Agent execution inside RunAsServerWork nested inside ClientCrudBoundary -> REFUSED
+        const agentVal = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            ServerOperationScopeManager.Instance.RunAsServerWork(() => bare.ValidateAsync()),
+        );
+        expect(agentVal.Success).toBe(false);
+    });
+
+    it('refuses non-approvers, allows direct Owner and per-graph Approve steward on authorized graphs only, and allows non-authority overlay edits', async () => {
+        vi.spyOn(GraphPermissionProvider.prototype, 'CheckPermission').mockImplementation(
+            async (user, _res, graphId, action) => ({
+                Allowed: action === 'Admin' && user.ID === STEWARD.ID && graphId === GRAPH_A,
+            }),
+        );
+        const authConfigA = JSON.stringify({
+            GraphOverlay: {
+                Enabled: true,
+                GraphID: GRAPH_A,
+                SourceTrustTier: 'Verified Active',
+                SourceKind: 'ProcessDocumentation',
+            },
+        });
+        const authConfigAB = JSON.stringify({
+            GraphOverlay: {
+                Enabled: true,
+                TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }],
+                SourceTrustTier: 'Approved Canon',
+            },
+        });
+        const plainConfig = JSON.stringify({ GraphOverlay: { Enabled: true, GraphID: GRAPH_A } });
+
+        await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () => {
+            // Ordinary user setting authority key -> REFUSED
+            const ordinaryAuth = makeAuthorityEntity({ IsSaved: false, Configuration: authConfigA, User: ORDINARY });
+            expect((await ordinaryAuth.ValidateAsync()).Success).toBe(false);
+
+            // Ordinary user updating non-authority GraphOverlay -> ALLOWED
+            const ordinaryPlain = makeAuthorityEntity({ IsSaved: false, Configuration: plainConfig, User: ORDINARY });
+            expect((await ordinaryPlain.ValidateAsync()).Success).toBe(true);
+
+            // Direct Owner -> ALLOWED even on multi-graph or no-target-graph
+            const ownerAuth = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: authConfigAB, User: OWNER });
+            expect((await ownerAuth.ValidateAsync()).Success).toBe(true);
+
+            // Per-graph Approve steward on GRAPH_A -> ALLOWED
+            const stewardOk = makeAuthorityEntity({ IsSaved: false, Configuration: authConfigA, User: STEWARD });
+            expect((await stewardOk.ValidateAsync()).Success).toBe(true);
+
+            // Per-graph Approve steward targeting GRAPH_A + unauthorized GRAPH_B -> REFUSED
+            const stewardPartial = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: authConfigAB, User: STEWARD });
+            expect((await stewardPartial.ValidateAsync()).Success).toBe(false);
+
+            // Existing row where authority key changes on update by non-approver -> REFUSED
+            const ordinaryUpdate = makeAuthorityEntity({
+                IsSaved: true,
+                Configuration: authConfigA,
+                OldConfiguration: plainConfig,
+                DirtyFields: new Set(['Configuration']),
+                User: ORDINARY,
+            });
+            expect((await ordinaryUpdate.ValidateAsync()).Success).toBe(false);
+
+            // TargetGraphs entry carrying AuthorityTier by non-approver -> REFUSED; by authorized steward -> ALLOWED
+            const targetGraphAuthConfig = JSON.stringify({
+                GraphOverlay: {
+                    Enabled: true,
+                    TargetGraphs: [{ GraphID: GRAPH_A, AuthorityTier: 'Bylaws' }],
+                },
+            });
+            const ordinaryTargetAuth = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: targetGraphAuthConfig, User: ORDINARY });
+            expect((await ordinaryTargetAuth.ValidateAsync()).Success).toBe(false);
+            const stewardTargetAuth = makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: targetGraphAuthConfig, User: STEWARD });
+            expect((await stewardTargetAuth.ValidateAsync()).Success).toBe(true);
+
+            // Adding a non-authority TargetGraphs entry on a source with no authority keys -> ALLOWED
+            const nonAuthTargetUpdate = makeAuthorityEntity({
+                IsSaved: true,
+                Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A }, { GraphID: GRAPH_B }] } }),
+                OldConfiguration: plainConfig,
+                DirtyFields: new Set(['Configuration']),
+                User: ORDINARY,
+            });
+            expect((await nonAuthTargetUpdate.ValidateAsync()).Success).toBe(true);
+
+            // Retargeting a source that ALREADY carries top-level authority keys onto an unauthorized graph -> REFUSED
+            const retargetAuthUpdate = makeAuthorityEntity({
+                IsSaved: true,
+                Configuration: authConfigAB,
+                OldConfiguration: JSON.stringify({ GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A }], SourceTrustTier: 'Approved Canon' } }),
+                DirtyFields: new Set(['Configuration']),
+                User: STEWARD,
+            });
+            expect((await retargetAuthUpdate.ValidateAsync()).Success).toBe(false);
+
+            // Finding 681: DefaultAuthorityTier & DefaultAuthorityTierID aliases (top-level and inside TargetGraphs) are guarded too
+            const defaultTierConfig = JSON.stringify({
+                GraphOverlay: { Enabled: true, GraphID: GRAPH_A, DefaultAuthorityTier: 'Bylaws' },
+            });
+            const defaultTierIdTargetConfig = JSON.stringify({
+                GraphOverlay: { Enabled: true, TargetGraphs: [{ GraphID: GRAPH_A, DefaultAuthorityTierID: '33333333-3333-4333-8333-333333333333' }] },
+            });
+            expect((await makeAuthorityEntity({ IsSaved: false, Configuration: defaultTierConfig, User: ORDINARY }).ValidateAsync()).Success).toBe(false);
+            expect((await makeAuthorityEntity({ IsSaved: false, Configuration: defaultTierConfig, User: STEWARD }).ValidateAsync()).Success).toBe(true);
+            expect((await makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: defaultTierIdTargetConfig, User: ORDINARY }).ValidateAsync()).Success).toBe(false);
+            expect((await makeAuthorityEntity({ IsSaved: false, GraphID: null, Configuration: defaultTierIdTargetConfig, User: STEWARD }).ValidateAsync()).Success).toBe(true);
+
+            // Finding 682: Malformed Configuration JSON logs via LogError and fails closed (NEVER treated as "no authority keys")
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const badJsonEntity = makeAuthorityEntity({ IsSaved: false, Configuration: '{not-valid-json', User: ORDINARY });
+            const badJsonVal = await badJsonEntity.ValidateAsync();
+            expect(badJsonVal.Success).toBe(false);
+            expect(badJsonVal.Errors[0]?.Message).toContain('invalid JSON');
+            expect(await badJsonEntity.Save({ ReplayOnly: true })).toBe(false);
+            expect(errSpy).toHaveBeenCalled();
+            errSpy.mockRestore();
+        });
+
+        // Finding 685: Server/pipeline save (outside RunInClientCrudBoundary) updating a non-authority field (e.g., LastDiscoveredAt)
+        // on an existing ContentSource carrying authority keys MUST be allowed!
+        const pipelineTick = makeAuthorityEntity({
+            IsSaved: true,
+            Configuration: authConfigA,
+            OldConfiguration: authConfigA,
+            DirtyFields: new Set(['LastDiscoveredAt']),
+            User: ORDINARY,
+        });
+        expect((await pipelineTick.ValidateAsync()).Success).toBe(true);
+        // Pipeline save editing a non-authority GraphOverlay key (e.g., MaxCostPerRunUSD) without touching authority keys or TargetGraphs -> ALLOWED
+        const pipelineNonAuthConfig = makeAuthorityEntity({
+            IsSaved: true,
+            Configuration: JSON.stringify({
+                GraphOverlay: {
+                    Enabled: true,
+                    GraphID: GRAPH_A,
+                    SourceTrustTier: 'Verified Active',
+                    SourceKind: 'ProcessDocumentation',
+                    MaxCostPerRunUSD: 2.5,
+                },
+            }),
+            OldConfiguration: authConfigA,
+            DirtyFields: new Set(['Configuration']),
+            User: ORDINARY,
+        });
+        expect((await pipelineNonAuthConfig.ValidateAsync()).Success).toBe(true);
     });
 });

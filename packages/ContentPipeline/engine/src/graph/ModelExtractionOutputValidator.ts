@@ -332,16 +332,81 @@ function bindParentNames(
     });
 }
 
-function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
+/**
+ * Extracts a plain JSON object from untrusted model output, unwrapping optional markdown fences
+ * and any leading/trailing non-JSON reasoning text (for example thinking-token preambles).
+ * Returns `null` when no valid plain JSON object is present.
+ */
+export function ParseModelJSONObject(rawOutput: ExtractionRawValue): ExtractionRawRecord | null {
+    if (rawOutput == null) {
+        return null;
+    }
     if (typeof rawOutput === 'string') {
-        const unwrapped = stripCodeFence(rawOutput.trim());
-        if (unwrapped.length === 0) {
+        const trimmed = rawOutput.trim();
+        if (trimmed.length === 0) {
             return null;
         }
-        const parsed = SafeJSONParse<ExtractionRawValue>(unwrapped);
-        return isPlainObject(parsed) ? (parsed as RawModelPayload) : null;
+        const unwrapped = stripCodeFence(trimmed);
+        const directParsed = unwrapped.length > 0 ? SafeJSONParse<ExtractionRawValue>(unwrapped) : null;
+        if (directParsed !== null && directParsed !== undefined) {
+            return isPlainObject(directParsed) ? directParsed : null;
+        }
+        return extractEmbeddedJsonObject(trimmed);
     }
-    return isPlainObject(rawOutput) ? (rawOutput as RawModelPayload) : null;
+    return isPlainObject(rawOutput) ? (rawOutput as ExtractionRawRecord) : null;
+}
+
+function parsePayload(rawOutput: ExtractionRawValue): RawModelPayload | null {
+    return ParseModelJSONObject(rawOutput) as RawModelPayload | null;
+}
+
+function extractEmbeddedJsonObject(text: string): ExtractionRawRecord | null {
+    let cursor = 0;
+    while (cursor < text.length) {
+        const start = text.indexOf('{', cursor);
+        if (start < 0) {
+            return null;
+        }
+        const end = findBalancedJsonObjectEnd(text, start);
+        if (end > start) {
+            const parsed = SafeJSONParse<ExtractionRawValue>(text.slice(start, end + 1));
+            if (isPlainObject(parsed)) {
+                return parsed;
+            }
+        }
+        cursor = start + 1;
+    }
+    return null;
+}
+
+function findBalancedJsonObjectEnd(text: string, startIndex: number): number {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = startIndex; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+        } else if (ch === '{') {
+            depth++;
+        } else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
 }
 
 /** Extracts JSON body from an optional markdown fence without ReDoS-prone regexes. */

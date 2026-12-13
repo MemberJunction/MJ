@@ -54,7 +54,34 @@ interface MockSaveResultEntry {
 interface MockRunViewParams {
     EntityName: string;
     ExtraFilter?: string;
+    Parameters?: Record<string, unknown>;
     Fields?: string[];
+}
+
+function expandMockExtraFilter(
+    filter: string | undefined,
+    parameters?: Record<string, unknown>
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
 }
 
 vi.mock('@memberjunction/core', () => {
@@ -291,12 +318,13 @@ describe('MJCollectionPermissionEntityExtended — share authorization gate (cre
     });
 
     it('allows a non-owner holding an ancestor collection CanShare grant within grant ceiling', async () => {
-        mocks.runView.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        mocks.runView.mockImplementation(async (params: MockRunViewParams) => {
+            const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
             if (params.EntityName === 'MJ: Collections') {
-                if (params.ExtraFilter?.includes(UUID_COLL)) {
+                if (filter.includes(UUID_COLL)) {
                     return { Success: true, Results: [{ ID: UUID_COLL, OwnerID: UUID_OTHER, ParentID: UUID_PARENT_COLL }] };
                 }
-                if (params.ExtraFilter?.includes(UUID_PARENT_COLL)) {
+                if (filter.includes(UUID_PARENT_COLL)) {
                     return { Success: true, Results: [{ ID: UUID_PARENT_COLL, OwnerID: UUID_OTHER, ParentID: null }] };
                 }
             }

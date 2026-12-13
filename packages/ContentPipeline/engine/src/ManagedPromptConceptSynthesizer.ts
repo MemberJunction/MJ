@@ -584,10 +584,12 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             LogStatus(`[Graph Concept Extraction] section ${request.Section.SectionID}: ${notice}`);
         }
 
+        const proposingModelID = runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null;
         return {
             Concepts: validated.Concepts,
             Edges: validated.Edges,
             PromptRunID: promptRunID,
+            ProposingModelID: proposingModelID,
             CostUSD: costUSD,
             ModelResolved: true,
             RejectedEntryCount: validated.Rejected.length,

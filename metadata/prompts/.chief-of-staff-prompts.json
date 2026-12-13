@@ -15,7 +15,12 @@
       "RetryStrategy": "Fixed",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": true
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
@@ -183,8 +188,8 @@
       "ID": "E8A29C71-4A12-4F5B-9283-C9E82D7F4A11"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:11.614Z",
-      "checksum": "3d4de52c08ab249a1cdae5cdf619db9a958594d93316504100dd26c4a1ae98e2"
+      "lastModified": "2026-12-10T03:04:17.868Z",
+      "checksum": "4688e47013e1e4d9f5f79a50b5c4dc85feb52aacc0db3c7944500551fc23b75a"
     }
   }
 ]

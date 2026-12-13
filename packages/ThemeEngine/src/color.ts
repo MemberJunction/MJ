@@ -159,6 +159,22 @@ export function ContrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** The two label colors a fill with no paired on-token chooses between: white and neutral-900. */
+const LABEL_LIGHT = '#ffffff';
+const LABEL_DARK = '#0f172a';
+const HEX_COLOR = /^\s*#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\s*$/;
+
+/**
+ * Returns the label color (white or neutral-900) with the higher WCAG contrast on `fill`, for a
+ * fill that no `--mj-*-on-*` token is paired with, such as a user-chosen accent color. Returns
+ * `null` when `fill` is not a hex color (a `var()` token, a named color), so the caller keeps the
+ * label its stylesheet pairs with that token.
+ */
+export function ReadableLabelOnFill(fill: string): string | null {
+  if (!HEX_COLOR.test(fill)) return null;
+  return ContrastRatio(LABEL_LIGHT, fill) >= ContrastRatio(LABEL_DARK, fill) ? LABEL_LIGHT : LABEL_DARK;
+}
+
 /** @deprecated Use {@link ContrastRatio}. */
 export function contrastRatio(a: string, b: string): number {
   return ContrastRatio(a, b);

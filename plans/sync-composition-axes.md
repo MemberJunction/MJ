@@ -3,7 +3,7 @@
 **Branch:** `an-dev-sync-composition-axes`  
 **Status:** proposal, rev 2 (post-review) — one implementation phase, five PRs. Cheese is the test.  
 **Owner:** MJ Core (`@memberjunction/core` + `@memberjunction/metadata-sync`) + Orders + Loom + more-cheese  
-**Depends on:** Entity companions & graph save (`plans/base-entity-composite-graph.md`, shipped); Embedded records (`plans/embedded-records.md`); IsA parent/child on `BaseEntity`
+**Depends on:** Entity companions & graph save (`plans/complete/base-entity-composite-graph.md`, shipped); Embedded records (`plans/embedded-records.md`); IsA parent/child on `BaseEntity`
 
 This is **one phase**, not a staged rollout. Five PRs land together:
 

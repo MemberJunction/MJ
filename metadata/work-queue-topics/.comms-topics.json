@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "comms.dispatch",
-      "Description": "Chunked outbound communication dispatch work items for V2SendService.",
+      "Description": "Chunked outbound communication dispatch work items for CommunicationSendService.",
       "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
       "IsFifo": false,
       "AllowExternalPublish": false,
@@ -22,7 +22,7 @@
   {
     "fields": {
       "Name": "comms.render",
-      "Description": "Batched template rendering and V2 send work items for TemplatedCommunicationService.",
+      "Description": "Batched template rendering and compliance-pipeline send work items for TemplatedCommunicationService.",
       "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
       "IsFifo": false,
       "AllowExternalPublish": false,
@@ -57,6 +57,26 @@
     "sync": {
       "lastModified": "2026-11-24T20:27:51.257Z",
       "checksum": "5b33efe3e09056ff2390a78807fd35fd56ea0b872a5596485976743557556a79"
+    }
+  },
+  {
+    "fields": {
+      "Name": "comms.inbound",
+      "Description": "Verified inbound communication notifications (SMS, Email, Graph, Gmail) enqueued by /comms/inbound/:providerKey/:credentialId.",
+      "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
+      "IsFifo": false,
+      "AllowExternalPublish": false,
+      "MaxPayloadBytes": 262144,
+      "DefaultDeduplicationTTLSeconds": 3600,
+      "RetentionDays": 14,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "8C5D05B3-2797-47F9-917A-9883A93CF03A"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:04.201Z",
+      "checksum": "40bcfc9718103a04b1cc248ba51d62d27de34fed3c9ab2a5ee7c37050fc53a63"
     }
   }
 ]

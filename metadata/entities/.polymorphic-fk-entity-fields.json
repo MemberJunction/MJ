@@ -1653,11 +1653,50 @@
             "lastModified": "2026-11-10T23:41:06.195Z",
             "checksum": "ed09979be2c6bff484c8d45bb4c8fd4412cb093fc21c5f7f9ca8f1b8adca8769"
           }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EvidenceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&Name=EvidenceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.752Z",
+            "checksum": "9530d2ffa1c0eb13f8e45e367bf944ec38a78fdbbebface03474dff207084918"
+          }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Conversation Details: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Conversation Details"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.765Z",
+            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
     }
   },
   {
@@ -1687,6 +1726,346 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Links"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcripts: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcripts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcripts&Name=HostRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.779Z",
+            "checksum": "f1a454f06073182845611913f825bfb5be6c9c3ca68466fad6f192b8f88395cf"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcripts"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcript Segments: SpeakerRecordID pairs with SpeakerEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcript Segments"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SpeakerEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcript Segments&Name=SpeakerRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.796Z",
+            "checksum": "d4304b39d8c36c5222f3f5fa7abfc40e3335bca7aa2328da0152e11b45450716"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcript Segments"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Sessions: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=HostRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.809Z",
+            "checksum": "f1a454f06073182845611913f825bfb5be6c9c3ca68466fad6f192b8f88395cf"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Session Participants: ParticipantRecordID pairs with ParticipantEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Session Participants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "ParticipantEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants&Name=ParticipantRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.821Z",
+            "checksum": "ee86d7f143523cc93f0c7b6fb52198a22ac6d51f25d2be2567b58b4fdfbb5b2d"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Work Activities: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Work Activities"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Work Activities&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T11:31:51.286Z",
+            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: User Connected Account Bindings: TargetRecordID pairs with TargetEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "TargetEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&Name=TargetRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.846Z",
+            "checksum": "529ead15d12fd0c2cc5f80ecfec3473c2f88e1232dadc72cf71ce997e2979c5f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Metadata Overrides: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Metadata Overrides"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Metadata Overrides&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.857Z",
+            "checksum": "8c1529516623f71e9a9a7d4b0c8c294e92f021530c2a466407618e135135f525"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Principal Group Members: SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Principal Group Members"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&Name=SourceRecordKey"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.881Z",
+            "checksum": "7c1fb13d70f9b476470f6546b04278252ad89099eddb035a1b46b14a49bbb883"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Hierarchy Closures: AncestorKey, DescendantKey, AncestorUUID, and DescendantUUID pair with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Hierarchy Closures"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorKey"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.893Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantKey"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.904Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorUUID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.914Z",
+            "checksum": "8c1529516623f71e9a9a7d4b0c8c294e92f021530c2a466407618e135135f525"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantUUID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.923Z",
+            "checksum": "8c1529516623f71e9a9a7d4b0c8c294e92f021530c2a466407618e135135f525"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Access Grants: RecordKey and RecordUUID pair with EntityID; SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Access Grants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordKey"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.942Z",
+            "checksum": "ff5ecf248c9e3560198c584aa46a086fa552df0ce36176ed6d7ce9968f0ac549"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordUUID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.950Z",
+            "checksum": "8c1529516623f71e9a9a7d4b0c8c294e92f021530c2a466407618e135135f525"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=SourceRecordKey"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.960Z",
+            "checksum": "7c1fb13d70f9b476470f6546b04278252ad89099eddb035a1b46b14a49bbb883"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants"
     }
   }
 ]
