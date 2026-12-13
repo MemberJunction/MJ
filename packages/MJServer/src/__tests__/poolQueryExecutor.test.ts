@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { ExtendConnectionPoolWithQuery, RegisterPoolQueryExecutor } from '../util.js';
 import type sql from 'mssql';
@@ -6,6 +6,17 @@ import type sql from 'mssql';
 const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
 
 describe('ExtendConnectionPoolWithQuery', () => {
+  const store = GetGlobalObjectStore();
+  const previous = store[POOL_QUERY_EXECUTOR_STORE_KEY];
+
+  afterEach(() => {
+    if (previous !== undefined) {
+      store[POOL_QUERY_EXECUTOR_STORE_KEY] = previous;
+    } else {
+      delete store[POOL_QUERY_EXECUTOR_STORE_KEY];
+    }
+  });
+
   it('delegates to the registered pool query executor instead of raw sql.Request()', async () => {
     const fakePool = {} as unknown as sql.ConnectionPool;
     const calls: Array<{ pool: sql.ConnectionPool; query: string; params: unknown[] | undefined }> = [];
@@ -21,20 +32,10 @@ describe('ExtendConnectionPoolWithQuery', () => {
   });
 
   it('throws a clear error when nothing has registered an executor (no SQL Server provider loaded)', async () => {
-    const store = GetGlobalObjectStore();
-    const prev = store[POOL_QUERY_EXECUTOR_STORE_KEY];
     delete store[POOL_QUERY_EXECUTOR_STORE_KEY];
-    try {
-      const wrapped = ExtendConnectionPoolWithQuery({} as unknown as sql.ConnectionPool);
-      await expect(wrapped.query('SELECT 1')).rejects.toThrow(
-        /ExtendConnectionPoolWithQuery requires SQLServerDataProvider\.Config\(\), serve\(\), or RegisterPoolQueryExecutor\(\)/
-      );
-    } finally {
-      if (prev !== undefined) {
-        store[POOL_QUERY_EXECUTOR_STORE_KEY] = prev;
-      } else {
-        delete store[POOL_QUERY_EXECUTOR_STORE_KEY];
-      }
-    }
+    const wrapped = ExtendConnectionPoolWithQuery({} as unknown as sql.ConnectionPool);
+    await expect(wrapped.query('SELECT 1')).rejects.toThrow(
+      /ExtendConnectionPoolWithQuery requires SQLServerDataProvider\.Config\(\), serve\(\), or RegisterPoolQueryExecutor\(\)/
+    );
   });
 });
