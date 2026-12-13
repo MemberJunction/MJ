@@ -1,0 +1,108 @@
+{
+  "TestId": "E157A001-7230-4C05-9A01-000000000157",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "64a2917c",
+  "RecordedAt": "2026-12-05T15:47:53.011Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The My Agents Overview page is loaded cleanly. I will click the 'Agents' nav tab ([4]) to inspect the agent personalization/governance surface.",
+      "UrlBefore": "%baseUrl%/app/my-agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Agents",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 404,
+            "YMin": 13,
+            "XMax": 514,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/my-agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+      }
+    },
+    {
+      "Instruction": "The Agents tab loaded cleanly with no errors. 'Agent Channels' is not directly visible in the top bar because of the '... More 1' overflow button ([5]). I will click 'More navigation items' ([5]) to o",
+      "UrlBefore": "%baseUrl%/app/my-agents/Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 518,
+            "YMin": 13,
+            "XMax": 635,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+      }
+    },
+    {
+      "Instruction": "The More navigation menu is open, revealing the 'Agent Channels' link ([7]). I will click it to inspect the Agent Channels view.",
+      "UrlBefore": "%baseUrl%/app/my-agents/Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Agent Channels",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 519,
+            "YMin": 60,
+            "XMax": 717,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/my-agents/Agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/my-agents/Agent%20Channels"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/my-agents/Agent%20Channels",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

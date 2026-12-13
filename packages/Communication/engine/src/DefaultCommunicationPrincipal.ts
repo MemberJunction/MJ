@@ -34,7 +34,7 @@ interface NormalizedAddress {
 }
 
 /**
- * Returns the map key used for a principal record throughout the V2 pipeline: `<EntityID
+ * Returns the map key used for a principal record throughout the compliance send pipeline: `<EntityID
  * lower-cased>:<RecordID>`.
  */
 export function PrincipalRecordKey(ref: Pick<PrincipalRecordRef, 'EntityID' | 'RecordID'>): string {

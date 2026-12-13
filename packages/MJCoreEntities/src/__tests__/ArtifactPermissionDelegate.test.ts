@@ -1370,7 +1370,8 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         );
         expect(depthBatch.get(hops[9])).toEqual(singleHop9);
 
-        // 5. Database provider preserves `viewer` actor on MJ: Artifacts / MJ: Artifact Permissions and uses `systemUser` on MJ: Artifact Versions
+        // 5. Database provider uses `systemUser` on MJ: Artifacts (4 minimal routing fields), MJ: Artifact Permissions,
+        //    and MJ: Artifact Versions so active native RLS cannot hide rows before delegate/share evaluation.
         const getSystemUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemActor);
         const observedActors: Array<{ entities: string[]; bypassCache: boolean[]; actorId: string | undefined }> = [];
         const baseDb = createBatchProvider(data);
@@ -1391,13 +1392,16 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
             })
         } as unknown as IMetadataProvider;
 
-        // First: all-owner + parent-delegated-to-owner batch never even touches GetSystemUser!
+        // First: all-owner + parent-delegated-to-owner batch resolves cleanly via systemUser metadata lookup
+        // without issuing MJ: Artifact Permissions or MJ: Artifact Versions queries.
         const ownedOnlyRes = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(dbProvider, [idC, idB], viewer);
         expect(ownedOnlyRes.get(idC)?.CanRead).toBe(true);
         expect(ownedOnlyRes.get(idB)?.CanRead).toBe(true);
-        expect(getSystemUserSpy).not.toHaveBeenCalled();
+        expect(getSystemUserSpy).toHaveBeenCalled();
+        expect(observedActors.some((a) => a.entities.includes('MJ: Artifact Permissions'))).toBe(false);
+        expect(observedActors.some((a) => a.entities.includes('MJ: Artifact Versions'))).toBe(false);
 
-        // Second: batch with a non-owned artifact uses `viewer` for MJ: Artifacts & MJ: Artifact Permissions, `systemActor` for MJ: Artifact Versions.
+        // Second: batch with a non-owned artifact uses `systemActor` for MJ: Artifacts, MJ: Artifact Permissions, and MJ: Artifact Versions.
         observedActors.length = 0;
         const dbRes = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(dbProvider, [idC, idNonOwned], viewer);
         expect(dbRes.get(idC)?.CanRead).toBe(true);
@@ -1405,11 +1409,112 @@ describe('ArtifactPermissionEngine.ResolvePermissionsBatch', () => {
         const artBatch = observedActors.find((a) => a.entities.includes('MJ: Artifacts'));
         const directBatch = observedActors.find((a) => a.entities.includes('MJ: Artifact Permissions'));
         const verBatch = observedActors.find((a) => a.entities.includes('MJ: Artifact Versions'));
-        expect(artBatch?.actorId).toBe(viewer.ID);
-        expect(directBatch?.actorId).toBe(viewer.ID);
+        expect(artBatch?.actorId).toBe(systemActor.ID);
+        expect(directBatch?.actorId).toBe(systemActor.ID);
         expect(verBatch?.actorId).toBe(systemActor.ID);
         for (const call of observedActors) {
             expect(call.bypassCache.every(Boolean)).toBe(true);
         }
+    });
+});
+
+describe('ArtifactPermissionEngine under active native RLS on MJ: Artifacts & MJ: Artifact Permissions', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('resolves delegated denials (citing delegate entity), direct shares, delegated shares, and zero-leak outsider denials when RLS hides rows from non-system callers', async () => {
+        const artifactsEntityId = 'f48d2341-8667-40bb-bca8-87d7f80e16cd';
+        const ownerId = '11111111-1111-4111-8111-111111111111';
+        const outsider = createTestUser('22222222-2222-4222-8222-222222222222', 'outsider@example.com');
+        const peer = createTestUser('33333333-3333-4333-8333-333333333333', 'peer@example.com');
+        const systemActor = createTestUser('99999999-9999-4999-8999-999999999999', 'system@example.com');
+
+        const privateParentId = 'a0000001-0000-4000-8000-000000000001';
+        const delegatedChildOfPrivateId = 'a0000001-0000-4000-8000-000000000002';
+        const sharedParentId = 'a0000001-0000-4000-8000-000000000003';
+        const delegatedChildOfSharedId = 'a0000001-0000-4000-8000-000000000004';
+
+        const artifactsTable = new Map([
+            [privateParentId, { ID: privateParentId, UserID: ownerId, DelegateEntityID: null, DelegateRecordID: null }],
+            [
+                delegatedChildOfPrivateId,
+                { ID: delegatedChildOfPrivateId, UserID: ownerId, DelegateEntityID: artifactsEntityId, DelegateRecordID: privateParentId }
+            ],
+            [sharedParentId, { ID: sharedParentId, UserID: ownerId, DelegateEntityID: null, DelegateRecordID: null }],
+            [
+                delegatedChildOfSharedId,
+                { ID: delegatedChildOfSharedId, UserID: ownerId, DelegateEntityID: artifactsEntityId, DelegateRecordID: sharedParentId }
+            ]
+        ]);
+        const permissionsTable = [
+            { ID: 'p0000001-0000-4000-8000-000000000001', ArtifactID: sharedParentId, UserID: peer.ID, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false }
+        ];
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemActor);
+        const entities = [createEntityInfoStub(artifactsEntityId, 'MJ: Artifacts')];
+
+        // Simulate strict native DB RLS: non-system RunView calls on MJ: Artifacts / MJ: Artifact Permissions return 0 rows!
+        const executeRlsAwareQuery = (params: RunViewParams, actor?: UserInfo) => {
+            if (!actor || actor.ID !== systemActor.ID) {
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                // Verify ONLY minimal authorization routing fields are requested (never content/metadata)
+                expect(params.Fields).toEqual(['ID', 'UserID', 'DelegateEntityID', 'DelegateRecordID']);
+                const eqId = extractEqUuid(params.ExtraFilter, 'ID', params.Parameters);
+                const ids = eqId ? [eqId] : extractInQuotedIds(params.ExtraFilter, params.Parameters);
+                const rows = ids.map((id) => artifactsTable.get(id.toLowerCase())).filter(Boolean);
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                const eqArt = extractEqUuid(params.ExtraFilter, 'ArtifactID', params.Parameters);
+                const artIds = new Set((eqArt ? [eqArt] : extractInQuotedIds(params.ExtraFilter, params.Parameters)).map((x) => x.toLowerCase()));
+                const uid = extractEqUuid(params.ExtraFilter, 'UserID', params.Parameters)?.toLowerCase();
+                const rows = permissionsTable.filter((r) => artIds.has(r.ArtifactID.toLowerCase()) && r.UserID.toLowerCase() === uid);
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 1, ErrorMessage: '' };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+        };
+
+        const dbProvider = {
+            ProviderType: 'Database',
+            Entities: entities,
+            EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: vi.fn(async (params: RunViewParams, actor?: UserInfo) => executeRlsAwareQuery(params, actor)),
+            RunViews: vi.fn(async (list: RunViewParams[], actor?: UserInfo) => list.map((p) => executeRlsAwareQuery(p, actor)))
+        } as unknown as IMetadataProvider;
+
+        // 1. Delegated denial for outsider MUST still deny AND cite delegate entity (NOT "Artifact ... was not found")
+        const outsiderDelegated = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, delegatedChildOfPrivateId, outsider);
+        expect(outsiderDelegated.CanRead).toBe(false);
+        expect(outsiderDelegated.CanEdit).toBe(false);
+        expect(outsiderDelegated.Source).toBe('Denied');
+        expect(outsiderDelegated.Reason).toContain('delegate entity');
+        expect(outsiderDelegated.Reason).toContain(privateParentId);
+
+        // 2. Non-delegated private artifact for outsider MUST be cleanly denied with zero data leakage
+        const outsiderPrivate = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, privateParentId, outsider);
+        expect(outsiderPrivate.CanRead).toBe(false);
+        expect(outsiderPrivate.CanEdit).toBe(false);
+        expect(outsiderPrivate.Source).toBe('Denied');
+
+        // 3. Peer with direct MJ: Artifact Permissions grant on sharedParentId MUST resolve CanRead=true
+        const peerDirect = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, sharedParentId, peer);
+        expect(peerDirect.CanRead).toBe(true);
+        expect(peerDirect.CanEdit).toBe(false);
+        expect(peerDirect.Source).toBe('ArtifactPermission');
+
+        // 4. Delegated child of sharedParentId MUST cascade CanRead=true to peer with Source='Delegate'
+        const peerCascaded = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, delegatedChildOfSharedId, peer);
+        expect(peerCascaded.CanRead).toBe(true);
+        expect(peerCascaded.CanEdit).toBe(false);
+        expect(peerCascaded.Source).toBe('Delegate');
+
+        // 5. Peer still cannot read privateParentId or its delegated child
+        const peerOnPrivate = await ArtifactPermissionEngine.Instance.ResolvePermissions(dbProvider, privateParentId, peer);
+        expect(peerOnPrivate.CanRead).toBe(false);
+        expect(peerOnPrivate.Source).toBe('Denied');
     });
 });

@@ -1,5 +1,7 @@
 # @memberjunction/context-crush
 
+## 6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ## 6.3.0-edge.2

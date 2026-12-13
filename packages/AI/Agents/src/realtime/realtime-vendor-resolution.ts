@@ -13,10 +13,81 @@
  * @author MemberJunction.com
  */
 
-import { AIAPIKeyResolver, AICredentialScope, CredentialScopeAllows, MakeAIAPIKeyResolver } from '@memberjunction/ai';
+import {
+    AIAPIKeyResolver,
+    AICredentialScope,
+    BaseRealtimeModel,
+    CredentialScopeAllows,
+    MakeAIAPIKeyResolver,
+    type RealtimeDriverFacts,
+    type RealtimeOutputMode,
+} from '@memberjunction/ai';
 import { LogStatus } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
+
+/** Options refining vendor selection for modality-specific preferences (e.g. `'listen-only'`). */
+export interface SelectRealtimeVendorOptions {
+    /**
+     * When `true` (e.g. `'listen-only'` sessions with no explicitly pinned model), prefer active keyed
+     * vendors whose driver declares `DriverFacts.SupportsTrueTextOnlyOutput === true` so the session
+     * avoids audio output synthesis/billing when a text-only vendor is available.
+     */
+    readonly PreferTextOnlyOutput?: boolean;
+}
+
+/** Well-known driver class names confirmed to support native provider-side text-only output. */
+const KNOWN_TRUE_TEXT_ONLY_DRIVERS: ReadonlySet<string> = new Set(['openairealtime']);
+
+/**
+ * Checks whether a realtime `DriverClass` declares `DriverFacts.SupportsTrueTextOnlyOutput === true`
+ * via `ClassFactory`, falling back to known text-only driver classes when registrations aren't loaded.
+ */
+export function DriverSupportsTrueTextOnlyOutput(driverClass: string | null | undefined): boolean {
+    const trimmed = driverClass?.trim();
+    if (!trimmed) {
+        return false;
+    }
+    try {
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRealtimeModel, trimmed);
+        const ctor = reg?.SubClass as (typeof BaseRealtimeModel & { DriverFacts?: RealtimeDriverFacts }) | undefined;
+        if (ctor && ctor.DriverFacts && typeof ctor.DriverFacts.SupportsTrueTextOnlyOutput === 'boolean') {
+            return ctor.DriverFacts.SupportsTrueTextOnlyOutput;
+        }
+    } catch {
+        // Fallback below when ClassFactory is uninitialized in isolated unit tests.
+    }
+    return KNOWN_TRUE_TEXT_ONLY_DRIVERS.has(trimmed.toLowerCase());
+}
+
+/**
+ * Stably re-orders candidate realtime models when `outputMode === 'listen-only'` so models with at
+ * least one keyed active vendor supporting true text-only output (`SupportsTrueTextOnlyOutput`) sort
+ * ahead of audio-forced models (e.g. native-audio Gemini Live), preserving original order within each tier.
+ */
+export function RankRealtimeModelsForOutputMode<T extends { ID: string }>(
+    models: readonly T[],
+    outputMode: RealtimeOutputMode | undefined,
+    resolveAPIKey: RealtimeAPIKeyResolver = defaultAPIKeyResolver
+): T[] {
+    if (outputMode !== 'listen-only' || models.length <= 1) {
+        return [...models];
+    }
+    const textOnlyFirst: T[] = [];
+    const fallbackAudio: T[] = [];
+    for (const model of models) {
+        const vendors = ListRealtimeVendorsForModel(model.ID);
+        const hasKeyedTextOnly = vendors.some(
+            (v) => DriverSupportsTrueTextOnlyOutput(v.DriverClass) && Boolean(resolveAPIKey(v.DriverClass))
+        );
+        if (hasKeyedTextOnly) {
+            textOnlyFirst.push(model);
+        } else {
+            fallbackAudio.push(model);
+        }
+    }
+    return [...textOnlyFirst, ...fallbackAudio];
+}
 
 /** The vendor identifiers a resolved realtime model runs under. */
 export interface RealtimeVendorSelection {
@@ -68,10 +139,18 @@ const defaultAPIKeyResolver: RealtimeAPIKeyResolver = MakeAIAPIKeyResolver();
 export function SelectRealtimeVendorForModel(
     modelID: string,
     resolveAPIKey: RealtimeAPIKeyResolver = defaultAPIKeyResolver,
-    scope?: AICredentialScope
+    scope?: AICredentialScope,
+    options?: SelectRealtimeVendorOptions
 ): RealtimeVendorSelection | null {
     const vendors = ListRealtimeVendorsForModel(modelID);
-    for (const v of vendors) {
+    const ordered =
+        options?.PreferTextOnlyOutput === true
+            ? [
+                  ...vendors.filter((v) => DriverSupportsTrueTextOnlyOutput(v.DriverClass)),
+                  ...vendors.filter((v) => !DriverSupportsTrueTextOnlyOutput(v.DriverClass)),
+              ]
+            : vendors;
+    for (const v of ordered) {
         if (resolveAPIKey(v.DriverClass)) {
             return v;
         }

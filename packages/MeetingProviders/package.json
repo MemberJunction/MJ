@@ -1,0 +1,36 @@
+{
+  "name": "@memberjunction/meeting-providers",
+  "type": "module",
+  "version": "6.3.0-edge.4",
+  "description": "Unified external meeting platform providers (Zoom, Microsoft Teams, Google Meet, Attached File) with account management, credential precedence, transcript retrieval, and MJStorage recording sync.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "watch": "tsc -w",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "dependencies": {
+    "@memberjunction/ai-bridge-server": "6.3.0-edge.4",
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/credentials": "6.3.0-edge.4",
+    "@memberjunction/generic-database-provider": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/storage": "6.3.0-edge.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

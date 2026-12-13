@@ -890,6 +890,9 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
         stepEntity: MJAIAgentRunStepEntityExtended,
         previousDecision: BaseAgentNextStep
     ): Promise<void> {
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+        }
         await ctx.StepSaveQueue.Settled(stepEntity);
         const requestId = await CreateAndStampFeedbackRequest(ctx.FeedbackCoordinator, {
             Params: params,

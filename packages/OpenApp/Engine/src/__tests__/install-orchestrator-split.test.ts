@@ -57,12 +57,12 @@ vi.mock('../install/config-manager.js', () => ({
     RemoveExcludeSchema: vi.fn(() => ({ Success: true })),
 }));
 vi.mock('../install/angular-config-manager.js', () => ({
-    AngularConfigManager: vi.fn().mockImplementation(() => ({
-        Load: angularLoad,
-        AddPrebundleExcludes: vi.fn(),
-        RemovePrebundleExcludes: vi.fn(),
-        Save: vi.fn(() => ({ Success: true, Changes: [] })),
-    })),
+    AngularConfigManager: class {
+        Load = angularLoad;
+        AddPrebundleExcludes = vi.fn();
+        RemovePrebundleExcludes = vi.fn();
+        Save = vi.fn(() => ({ Success: true, Changes: [] }));
+    },
 }));
 vi.mock('../install/history-recorder.js', async (importOriginal) => {
     const { MockHistoryRecorder } = await import('./helpers/history-recorder-mock.js');

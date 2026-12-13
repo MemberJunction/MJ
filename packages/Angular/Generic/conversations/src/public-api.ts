@@ -234,6 +234,10 @@ export * from './lib/components/realtime/artifact-workspace/artifact-workspace-t
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-engine';
 export * from './lib/components/realtime/artifact-workspace/artifact-workspace-channel';
 export * from './lib/components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
+// Reusable Two-Level Cards channel plugin + Level 1/Level 2 card UI components.
+export * from './lib/components/realtime/cards/realtime-cards-channel';
+export * from './lib/components/realtime/cards/realtime-cards-surface.component';
+export * from './lib/components/realtime/cards/realtime-card-item.component';
 // Time-aligned Evidence Playback component (recorded session audio synced to the transcript).
 export * from './lib/components/realtime/evidence-playback/realtime-evidence-playback.component';
 export * from './lib/services/composer-draft-store';
@@ -241,6 +245,11 @@ export * from './lib/services/composer-draft-store';
 // Browser Notetaker Studio (L2 reusable capture, live scratchpad, transcript, enhanced notes, MJ Doc publish).
 export * from './lib/notetaker/notetaker-types';
 export * from './lib/notetaker/notetaker-layout-prefs';
+export * from './lib/notetaker/notetaker-live-agent-prefs';
+export * from './lib/notetaker/browser-notetaker-audio-tap';
 export * from './lib/notetaker/graphql-notetaker-transport';
 export * from './lib/notetaker/browser-notetaker-media-host';
+export * from './lib/notetaker/notetaker-live-agent-picker.component';
+export * from './lib/notetaker/notetaker-live-agent-rail.component';
+export * from './lib/notetaker/notetaker-call-agent-tab.component';
 export * from './lib/notetaker/notetaker-studio.component';

@@ -2438,11 +2438,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (!entity) throw new Error('the entity is not in metadata');
             const perms = entity.GetUserPermisions(contextUser);
             if (!perms || !perms.CanRead) return [];
-            const rlsClause = entity.GetEffectiveRowFilterWhereClause(
+            const rawRlsClause = entity.GetEffectiveRowFilterWhereClause(
                 contextUser,
                 EntityPermissionType.Read,
                 ''
             );
+            const rlsClause = this.rewriteRlsClauseForEntityView(entity, rawRlsClause, contextUser);
             const effectiveClause = rlsClause ? `(${bound.Clause}) AND (${rlsClause})` : bound.Clause;
             const recordIDs = Array.from(new Set(hits.map(h => h.RecordID)));
             const keys = await this.readableRecordKeys(entity, recordIDs, effectiveClause, contextUser);
@@ -3650,11 +3651,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (!perms || !perms.CanRead) return;
 
             // Check row filters — role RLS AND API-key filters (GetEffectiveRowFilterWhereClause)
-            const rlsClause = entity.GetEffectiveRowFilterWhereClause(
+            const rawRlsClause = entity.GetEffectiveRowFilterWhereClause(
                 contextUser,
                 EntityPermissionType.Read,
                 ''
             );
+            const rlsClause = this.rewriteRlsClauseForEntityView(entity, rawRlsClause, contextUser);
 
             // A row the user may read is not yet a row they may be shown: content derived from a record they
             // cannot read is still theirs to miss, so the admitted rows pass the origin gate next.
@@ -4184,11 +4186,36 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 continue;
             }
             if (!entity.GetUserPermisions(contextUser)?.CanRead) continue;
-            const rlsClause = entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') || undefined;
+            const rawRlsClause = entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') || '';
+            const rlsClause = this.rewriteRlsClauseForEntityView(entity, rawRlsClause, contextUser) || undefined;
             const params = this.readableKeysParams(entity, recordIDs, rlsClause);
             if (params) checks.push({ EntityName: entityName, Entity: entity, RecordIDs: recordIDs, Params: params });
         }
         return checks;
+    }
+
+    /**
+     * Rewrites base-table-qualified outer column references (e.g. `[Artifact].[DelegateRecordUUID]`)
+     * to `entity.BaseView` when the underlying provider supports AST relation rewriting, so RLS
+     * clauses embedded in `ExtraFilter` bind cleanly against `BaseView` on SQL Server and PostgreSQL.
+     */
+    private rewriteRlsClauseForEntityView(entity: EntityInfo, rlsClause: string, contextUser: UserInfo): string {
+        if (!rlsClause || !entity.BaseView) {
+            return rlsClause;
+        }
+        const provider = this.ProviderToUse as IMetadataProvider & {
+            RewriteRowFilterForTargetRelation?: (
+                clause: string,
+                entityInfo: EntityInfo,
+                targetRelationName: string,
+                targetSchemaName?: string,
+                user?: UserInfo
+            ) => string;
+        };
+        if (typeof provider.RewriteRowFilterForTargetRelation === 'function') {
+            return provider.RewriteRowFilterForTargetRelation(rlsClause, entity, entity.BaseView, entity.SchemaName, contextUser);
+        }
+        return rlsClause;
     }
 
     /**

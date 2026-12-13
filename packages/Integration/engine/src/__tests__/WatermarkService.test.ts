@@ -157,6 +157,17 @@ describe('WatermarkService', () => {
             expect(mockWatermark.WatermarkValue).toBeNull();
             expect(mockWatermark.WatermarkType).toBe('Cursor');
         });
+
+        it('puts the type back too when the caller passes the pre-run type', async () => {
+            const mockWatermark = createMockWatermark('em-1', '"etag-v2"');
+            mockWatermark.WatermarkType = 'ChangeToken';
+            mockRunViewFn.mockResolvedValue({ Success: true, Results: [mockWatermark] });
+
+            await service.RestoreValue('em-1', '2026-11-30T00:00:00.000Z', mockContextUser, 'Pull', 'Timestamp');
+
+            expect(mockWatermark.WatermarkValue).toBe('2026-11-30T00:00:00.000Z');
+            expect(mockWatermark.WatermarkType).toBe('Timestamp');
+        });
     });
 
     describe('idempotency (cache-bypass read + create recovery)', () => {

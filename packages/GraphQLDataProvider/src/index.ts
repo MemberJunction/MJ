@@ -16,9 +16,12 @@ export type {
     NetworkDiagnosticObserver,
     GraphQLResponseHeaders,
     ResponseHeaderObserver,
+    SmartFilterPreviewParams,
+    SmartFilterPreviewResult,
 } from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';
+export { DeserializeColumnarRows, COLUMNAR_OMITTED_SENTINEL } from './columnarWireFormat';
 export { SanitizeGraphQLError, ToSafeGraphQLError, SafeGraphQLError } from './sanitizeGraphQLError';
 export { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from './graphQLOperationKind';
 export type { GraphQLOperationKind } from './graphQLOperationKind';

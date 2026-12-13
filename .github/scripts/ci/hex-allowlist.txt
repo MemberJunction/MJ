@@ -23,6 +23,8 @@
 # Category 0: Design Token Definitions
 # The token file IS hex values by definition.
 packages/Angular/Generic/shared/src/lib/_tokens.scss
+# Compiled deterministically from _tokens.scss into @layer foundation (enforced by Gate G2 and Gate G5).
+packages/UI/primitives-core/styles/tokens.css
 
 # Category 0: Design Token Definitions
 # Docs-site (Astro Starlight) theme file — defines the Starlight accent

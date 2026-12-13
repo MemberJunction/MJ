@@ -92,6 +92,10 @@
           ],
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&Name=ConditionRulesJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.989Z",
+            "checksum": "d5a3e4bcf1f5263b2729efcedaecf4aed7d83b270a41fb84b282eb20d60c925f"
           }
         }
       ]
@@ -116,6 +120,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&RelatedEntityJoinField=PrincipalHierarchyEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.999Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -125,6 +133,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.008Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -134,6 +146,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.016Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -143,6 +159,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.024Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -152,6 +172,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.032Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -161,6 +185,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&RelatedEntityJoinField=EntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.041Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         },
         {
@@ -170,6 +198,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: Entity Access Policies&RelatedEntityJoinField=SourceEntityID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:00.050Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         }
       ]

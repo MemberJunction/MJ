@@ -11,6 +11,7 @@ export const VALID_NOTETAKER_DETAIL_TABS: readonly NotetakerStudioDetailTab[] = 
     'notes',
     'transcript',
     'scratchpad',
+    'call-agent',
 ]);
 
 /** Structured agent context payload published by {@link NotetakerStudioResourceComponent}. */

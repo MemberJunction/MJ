@@ -1,5 +1,166 @@
 # @memberjunction/ng-explorer-app
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- d0fb2e8: Filled `mjButton` labels, and solid status badges and chips, now pass WCAG AA (4.5:1) in both themes at rest, hover and press (MJ#3372). New tokens `--mj-status-on-success`, `--mj-status-on-error` and `--mj-status-on-info` are near-black in both themes, like the existing `--mj-status-on-warning`. They replace `--mj-text-inverse` and literal `white` labels on solid `--mj-status-*` fills; together with brand fills that had a literal white label, 140 rules now use their fill's own on-color. `--mj-brand-on-primary` is now near-black in dark mode, because the dark primary fill gets lighter on hover and press. New `--mj-status-{success,warning,error}-hover` fills make status buttons lighter on hover; 29 hover and press rules that darkened a fill under its label now use the paired hover fill. The stock press no longer composites through `opacity: .9`. ThemeEngine's contrast report checks every button label at 4.5:1 instead of 3:1. A new `check:on-color-pairing` gate rejects a label that is not paired with its solid status or brand fill, in CSS, SCSS, TS styles and `.html` inline styles, including `-hover` fills, gradients and `var()` fallbacks, and a hover that darkens a brand or status fill with `color-mix(..., black)`. Skill chips with a custom color (composer and saved messages) now pick a white or near-black label from the fill's luminance through the new ThemeEngine helper `ReadableLabelOnFill` and `ResolveSkillChipColors` in `ng-composer`. The `MJDialogService` danger button has a hover fill. `BuildContrastReport` skips the new pairs when a partial token map does not carry them, instead of throwing.
+- 1ed73ce: Compare `@memberjunction/ui-primitives-core` dependency version against `package.json`'s own `version` in `explorer-app.test.ts` instead of a hardcoded `6.3.0-edge.2` string so version bumps on `next` do not break the unit test.
+- 5e825ad: Shell: the header app buttons (apps placed by `TopNavLocation`) no longer follow the app switcher. A new `ShellChromeFlags.navBarApps` flag, and a matching `showNavBarApps` in the chrome policy service's role rules and user preferences, gate them on their own. Hiding the switcher through a host policy, a role rule, a user preference or `Shell.AppSwitcher.Enabled` keeps the buttons again, as before 6.3.0-edge.2. Restricted participants still get neither by default; a role rule that grants them the switcher must also set `showNavBarApps` to show them the buttons.
+- bf49056: Make `packages/Angular/Generic/shared/src/lib/_tokens.scss` the single source of truth for design tokens by moving the 21 missing tokens (`--mj-control-height-xs`, `--mj-icon-size-{xs..xl}`, and `--mj-tone-{neutral,success,warning,error,info}-{bg,text,border}`) into `_tokens.scss` (leaving `--mj-font-family-display` intentionally unset at `:root` — dropping it from `MJ_TOKENS_LIGHT` and the `MJDesignTokenName` union — so container-scoped `--mj-font-family` overrides work), compiling `packages/UI/primitives-core/styles/tokens.css` deterministically from `_tokens.scss` inside `@layer foundation` with Gate G2 drift verification (light status borders now align with Explorer's 500 step and dark status backgrounds with 15% tints), switching `.mj-badge-solid` text to `--mj-text-inverse` and stepping light `--mj-status-{success,warning}-text` to the 800 step (in lockstep with `@memberjunction/theme-engine`) so solid badges and selected-surface status text clear WCAG AA in both light and dark themes, and adding `foundation` to the `@layer` declaration in `@memberjunction/ng-explorer-app` `styles.scss`.
+- Updated dependencies [ec563e0]
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [a49ca77]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [480934f]
+- Updated dependencies [f1087c9]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [bdd16a9]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [ca83408]
+- Updated dependencies [c1d4bf0]
+- Updated dependencies [6c35549]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [99e9bbe]
+- Updated dependencies [503a1b6]
+- Updated dependencies [01848f5]
+- Updated dependencies [aeef8d7]
+- Updated dependencies [6009d7d]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [a337cd9]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [eb13b92]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [0107be8]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [c8d0121]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [4c95973]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [9fa8076]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [36cec8a]
+- Updated dependencies [7bb3e24]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5e825ad]
+- Updated dependencies [bf49056]
+- Updated dependencies [51ad63a]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/ng-explorer-core@6.3.0-edge.4
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ng-conversations@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/ng-bootstrap@6.3.0-edge.4
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ng-shared-generic@6.3.0-edge.4
+  - @memberjunction/theme-engine@6.3.0-edge.4
+  - @memberjunction/ng-base-application@6.3.0-edge.4
+  - @memberjunction/ui-primitives-core@6.3.0-edge.4
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.4
+  - @memberjunction/ai-agent-client@6.3.0-edge.4
+  - @memberjunction/ng-shared@6.3.0-edge.4
+  - @memberjunction/ng-auth-services@6.3.0-edge.4
+  - @memberjunction/ng-base-types@6.3.0-edge.4
+  - @memberjunction/ng-feedback@6.3.0-edge.4
+  - @memberjunction/ng-notifications@6.3.0-edge.4
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.4
+  - @memberjunction/ng-public-host@6.3.0-edge.4
+  - @memberjunction/ng-explorer-service-worker@6.3.0-edge.4
+  - @memberjunction/ng-agent-client@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 import { CompositeFilter } from './compositeFilter';
-import type { CompositeFilterDescriptor, FilterDescriptor } from './filter.types';
+import type {
+    CompositeFilterDescriptor,
+    FilterDescriptor,
+    FilterNode,
+    ListFilterDescriptor,
+    RelatedFilterDescriptor,
+    RelatedFilterQuantifier,
+    RelatedFilterReference,
+    RelativeDateValue,
+} from './filter.types';
 
 /**
  * Extracts the underlying plain record type when `T` is a `BaseEntity<TObject>` subclass,
@@ -25,16 +34,16 @@ export type StringFilterFieldKey<TRow> = {
  */
 export type FilterValueFor<TRow, K extends FilterFieldKey<TRow>> =
     | TRow[K]
-    | (NonNullable<TRow[K]> extends Date ? string : never);
+    | (NonNullable<TRow[K]> extends Date ? string | RelativeDateValue : never);
 
 /**
  * Non-nullable scalar value for ordered / set comparisons (`Gt`, `Gte`, `Lt`, `Lte`, `In`, `NotIn`, `Between`).
  */
 export type NonNullableFilterValueFor<TRow, K extends FilterFieldKey<TRow>> =
     | NonNullable<TRow[K]>
-    | (NonNullable<TRow[K]> extends Date ? string : never);
+    | (NonNullable<TRow[K]> extends Date ? string | RelativeDateValue : never);
 
-export type FilterBuilderInputItem = FilterDescriptor | CompositeFilterDescriptor | CompositeFilter;
+export type FilterBuilderInputItem = FilterNode | CompositeFilter;
 
 /**
  * Strongly-typed builder for constructing portable {@link CompositeFilterDescriptor} trees
@@ -74,11 +83,18 @@ export interface TypedFilterBuilder<TRow> {
             | [readonly FilterBuilderInputItem[]]
             | [(f: TypedFilterBuilder<TRow>) => readonly FilterBuilderInputItem[]]
     ): CompositeFilterDescriptor;
+    Related<TRelated = Record<string, unknown>>(
+        related: RelatedFilterReference,
+        quantifier: RelatedFilterQuantifier,
+        where?: CompositeFilterDescriptor | ((f: TypedFilterBuilder<ExtractFilterRowType<TRelated>>) => CompositeFilterDescriptor | readonly FilterBuilderInputItem[]),
+    ): RelatedFilterDescriptor;
+    InList(listId: string): ListFilterDescriptor;
+    NotInList(listId: string): ListFilterDescriptor;
+    LastDays(days: number): RelativeDateValue;
+    NextDays(days: number): RelativeDateValue;
 }
 
-function unwrapFilterItem(
-    item: FilterBuilderInputItem,
-): FilterDescriptor | CompositeFilterDescriptor {
+function unwrapFilterItem(item: FilterBuilderInputItem): FilterNode {
     return item instanceof CompositeFilter ? item.ToDescriptor() : item;
 }
 
@@ -89,7 +105,7 @@ function normalizeGroupInputs<TRow>(
         | readonly FilterBuilderInputItem[]
         | ((f: TypedFilterBuilder<TRow>) => readonly FilterBuilderInputItem[])
     >,
-): (FilterDescriptor | CompositeFilterDescriptor)[] {
+): FilterNode[] {
     if (args.length === 1) {
         const first = args[0];
         if (typeof first === 'function') {
@@ -190,6 +206,38 @@ export function FilterOf<T = Record<string, unknown>>(): TypedFilterBuilder<Extr
                 logic: 'or',
                 filters: normalizeGroupInputs(builder, filters),
             };
+        },
+        Related<TRelated = Record<string, unknown>>(
+            related: RelatedFilterReference,
+            quantifier: RelatedFilterQuantifier,
+            where?:
+                | CompositeFilterDescriptor
+                | ((
+                      f: TypedFilterBuilder<ExtractFilterRowType<TRelated>>,
+                  ) => CompositeFilterDescriptor | readonly FilterBuilderInputItem[]),
+        ): RelatedFilterDescriptor {
+            let resolvedWhere: CompositeFilterDescriptor = { logic: 'and', filters: [] };
+            if (typeof where === 'function') {
+                const subResult = where(FilterOf<TRelated>());
+                resolvedWhere = Array.isArray(subResult)
+                    ? { logic: 'and', filters: subResult.map(unwrapFilterItem) }
+                    : (subResult as CompositeFilterDescriptor);
+            } else if (where) {
+                resolvedWhere = where;
+            }
+            return { related, quantifier, where: resolvedWhere };
+        },
+        InList(listId: string): ListFilterDescriptor {
+            return { list: { listId }, quantifier: 'any' };
+        },
+        NotInList(listId: string): ListFilterDescriptor {
+            return { list: { listId }, quantifier: 'none' };
+        },
+        LastDays(days: number): RelativeDateValue {
+            return { relative: 'last', amount: days, unit: 'days' };
+        },
+        NextDays(days: number): RelativeDateValue {
+            return { relative: 'next', amount: days, unit: 'days' };
         },
     };
     return builder;

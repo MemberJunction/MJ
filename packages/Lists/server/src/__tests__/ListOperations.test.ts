@@ -378,5 +378,54 @@ describe('ListOperations', () => {
         expect(apply).not.toHaveBeenCalled();
       });
     });
+
+    describe('case-insensitive UUID matching across SQL Server / PostgreSQL / client casing', () => {
+      const r1Mixed = '11111111-AAAA-BBBB-CCCC-111111111111';
+      const r2Mixed = '22222222-AAAA-BBBB-CCCC-222222222222';
+      const r2MixedLower = r2Mixed.toLowerCase();
+      const r3Mixed = '33333333-AAAA-BBBB-CCCC-333333333333';
+
+      it('ComputeSetOp matches union, intersection, and difference across mixed-case UUIDs', async () => {
+        const ops = makeOps(async (src) => {
+          if (src.kind === 'list' && src.listId === 'list-a') return set('Contacts', [r1Mixed, r2Mixed]);
+          return set('Contacts', [r2MixedLower, r3Mixed]);
+        });
+
+        const union = await ops.ComputeSetOp('union', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(union.ToAdd).toEqual([r1Mixed, r2Mixed, r3Mixed]);
+
+        const inter = await ops.ComputeSetOp('intersection', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(inter.ToAdd).toEqual([r2Mixed]);
+
+        const diff = await ops.ComputeSetOp('difference', [
+          { kind: 'list', listId: 'list-a' },
+          { kind: 'list', listId: 'list-b' },
+        ]);
+        expect(diff.ToAdd).toEqual([r1Mixed]);
+      });
+
+      it('ComputeDelta treats mixed-case UUIDs as unchanged rather than add+remove', async () => {
+        const ops = makeOps(async (src) =>
+          src.kind === 'view'
+            ? set('Contacts', [r1Mixed, r2Mixed])
+            : set('Contacts', [r2MixedLower, r3Mixed]),
+        );
+
+        const delta = await ops.ComputeDelta(
+          { kind: 'list', listId: 'list-1' },
+          { kind: 'view', viewId: 'v1' },
+          'Sync',
+        );
+        expect(delta.ToAdd).toEqual([r1Mixed]);
+        expect(delta.Unchanged).toEqual([r2MixedLower]);
+        expect(delta.ToRemove).toEqual([r3Mixed]);
+      });
+    });
   });
 });

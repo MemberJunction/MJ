@@ -505,6 +505,14 @@ export class ActionExecutionResult {
     public DurationMs: number = 0;
     /** Selector (`xpath=…`) of the topmost DOM element at the point of a position click, read before the click. */
     public HitSelector?: string;
+    /**
+     * DOM element resolved at the target point right before executing an
+     * ungrounded coordinate click. Gives trace recording a durable selector,
+     * role, name, and scope even when the controller emitted raw coordinates
+     * instead of a `ClickElement` index. Undefined for already-grounded actions
+     * or clicks on empty/non-interactive space.
+     */
+    public GroundedElement?: InteractiveElement;
 
     constructor(action: BrowserAction) {
         this.Action = action;

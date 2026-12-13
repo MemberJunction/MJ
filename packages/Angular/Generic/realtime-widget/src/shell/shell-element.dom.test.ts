@@ -82,10 +82,12 @@ describe('registration', () => {
     expect(DefineRealtimeWidgetShell()).toBe(false);
   });
 
-  it('observes exactly the attribute form of every input except the launcher (which is code)', () => {
+  it('observes exactly the attribute form of every input except JS-only object properties (launcher, externalAudioTap)', () => {
     const observed = (customElements.get(REALTIME_WIDGET_TAG) as unknown as { observedAttributes: string[] }).observedAttributes;
     expect(observed).toEqual([...WIDGET_OBSERVED_ATTRIBUTES]);
-    expect(observed).toEqual(WIDGET_INPUT_PROPERTIES.filter((p) => p !== 'launcher').map(AttributeNameFor));
+    expect(observed).toEqual(
+      WIDGET_INPUT_PROPERTIES.filter((p) => p !== 'launcher' && p !== 'externalAudioTap').map(AttributeNameFor)
+    );
   });
 
   it('installs its styles once, with the page nonce', async () => {

@@ -19,7 +19,7 @@ import {
     type MJAIAgentRunStepEntityExtended,
     type SubAgentChange,
 } from '@memberjunction/ai-core-plus';
-import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import { IsReadOnlyAction, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { DecisionQuestion } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -123,6 +123,10 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 if (ctx.ActionPolicyHelper.BindsAnyAction(ctx, activeActions, boundActionParams)) {
                     actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
                 }
+            }
+            if (ctx.ActiveToolPolicy === 'read-only') {
+                activeActions = activeActions.filter((a) => IsReadOnlyAction(a));
+                actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
             }
             ctx.EffectiveActions = activeActions;
             ctx.EffectiveSubAgents = uniqueActiveSubAgents;

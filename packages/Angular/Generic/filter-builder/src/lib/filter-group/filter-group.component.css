@@ -203,6 +203,81 @@ mj-filter-group .connector-label {
   letter-spacing: 0.5px;
 }
 
+/* Related-Entity Condition Card & List Membership Row */
+mj-filter-group .related-filter-card {
+  border: 1px solid var(--mj-border-default);
+  border-left: 3px solid var(--mj-brand-primary);
+  border-radius: 8px;
+  background: var(--mj-bg-surface-card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+mj-filter-group .related-filter-header,
+mj-filter-group .list-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+mj-filter-group .list-filter-row {
+  border: 1px solid var(--mj-border-default);
+  border-left: 3px solid var(--mj-status-info);
+  border-radius: 8px;
+  background: var(--mj-bg-surface);
+  padding: 8px 12px;
+}
+
+mj-filter-group .quantifier-toggle {
+  display: inline-flex;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+mj-filter-group .quantifier-btn {
+  padding: 5px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+}
+
+mj-filter-group .quantifier-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  box-shadow: var(--mj-shadow-sm);
+  font-weight: 600;
+}
+
+mj-filter-group .related-entity-select,
+mj-filter-group .list-select {
+  padding: 6px 10px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  min-width: 180px;
+}
+
+mj-filter-group .related-where-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+mj-filter-group .related-filter-body {
+  padding-left: 8px;
+}
+
 /* Responsive */
 @media (max-width: 768px) {
   mj-filter-group .group-header {

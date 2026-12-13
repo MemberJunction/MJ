@@ -71,7 +71,7 @@ import {
     DEFAULT_MAX_ACTIONS_PER_BATCH,
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
-import { TraceUrlMatches, HashGoal } from './trace.js';
+import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
     EvaluatePrecondition,
@@ -89,6 +89,7 @@ import {
     ShouldAcceptHeal,
     IsSelectorHealable,
     WithVariableValues,
+    SubstituteVariables,
 } from './replay.js';
 import type { GuardResult } from './replay.js';
 import {
@@ -113,7 +114,17 @@ import {
     BuildFailureMemo,
 } from './verdict.js';
 import type { ComputerUseFailureReason } from '../types/results.js';
-import { ComputerUseTrace, ReplayInfo, ReplayStepResult, TraceStep, TraceAction, TraceTarget } from '../types/trace.js';
+import {
+    ComputerUseTrace,
+    ReplayInfo,
+    ReplayStepResult,
+    TraceStep,
+    TraceAction,
+    TraceTarget,
+    StepPrecondition,
+    StepPostcondition,
+    GoalPostcondition,
+} from '../types/trace.js';
 import {
     JudgeContext,
     JudgeVerdict,
@@ -1334,7 +1345,7 @@ export class ComputerUseEngine {
         // is necessary but not sufficient; the end-state must also satisfy the
         // goal. A miss short-circuits to Failed so the driver falls back to LLM.
         if (trace.GoalPostconditions.length > 0) {
-            const gp = await this.scoreGoalPostconditions(trace, volatile);
+            const gp = await this.scoreGoalPostconditions(trace, volatile, values);
             if (!gp.passed) {
                 return this.buildReplayResult(context, replay, false, `goal postconditions failed: ${gp.detail}`);
             }
@@ -1375,8 +1386,29 @@ export class ComputerUseEngine {
      */
     private async scoreGoalPostconditions(
         trace: ComputerUseTrace,
-        volatile: string[]
+        volatile: string[],
+        values: Record<string, string> = {}
     ): Promise<{ passed: boolean; detail: string }> {
+        // Resolve `%var%` tokens (e.g. `%baseUrl%`) in recorded goal postconditions so a
+        // trace recorded on one port/host replays cleanly on another without mutating the trace.
+        const resolvedPosts = trace.GoalPostconditions.map(post => {
+            const copy = Object.assign(new GoalPostcondition(), post);
+            if (copy.UrlPattern) {
+                copy.UrlPattern = SubstituteVariables(copy.UrlPattern, values);
+            }
+            if (copy.Target) {
+                const targetCopy = Object.assign(new TraceTarget(), copy.Target);
+                if (targetCopy.Name) {
+                    targetCopy.Name = SubstituteVariables(targetCopy.Name, values);
+                }
+                if (targetCopy.Selector) {
+                    targetCopy.Selector = SubstituteVariables(targetCopy.Selector, values);
+                }
+                copy.Target = targetCopy;
+            }
+            return copy;
+        });
+
         // The goal is asserted the instant the last step returns — but the last
         // action may still be navigating. A client-side router finishing a
         // post-login redirect is the common case: the login trajectory replays
@@ -1384,7 +1416,7 @@ export class ComputerUseEngine {
         // because the SPA has not yet routed to its landing page. Step
         // postconditions already poll for exactly this; the goal check sampled
         // once, so the two guards disagreed about the same kind of evidence.
-        for (const post of trace.GoalPostconditions) {
+        for (const post of resolvedPosts) {
             if (post.Kind === 'url' && post.UrlPattern) {
                 await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs());
             }
@@ -1396,7 +1428,7 @@ export class ComputerUseEngine {
         } catch {
             /* empty list → presence postconditions fail honestly */
         }
-        const { passed, results } = ExecuteGoalPostconditions(trace.GoalPostconditions, {
+        const { passed, results } = ExecuteGoalPostconditions(resolvedPosts, {
             url: this.browserAdapter.CurrentUrl,
             elements,
             volatileParams: volatile,
@@ -1718,7 +1750,7 @@ export class ComputerUseEngine {
             return diverge('target identity — the recorded selector now points at a different element and no element matches the recorded role and name');
         }
 
-        const pre = await this.replayPrecondition(traceStep, volatile);
+        const pre = await this.replayPrecondition(traceStep, volatile, values, index === 0);
         if (!pre.pass) {
             return diverge(`precondition — ${pre.reason}`);
         }
@@ -1726,7 +1758,7 @@ export class ComputerUseEngine {
         if (actionFailure) {
             return diverge(actionFailure);
         }
-        const post = await this.replayPostcondition(traceStep, volatile);
+        const post = await this.replayPostcondition(traceStep, volatile, values);
         if (!post.pass) {
             return diverge(`postcondition — ${post.reason}`);
         }
@@ -1795,7 +1827,9 @@ export class ComputerUseEngine {
         values: Record<string, string>
     ): Promise<{ target: { elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }; redone: boolean }> {
         const traceStep = trace.Steps[index];
-        const onRecordedPage = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile);
+        const resolvedPreUrl = SubstituteVariables(traceStep.Precondition?.UrlPattern, values);
+        const onRecordedPage = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)
+            || (index === 0 && resolvedPreUrl !== undefined && IsSpaRootEntryRedirect(resolvedPreUrl, this.browserAdapter.CurrentUrl));
         const heal = context.Params.ReplayHeal ?? 'llm';
         const canHeal = onRecordedPage && heal !== 'off';
         let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off');
@@ -1924,7 +1958,8 @@ export class ComputerUseEngine {
         }
 
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
-        const post = await this.replayPostcondition(traceStep, volatile);
+        const values = context.Params.VariableValues ?? {};
+        const post = await this.replayPostcondition(traceStep, volatile, values);
         if (!post.pass) {
             return false;
         }
@@ -1998,27 +2033,47 @@ export class ComputerUseEngine {
     }
 
     /** Evaluate a replay step's precondition against the live page (bounded wait). */
-    private async replayPrecondition(traceStep: TraceStep, volatile: string[]): Promise<GuardResult> {
+    private async replayPrecondition(
+        traceStep: TraceStep,
+        volatile: string[],
+        values: Record<string, string> = {},
+        isEntryStep: boolean = false
+    ): Promise<GuardResult> {
         const pre = traceStep.Precondition;
-        const urlMatched = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile);
+        const resolvedUrlPattern = SubstituteVariables(pre.UrlPattern, values);
+        const effectivePre = resolvedUrlPattern !== pre.UrlPattern
+            ? Object.assign(new StepPrecondition(), pre, { UrlPattern: resolvedUrlPattern })
+            : pre;
+        const effectiveStep = effectivePre === pre ? traceStep : Object.assign(new TraceStep(), traceStep, { Precondition: effectivePre });
+        const urlMatched = EntryUrlMatches(effectiveStep, this.browserAdapter.CurrentUrl, volatile)
+            || (isEntryStep && resolvedUrlPattern !== undefined && IsSpaRootEntryRedirect(resolvedUrlPattern, this.browserAdapter.CurrentUrl));
         const sel = TargetSelector(traceStep);
         const targetChecked = pre.WaitForTarget && sel !== undefined;
         let targetVisible = false;
         if (targetChecked && sel) {
             targetVisible = await this.waitForTargetVisible(sel, this.replayGuardTimeoutMs());
         }
-        return EvaluatePrecondition(pre, { urlMatched, targetVisible, targetChecked, url: this.browserAdapter.CurrentUrl });
+        return EvaluatePrecondition(effectivePre, { urlMatched, targetVisible, targetChecked, url: this.browserAdapter.CurrentUrl });
     }
 
     /** Evaluate a replay step's postcondition against the live page. */
-    private async replayPostcondition(traceStep: TraceStep, volatile: string[]): Promise<GuardResult> {
+    private async replayPostcondition(
+        traceStep: TraceStep,
+        volatile: string[],
+        values: Record<string, string> = {}
+    ): Promise<GuardResult> {
         const post = traceStep.Postcondition;
         if (!post) {
             return { pass: true, reason: 'no postcondition recorded' };
         }
-        const urlMatched = post.UrlPattern
-            ? ExitUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)
-                || await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs())
+        const resolvedUrlPattern = SubstituteVariables(post.UrlPattern, values);
+        const effectivePost = resolvedUrlPattern !== post.UrlPattern
+            ? Object.assign(new StepPostcondition(), post, { UrlPattern: resolvedUrlPattern })
+            : post;
+        const effectiveStep = effectivePost === post ? traceStep : Object.assign(new TraceStep(), traceStep, { Postcondition: effectivePost });
+        const urlMatched = resolvedUrlPattern
+            ? ExitUrlMatches(effectiveStep, this.browserAdapter.CurrentUrl, volatile)
+                || await this.waitForUrlMatch(resolvedUrlPattern, volatile, this.replayGuardTimeoutMs())
             : true;
         const sel = post.ExpectVisible?.Selector;
         const expectChecked = sel !== undefined;
@@ -2027,7 +2082,7 @@ export class ComputerUseEngine {
             const info = await this.safeQuery(sel);
             expectVisibleOk = info.Exists && info.Visible;
         }
-        return EvaluatePostcondition(post, { urlMatched, expectVisibleOk, expectChecked, url: this.browserAdapter.CurrentUrl });
+        return EvaluatePostcondition(effectivePost, { urlMatched, expectVisibleOk, expectChecked, url: this.browserAdapter.CurrentUrl });
     }
 
     /**
@@ -3021,8 +3076,25 @@ export class ComputerUseEngine {
                 return await this.executeNavigateAction(action, context, startTime);
             }
 
+            // Capture the live DOM element under a coordinate click BEFORE clicking, so
+            // valid clicks on real UI controls (even custom clickable items absent from
+            // the pre-step snapshot) record a durable selector + role + name + scope.
+            let groundedElement: InteractiveElement | null = null;
+            if (action.Type === 'Click' && !action.Selector) {
+                const targetX = action.BoundingBox
+                    ? (action.BoundingBox.XMin + action.BoundingBox.XMax) / 2
+                    : action.X;
+                const targetY = action.BoundingBox
+                    ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
+                    : action.Y;
+                groundedElement = await this.browserAdapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
+            }
+
             // All other actions: execute directly
             const result = await this.browserAdapter.ExecuteAction(action);
+            if (result.Success && groundedElement?.Selector) {
+                result.GroundedElement = groundedElement;
+            }
             result.DurationMs = performance.now() - startTime;
             return result;
         } catch (error) {

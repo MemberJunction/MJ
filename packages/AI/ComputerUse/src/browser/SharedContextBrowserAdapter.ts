@@ -37,6 +37,7 @@ import {
 import { RetryPastDismissableOverlay } from './overlay-dismiss.js';
 import {
     ExtractInteractiveElements,
+    ExtractElementAtPoint,
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
     SelectOptionOfInteractiveElement,
@@ -274,6 +275,10 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
 
     public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
         return ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs, true);
+    }
+
+    public override async ExtractElementAtPoint(x: number, y: number): Promise<InteractiveElement | null> {
+        return ExtractElementAtPoint(this.page, x, y, this.config.ActionTimeoutMs);
     }
 
     /** Resolve an index against the last extracted list, or throw a clear error. */

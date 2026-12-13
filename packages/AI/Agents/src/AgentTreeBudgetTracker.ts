@@ -11,6 +11,7 @@
 
 import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import type { MJLimitsBudgetsConfig } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import {
     CreateWorkflowBudget,
     DoesAgentAllowWidenFromBase,
@@ -126,18 +127,26 @@ export interface WorkflowBudgetCheckOutcomeSummary {
  */
 export class AgentTreeBudgetTracker {
     /**
-     * Calculates cumulative token and cost statistics from an agent run's steps.
+     * Calculates cumulative token and cost statistics from an agent run's steps plus any
+     * non-Sub-Agent `ParentRunID` child runs recorded in memory on the tree persistence coordinator
+     * (for example, child agents launched by Actions with `parentRun`).
      *
      * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun`
-     * rollup columns and `Sub-Agent` steps from their `SubAgentRun` totals.
+     * rollup columns, `Sub-Agent` steps from their `SubAgentRun` totals, and any additional
+     * `extraChildRuns` whose `ChildRunID` is not already represented by a `Sub-Agent` step.
      */
-    public CalculateRunTokenStats(run: MJAIAgentRunEntityExtended | null | undefined): AgentRunTokenStats {
+    public CalculateRunTokenStats(
+        run: MJAIAgentRunEntityExtended | null | undefined,
+        extraChildRuns?: ReadonlyArray<{ ChildRunID: string; Stats: AgentRunTokenStats }>,
+    ): AgentRunTokenStats {
         let totalTokens = 0;
         let promptTokens = 0;
         let completionTokens = 0;
         let cacheReadTokens = 0;
         let cacheWriteTokens = 0;
         let totalCost = 0;
+
+        const countedSubAgentRunIds = extraChildRuns?.length ? new UUIDSet() : null;
 
         if (run?.Steps) {
             for (const step of run.Steps) {
@@ -162,7 +171,27 @@ export class AgentTreeBudgetTracker {
                     cacheReadTokens += step.SubAgentRun.TotalCacheReadTokensUsed || 0;
                     cacheWriteTokens += step.SubAgentRun.TotalCacheWriteTokensUsed || 0;
                     totalCost += step.SubAgentRun.TotalCost || 0;
+                    if (countedSubAgentRunIds) {
+                        if (step.TargetLogID) countedSubAgentRunIds.Add(step.TargetLogID);
+                        if (step.SubAgentRun.ID) countedSubAgentRunIds.Add(step.SubAgentRun.ID);
+                    }
+                } else if (step.StepType === 'Sub-Agent' && countedSubAgentRunIds && step.TargetLogID) {
+                    countedSubAgentRunIds.Add(step.TargetLogID);
                 }
+            }
+        }
+
+        if (extraChildRuns && extraChildRuns.length > 0) {
+            for (const child of extraChildRuns) {
+                if (countedSubAgentRunIds?.Has(child.ChildRunID)) {
+                    continue;
+                }
+                totalTokens += child.Stats.TotalTokens || 0;
+                promptTokens += child.Stats.PromptTokens || 0;
+                completionTokens += child.Stats.CompletionTokens || 0;
+                cacheReadTokens += child.Stats.CacheReadTokens || 0;
+                cacheWriteTokens += child.Stats.CacheWriteTokens || 0;
+                totalCost += child.Stats.TotalCost || 0;
             }
         }
 

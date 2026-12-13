@@ -1670,12 +1670,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             const hydratedAfterSet = (firstAgent as unknown as { _fieldsHydrated: boolean })._fieldsHydrated;
             AssertEqual(hydratedAfterSet, true, 'PB14: expected Set() to lazily hydrate EntityFields');
 
-            // 2. Verify runtime options.SaveReturnMode='datestamps_only' on an entity whose compiled SP is SaveReturnMode='full'
+            // 2. Verify compiled SaveReturnMode='datestamps_only_on_update' on MJ: Conversations (Wave 7)
+            //    as well as runtime options.SaveReturnMode='datestamps_only' on Create and Update.
             const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
             AssertEqual(
                 conv.EntityInfo.SaveReturnMode,
-                'full',
-                'PB14: expected MJ: Conversations to have compiled SaveReturnMode="full"'
+                'datestamps_only_on_update',
+                'PB14: expected MJ: Conversations to have compiled SaveReturnMode="datestamps_only_on_update"'
             );
             conv.NewRecord();
             conv.Name = `PB14 Runtime DatestampsOnly (${fx.Marker})`;
@@ -1683,20 +1684,31 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             conv.UserID = ctx.User.ID;
 
             try {
-                const createSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
-                Assert(createSaved, `PB14: Conversations create with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
+                // Default Create with datestamps_only_on_update still returns the full view row (hydrating virtual User)
+                const createSaved = await conv.Save();
+                Assert(createSaved, `PB14: Conversations create with datestamps_only_on_update failed: ${conv.LatestResult?.CompleteMessage}`);
                 Assert(conv.IsSaved, 'PB14: conv.IsSaved should be true after create');
                 Assert(!!conv.__mj_CreatedAt, 'PB14: conv.__mj_CreatedAt populated from DB');
                 Assert(!!conv.__mj_UpdatedAt, 'PB14: conv.__mj_UpdatedAt populated from DB');
                 AssertEqual(conv.Name, `PB14 Runtime DatestampsOnly (${fx.Marker})`, 'PB14: in-memory Name preserved');
+                Assert(typeof conv.User === 'string' && conv.User.length > 0, 'PB14: virtual User hydrated on Create');
                 AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after create');
+                const hydratedUser = conv.User;
 
-                // Update with runtime SaveReturnMode='datestamps_only'
-                conv.Description = 'Updated description via datestamps_only';
-                const updateSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
-                Assert(updateSaved, `PB14: Conversations update with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
-                AssertEqual(conv.Description, 'Updated description via datestamps_only', 'PB14: updated Description preserved');
+                // Update with compiled datestamps_only_on_update preserves virtual User while updating Description
+                conv.Description = 'Updated description via datestamps_only_on_update';
+                const updateSaved = await conv.Save();
+                Assert(updateSaved, `PB14: Conversations update with datestamps_only_on_update failed: ${conv.LatestResult?.CompleteMessage}`);
+                AssertEqual(conv.Description, 'Updated description via datestamps_only_on_update', 'PB14: updated Description preserved');
+                AssertEqual(conv.User, hydratedUser, 'PB14: virtual User preserved across datestamps_only_on_update Update');
                 AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after update');
+
+                // Update with explicit runtime SaveReturnMode='datestamps_only'
+                conv.Description = 'Updated description via runtime datestamps_only';
+                const runtimeUpdateSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
+                Assert(runtimeUpdateSaved, `PB14: Conversations update with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
+                AssertEqual(conv.Description, 'Updated description via runtime datestamps_only', 'PB14: runtime updated Description preserved');
+                AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after runtime update');
             } finally {
                 if (conv.IsSaved && conv.ID) {
                     await DeleteById('MJ: Conversations', conv.ID, ctx.Provider, ctx.User);

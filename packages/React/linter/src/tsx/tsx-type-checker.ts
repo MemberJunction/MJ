@@ -238,9 +238,10 @@ function buildProgramFiles(
   ambientSources: readonly TsxAmbientSource[],
 ): TsxProgramFiles {
   const safeBaseName = (spec.name || 'InteractiveComponent').replace(/[^A-Za-z0-9_$-]/g, '_');
-  const componentPath = `/virtual/${safeBaseName}.tsx`;
+  const isPureTs = ResolveTsxLanguageInfo(spec).language === 'ts';
+  const componentPath = isPureTs ? `/virtual/${safeBaseName}.ts` : `/virtual/${safeBaseName}.tsx`;
   const virtualFiles = new Map<string, TsxVirtualFile>([
-    [componentPath, { Text: spec.code ?? '', ScriptKind: ts.ScriptKind.TSX }],
+    [componentPath, { Text: spec.code ?? '', ScriptKind: isPureTs ? ts.ScriptKind.TS : ts.ScriptKind.TSX }],
     // `.ts`, not `.d.ts`: skipLibCheck would silently skip a declaration file, hiding generator defects.
     [`/virtual/${safeBaseName}.contract.ts`, { Text: declarations, ScriptKind: ts.ScriptKind.TS }],
   ]);

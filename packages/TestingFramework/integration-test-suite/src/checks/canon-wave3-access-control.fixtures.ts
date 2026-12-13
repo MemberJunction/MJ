@@ -515,6 +515,8 @@ export async function PrepareWave3ArtifactRlsReconcile(
             {
                 AllowDropPolicies: false,
                 SkipExemptionCheck: true,
+                ReconcileDeclarativeTriggers: false,
+                OnlyEntities: ['MJ: Artifacts', 'MJ: Artifact Versions', 'MJ: Artifact Permissions'],
             },
         );
         Assert(

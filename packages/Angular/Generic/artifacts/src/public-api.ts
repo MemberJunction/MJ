@@ -41,6 +41,7 @@ export { ComputeLineDiff, type LineDiffLine, type LineDiffResult } from './lib/u
 export * from './lib/utils/artifact-suggestion-normalizer.util';
 export * from './lib/utils/doc-record-link.util';
 export * from './lib/utils/frozen-snapshot-verification.util';
+export * from './lib/utils/component-run-consent.util';
 export {
   CaptureRenderedElementThumbnail,
   CaptureThumbnailForDriverIfAllowed,
@@ -50,6 +51,8 @@ export {
 
 // Artifact type plugin viewer (loads appropriate plugin based on DriverClass)
 export * from './lib/components/artifact-type-plugin-viewer.component';
+export * from './lib/components/artifact-embed-frame/artifact-embed-frame.component';
+export * from './lib/components/universal-embed-picker/universal-embed-picker.component';
 
 // Artifact viewer UI components
 export * from './lib/components/artifact-viewer-panel.component';

@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
     BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
@@ -510,9 +510,9 @@ GO${permissions}
      *   directly from `[schema].[BaseTable]`, avoiding the post-write `BaseView` joins and large
      *   payload columns while still returning DB-generated key and timestamp values.
      */
-    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false): string {
+    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false, isCreate: boolean = true): string {
         const topPrefix = topZero ? 'TOP 0 ' : '';
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields.map(f => `[${f.Name}]`).join(', ');
             return `SELECT ${topPrefix}${cols} FROM [${entity.SchemaName}].[${entity.BaseTable}] WHERE ${whereClause}`;
         }
@@ -539,9 +539,9 @@ GO${permissions}
         const updatedAtTrigger = (hasUpdatedAtField || hasActiveUpdatedByField) ? this.generateTimestampTrigger(entity) : '';
         const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const pkWhereClause = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
-        const isDatestampsOnly = entity.SaveReturnMode === 'datestamps_only';
+        const isDatestampsOnly = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false);
         const selectUpdatedRecord = isDatestampsOnly
-            ? this.buildCRUDReturnSelect(entity, pkWhereClause)
+            ? this.buildCRUDReturnSelect(entity, pkWhereClause, false, false)
             : `SELECT
                                         *
                                     FROM
@@ -549,7 +549,7 @@ GO${permissions}
                                     WHERE
                                         ${pkWhereClause}
                                     `;
-        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true);
+        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true, false);
 
         // PK-only entities (e.g. junction tables with only PK + __mj timestamp columns)
         // have no updatable fields. Generate a no-op SP that just returns the existing row

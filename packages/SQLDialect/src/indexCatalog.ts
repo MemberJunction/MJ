@@ -114,7 +114,9 @@ function indexGroupKey(schemaName: string, tableName: string, indexName: string)
     return `${schemaName}\u0000${tableName}\u0000${indexName}`;
 }
 
-function toBool(value: unknown): boolean {
+type SQLBoolInput = boolean | number | string | null | undefined;
+
+function toBool(value: SQLBoolInput): boolean {
     if (typeof value === 'boolean') {
         return value;
     }

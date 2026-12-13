@@ -736,6 +736,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     FilterID: undefined,
     FilterName: undefined,
     Operation: 'Update',
+    LinkOperation: 'Read',
     FolderInheritSpec: null,
     OuterTableAlias: 'c',
   });

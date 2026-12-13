@@ -15,6 +15,7 @@ export * from './lib/workspace-journal';
 export * from './lib/golden-layout-manager';
 export * from './lib/layout-transforms';
 export * from './lib/tab.service';
+export * from './lib/notetaker-active-session.service';
 
 // Interfaces
 export * from './lib/interfaces/nav-item.interface';

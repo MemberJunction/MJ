@@ -758,6 +758,10 @@
           },
           "primaryKey": {
             "ID": "946D13B5-370E-4DDB-B38B-FFD375228B33"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.620Z",
+            "checksum": "c2b6155f478d0f71b405fb6b2dff27c701f1630e5122d22f16c932c19bba5daa"
           }
         },
         {
@@ -768,6 +772,10 @@
           },
           "primaryKey": {
             "ID": "F77FDB56-207F-4372-B9BF-9719FB06BA3F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.641Z",
+            "checksum": "b03508acd3cc843a664a3630c530814b3885d5e7874a4741bf4e54b71f9eb698"
           }
         },
         {
@@ -778,6 +786,10 @@
           },
           "primaryKey": {
             "ID": "ACEA1DD2-2E10-4C33-B469-1B75A3897D4A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.662Z",
+            "checksum": "f0148e45085c95ea6a25e8aadd77850fe8c67c0c95f16addee68e814163e1889"
           }
         },
         {
@@ -788,6 +800,10 @@
           },
           "primaryKey": {
             "ID": "043BF406-8D76-4217-8708-7D3364D93860"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.682Z",
+            "checksum": "efc00bee3b61f4876950c998f3df7b17e3533be02ecaab2b0d13ad324a135e09"
           }
         }
       ],
@@ -919,6 +935,10 @@
           },
           "primaryKey": {
             "ID": "51A22581-CACF-4A15-8815-5D7FFB67A11B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.813Z",
+            "checksum": "3ccbf7d9ad3601c0b6ea8337d011b1dd83b8c120e89e35ef63e3437d57f91690"
           }
         }
       ],
@@ -971,8 +991,8 @@
       "ID": "C05A8E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:43.055Z",
-      "checksum": "c254972296b07f68fa2e95592b5d5256bf7fc95c061b4373cf2546754eb79097"
+      "lastModified": "2026-12-10T03:04:40.226Z",
+      "checksum": "a3e2f8616604951796b375a4095303afd0899a321185ff4495a39215f07790c9"
     }
   }
 ]

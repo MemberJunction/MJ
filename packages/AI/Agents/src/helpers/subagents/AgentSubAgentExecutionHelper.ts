@@ -306,6 +306,9 @@ export class AgentSubAgentExecutionHelper {
                     parentRun: ctx.AgentRun ?? undefined,
                     parentActivatedSkillIDs: ctx.Hooks.ActiveSkillIDsForRun(params),
                     policyCeilingAgentIDs: ctx.Hooks.CollectPolicyAgentChain(params),
+                    ...(params.ToolPolicy === 'read-only' || ctx.ActiveToolPolicy === 'read-only'
+                        ? { ToolPolicy: 'read-only' as const }
+                        : {}),
                     payload: verifiedResumeRunId ? undefined : payload,
                     ...(verifiedResumeRunId ? { lastRunId: verifiedResumeRunId, autoPopulateLastRunPayload: true } : {}),
                     configurationId: resolvedConfig.configurationId,

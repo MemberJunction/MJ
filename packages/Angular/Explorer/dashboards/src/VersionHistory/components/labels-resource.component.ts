@@ -146,6 +146,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     public ResetFilters(): void {
         if (this.ScopeFilter) this.OnScopeFilterChange('');
         if (this.StatusFilter) this.OnStatusFilterChange('');
+        this.syncQueryParams();
     }
 
     /** @deprecated Use {@link ResetFilters}. */
@@ -160,7 +161,100 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     ngOnInit(): void {
         super.ngOnInit();
         this.loadUserPreferences();
+        this.applyQueryParams(this.GetQueryParams());
+        this.registerAgentClientTools();
+        this.publishAgentContext();
         this.LoadData();
+    }
+
+    private publishAgentContext(): void {
+        if (!this.navigationService?.SetAgentContext) {
+            return;
+        }
+        this.navigationService.SetAgentContext(this, {
+            ApplicationName: 'Version History',
+            Surface: 'Labels',
+            ViewMode: this.ViewMode,
+            ScopeFilter: this.ScopeFilter,
+            StatusFilter: this.StatusFilter,
+            SearchText: this.SearchText,
+            TotalLabels: this.TotalLabels,
+            ActiveLabels: this.ActiveLabels,
+            SelectedLabelID: this.SelectedLabel?.ID ?? null,
+            SelectedLabelName: this.SelectedLabel?.Name ?? null,
+        });
+    }
+
+    private registerAgentClientTools(): void {
+        if (!this.navigationService?.SetAgentClientTools) {
+            return;
+        }
+        this.navigationService.SetAgentClientTools(this, [
+            {
+                Name: 'filter_version_labels',
+                Description: 'Filter Version History labels by scope, status, or search text.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        scope: { type: 'string', enum: ['', 'System', 'Entity', 'Record'] },
+                        status: { type: 'string', enum: ['', 'Active', 'Archived', 'Restored'] },
+                        search: { type: 'string' },
+                    },
+                },
+                Handler: async (args) => {
+                    if (typeof args['scope'] === 'string') this.ScopeFilter = args['scope'];
+                    if (typeof args['status'] === 'string') this.StatusFilter = args['status'];
+                    if (typeof args['search'] === 'string') this.SearchText = args['search'];
+                    this.applyFilters();
+                    this.syncQueryParams();
+                    this.publishAgentContext();
+                    this.cdr.markForCheck();
+                    return { Success: true, Data: { VisibleCount: this.FilteredLabels.length } };
+                },
+            },
+            {
+                Name: 'reload_version_labels',
+                Description: 'Reload Version History labels and summary counts.',
+                ParameterSchema: { type: 'object', properties: {} },
+                Handler: async () => {
+                    await this.LoadData();
+                    this.publishAgentContext();
+                    return { Success: true, Data: { TotalLabels: this.TotalLabels } };
+                },
+            },
+        ]);
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilters();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const view = params['view'];
+        if (view === 'card' || view === 'list') {
+            this.ViewMode = view;
+        }
+        if (typeof params['scope'] === 'string') {
+            this.ScopeFilter = params['scope'];
+        }
+        if (typeof params['status'] === 'string') {
+            this.StatusFilter = params['status'];
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            view: this.ViewMode !== 'card' ? this.ViewMode : null,
+            scope: this.ScopeFilter || null,
+            status: this.StatusFilter || null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+        });
     }
 
     ngOnDestroy(): void {
@@ -430,6 +524,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
     public ToggleViewMode(): void {
         this.ViewMode = this.ViewMode === 'card' ? 'list' : 'card';
         this.persistPreferences();
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -437,6 +532,7 @@ export class VersionHistoryLabelsResourceComponent extends BaseResourceComponent
         if (this.ViewMode !== mode) {
             this.ViewMode = mode;
             this.persistPreferences();
+            this.syncQueryParams();
             this.cdr.markForCheck();
         }
     }

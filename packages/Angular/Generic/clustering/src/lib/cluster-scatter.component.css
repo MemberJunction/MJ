@@ -555,3 +555,59 @@
     stroke-linejoin: round;
     pointer-events: none;
 }
+
+/* 2D Convex Hull Polygons */
+.cluster-hull-polygon {
+    fill-opacity: 0.09;
+    stroke-opacity: 0.55;
+    stroke-width: 1.75;
+    stroke-dasharray: 6 4;
+    stroke-linejoin: round;
+    cursor: pointer;
+    transition: fill-opacity 0.15s ease, stroke-opacity 0.15s ease;
+}
+.cluster-hull-polygon:hover {
+    fill-opacity: 0.18;
+    stroke-opacity: 0.9;
+}
+
+/* Floating Semantic Cluster Badges */
+.cluster-semantic-badge {
+    cursor: pointer;
+}
+.cluster-semantic-badge-bg {
+    fill: var(--mj-bg-surface-elevated);
+    fill-opacity: 0.94;
+    stroke-width: 1.25;
+}
+.cluster-semantic-badge-text {
+    font-size: 11px;
+    font-weight: 600;
+    fill: var(--mj-text-primary);
+    pointer-events: none;
+}
+
+/* 2-Sigma Statistical Outlier Callout Rings */
+.outlier-callout-ring {
+    fill: none;
+    stroke: var(--mj-status-warning);
+    stroke-width: 1.75;
+    stroke-dasharray: 3 2;
+    pointer-events: none;
+}
+
+/* k-NN Hover Similarity Connectors & Neighbor Halo */
+.knn-connector-line {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 1.25;
+    stroke-opacity: 0.55;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+}
+.knn-neighbor-ring {
+    fill: none;
+    stroke: var(--mj-brand-primary);
+    stroke-width: 1.5;
+    stroke-opacity: 0.85;
+    pointer-events: none;
+}

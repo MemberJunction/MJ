@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Google Forms Responses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves responses from a Google Form with filtering, pagination, and search capabilities. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Supports date ranges, completion status filters, and automatic pagination through all responses.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsResponsesAction",
@@ -335,13 +338,16 @@
       "ID": "36A70BE7-6F27-4006-9F30-C3AC8880B8DF"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:05.273Z",
-      "checksum": "ef8a337f6e8a05c764d1a13e58ab025ad7ed3c9cbb0ee32bbbb15b362f8837f9"
+      "lastModified": "2026-12-10T03:03:47.895Z",
+      "checksum": "a6fe7ec499547838b9821b05757418e9e62d5e7f59b3786841136644f70062eb"
     }
   },
   {
     "fields": {
       "Name": "Get Single Google Forms Response",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves details of a specific Google Form response by its unique response ID. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Includes all answers, metadata, and submission timestamps.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetSingleGoogleFormsResponseAction",
@@ -618,13 +624,16 @@
       "ID": "C4943E4A-9501-4985-B472-819B80FCBB84"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:05.275Z",
-      "checksum": "21bd73cd8eaa550630ff212959b6227bee2d9bd3943514ee6db9f2136d9b4a31"
+      "lastModified": "2026-12-10T03:03:47.911Z",
+      "checksum": "f4bd2bdbc67048f76c6c2eb0de4e5302b5d8fe9f89d46bbbcc9f14164aa594b2"
     }
   },
   {
     "fields": {
       "Name": "Get Google Forms Response Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates comprehensive statistics from Google Form responses including completion rates, response trends, popular answers, and time-based analytics. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Useful for dashboards and reporting.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsStatisticsAction",
@@ -1027,13 +1036,16 @@
       "ID": "FF7D75B2-C4D7-4A6A-AE11-66544FB05D35"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:05.276Z",
-      "checksum": "c60dde2d79fdb466b3b2624d7fe4c89acc514dc4895f947c3a7b3817bbddd9a9"
+      "lastModified": "2026-12-10T03:03:47.927Z",
+      "checksum": "0579671d013646f00eed801eae328d08efea6548bd6816fad2fb1267453c98fb"
     }
   },
   {
     "fields": {
       "Name": "Export Google Forms Responses to CSV",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Exports Google Form responses to CSV format for use in spreadsheets, data analysis tools, or archival. Requires Google OAuth 2.0 authentication with forms.responses.readonly scope. Supports custom delimiters and optional metadata columns.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "ExportGoogleFormsCSVAction",
@@ -1367,13 +1379,16 @@
       "ID": "C7B070C5-46FD-4A3A-9580-C44FC597C0F4"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:05.278Z",
-      "checksum": "4a20942474a651e5afed91feb16c8abf2b254c3f67603da4ce38534a4093353a"
+      "lastModified": "2026-12-10T03:03:47.942Z",
+      "checksum": "45298b6a51032fbecbd57d8ba8ff37eedc91c7c6edfbf04b9d47fe119b3b7b19"
     }
   },
   {
     "fields": {
       "Name": "Get Google Forms Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves complete details of a Google Form including title, questions, settings, and metadata. Requires Google OAuth 2.0 authentication with forms.readonly scope. Use this to inspect or backup form configurations.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Google Forms&Parent=Form Builders",
       "DriverClass": "GetGoogleFormsAction",
@@ -1702,8 +1717,8 @@
       "ID": "5884D939-A697-43D4-8507-943691D8DF0C"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:05.279Z",
-      "checksum": "c99a2264e800e5b2fea40eda2f12ee28c86d350fe80614eeab5121f0956e587b"
+      "lastModified": "2026-12-10T03:03:47.957Z",
+      "checksum": "44148bcfa20fee61dc87f77523f9d2c17773bc731b3ca8cdb81b5da2f2f79f0b"
     }
   }
 ]

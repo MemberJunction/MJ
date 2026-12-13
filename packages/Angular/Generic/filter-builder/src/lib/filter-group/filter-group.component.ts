@@ -1,14 +1,28 @@
 import { Component, Input, Output, EventEmitter, OnInit, ViewEncapsulation } from '@angular/core';
 import {
   FilterFieldInfo,
+  FilterListOption,
+  FilterRelatedOption,
   FilterSource,
-  CreateFilterRule
+  CreateFilterRule,
+  CreateListFilter,
+  CreateRelatedFilter,
+  RelatedOptionKey,
+  ResolveNestedRelatedOptions,
+  ResolveRelatedOptionFields
 } from '../types/filter.types';
 import {
   CompositeFilterDescriptor,
   FilterDescriptor,
   FilterLogic,
-  IsCompositeFilter
+  FilterNode,
+  IsCompositeFilter,
+  IsListFilter,
+  IsRelatedFilter,
+  IsSimpleFilter,
+  type ListFilterDescriptor,
+  type RelatedFilterDescriptor,
+  type RelatedFilterQuantifier
 } from '@memberjunction/core';
 
 /**
@@ -45,6 +59,15 @@ export class FilterGroupComponent implements OnInit {
 
   /** Multi-entity sources. Empty = legacy single-entity field list. */
   @Input() Sources: FilterSource[] = [];
+
+  /** Optional related-entity relationships available for authoring `RelatedFilterDescriptor` nodes. */
+  @Input() RelatedOptions: FilterRelatedOption[] = [];
+
+  /** Optional entity-scoped `MJ: Lists` records available for authoring `ListFilterDescriptor` nodes. */
+  @Input() ListOptions: FilterListOption[] = [];
+
+  /** When true, shows the "Add List" control even before `ListOptions` are loaded, emitting `RequestListOptions` on click. */
+  @Input() AllowListFilters: boolean = false;
 
   /** @deprecated Use {@link Sources}. */
   @Input() set sources(value: FilterSource[]) {
@@ -124,6 +147,9 @@ export class FilterGroupComponent implements OnInit {
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() filterChange = this.FilterChange;
+
+  /** Emitted when the user requests list membership options that have not been loaded yet. */
+  @Output() RequestListOptions = new EventEmitter<void>();
 
   /**
    * Emitted when the delete button is clicked (for nested groups)
@@ -221,6 +247,80 @@ export class FilterGroupComponent implements OnInit {
   }
 
   /**
+   * Add a new related-entity filter node (`RelatedFilterDescriptor`) using the first available relationship option.
+   */
+  AddRelated(): void {
+    if (!this.CanAddRelated() || this.RelatedOptions.length === 0) return;
+    const newRelated = CreateRelatedFilter(this.RelatedOptions[0], 'any');
+    this.emitChange({
+      ...this.Filter,
+      filters: [...(this.Filter.filters || []), newRelated],
+    });
+  }
+
+  /**
+   * Add a new list-membership filter node (`ListFilterDescriptor`) using the first available list option,
+   * or request lazy list loading from the host when `AllowListFilters` is enabled and none are loaded yet.
+   */
+  AddList(): void {
+    if (this.ListOptions.length === 0) {
+      if (this.AllowListFilters) {
+        this.RequestListOptions.emit();
+      }
+      return;
+    }
+    const newList = CreateListFilter(this.ListOptions[0].ListID, 'any');
+    this.emitChange({
+      ...this.Filter,
+      filters: [...(this.Filter.filters || []), newList],
+    });
+  }
+
+  /** Update a `RelatedFilterDescriptor` node at `index`. */
+  OnRelatedChange(index: number, updated: RelatedFilterDescriptor): void {
+    const filters = [...(this.Filter.filters || [])];
+    filters[index] = updated;
+    this.emitChange({ ...this.Filter, filters });
+  }
+
+  /** Switch the quantifier (`'any'` | `'none'`) on a related node. */
+  OnRelatedQuantifierChange(index: number, quantifier: RelatedFilterQuantifier): void {
+    const current = this.AsRelated(this.Filter.filters[index]);
+    this.OnRelatedChange(index, { ...current, quantifier });
+  }
+
+  /** Switch the target relationship on a related node, resetting its child rules to match the new entity. */
+  OnRelatedReferenceChange(index: number, optionKey: string): void {
+    const current = this.AsRelated(this.Filter.filters[index]);
+    const option = this.RelatedOptions.find((o) => o.Key === optionKey);
+    if (!option) return;
+    const next = CreateRelatedFilter(option, current.quantifier);
+    this.OnRelatedChange(index, next);
+  }
+
+  /** Update the nested `where` group inside a related node. */
+  OnRelatedWhereChange(index: number, updatedWhere: CompositeFilterDescriptor): void {
+    const current = this.AsRelated(this.Filter.filters[index]);
+    this.OnRelatedChange(index, { ...current, where: updatedWhere });
+  }
+
+  /** Update the quantifier (`'any'` | `'none'`) on a list membership node. */
+  OnListQuantifierChange(index: number, quantifier: RelatedFilterQuantifier): void {
+    const current = this.AsList(this.Filter.filters[index]);
+    const filters = [...(this.Filter.filters || [])];
+    filters[index] = { ...current, quantifier };
+    this.emitChange({ ...this.Filter, filters });
+  }
+
+  /** Update the target `listId` on a list membership node. */
+  OnListIdChange(index: number, listId: string): void {
+    const current = this.AsList(this.Filter.filters[index]);
+    const filters = [...(this.Filter.filters || [])];
+    filters[index] = { ...current, list: { listId } };
+    this.emitChange({ ...this.Filter, filters });
+  }
+
+  /**
    * Handle rule change at specified index
    */
   OnRuleChange(index: number, updatedRule: FilterDescriptor): void {
@@ -291,39 +391,119 @@ export class FilterGroupComponent implements OnInit {
   }
 
   /**
-   * Check if a filter is a composite (group) filter
+   * Check if a filter node is a composite (group) filter
    */
-  IsGroup(filter: FilterDescriptor | CompositeFilterDescriptor): boolean {
+  IsGroup(filter: FilterNode): boolean {
     return IsCompositeFilter(filter);
   }
 
   /** @deprecated Use {@link IsGroup}. */
-  isGroup(filter: FilterDescriptor | CompositeFilterDescriptor): boolean {
+  isGroup(filter: FilterNode): boolean {
     return this.IsGroup(filter);
+  }
+
+  /**
+   * Check if a filter node is a simple field rule
+   */
+  IsRule(filter: FilterNode): boolean {
+    return IsSimpleFilter(filter);
+  }
+
+  /** @deprecated Use {@link IsRule}. */
+  isRule(filter: FilterNode): boolean {
+    return this.IsRule(filter);
   }
 
   /**
    * Type guard cast to FilterDescriptor
    */
-  AsRule(filter: FilterDescriptor | CompositeFilterDescriptor): FilterDescriptor {
+  AsRule(filter: FilterNode): FilterDescriptor {
     return filter as FilterDescriptor;
   }
 
   /** @deprecated Use {@link AsRule}. */
-  asRule(filter: FilterDescriptor | CompositeFilterDescriptor): FilterDescriptor {
+  asRule(filter: FilterNode): FilterDescriptor {
     return this.AsRule(filter);
   }
 
   /**
    * Type guard cast to CompositeFilterDescriptor
    */
-  AsGroup(filter: FilterDescriptor | CompositeFilterDescriptor): CompositeFilterDescriptor {
+  AsGroup(filter: FilterNode): CompositeFilterDescriptor {
     return filter as CompositeFilterDescriptor;
   }
 
   /** @deprecated Use {@link AsGroup}. */
-  asGroup(filter: FilterDescriptor | CompositeFilterDescriptor): CompositeFilterDescriptor {
+  asGroup(filter: FilterNode): CompositeFilterDescriptor {
     return this.AsGroup(filter);
+  }
+
+  /** Check if a filter node is a related-entity filter (`RelatedFilterDescriptor`). */
+  IsRelated(filter: FilterNode): boolean {
+    return IsRelatedFilter(filter);
+  }
+
+  /** Cast a filter node to `RelatedFilterDescriptor`. */
+  AsRelated(filter: FilterNode): RelatedFilterDescriptor {
+    return filter as RelatedFilterDescriptor;
+  }
+
+  /** Check if a filter node is a list membership filter (`ListFilterDescriptor`). */
+  IsList(filter: FilterNode): boolean {
+    return IsListFilter(filter);
+  }
+
+  /** Cast a filter node to `ListFilterDescriptor`. */
+  AsList(filter: FilterNode): ListFilterDescriptor {
+    return filter as ListFilterDescriptor;
+  }
+
+  /** Resolve the option key for a `RelatedFilterDescriptor`. */
+  GetRelatedKey(node: RelatedFilterDescriptor): string {
+    return RelatedOptionKey(node.related);
+  }
+
+  /** Resolve the display label for a `RelatedFilterDescriptor` when its option is not in `RelatedOptions`. */
+  GetRelatedFallbackLabel(node: RelatedFilterDescriptor): string {
+    const r = node.related;
+    if (r.kind === 'reverse') return `${r.relatedEntity} (${r.joinField})`;
+    if (r.kind === 'forward') return `${r.relatedEntity} (${r.field})`;
+    return `${r.relatedEntity} (${r.recordIdField})`;
+  }
+
+  /** True if `RelatedOptions` already contains the option matching `node`. */
+  HasRelatedOption(node: RelatedFilterDescriptor): boolean {
+    const key = this.GetRelatedKey(node);
+    return this.RelatedOptions.some((o) => o.Key === key);
+  }
+
+  /** Resolve target fields for a `RelatedFilterDescriptor` (lazily invoking `ResolveFields` once). */
+  GetRelatedFields(node: RelatedFilterDescriptor): FilterFieldInfo[] {
+    const key = this.GetRelatedKey(node);
+    return ResolveRelatedOptionFields(this.RelatedOptions.find((o) => o.Key === key));
+  }
+
+  /** Resolve nested related options for multi-hop authoring inside a `RelatedFilterDescriptor` (lazily invoking `ResolveRelatedOptions` once). */
+  GetNestedRelatedOptions(node: RelatedFilterDescriptor): FilterRelatedOption[] {
+    const key = this.GetRelatedKey(node);
+    return ResolveNestedRelatedOptions(this.RelatedOptions.find((o) => o.Key === key));
+  }
+
+  /** Resolve nested list options for a `RelatedFilterDescriptor`. */
+  GetNestedListOptions(node: RelatedFilterDescriptor): FilterListOption[] {
+    const key = this.GetRelatedKey(node);
+    return this.RelatedOptions.find((o) => o.Key === key)?.ListOptions ?? [];
+  }
+
+  /** True if `ListOptions` contains a list matching `listId` (case-insensitive UUID match). */
+  HasListOption(listId: string): boolean {
+    const lower = (listId ?? '').toLowerCase();
+    return this.ListOptions.some((o) => o.ListID.toLowerCase() === lower);
+  }
+
+  /** True when another level of related-entity nesting can be added (`Depth < MaxDepth`). */
+  CanAddRelated(): boolean {
+    return this.Depth < this.MaxDepth;
   }
 
   /**

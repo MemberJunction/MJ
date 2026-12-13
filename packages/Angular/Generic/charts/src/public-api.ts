@@ -6,6 +6,9 @@ export * from './lib/chart.types';
 export * from './lib/bar-chart/bar-chart.component';
 export * from './lib/area-chart/area-chart.component';
 export * from './lib/donut-chart/donut-chart.component';
+export * from './lib/combo-chart/combo-chart.component';
+export * from './lib/scatter-chart/scatter-chart.component';
+export * from './lib/charts.module';
 
 /**
  * Exists by MJ convention, so a consuming module can reference the package (and bundlers keep the

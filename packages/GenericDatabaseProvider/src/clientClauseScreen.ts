@@ -585,6 +585,14 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Returns true when `entityName` is a system-only entity that non-system callers may never
+     * read directly via RunView, RunQuery, subqueries, or structured related-entity filters.
+     */
+    public static IsSystemOnlyEntity(entityName: string | null | undefined): boolean {
+        return typeof entityName === 'string' && ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
+    /**
      * Record-access and policy substrate entities whose base views must not be queried directly
      * by caller SQL (`AssertStatementRelationsAllowListed`) without explicit allow-listing.
      */

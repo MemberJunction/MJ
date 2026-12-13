@@ -10,7 +10,6 @@ import {
     BaseMeetingProvider,
     ClearZoomMeetingTokenCache,
     CreatePlatformMeeting,
-    CreatePlatformMeetingAction,
     DeletePlatformMeeting,
     MeetingProviderOperationError,
     ResolveMeetingProviderDriver,
@@ -18,7 +17,8 @@ import {
     ZoomMeetingProvider,
     type IMeetingCredentialResolver,
     type ResolvedMeetingCredential,
-} from '../../custom/meetings';
+} from '@memberjunction/meeting-providers';
+import { CreatePlatformMeetingAction } from '../../custom/meetings';
 
 function makeUser(
     id: string,

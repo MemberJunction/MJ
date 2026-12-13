@@ -1,6 +1,19 @@
-import { ILocalStorageProvider, LogError, LogErrorEx, LogStatus } from '@memberjunction/core';
+import type { ILocalStorageProvider } from '@memberjunction/core';
 import { openDB, DBSchema, IDBPDatabase } from '@tempfix/idb';
 import { PACKAGE_VERSION } from './version.generated';
+
+/** Lightweight console logger so storage-providers stays free of runtime @memberjunction/core imports (SharedWorker diet). */
+function logStorageStatus(message: string): void {
+    if (typeof console !== 'undefined' && typeof console.log === 'function') {
+        console.log(message);
+    }
+}
+
+function logStorageError(opts: { error?: unknown; message?: string }): void {
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+        console.error(opts.message ?? opts.error, opts.error);
+    }
+}
 
 // Default category used when no category is specified
 const DEFAULT_CATEGORY = 'default';
@@ -192,7 +205,7 @@ class BrowserLocalStorageProvider extends BrowserStorageProviderBase {
                 localStorage.setItem(this.buildKey(key, category), JSON.stringify(value));
             } catch (e) {
                 // localStorage quota exceeded, JSON serialization failure (cycles), etc.
-                LogErrorEx({ error: e, message: (e as Error)?.message });
+                logStorageError({ error: e, message: (e as Error)?.message });
             }
         } else {
             await super.SetItem<T>(key, value, category);
@@ -296,7 +309,7 @@ function computeIdbVersion(): number {
         // high enough to still be > any plausible past version. This forces a
         // wipe rather than silently using a stale version number that might
         // collide with a real version.
-        LogErrorEx({ error: e, message: 'Failed to derive IDB version from PACKAGE_VERSION; using fallback 99999' });
+        logStorageError({ error: e, message: 'Failed to derive IDB version from PACKAGE_VERSION; using fallback 99999' });
         return 99999;
     }
 }
@@ -380,7 +393,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
         this.dbPromise = openDB<MJMetadataDB>(IDB_DB_NAME, IDB_DB_VERSION, {
             upgrade: (db, oldVersion, newVersion) => {
                 try {
-                    LogStatus(
+                    logStorageStatus(
                         `[IDBCache] Upgrading IndexedDB schema v${oldVersion} → v${newVersion} ` +
                         `(package ${PACKAGE_VERSION}). Dropping all stores; caches will repopulate on first use.`
                     );
@@ -399,14 +412,14 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
                         }
                     }
                 } catch (e) {
-                    LogErrorEx({ error: e, message: (e as Error)?.message });
+                    logStorageError({ error: e, message: (e as Error)?.message });
                 }
             },
             blocked: (currentVersion, blockedVersion) => {
                 // Another tab has the DB open at an older version, blocking our upgrade.
                 // Log so devs can see why startup is stalled. Closing or reloading the
                 // other tab will unblock; the user typically just refreshes anyway.
-                LogStatus(
+                logStorageStatus(
                     `[IDBCache] Upgrade from v${currentVersion} to v${blockedVersion} blocked by another tab. ` +
                     `Close other tabs to allow the upgrade to proceed.`
                 );
@@ -419,12 +432,12 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
             // becomes a liability. Close it gracefully so the upgrade isn't blocked.
             // Subsequent reads/writes will reopen at the new version.
             db.onversionchange = () => {
-                LogStatus(`[IDBCache] DB schema upgraded in another tab — closing local connection.`);
+                logStorageStatus(`[IDBCache] DB schema upgraded in another tab — closing local connection.`);
                 db.close();
                 this._dbReady = false;
             };
         }).catch(e => {
-            LogErrorEx({
+            logStorageError({
                 error: e,
                 message: 'IndexedDB initialization failed: ' + (e as Error)?.message
             });
@@ -488,7 +501,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
             // class instances with un-cloneable internal slots, circular refs of certain
             // shapes). Log loudly — silently falling back to the in-memory base would
             // hide a real bug in the caller's data.
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
         }
     }
 
@@ -501,7 +514,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
             const value = await db.transaction(storeName).objectStore(storeName).get(storeKey);
             return (value === undefined ? null : (value as T));
         } catch (e) {
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
             return null;
         }
     }
@@ -556,7 +569,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
             }
             return out;
         } catch (e) {
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
             // On error, return null entries for every requested key so callers can
             // distinguish "I asked but got nothing" from "key not present" if they
             // need to. They both look like cache misses to the consumer.
@@ -577,7 +590,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
             await tx.objectStore(storeName).delete(storeKey);
             await tx.done;
         } catch (e) {
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
         }
     }
 
@@ -607,7 +620,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
                 await tx.done;
             }
         } catch (e) {
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
         }
     }
 
@@ -633,7 +646,7 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
                 .filter(k => k.startsWith(prefix))
                 .map(k => k.slice(prefix.length));
         } catch (e) {
-            LogErrorEx({ error: e, message: (e as Error)?.message });
+            logStorageError({ error: e, message: (e as Error)?.message });
             return [];
         }
     }

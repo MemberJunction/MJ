@@ -9,7 +9,8 @@
       "Status": "Active",
       "IconClass": "fa-brands fa-github",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -205,8 +206,8 @@
       "ID": "E76F3833-F97A-41A8-8D7B-2DEEBF62DE6A"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.121Z",
-      "checksum": "55c0e6f26485e80c172faf70f950f69c51eea847e2fa3f80c50c269145e484c8"
+      "lastModified": "2026-12-10T03:03:49.611Z",
+      "checksum": "4b4792c29e088bf31eed0539fc96013acb4b0061cdfdb3cba0be4330440c3754"
     }
   },
   {
@@ -219,7 +220,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-file-code",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -505,8 +507,8 @@
       "ID": "BEA0BF08-9EE5-44DD-8FF7-9362FE919AE3"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.155Z",
-      "checksum": "2a99cbd3226b4ec671d234863de4e6efbc33e160dfc09db545a1067e4900e8f1"
+      "lastModified": "2026-12-10T03:03:49.628Z",
+      "checksum": "6c9e9470f6ebe9855e4cd17ef3b3340aca7d025511400dcbd895abe716d304b4"
     }
   },
   {
@@ -519,7 +521,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-folder-tree",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -769,8 +772,8 @@
       "ID": "ABDD2E94-C022-41B8-851E-A5385F9AE2BD"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.190Z",
-      "checksum": "9edd1ed0d32b8876b90c91a01dc3e4649e13da82efb3726c5b65545e5b916749"
+      "lastModified": "2026-12-10T03:03:49.643Z",
+      "checksum": "91461310e6fd00476cecf26f8898a0a5b1eeb5e70464bf5c7624357d26eb5bd5"
     }
   },
   {
@@ -783,7 +786,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-magnifying-glass-code",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -997,8 +1001,8 @@
       "ID": "51B93A25-FAF5-4277-818E-84EF9343EEC8"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.224Z",
-      "checksum": "79fc9ace63503792ba7185ef9b71b11c6b997286eb903f6f2f842295a46efdbf"
+      "lastModified": "2026-12-10T03:03:49.659Z",
+      "checksum": "f4b0e2b1cd1295bf6e708e07ecbba2013ff7b804c1c6cc9b13e93d7d97d607fb"
     }
   },
   {
@@ -1713,7 +1717,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-code-branch",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -1927,8 +1932,8 @@
       "ID": "3916DEC3-EAAF-4CF6-86F8-2C9B6CCB03EC"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.328Z",
-      "checksum": "2f4f332de7ec29f9a5656255f543aa3bdf17a411225fd922b3e1d879bee37b38"
+      "lastModified": "2026-12-10T03:03:49.685Z",
+      "checksum": "0ad61daf5bd45d6c8402e150dc84a917afc6ae148d44964d2ea83ee476bc07b5"
     }
   },
   {
@@ -2766,7 +2771,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-list-check",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -2962,8 +2968,8 @@
       "ID": "0DD35B39-BD07-473E-8312-D3FA69C1E23D"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:30.463Z",
-      "checksum": "a2f460dadaaeca6e5b4d72173d004718a7d097fb42fbeca235ba6710ca0b31b6"
+      "lastModified": "2026-12-10T03:03:49.716Z",
+      "checksum": "98a71250b93149ec180fb18b099f8c1119e53f1c8a62e7e10b2a644350158538"
     }
   },
   {

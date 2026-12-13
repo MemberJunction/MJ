@@ -1521,4 +1521,100 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         // 8) Truncated RIFF/WAVE missing fmt or data -> fail open (false)
         expect(IsSilentPcm16Wav(Buffer.from('RIFF....WAVE', 'ascii'))).toBe(false);
     });
+
+    it('FinalizeAndTranscribe skips cloud STT when PreSuppliedSegments are given on mic-only calls, and still runs STT on dual-track calls', async () => {
+        const savedTexts: string[] = [];
+        const makeSessionProvider = (includeSystem: boolean): IMetadataProvider => {
+            const sessionObj: Record<string, unknown> = {
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                Status: 'Recording',
+                AudioRetentionPolicy: 'Delete After Transcription',
+                ConfigurationJSON: null,
+                ScratchpadAnchorsJSONObject: [],
+                TranscriptID: null,
+                DurationMs: null,
+                AudioFileID: null,
+                Load: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            return {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: Notetaker Sessions') {
+                        return sessionObj;
+                    }
+                    const rec: Record<string, unknown> = {
+                        ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn(async () => {
+                            if (entityName === 'MJ: Transcript Segments' && typeof rec.Text === 'string') {
+                                savedTexts.push(rec.Text);
+                            }
+                            return true;
+                        }),
+                        Delete: vi.fn().mockResolvedValue(true),
+                    };
+                    return rec;
+                }),
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                        if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                            };
+                        }
+                        if (includeSystem && params.ExtraFilter?.includes("AudioChannel = 'System'")) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: 'sh-sys-0', AudioChannel: 'System', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                            };
+                        }
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+        };
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:15:00Z');
+        const transcribeSpy = vi.fn(async () => ({
+            Success: true,
+            Transcript: 'Batch STT fallback text',
+            Segments: [{ StartMs: 0, EndMs: 1_500, Text: 'Batch STT fallback text', IsFinal: true }],
+        }));
+
+        // 1) Mic-only call with PreSuppliedSegments -> skips STT completely, persists canonical transcript rows
+        const micNt = new StandardNotetaker({
+            Provider: makeSessionProvider(false),
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 4, 2500), DurationMs: 4_000 }),
+            SpeechToText: { TranscribeAudio: transcribeSpy },
+        });
+        const fastRes = await micNt.FinalizeAndTranscribe(SESSION_ID, owner, {
+            PreSuppliedSegments: [
+                { StartMs: 500, EndMs: 2_000, Text: 'Let us ship the release Friday.' },
+                { StartMs: 2_200, EndMs: 3_800, Text: 'Confirmed with engineering.' },
+            ],
+        });
+        expect(transcribeSpy).not.toHaveBeenCalled();
+        expect(fastRes.SegmentCount).toBe(2);
+        expect(fastRes.DurationMs).toBe(4_000);
+        expect(fastRes.DiarizationMethod).toBe('SingleSpeaker');
+        expect(savedTexts).toEqual(['Let us ship the release Friday.', 'Confirmed with engineering.']);
+
+        // 2) Dual-track (Mic + System) call with PreSuppliedSegments -> still runs batch STT for diarization
+        savedTexts.length = 0;
+        const dualNt = new StandardNotetaker({
+            Provider: makeSessionProvider(true),
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 2, 2500), DurationMs: 2_000 }),
+            SpeechToText: { TranscribeAudio: transcribeSpy },
+        });
+        const dualRes = await dualNt.FinalizeAndTranscribe(SESSION_ID, owner, {
+            PreSuppliedSegments: [{ StartMs: 0, EndMs: 1_000, Text: 'Ignored on dual-track' }],
+        });
+        expect(transcribeSpy).toHaveBeenCalledTimes(2);
+        expect(dualRes.DiarizationMethod).toBe('DualTrack');
+    });
 });

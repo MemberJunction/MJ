@@ -162,6 +162,43 @@ export function traceUrlMatches(pattern: string, actualUrl: string, volatilePara
  return TraceUrlMatches(pattern, actualUrl, volatileParams);
 }
 
+/** Path prefixes that indicate an auth/error detour rather than an authenticated SPA landing route. */
+const SPA_ROOT_REDIRECT_DISALLOWED_RE = /^\/(?:u\/login|login|logout|signin|sign-in|callback|auth|oauth|authorize|sso|mfa|consent|error|login-error|unauthorized|forbidden|not-found|401|403|404|500)(?:\/|$)/i;
+
+/**
+ * Whether an entry-step (`index === 0`) precondition recorded at the app root
+ * (`http(s)://<origin>/`) is satisfied after an SPA client-side root redirect
+ * (e.g. `/` → `/app/home/Home` or `/app/home/Home?entity=...`).
+ *
+ * Scoped strictly to step-0 entry preconditions (never postconditions or
+ * `GoalPostconditions`): requires exact same origin, an origin-root pattern
+ * with no query parameters, and a live path that is not an auth/login/error
+ * route. Mid-flow steps and postconditions keep strict {@link TraceUrlMatches}.
+ */
+export function IsSpaRootEntryRedirect(pattern: string, actualUrl: string): boolean {
+    if (!pattern || !actualUrl) {
+        return false;
+    }
+    let patternUrl: URL;
+    let actualParsed: URL;
+    try {
+        patternUrl = new URL(pattern);
+        actualParsed = new URL(actualUrl);
+    } catch {
+        return false;
+    }
+    if (patternUrl.origin !== actualParsed.origin) {
+        return false;
+    }
+    if ((patternUrl.pathname !== '/' && patternUrl.pathname !== '') || patternUrl.search !== '') {
+        return false;
+    }
+    if (actualParsed.pathname === '/' || actualParsed.pathname === '') {
+        return true;
+    }
+    return !SPA_ROOT_REDIRECT_DISALLOWED_RE.test(actualParsed.pathname);
+}
+
 /** Same path, or a descendant of it — `/app/data` contains `/app/data/records`
  *  but not `/app/data-archive`. */
 function pathContains(patternPath: string, actualPath: string): boolean {
@@ -473,6 +510,78 @@ export function resolveElementByBox(
  return ResolveElementByBox(box, elements);
 }
 
+/** Container/landmark roles that should not claim an arbitrary interior click point. */
+const CONTAINER_ROLES = new Set([
+    'group', 'region', 'navigation', 'main', 'list', 'listbox', 'tablist',
+    'menu', 'menubar', 'toolbar', 'dialog', 'alertdialog', 'form', 'table', 'grid',
+]);
+
+/**
+ * Find the innermost (smallest-area) non-container extracted element whose
+ * bounding box contains `(x, y)`. Used as a point-in-box fallback when a
+ * coordinate click carried no bounding box or a sub-box inside a wide row.
+ */
+export function ResolveElementAtPoint(
+    x: number | undefined,
+    y: number | undefined,
+    elements: InteractiveElement[]
+): InteractiveElement | undefined {
+    if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return undefined;
+    }
+    let best: InteractiveElement | undefined;
+    let bestArea = Infinity;
+    for (const el of elements) {
+        const b = el.BoundingBox;
+        if (!b || !el.Selector) {
+            continue;
+        }
+        if (CONTAINER_ROLES.has((el.Role ?? '').trim().toLowerCase())) {
+            continue;
+        }
+        if (x >= b.XMin && x <= b.XMax && y >= b.YMin && y <= b.YMax) {
+            const area = Math.max(0, b.XMax - b.XMin) * Math.max(0, b.YMax - b.YMin);
+            if (area > 0 && area < bestArea) {
+                bestArea = area;
+                best = el;
+            }
+        }
+    }
+    return best;
+}
+
+/**
+ * Resolve a coordinate click to a durable DOM element, checking (in order):
+ * 1. Exact/high-overlap box match against the step's extracted element list.
+ * 2. Live DOM element captured at `(x, y)` right before executing the click.
+ * 3. Point-in-box match against the step's extracted interactive elements.
+ *
+ * Returns `undefined` when the click hit nothing interactive (e.g. blank canvas
+ * or empty space), so `IsRecordableRun` still refuses truly ungroundable runs.
+ */
+export function ResolveElementForClick(
+    action: ClickAction,
+    elements: InteractiveElement[],
+    groundedElement?: InteractiveElement
+): InteractiveElement | undefined {
+    const byBox = ResolveElementByBox(action.BoundingBox, elements);
+    if (byBox) {
+        return byBox;
+    }
+    if (groundedElement?.Selector) {
+        return groundedElement;
+    }
+    if (action.BoundingBox) {
+        const cx = (action.BoundingBox.XMin + action.BoundingBox.XMax) / 2;
+        const cy = (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2;
+        return ResolveElementAtPoint(cx, cy, elements);
+    }
+    if (action.X > 0 || action.Y > 0) {
+        return ResolveElementAtPoint(action.X, action.Y, elements);
+    }
+    return undefined;
+}
+
 /**
  * Whether a click action needs grounding help — a coordinate click that named no
  * selector. `ClickElement` already carries an element index, so it is never here.
@@ -530,7 +639,8 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
         if (step.ToolCalls.length > 0) {
             return { recordable: false, reason: `step ${step.StepNumber} used tool calls (not deterministically replayable)` };
         }
-        for (const { Action: action, HitSelector: hitSelector } of successfulResults(step)) {
+        for (const actionResult of successfulResults(step)) {
+            const { Action: action, HitSelector: hitSelector, GroundedElement: groundedElement } = actionResult;
             const heldRefusal = heldKeyRefusal(step.StepNumber, action, held);
             if (heldRefusal) {
                 return { recordable: false, reason: heldRefusal };
@@ -546,7 +656,7 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
             // with neither a selector to act on nor a role/name to heal from. Such a
             // step diverges on every future run, so the whole trace is worthless —
             // refuse it here rather than storing a script that dies mid-trajectory.
-            if (isUngroundedClick(action) && !ResolveClickedElement(action, step.InteractiveElements, hitSelector)) {
+            if (isUngroundedClick(action) && !resolveRecordedClickElement(action, step.InteractiveElements, hitSelector, groundedElement)) {
                 return {
                     recordable: false,
                     reason: `step ${step.StepNumber} used a coordinate click that matches no extracted element (nothing to replay or heal from) [${describeElementsUnderClick(action, step.InteractiveElements)}]`,
@@ -640,13 +750,32 @@ export function hashGoal(goal: string): string {
 
 // ─── Internals ─────────────────────────────────────────────
 
-/** The successfully-executed actions of a step, in order. */
+/** The successfully-executed action results of a step, in order. */
 function successfulResults(step: StepRecord): ActionExecutionResult[] {
     return step.ActionResults.filter(r => r.Success);
 }
 
-function successfulActions(step: StepRecord): BrowserAction[] {
-    return successfulResults(step).map(r => r.Action);
+/** Resolves the target element for a recorded coordinate click using hit-selector, box/point, and live grounded element fallbacks. */
+function resolveRecordedClickElement(
+    action: ClickAction,
+    elements: InteractiveElement[],
+    hitSelector?: string,
+    groundedElement?: InteractiveElement
+): InteractiveElement | undefined {
+    const resolved = ResolveClickedElement(action, elements, hitSelector);
+    if (resolved) {
+        return resolved;
+    }
+    if (hitSelector) {
+        return undefined;
+    }
+    if (groundedElement?.Selector) {
+        return groundedElement;
+    }
+    if (!action.BoundingBox && (action.X > 0 || action.Y > 0)) {
+        return ResolveElementAtPoint(action.X, action.Y, elements);
+    }
+    return undefined;
 }
 
 /**
@@ -675,21 +804,28 @@ function distillStep(
     const instruction = compactInstruction(tokenize(step.ControllerReasoning, variableValues) ?? '');
     const elementsByIndex = indexElements(step.InteractiveElements);
 
-    const results: ActionExecutionResult[] = [];
+    const actionResults: ActionExecutionResult[] = [];
     const heldDuring: KeyModifier[][] = [];
     for (const r of successfulResults(step)) {
         if (!updateHeldModifiers(held, r.Action) && r.Action.Type in RECORDABLE_METHODS) {
-            results.push(r);
+            actionResults.push(r);
             heldDuring.push([...held]);
         }
     }
-    const actions = results.map(r => r.Action);
     const out: TraceStep[] = [];
-    actions.forEach((action, i) => {
+    actionResults.forEach((actionResult, i) => {
         const traceStep = new TraceStep();
         traceStep.Instruction = instruction;
         traceStep.UrlBefore = urlBefore;
-        traceStep.Action = mapAction(action, elementsByIndex, volatile, heldDuring[i], variableValues, results[i].HitSelector);
+        traceStep.Action = mapAction(
+            actionResult.Action,
+            elementsByIndex,
+            volatile,
+            heldDuring[i],
+            variableValues,
+            actionResult.HitSelector,
+            actionResult.GroundedElement
+        );
 
         const pre = new StepPrecondition();
         pre.WaitForTarget = traceStep.Action.Target !== undefined;
@@ -702,7 +838,7 @@ function distillStep(
 
         // The last action of a step that changed the URL gets a navigation
         // postcondition — the highest-signal, cheapest drift check.
-        if (i === actions.length - 1 && urlAfter && urlAfter !== urlBefore) {
+        if (i === actionResults.length - 1 && urlAfter && urlAfter !== urlBefore) {
             const post = new StepPostcondition();
             post.UrlPattern = urlAfter;
             traceStep.Postcondition = post;
@@ -736,7 +872,8 @@ function mapAction(
     volatile: string[],
     held: KeyModifier[],
     variableValues?: Record<string, string>,
-    hitSelector?: string
+    hitSelector?: string,
+    groundedElement?: InteractiveElement
 ): TraceAction {
     const ta = new TraceAction();
     ta.Method = RECORDABLE_METHODS[action.Type];
@@ -747,11 +884,12 @@ function mapAction(
             ta.ClickCount = action.ClickCount;
             setClickModifiers(ta, held, action.Modifiers);
             // A coordinate click names no element, so recover the one it landed on
-            // from its box — that yields the same role/name/selector a ClickElement
-            // would have recorded, and so the same replayability and healability.
-            // `isRecordableRun` has already refused the run if this cannot resolve.
+            // via box overlap, live DOM element-at-point capture, or point-in-box —
+            // yielding the same role/name/selector a ClickElement would have recorded,
+            // and so the same replayability and healability.
+            // `IsRecordableRun` has already refused the run if this cannot resolve.
             ta.Target =
-                targetFromElement(ResolveClickedElement(action, [...elementsByIndex.values()], hitSelector))
+                targetFromElement(resolveRecordedClickElement(action, [...elementsByIndex.values()], hitSelector, groundedElement))
                 ?? targetFromSelectorOrBox(action.Selector, action.BoundingBox);
             break;
         case 'ClickElement':

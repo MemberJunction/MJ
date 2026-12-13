@@ -188,6 +188,43 @@ export class DatasetResolverExtended extends DatasetResolverBase {
       throw new Error('Error retrieving Dataset: ' + DatasetName + '\n\n' + err);
     }
   }
+
+  /**
+   * Fetches only the requested `ItemCodes` of a dataset so warm-stale clients (such as
+   * `MJ_Metadata` after 1 entity changes) can download a targeted item delta instead of
+   * transferring the entire multi-megabyte dataset.
+   */
+  @Query(() => DatasetResultType)
+  async GetDatasetItemsByCode(
+    @Arg('DatasetName', () => String) DatasetName: string,
+    @Arg('ItemCodes', () => [String]) ItemCodes: string[],
+    @Ctx() { providers, userPayload }: AppContext,
+    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[]
+  ) {
+    await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
+    const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
+    const user = this.RequireDatasetUser(userPayload);
+    const itemFilters = this.ScreenItemFilters(ItemFilters, md, user);
+
+    try {
+      const result = await md.GetDatasetItemsByCode(DatasetName, ItemCodes, itemFilters, user);
+      if (result) {
+        return {
+          DatasetID: result.DatasetID,
+          DatasetName: result.DatasetName,
+          Success: result.Success,
+          Status: result.Status,
+          LatestUpdateDate: result.LatestUpdateDate,
+          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName)),
+        };
+      } else {
+        throw new Error('Error retrieving Dataset items: ' + DatasetName);
+      }
+    } catch (err) {
+      LogError(err);
+      throw new Error('Error retrieving Dataset items: ' + DatasetName + '\n\n' + err);
+    }
+  }
 }
 
 @ObjectType()

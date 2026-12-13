@@ -10,6 +10,7 @@ import {
 import type { IBrowserNotetakerMediaHost } from '@memberjunction/realtime-runtime';
 import { LinearResampler } from '../services/recording/linear-resampler';
 import { type IOpusPacketEncoder, SelectOpusPacketEncoder } from '../services/recording/opus-packet-encoder';
+import { BrowserNotetakerAudioTap } from './browser-notetaker-audio-tap';
 import type { NotetakerAudioLevelSample } from './notetaker-types';
 
 /** Track channels produced by {@link BrowserNotetakerMediaHost}. */
@@ -253,6 +254,7 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
     private setupGeneration = 0;
     private paused = false;
     private active = false;
+    private readonly realtimeTaps = new Set<BrowserNotetakerAudioTap>();
 
     constructor(options: BrowserNotetakerMediaHostOptions = {}) {
         const defaultDevices =
@@ -452,6 +454,28 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         await this.cleanupAll();
     }
 
+    /**
+     * Creates a non-invasive dual-track realtime audio tap (`INotetakerAudioTap`) attached to this
+     * media host's live `Mic` (`user`) and `System` (`remote`) pipelines.
+     *
+     * Leaves Notetaker's `MJOPUS1` recording shards untouched, avoids duplicate `getUserMedia` calls,
+     * mixes streams lazily on demand for WebRTC drivers, and detaches cleanly on `tap.Dispose()`
+     * without interrupting active recording.
+     */
+    public CreateRealtimeAudioTap(): BrowserNotetakerAudioTap {
+        const tap = new BrowserNotetakerAudioTap({
+            GetMicStream: () => this.micStream,
+            GetTabStream: () => this.tabStream,
+            CreateMixerAudioContext: () => this.createAudioContext(false),
+            NowMs: () => this.nowFn().getTime(),
+            DetachTap: (target) => {
+                this.realtimeTaps.delete(target);
+            },
+        });
+        this.realtimeTaps.add(tap);
+        return tap;
+    }
+
     private async tryAcquireTabAudioTrack(generation: number): Promise<MediaStream | null> {
         if (!this.mediaDevices || typeof this.mediaDevices.getDisplayMedia !== 'function') {
             this.tabFallbackReason = 'Browser tab audio capture is not supported in this browser; recording microphone only.';
@@ -499,6 +523,9 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
             systemPipeline.LastLevel = 0;
         }
         this.emitCurrentLevels();
+        for (const tap of [...this.realtimeTaps]) {
+            tap.NotifyTrackEnded('System');
+        }
         this.onTabTrackEnded?.();
     }
 
@@ -670,6 +697,13 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         pipeline.LastLevel = computeNormalizedRms(frame);
         this.emitCurrentLevels();
 
+        if (this.realtimeTaps.size > 0) {
+            const sourceRate = pipeline.AudioContext.sampleRate;
+            for (const tap of [...this.realtimeTaps]) {
+                tap.PushCapturedFrame(pipeline.Track, frame, sourceRate);
+            }
+        }
+
         const samples48k = pipeline.Resampler ? pipeline.Resampler.Process(frame) : frame.slice(0);
         if (samples48k.length === 0) {
             return;
@@ -782,6 +816,10 @@ export class BrowserNotetakerMediaHost implements IBrowserNotetakerMediaHost {
         }
         this.pipelines = [];
         this.onShardCallback = null;
+        for (const tap of [...this.realtimeTaps]) {
+            tap.Dispose();
+        }
+        this.realtimeTaps.clear();
         this.emitAudioLevels(0, 0);
         await Promise.all(closePromises);
     }

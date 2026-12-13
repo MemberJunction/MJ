@@ -5,12 +5,14 @@ export {
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
     FormatRLSLoginExemptionError,
+    AssertRLSEnforcementStartupHealth,
 } from './GenericDatabaseProvider.js';
 export type {
     SqlParameterSummary,
     SqlObservation,
     ISqlObserver,
     RLSEnforcementHealthReport,
+    RLSStartupPolicyCheckConfig,
     RLSLiveEnforcementState,
     RLSLiveIntrospectionOptions,
     RLSIntrospectionQueryRunner,

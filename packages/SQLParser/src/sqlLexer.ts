@@ -37,6 +37,17 @@ export interface SQLLexToken {
      * the text around them.
      */
     Depth: number;
+    /**
+     * Set to `true` when a string literal, quoted identifier, or block comment reached the end of
+     * the input without its closing delimiter. Omitted for properly closed tokens.
+     */
+    Unterminated?: boolean;
+}
+
+/** End offset and termination flag returned by span-reading helpers. */
+interface LexSpan {
+    End: number;
+    Unterminated: boolean;
 }
 
 /** A dialect the lexer accepts: one with a lexical facet, or the older parser-dialect interface. */
@@ -114,26 +125,29 @@ export function LexSQL(sql: string, dialect: LexDialect): SQLLexToken[] {
     let depth = 0;
     let i = 0;
     while (i < sql.length) {
-        const [kind, end] = readToken(sql, i, rules);
+        const [kind, end, unterminated] = readToken(sql, i, rules);
         if (kind === 'close') depth = Math.max(0, depth - 1);
-        tokens.push({ Kind: kind, Text: sql.substring(i, end), Start: i, End: end, Depth: depth });
+        const token: SQLLexToken = { Kind: kind, Text: sql.substring(i, end), Start: i, End: end, Depth: depth };
+        if (unterminated) token.Unterminated = true;
+        tokens.push(token);
         if (kind === 'open') depth++;
         i = end;
     }
     return tokens;
 }
 
-/** Reads the token starting at `i`; returns its kind and the offset just past it. */
-function readToken(sql: string, i: number, rules: CompiledRules): [SQLLexTokenKind, number] {
+/** Reads the token starting at `i`; returns its kind, the offset just past it, and whether it ran to EOF unclosed. */
+function readToken(sql: string, i: number, rules: CompiledRules): [SQLLexTokenKind, number, boolean] {
     const ch = sql[i];
-    if (/\s/.test(ch)) return ['whitespace', skipWhile(sql, i, c => /\s/.test(c))];
+    if (/\s/.test(ch)) return ['whitespace', skipWhile(sql, i, c => /\s/.test(c)), false];
     const comment = readComment(sql, i, rules.Rules);
-    if (comment > i) return ['comment', comment];
+    if (comment.End > i) return ['comment', comment.End, comment.Unterminated];
     const literal = readStringLiteral(sql, i, rules);
-    if (literal > i) return ['string', literal];
+    if (literal.End > i) return ['string', literal.End, literal.Unterminated];
     const identifier = readQuotedIdentifier(sql, i, rules.Rules.IdentifierQuotes);
-    if (identifier > i) return ['identifier', identifier];
-    return readPlainToken(sql, i);
+    if (identifier.End > i) return ['identifier', identifier.End, identifier.Unterminated];
+    const [kind, end] = readPlainToken(sql, i);
+    return [kind, end, false];
 }
 
 /** Punctuation, numbers, words and operators: the tokens every dialect shares. */
@@ -156,13 +170,13 @@ function skipWhile(sql: string, i: number, test: (c: string) => boolean): number
     return j;
 }
 
-/** The end of a comment starting at `i`, or `i` when none starts there. */
-function readComment(sql: string, i: number, rules: DialectLexicalRules): number {
+/** The span of a comment starting at `i`, or `{ End: i, Unterminated: false }` when none starts there. */
+function readComment(sql: string, i: number, rules: DialectLexicalRules): LexSpan {
     for (const form of rules.LineComments) {
-        if (opensLineComment(sql, i, form)) return skipLineComment(sql, i);
+        if (opensLineComment(sql, i, form)) return { End: skipLineComment(sql, i), Unterminated: false };
     }
     if (sql.startsWith('/*', i)) return skipBlockComment(sql, i, rules.BlockComments.Nested);
-    return i;
+    return { End: i, Unterminated: false };
 }
 
 /**
@@ -184,21 +198,21 @@ function skipLineComment(sql: string, i: number): number {
 }
 
 /** A block comment ends at the matching `*\/`; with `nested`, each inner `/*` needs its own. */
-function skipBlockComment(sql: string, i: number, nested: boolean): number {
+function skipBlockComment(sql: string, i: number, nested: boolean): LexSpan {
     let depth = 0;
     let j = i;
     while (j < sql.length) {
         if (sql[j] === '/' && sql[j + 1] === '*' && (nested || depth === 0)) { depth++; j += 2; continue; }
-        if (sql[j] === '*' && sql[j + 1] === '/') { depth--; j += 2; if (depth === 0) return j; continue; }
+        if (sql[j] === '*' && sql[j + 1] === '/') { depth--; j += 2; if (depth === 0) return { End: j, Unterminated: false }; continue; }
         j++;
     }
-    return sql.length;
+    return { End: sql.length, Unterminated: true };
 }
 
-/** The end of a string literal starting at `i`, or `i` when none starts there. */
-function readStringLiteral(sql: string, i: number, rules: CompiledRules): number {
+/** The span of a string literal starting at `i`, or `{ End: i, Unterminated: false }` when none starts there. */
+function readStringLiteral(sql: string, i: number, rules: CompiledRules): LexSpan {
     const alternative = readAlternativeQuoted(sql, i, rules.AlternativePrefixes);
-    if (alternative > i) return alternative;
+    if (alternative.End > i) return alternative;
     for (const { Form, Prefixes } of rules.Strings) {
         const prefix = Prefixes.find(p => startsWithIgnoringCase(sql, i, p) && sql[i + p.length] === Form.Quote);
         if (prefix !== undefined) {
@@ -212,70 +226,70 @@ function startsWithIgnoringCase(sql: string, i: number, prefix: string): boolean
     return sql.substring(i, i + prefix.length).toUpperCase() === prefix.toUpperCase();
 }
 
-/** The end of a quoted identifier starting at `i`, or `i` when none starts there. */
-function readQuotedIdentifier(sql: string, i: number, forms: readonly IdentifierQuoteForm[]): number {
+/** The span of a quoted identifier starting at `i`, or `{ End: i, Unterminated: false }` when none starts there. */
+function readQuotedIdentifier(sql: string, i: number, forms: readonly IdentifierQuoteForm[]): LexSpan {
     const form = forms.find(f => sql[i] === f.Open);
-    return form ? skipQuoted(sql, i, form.Close, form.DoubledCloseEscape, false) : i;
+    return form ? skipQuoted(sql, i, form.Close, form.DoubledCloseEscape, false) : { End: i, Unterminated: false };
 }
 
 /**
  * Skips a quoted span opening at `i`. With `doubledEscape`, a doubled closing character is an
  * escaped literal; with `backslashEscapes`, so is any character after a backslash.
  */
-function skipQuoted(sql: string, i: number, close: string, doubledEscape: boolean, backslashEscapes: boolean): number {
+function skipQuoted(sql: string, i: number, close: string, doubledEscape: boolean, backslashEscapes: boolean): LexSpan {
     let j = i + 1;
     while (j < sql.length) {
         const c = sql[j];
         if (backslashEscapes && c === '\\') { j += 2; continue; }
         if (c === close) {
             if (doubledEscape && sql[j + 1] === close) { j += 2; continue; }
-            return j + 1;
+            return { End: j + 1, Unterminated: false };
         }
         j++;
     }
-    return sql.length;
+    return { End: sql.length, Unterminated: true };
 }
 
 const ALTERNATIVE_QUOTE_PARTNERS: Readonly<Record<string, string>> = { '[': ']', '{': '}', '<': '>', '(': ')' };
 
 /**
- * Skips an Oracle alternative-quoted literal (`q'[…]'`, `nq'!…!'`) opening at `i`, or returns `i`.
+ * Skips an Oracle alternative-quoted literal (`q'[…]'`, `nq'!…!'`) opening at `i`, or returns `End: i`.
  * The delimiter is any character but a space, tab or line break; `[ { < (` close with their
  * partner, any other delimiter with itself, and the closing delimiter is followed by a quote.
  */
-function readAlternativeQuoted(sql: string, i: number, prefixes: readonly string[]): number {
+function readAlternativeQuoted(sql: string, i: number, prefixes: readonly string[]): LexSpan {
     const prefix = prefixes.find(p => startsWithIgnoringCase(sql, i, p) && sql[i + p.length] === "'");
-    if (prefix === undefined) return i;
+    if (prefix === undefined) return { End: i, Unterminated: false };
     const delimiterAt = i + prefix.length + 1;
     const delimiter = String.fromCodePoint(sql.codePointAt(delimiterAt) ?? 0x20);
-    if (delimiterAt >= sql.length || /[ \t\r\n]/.test(delimiter)) return i;
+    if (delimiterAt >= sql.length || /[ \t\r\n]/.test(delimiter)) return { End: i, Unterminated: false };
     const terminator = (ALTERNATIVE_QUOTE_PARTNERS[delimiter] ?? delimiter) + "'";
     const close = sql.indexOf(terminator, delimiterAt + delimiter.length);
-    return close === -1 ? sql.length : close + terminator.length;
+    return close === -1 ? { End: sql.length, Unterminated: true } : { End: close + terminator.length, Unterminated: false };
 }
 
-/** The end of a dollar-quoted string starting at `i`, or `i` when none starts there. */
-function readDollarQuoted(sql: string, i: number, rules: DialectLexicalRules): number {
-    if (sql[i] !== '$' || rules.DollarQuotedStrings === 'none') return i;
+/** The span of a dollar-quoted string starting at `i`, or `{ End: i, Unterminated: false }` when none starts there. */
+function readDollarQuoted(sql: string, i: number, rules: DialectLexicalRules): LexSpan {
+    if (sql[i] !== '$' || rules.DollarQuotedStrings === 'none') return { End: i, Unterminated: false };
     if (rules.DollarQuotedStrings === 'untagged') {
-        if (!sql.startsWith('$$', i)) return i;
+        if (!sql.startsWith('$$', i)) return { End: i, Unterminated: false };
         const close = sql.indexOf('$$', i + 2);
-        return close === -1 ? sql.length : close + 2;
+        return close === -1 ? { End: sql.length, Unterminated: true } : { End: close + 2, Unterminated: false };
     }
     return skipTaggedDollarQuoted(sql, i);
 }
 
 /**
- * Skips a PostgreSQL dollar-quoted string opening at `i`, or returns `i` when the `$` does not
+ * Skips a PostgreSQL dollar-quoted string opening at `i`, or returns `End: i` when the `$` does not
  * open one (a positional parameter such as `$1`, or a stray `$`).
  */
-function skipTaggedDollarQuoted(sql: string, i: number): number {
+function skipTaggedDollarQuoted(sql: string, i: number): LexSpan {
     // PostgreSQL accepts any non-ASCII character in a tag, as well as ASCII letters, digits and `_`.
     const tag = /^\$([A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/.exec(sql.substring(i));
-    if (!tag) return i;
+    if (!tag) return { End: i, Unterminated: false };
     const delimiter = tag[0];
     const close = sql.indexOf(delimiter, i + delimiter.length);
-    return close === -1 ? sql.length : close + delimiter.length;
+    return close === -1 ? { End: sql.length, Unterminated: true } : { End: close + delimiter.length, Unterminated: false };
 }
 
 /**
