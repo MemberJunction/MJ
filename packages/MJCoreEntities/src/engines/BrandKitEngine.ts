@@ -3,11 +3,12 @@ import {
     BaseEnginePropertyConfig,
     IMetadataProvider,
     LogError,
+    RunInEntityTransaction,
     RunView,
     TransactionVariable,
     UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ThemeEngine } from '@memberjunction/theme-engine';
 import type { Observable } from 'rxjs';
 import {
@@ -28,15 +29,25 @@ import {
     MJBrandKitVersionEntity_IBrandWebTokens,
 } from '../generated/entity_subclasses';
 
+/** Complete immutable configuration stored inside a `BrandKitVersion.Configuration` JSON column. */
 export type IBrandKitConfiguration = MJBrandKitVersionEntity_IBrandKitConfiguration;
+/** Frozen asset reference entry captured inside `BrandKitVersion.AssetSnapshot`. */
 export type IBrandKitAssetSnapshotItem = MJBrandKitVersionEntity_IBrandKitAssetSnapshotItem;
+/** Copywriting and editorial tone guidance (distinct from Video Studio TTS `Voice`). */
 export type IBrandEditorialVoice = MJBrandKitVersionEntity_IBrandEditorialVoice;
+/** Web presentation tokens (`BorderRadiusPx`, `ButtonStyle`, `Density`, logo file IDs) for themes and pages. */
 export type IBrandWebTokens = MJBrandKitVersionEntity_IBrandWebTokens;
+/** Text-to-speech voice synthesis settings preserved for Video Studio compatibility. */
 export type IBrandVersionTTSVoice = MJBrandKitVersionEntity_IBrandVersionTTSVoice;
+/** Visual palette, typography, imagery, and motion rules inside a Brand Kit snapshot. */
 export type IBrandVersionStyle = MJBrandKitVersionEntity_IBrandVersionStyle;
+/** Media-generation permissions and spend guardrails stored inside a Brand Kit snapshot. */
 export type IBrandVersionGenerationPolicy = MJBrandKitVersionEntity_IBrandVersionGenerationPolicy;
+/** Reference linking a Brand Kit claim or guideline to a governed `MJ: Graph Concepts` node. */
 export type IBrandCanonConceptRef = MJBrandKitVersionEntity_IBrandCanonConceptRef;
+/** Brand-level legal, compliance footer, and social profile metadata on `Brand.Configuration`. */
 export type IBrandConfiguration = MJBrandEntity_IBrandConfiguration;
+/** Additive `BrandKit.Configuration` JSON container alongside top-level `Style`, `Voice`, and `GenerationPolicy`. */
 export type IBrandKitExtraConfiguration = MJBrandKitEntity_IBrandKitExtraConfiguration;
 
 /**
@@ -134,6 +145,15 @@ export interface PublishBrandKitVersionResult {
 
 const INITIAL_VERSION_NUMBER = 1;
 
+type EntityTransactionCapableProvider = NonNullable<Parameters<typeof RunInEntityTransaction>[0]>;
+
+function hasEntityTransactionSupport(
+    provider: IMetadataProvider,
+): provider is IMetadataProvider & Required<EntityTransactionCapableProvider> {
+    const candidate: IMetadataProvider & Partial<EntityTransactionCapableProvider> = provider;
+    return candidate.SupportsEntityTransactions === true && typeof candidate.BeginEntityTransaction === 'function';
+}
+
 /**
  * Caches `MJ: Brand Kits`, `MJ: Brand Kit Assets`, `MJ: Brands`, and `MJ: Brand Kit Versions`
  * across both browser and server tiers, providing company- and brand-aware kit lookup,
@@ -150,6 +170,7 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
     private _brandKitAssets: MJBrandKitAssetEntity[] = [];
     private _brands: MJBrandEntity[] = [];
     private _brandKitVersions: MJBrandKitVersionEntity[] = [];
+    private publishLocks = new WeakMap<IMetadataProvider, Map<string, Promise<unknown>>>();
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
         const configs: Partial<BaseEnginePropertyConfig>[] = [
@@ -351,7 +372,7 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
 
         if (pinnedVersionId.length > 0) {
             const pinnedVersion = this.GetVersion(pinnedVersionId);
-            if (!pinnedVersion) {
+            if (!pinnedVersion || pinnedVersion.Status === 'Draft') {
                 return null;
             }
             if (requestedKitId.length > 0 && !UUIDsEqual(pinnedVersion.BrandKitID, requestedKitId)) {
@@ -371,10 +392,14 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
 
         const currentPublishedId = kit.CurrentPublishedVersionID?.trim() ?? '';
         if (currentPublishedId.length > 0) {
-            const currentVersion = this.GetVersion(currentPublishedId);
-            if (currentVersion && UUIDsEqual(currentVersion.BrandKitID, kit.ID)) {
-                return this.buildResolvedFromVersion(kit, currentVersion, false);
+            let currentVersion = this.GetVersion(currentPublishedId);
+            if (!currentVersion && this.ProviderToUse && BrandKitEngine.isRunViewProvider(this.ProviderToUse)) {
+                currentVersion = await this.loadSingleVersionFromProvider(currentPublishedId, this.ProviderToUse, this.ContextUser);
             }
+            if (!currentVersion || !UUIDsEqual(currentVersion.BrandKitID, kit.ID) || currentVersion.Status !== 'Published') {
+                return null;
+            }
+            return this.buildResolvedFromVersion(kit, currentVersion, false);
         }
 
         return this.buildResolvedFromLiveKit(kit);
@@ -407,102 +432,162 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
             };
         }
 
-        const contextUser = options.publishedByUser ?? this.ContextUser;
-        const kitEntity = await provider.GetEntityObject<MJBrandKitEntity>('MJ: Brand Kits', contextUser);
-        if (!(await kitEntity.Load(brandKitId))) {
+        const isServerProvider = provider.ProviderType === 'Database';
+        if (isServerProvider && !options.publishedByUser) {
             return {
                 Success: false,
                 SupersededVersionIDs: [],
-                ErrorMessage: `BrandKit '${brandKitId}' was not found.`,
+                ErrorMessage: 'publishedByUser is required for server-side BrandKitVersion publication.',
             };
         }
+        const contextUser = options.publishedByUser ?? (isServerProvider ? undefined : provider.CurrentUser);
 
-        const existingVersions = await this.loadVersionsForKit(kitEntity.ID, provider, contextUser);
-        const maxVersionNum = existingVersions.reduce((max, v) => Math.max(max, v.VersionNumber ?? 0), 0);
-        const nextVersionNumber = maxVersionNum > 0 ? maxVersionNum + 1 : INITIAL_VERSION_NUMBER;
+        return this.runSerializedPublish(provider, brandKitId, () =>
+            this.executePublishBrandKitVersion(options, brandKitId, provider, contextUser),
+        );
+    }
 
-        let baseSnapshotConfig: IBrandKitConfiguration;
-        let assetSnapshot: IBrandKitAssetSnapshotItem[];
+    private async runSerializedPublish<T>(
+        provider: IMetadataProvider,
+        brandKitId: string,
+        work: () => Promise<T>,
+    ): Promise<T> {
+        let providerLocks = this.publishLocks.get(provider);
+        if (!providerLocks) {
+            providerLocks = new Map<string, Promise<unknown>>();
+            this.publishLocks.set(provider, providerLocks);
+        }
+        const lockKey = NormalizeUUID(brandKitId) || brandKitId.toLowerCase();
+        const prior = providerLocks.get(lockKey) ?? Promise.resolve();
+        const next = prior.catch(() => undefined).then(work);
+        const settled = next.finally(() => {
+            if (providerLocks?.get(lockKey) === settled) {
+                providerLocks.delete(lockKey);
+            }
+        });
+        providerLocks.set(lockKey, settled);
+        return next;
+    }
 
-        if (options.sourceDraftVersionId?.trim()) {
-            const draftVersion = await provider.GetEntityObject<MJBrandKitVersionEntity>('MJ: Brand Kit Versions', contextUser);
-            if (!(await draftVersion.Load(options.sourceDraftVersionId.trim()))) {
+    private async executePublishBrandKitVersion(
+        options: PublishBrandKitVersionOptions,
+        brandKitId: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo | undefined,
+    ): Promise<PublishBrandKitVersionResult> {
+        try {
+            const kitEntity = await provider.GetEntityObject<MJBrandKitEntity>('MJ: Brand Kits', contextUser);
+            if (!(await kitEntity.Load(brandKitId))) {
                 return {
                     Success: false,
                     SupersededVersionIDs: [],
-                    ErrorMessage: `Source draft version '${options.sourceDraftVersionId}' was not found.`,
+                    ErrorMessage: `BrandKit '${brandKitId}' was not found.`,
                 };
             }
-            if (!UUIDsEqual(draftVersion.BrandKitID, kitEntity.ID)) {
-                return {
-                    Success: false,
-                    SupersededVersionIDs: [],
-                    ErrorMessage: `Source draft version '${options.sourceDraftVersionId}' does not belong to BrandKit '${kitEntity.ID}'.`,
-                };
+
+            const existingVersions = await this.loadVersionsForKit(kitEntity.ID, provider, contextUser);
+            const maxVersionNum = existingVersions.reduce((max, v) => Math.max(max, v.VersionNumber ?? 0), 0);
+            const nextVersionNumber = maxVersionNum > 0 ? maxVersionNum + 1 : INITIAL_VERSION_NUMBER;
+
+            let baseSnapshotConfig: IBrandKitConfiguration;
+            let assetSnapshot: IBrandKitAssetSnapshotItem[];
+
+            if (options.sourceDraftVersionId?.trim()) {
+                const draftId = options.sourceDraftVersionId.trim();
+                const draftVersion = await provider.GetEntityObject<MJBrandKitVersionEntity>('MJ: Brand Kit Versions', contextUser);
+                if (!(await draftVersion.Load(draftId))) {
+                    return {
+                        Success: false,
+                        SupersededVersionIDs: [],
+                        ErrorMessage: `Source draft version '${draftId}' was not found.`,
+                    };
+                }
+                if (!UUIDsEqual(draftVersion.BrandKitID, kitEntity.ID)) {
+                    return {
+                        Success: false,
+                        SupersededVersionIDs: [],
+                        ErrorMessage: `Source draft version '${draftId}' does not belong to BrandKit '${kitEntity.ID}'.`,
+                    };
+                }
+                if (draftVersion.Status !== 'Draft') {
+                    return {
+                        Success: false,
+                        SupersededVersionIDs: [],
+                        ErrorMessage: `Source version '${draftId}' has Status '${draftVersion.Status}'; only 'Draft' versions may be promoted.`,
+                    };
+                }
+                baseSnapshotConfig = BrandKitEngine.cloneConfiguration(
+                    BrandKitEngine.readVersionConfiguration(draftVersion),
+                );
+                const draftAssets = BrandKitEngine.tryReadVersionAssets(draftVersion);
+                if (!draftAssets.valid) {
+                    return {
+                        Success: false,
+                        SupersededVersionIDs: [],
+                        ErrorMessage: `Source draft version '${draftId}' has an invalid AssetSnapshot.`,
+                    };
+                }
+                assetSnapshot = draftAssets.present
+                    ? draftAssets.items
+                    : await this.buildAssetSnapshotFromProvider(kitEntity.ID, provider, contextUser);
+            } else {
+                baseSnapshotConfig = BrandKitEngine.buildConfigurationFromLiveKit(kitEntity);
+                assetSnapshot = await this.buildAssetSnapshotFromProvider(kitEntity.ID, provider, contextUser);
             }
-            if (draftVersion.Status !== 'Draft') {
-                return {
-                    Success: false,
-                    SupersededVersionIDs: [],
-                    ErrorMessage: `Source version '${options.sourceDraftVersionId}' has Status '${draftVersion.Status}'; only 'Draft' versions may be promoted.`,
-                };
-            }
-            baseSnapshotConfig = BrandKitEngine.cloneConfiguration(
-                BrandKitEngine.readVersionConfiguration(draftVersion),
+
+            const finalConfig = BrandKitEngine.mergeConfigurationOverrides(baseSnapshotConfig, options.configuration);
+
+            const newVersion = await provider.GetEntityObject<MJBrandKitVersionEntity>('MJ: Brand Kit Versions', contextUser);
+            newVersion.NewRecord();
+            newVersion.BrandKitID = kitEntity.ID;
+            newVersion.VersionNumber = nextVersionNumber;
+            newVersion.Status = 'Published';
+            newVersion.Configuration = JSON.stringify(finalConfig);
+            newVersion.AssetSnapshot = JSON.stringify(assetSnapshot);
+            newVersion.ChangeSummary = options.changeSummary ?? null;
+            newVersion.PublishedAt = new Date();
+            newVersion.PublishedByUserID = contextUser?.ID ?? null;
+
+            const priorPublished = await this.loadPublishedVersionsToSupersede(
+                kitEntity,
+                existingVersions,
+                provider,
+                contextUser,
             );
-            const draftAssets = BrandKitEngine.readVersionAssets(draftVersion);
-            assetSnapshot = draftAssets.length > 0
-                ? draftAssets
-                : await this.buildAssetSnapshotFromProvider(kitEntity.ID, provider, contextUser);
-        } else {
-            baseSnapshotConfig = BrandKitEngine.buildConfigurationFromLiveKit(kitEntity);
-            assetSnapshot = await this.buildAssetSnapshotFromProvider(kitEntity.ID, provider, contextUser);
-        }
 
-        const finalConfig = BrandKitEngine.mergeConfigurationOverrides(baseSnapshotConfig, options.configuration);
+            const commitResult = await this.commitPublishAtomically(
+                newVersion,
+                priorPublished,
+                kitEntity,
+                provider,
+            );
 
-        const newVersion = await provider.GetEntityObject<MJBrandKitVersionEntity>('MJ: Brand Kit Versions', contextUser);
-        newVersion.NewRecord();
-        newVersion.BrandKitID = kitEntity.ID;
-        newVersion.VersionNumber = nextVersionNumber;
-        newVersion.Status = 'Published';
-        newVersion.Configuration = JSON.stringify(finalConfig);
-        newVersion.AssetSnapshot = JSON.stringify(assetSnapshot);
-        newVersion.ChangeSummary = options.changeSummary ?? null;
-        newVersion.PublishedAt = new Date();
-        newVersion.PublishedByUserID = contextUser?.ID ?? null;
+            if (!commitResult.Success) {
+                return {
+                    Success: false,
+                    SupersededVersionIDs: [],
+                    ErrorMessage: commitResult.ErrorMessage,
+                };
+            }
 
-        const priorPublished = await this.loadPublishedVersionsToSupersede(
-            kitEntity,
-            existingVersions,
-            provider,
-            contextUser,
-        );
+            const supersededIds = priorPublished.map(v => v.ID);
+            if (this.isOwnedProvider(provider)) {
+                this.syncLocalCacheAfterPublish(newVersion, supersededIds, kitEntity);
+            }
 
-        const commitResult = await this.commitPublishAtomically(
-            newVersion,
-            priorPublished,
-            kitEntity,
-            provider,
-        );
-
-        if (!commitResult.Success) {
+            return {
+                Success: true,
+                Version: newVersion,
+                SupersededVersionIDs: supersededIds,
+                BrandKit: kitEntity,
+            };
+        } catch (err) {
             return {
                 Success: false,
                 SupersededVersionIDs: [],
-                ErrorMessage: commitResult.ErrorMessage,
+                ErrorMessage: err instanceof Error ? err.message : String(err),
             };
         }
-
-        const supersededIds = priorPublished.map(v => v.ID);
-        this.syncLocalCacheAfterPublish(newVersion, supersededIds, kitEntity);
-
-        return {
-            Success: true,
-            Version: newVersion,
-            SupersededVersionIDs: supersededIds,
-            BrandKit: kitEntity,
-        };
     }
 
     /**
@@ -578,21 +663,23 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         const neverInvent = Array.isArray(config.NeverInvent)
             ? config.NeverInvent.filter((item): item is string => typeof item === 'string')
             : [];
-        const canonRefs = Array.isArray(config.CanonConceptRefs) ? [...config.CanonConceptRefs] : [];
+        const canonRefs = Array.isArray(config.CanonConceptRefs)
+            ? BrandKitEngine.deepCloneJson(config.CanonConceptRefs)
+            : [];
 
         return {
-            Brand: brand,
-            BrandKit: kit,
-            BrandKitVersion: version,
+            Brand: brand ? BrandKitEngine.detachEntitySnapshot(brand) : null,
+            BrandKit: BrandKitEngine.detachEntitySnapshot(kit),
+            BrandKitVersion: BrandKitEngine.detachEntitySnapshot(version),
             IsPinnedVersion: isPinnedVersion,
             VersionNumber: version.VersionNumber ?? null,
             Configuration: config,
-            Style: config.Style ?? null,
-            Voice: config.TTSVoice ?? null,
-            EditorialVoice: config.EditorialVoice ?? null,
+            Style: config.Style ? BrandKitEngine.deepCloneJson(config.Style) : null,
+            Voice: config.TTSVoice ? BrandKitEngine.deepCloneJson(config.TTSVoice) : null,
+            EditorialVoice: config.EditorialVoice ? BrandKitEngine.deepCloneJson(config.EditorialVoice) : null,
             GenerationPolicy: generationPolicy,
-            NeverInvent: neverInvent,
-            WebTokens: config.WebTokens ?? null,
+            NeverInvent: [...neverInvent],
+            WebTokens: config.WebTokens ? BrandKitEngine.deepCloneJson(config.WebTokens) : null,
             CanonConceptRefs: canonRefs,
             AssetSnapshot: assetSnapshot,
         };
@@ -606,21 +693,23 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         const neverInvent = Array.isArray(config.NeverInvent)
             ? config.NeverInvent.filter((item): item is string => typeof item === 'string')
             : [];
-        const canonRefs = Array.isArray(config.CanonConceptRefs) ? [...config.CanonConceptRefs] : [];
+        const canonRefs = Array.isArray(config.CanonConceptRefs)
+            ? BrandKitEngine.deepCloneJson(config.CanonConceptRefs)
+            : [];
 
         return {
-            Brand: brand,
-            BrandKit: kit,
+            Brand: brand ? BrandKitEngine.detachEntitySnapshot(brand) : null,
+            BrandKit: BrandKitEngine.detachEntitySnapshot(kit),
             BrandKitVersion: null,
             IsPinnedVersion: false,
             VersionNumber: null,
             Configuration: config,
-            Style: config.Style ?? null,
-            Voice: config.TTSVoice ?? null,
-            EditorialVoice: config.EditorialVoice ?? null,
+            Style: config.Style ? BrandKitEngine.deepCloneJson(config.Style) : null,
+            Voice: config.TTSVoice ? BrandKitEngine.deepCloneJson(config.TTSVoice) : null,
+            EditorialVoice: config.EditorialVoice ? BrandKitEngine.deepCloneJson(config.EditorialVoice) : null,
             GenerationPolicy: generationPolicy,
-            NeverInvent: neverInvent,
-            WebTokens: config.WebTokens ?? null,
+            NeverInvent: [...neverInvent],
+            WebTokens: config.WebTokens ? BrandKitEngine.deepCloneJson(config.WebTokens) : null,
             CanonConceptRefs: canonRefs,
             AssetSnapshot: assetSnapshot,
         };
@@ -630,14 +719,38 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         return this.GetAssets(brandKitId).map(asset => BrandKitEngine.toAssetSnapshotItem(asset));
     }
 
+    private isOwnedProvider(provider: IMetadataProvider): boolean {
+        return !this.ProviderToUse || this.ProviderToUse === provider;
+    }
+
+    private async loadSingleVersionFromProvider(
+        versionId: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo | undefined,
+    ): Promise<MJBrandKitVersionEntity | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJBrandKitVersionEntity>(
+            {
+                EntityName: 'MJ: Brand Kit Versions',
+                ExtraFilter: `ID='${EscapeSQLString(versionId)}'`,
+                ResultType: 'entity_object',
+                MaxRows: 1,
+            },
+            contextUser,
+        );
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+            return null;
+        }
+        return res.Results[0];
+    }
+
     private async buildAssetSnapshotFromProvider(
         brandKitId: string,
         provider: IMetadataProvider,
         contextUser: UserInfo | undefined,
     ): Promise<IBrandKitAssetSnapshotItem[]> {
-        const cached = this.buildAssetSnapshotFromCache(brandKitId);
-        if (cached.length > 0 || !BrandKitEngine.isRunViewProvider(provider)) {
-            return cached;
+        if (!BrandKitEngine.isRunViewProvider(provider)) {
+            throw new Error('Provider does not support RunView for reading MJ: Brand Kit Assets.');
         }
         const rv = RunView.FromMetadataProvider(provider);
         const res = await rv.RunView<MJBrandKitAssetEntity>(
@@ -649,8 +762,8 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
             },
             contextUser,
         );
-        if (!res.Success || !res.Results) {
-            return [];
+        if (!res.Success || !Array.isArray(res.Results)) {
+            throw new Error(res.ErrorMessage ?? `Failed to read MJ: Brand Kit Assets for BrandKit '${brandKitId}'.`);
         }
         return res.Results.map(asset => BrandKitEngine.toAssetSnapshotItem(asset));
     }
@@ -660,28 +773,23 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         provider: IMetadataProvider,
         contextUser: UserInfo | undefined,
     ): Promise<MJBrandKitVersionEntity[]> {
-        const byId = new Map<string, MJBrandKitVersionEntity>();
-        for (const cached of this.GetVersionsForKit(brandKitId)) {
-            byId.set(cached.ID.toLowerCase(), cached);
+        if (!BrandKitEngine.isRunViewProvider(provider)) {
+            throw new Error('Provider does not support RunView for reading MJ: Brand Kit Versions.');
         }
-        if (BrandKitEngine.isRunViewProvider(provider)) {
-            const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<MJBrandKitVersionEntity>(
-                {
-                    EntityName: 'MJ: Brand Kit Versions',
-                    ExtraFilter: `BrandKitID='${EscapeSQLString(brandKitId)}'`,
-                    OrderBy: 'VersionNumber DESC',
-                    ResultType: 'entity_object',
-                },
-                contextUser,
-            );
-            if (res.Success && res.Results) {
-                for (const row of res.Results) {
-                    byId.set(row.ID.toLowerCase(), row);
-                }
-            }
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<MJBrandKitVersionEntity>(
+            {
+                EntityName: 'MJ: Brand Kit Versions',
+                ExtraFilter: `BrandKitID='${EscapeSQLString(brandKitId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!res.Success || !Array.isArray(res.Results)) {
+            throw new Error(res.ErrorMessage ?? `Failed to read MJ: Brand Kit Versions for BrandKit '${brandKitId}'.`);
         }
-        return Array.from(byId.values()).sort((a, b) => (b.VersionNumber ?? 0) - (a.VersionNumber ?? 0));
+        return [...res.Results].sort((a, b) => (b.VersionNumber ?? 0) - (a.VersionNumber ?? 0));
     }
 
     private async loadPublishedVersionsToSupersede(
@@ -726,59 +834,140 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         provider: IMetadataProvider,
     ): Promise<{ Success: boolean; ErrorMessage?: string }> {
         if (typeof provider.CreateTransactionGroup === 'function') {
-            let tg: Awaited<ReturnType<IMetadataProvider['CreateTransactionGroup']>> | null = null;
-            try {
-                tg = await provider.CreateTransactionGroup();
-            } catch {
-                // Provider does not implement CreateTransactionGroup (e.g. test harness) — fall back to compensating rollback
-                tg = null;
+            return this.commitPublishWithTransactionGroup(newVersion, priorPublished, kitEntity, provider);
+        }
+        if (hasEntityTransactionSupport(provider)) {
+            return this.commitPublishWithEntityTransaction(newVersion, priorPublished, kitEntity, provider);
+        }
+        return this.commitPublishWithRollback(newVersion, priorPublished, kitEntity);
+    }
+
+    private async commitPublishWithTransactionGroup(
+        newVersion: MJBrandKitVersionEntity,
+        priorPublished: MJBrandKitVersionEntity[],
+        kitEntity: MJBrandKitEntity,
+        provider: IMetadataProvider,
+    ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const priorOriginals = priorPublished.map(prior => ({ entity: prior, previousStatus: prior.Status }));
+        const previousCurrentId = kitEntity.CurrentPublishedVersionID;
+        const restorePendingEdits = (): void => {
+            for (const item of priorOriginals) {
+                item.entity.Status = item.previousStatus;
+                item.entity.TransactionGroup = null;
+            }
+            kitEntity.CurrentPublishedVersionID = previousCurrentId;
+            kitEntity.TransactionGroup = null;
+            newVersion.TransactionGroup = null;
+        };
+
+        try {
+            const tg = await provider.CreateTransactionGroup();
+            if (!tg) {
+                return { Success: false, ErrorMessage: 'CreateTransactionGroup returned no transaction group.' };
             }
 
-            if (tg) {
-                try {
-                    const versionHasId = Boolean(newVersion.ID && newVersion.ID.trim().length > 0);
-                    newVersion.TransactionGroup = tg;
-                    await newVersion.Save();
-                    if (!versionHasId && typeof tg.AddVariable === 'function') {
-                        tg.AddVariable(new TransactionVariable('publishedBrandKitVersionId', newVersion, 'ID', 'Define'));
-                    }
+            const versionHasId = Boolean(newVersion.ID && newVersion.ID.trim().length > 0);
+            newVersion.TransactionGroup = tg;
+            if (!(await newVersion.Save())) {
+                restorePendingEdits();
+                return {
+                    Success: false,
+                    ErrorMessage:
+                        newVersion.LatestResult?.CompleteMessage ||
+                        'Failed to enlist new BrandKitVersion in TransactionGroup.',
+                };
+            }
+            if (!versionHasId && typeof tg.AddVariable === 'function') {
+                tg.AddVariable(new TransactionVariable('publishedBrandKitVersionId', newVersion, 'ID', 'Define'));
+            }
 
-                    for (const prior of priorPublished) {
-                        prior.Status = 'Superseded';
-                        prior.TransactionGroup = tg;
-                        await prior.Save();
-                    }
-
-                    kitEntity.CurrentPublishedVersionID = versionHasId ? newVersion.ID : '';
-                    kitEntity.TransactionGroup = tg;
-                    await kitEntity.Save();
-                    if (!versionHasId && typeof tg.AddVariable === 'function') {
-                        tg.AddVariable(
-                            new TransactionVariable('publishedBrandKitVersionId', kitEntity, 'CurrentPublishedVersionID', 'Use'),
-                        );
-                    }
-
-                    const committed = await tg.Submit();
-                    if (!committed) {
-                        return {
-                            Success: false,
-                            ErrorMessage:
-                                kitEntity.LatestResult?.CompleteMessage ??
-                                newVersion.LatestResult?.CompleteMessage ??
-                                'TransactionGroup commit failed while publishing BrandKitVersion.',
-                        };
-                    }
-                    return { Success: true };
-                } catch (err) {
-                    return {
-                        Success: false,
-                        ErrorMessage: err instanceof Error ? err.message : String(err),
-                    };
+            for (const prior of priorPublished) {
+                prior.Status = 'Superseded';
+                prior.TransactionGroup = tg;
+                if (!(await prior.Save())) {
+                    const errMsg =
+                        prior.LatestResult?.CompleteMessage ||
+                        `Failed to enlist superseded BrandKitVersion '${prior.ID}' in TransactionGroup.`;
+                    restorePendingEdits();
+                    return { Success: false, ErrorMessage: errMsg };
                 }
             }
-        }
 
-        return this.commitPublishWithRollback(newVersion, priorPublished, kitEntity);
+            kitEntity.CurrentPublishedVersionID = versionHasId ? newVersion.ID : '';
+            kitEntity.TransactionGroup = tg;
+            if (!(await kitEntity.Save())) {
+                const errMsg =
+                    kitEntity.LatestResult?.CompleteMessage ||
+                    'Failed to enlist BrandKit.CurrentPublishedVersionID update in TransactionGroup.';
+                restorePendingEdits();
+                return { Success: false, ErrorMessage: errMsg };
+            }
+            if (!versionHasId && typeof tg.AddVariable === 'function') {
+                tg.AddVariable(
+                    new TransactionVariable('publishedBrandKitVersionId', kitEntity, 'CurrentPublishedVersionID', 'Use'),
+                );
+            }
+
+            const committed = await tg.Submit();
+            if (!committed) {
+                restorePendingEdits();
+                return {
+                    Success: false,
+                    ErrorMessage:
+                        kitEntity.LatestResult?.CompleteMessage ||
+                        newVersion.LatestResult?.CompleteMessage ||
+                        'TransactionGroup commit failed while publishing BrandKitVersion.',
+                };
+            }
+            return { Success: true };
+        } catch (err) {
+            restorePendingEdits();
+            return {
+                Success: false,
+                ErrorMessage: err instanceof Error ? err.message : String(err),
+            };
+        }
+    }
+
+    private async commitPublishWithEntityTransaction(
+        newVersion: MJBrandKitVersionEntity,
+        priorPublished: MJBrandKitVersionEntity[],
+        kitEntity: MJBrandKitEntity,
+        provider: IMetadataProvider & Required<EntityTransactionCapableProvider>,
+    ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+        const priorOriginals = priorPublished.map(prior => ({ entity: prior, previousStatus: prior.Status }));
+        const previousCurrentId = kitEntity.CurrentPublishedVersionID;
+        try {
+            await RunInEntityTransaction(provider, async () => {
+                if (!(await newVersion.Save())) {
+                    throw new Error(newVersion.LatestResult?.CompleteMessage || 'Failed to save new BrandKitVersion.');
+                }
+                for (const prior of priorPublished) {
+                    prior.Status = 'Superseded';
+                    if (!(await prior.Save())) {
+                        throw new Error(
+                            prior.LatestResult?.CompleteMessage || `Failed to supersede prior BrandKitVersion '${prior.ID}'.`,
+                        );
+                    }
+                }
+                kitEntity.CurrentPublishedVersionID = newVersion.ID;
+                if (!(await kitEntity.Save())) {
+                    throw new Error(
+                        kitEntity.LatestResult?.CompleteMessage || 'Failed to update BrandKit.CurrentPublishedVersionID.',
+                    );
+                }
+            });
+            return { Success: true };
+        } catch (err) {
+            for (const item of priorOriginals) {
+                item.entity.Status = item.previousStatus;
+            }
+            kitEntity.CurrentPublishedVersionID = previousCurrentId;
+            return {
+                Success: false,
+                ErrorMessage: err instanceof Error ? err.message : String(err),
+            };
+        }
     }
 
     private async commitPublishWithRollback(
@@ -786,10 +975,17 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         priorPublished: MJBrandKitVersionEntity[],
         kitEntity: MJBrandKitEntity,
     ): Promise<{ Success: boolean; ErrorMessage?: string }> {
-        if (!(await newVersion.Save())) {
+        try {
+            if (!(await newVersion.Save())) {
+                return {
+                    Success: false,
+                    ErrorMessage: newVersion.LatestResult?.CompleteMessage || 'Failed to save new BrandKitVersion.',
+                };
+            }
+        } catch (err) {
             return {
                 Success: false,
-                ErrorMessage: newVersion.LatestResult?.CompleteMessage ?? 'Failed to save new BrandKitVersion.',
+                ErrorMessage: err instanceof Error ? err.message : String(err),
             };
         }
 
@@ -797,22 +993,36 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         for (const prior of priorPublished) {
             const previousStatus = prior.Status;
             prior.Status = 'Superseded';
-            if (!(await prior.Save())) {
-                const errMsg = prior.LatestResult?.CompleteMessage ?? `Failed to supersede prior BrandKitVersion '${prior.ID}'.`;
+            try {
+                if (!(await prior.Save())) {
+                    const errMsg = prior.LatestResult?.CompleteMessage || `Failed to supersede prior BrandKitVersion '${prior.ID}'.`;
+                    prior.Status = previousStatus;
+                    const rollbackErrors = await this.rollbackPublish(newVersion, transitioned);
+                    return { Success: false, ErrorMessage: BrandKitEngine.formatPublishAndRollbackError(errMsg, rollbackErrors) };
+                }
+            } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
                 prior.Status = previousStatus;
-                await this.rollbackPublish(newVersion, transitioned);
-                return { Success: false, ErrorMessage: errMsg };
+                const rollbackErrors = await this.rollbackPublish(newVersion, transitioned);
+                return { Success: false, ErrorMessage: BrandKitEngine.formatPublishAndRollbackError(errMsg, rollbackErrors) };
             }
             transitioned.push({ entity: prior, previousStatus });
         }
 
         const previousCurrentId = kitEntity.CurrentPublishedVersionID;
         kitEntity.CurrentPublishedVersionID = newVersion.ID;
-        if (!(await kitEntity.Save())) {
-            const errMsg = kitEntity.LatestResult?.CompleteMessage ?? `Failed to update BrandKit.CurrentPublishedVersionID.`;
+        try {
+            if (!(await kitEntity.Save())) {
+                const errMsg = kitEntity.LatestResult?.CompleteMessage || 'Failed to update BrandKit.CurrentPublishedVersionID.';
+                kitEntity.CurrentPublishedVersionID = previousCurrentId;
+                const rollbackErrors = await this.rollbackPublish(newVersion, transitioned);
+                return { Success: false, ErrorMessage: BrandKitEngine.formatPublishAndRollbackError(errMsg, rollbackErrors) };
+            }
+        } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
             kitEntity.CurrentPublishedVersionID = previousCurrentId;
-            await this.rollbackPublish(newVersion, transitioned);
-            return { Success: false, ErrorMessage: errMsg };
+            const rollbackErrors = await this.rollbackPublish(newVersion, transitioned);
+            return { Success: false, ErrorMessage: BrandKitEngine.formatPublishAndRollbackError(errMsg, rollbackErrors) };
         }
 
         return { Success: true };
@@ -821,23 +1031,42 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
     private async rollbackPublish(
         newVersion: MJBrandKitVersionEntity,
         transitioned: Array<{ entity: MJBrandKitVersionEntity; previousStatus: MJBrandKitVersionEntity['Status'] }>,
-    ): Promise<void> {
+    ): Promise<string[]> {
+        const errors: string[] = [];
         for (let i = transitioned.length - 1; i >= 0; i--) {
             const item = transitioned[i];
             item.entity.Status = item.previousStatus;
             try {
-                await item.entity.Save();
+                if (!(await item.entity.Save())) {
+                    const msg = `Rollback failed for BrandKitVersion '${item.entity.ID}': ${item.entity.LatestResult?.CompleteMessage || 'Save returned false'}`;
+                    LogError(`[BrandKitEngine] ${msg}`);
+                    errors.push(msg);
+                }
             } catch (err) {
-                LogError(`[BrandKitEngine] Rollback failed for BrandKitVersion '${item.entity.ID}': ${err instanceof Error ? err.message : String(err)}`);
+                const msg = `Rollback failed for BrandKitVersion '${item.entity.ID}': ${err instanceof Error ? err.message : String(err)}`;
+                LogError(`[BrandKitEngine] ${msg}`);
+                errors.push(msg);
             }
         }
         try {
-            if (typeof newVersion.Delete === 'function') {
-                await newVersion.Delete();
+            if (typeof newVersion.Delete === 'function' && !(await newVersion.Delete())) {
+                const msg = `Rollback delete failed for BrandKitVersion '${newVersion.ID}': ${newVersion.LatestResult?.CompleteMessage || 'Delete returned false'}`;
+                LogError(`[BrandKitEngine] ${msg}`);
+                errors.push(msg);
             }
         } catch (err) {
-            LogError(`[BrandKitEngine] Rollback delete failed for BrandKitVersion '${newVersion.ID}': ${err instanceof Error ? err.message : String(err)}`);
+            const msg = `Rollback delete failed for BrandKitVersion '${newVersion.ID}': ${err instanceof Error ? err.message : String(err)}`;
+            LogError(`[BrandKitEngine] ${msg}`);
+            errors.push(msg);
         }
+        return errors;
+    }
+
+    private static formatPublishAndRollbackError(primaryError: string, rollbackErrors: string[]): string {
+        if (rollbackErrors.length === 0) {
+            return primaryError;
+        }
+        return `${primaryError} (rollback errors: ${rollbackErrors.join('; ')})`;
     }
 
     private syncLocalCacheAfterPublish(
@@ -845,35 +1074,113 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         supersededIds: string[],
         kitEntity: MJBrandKitEntity,
     ): void {
-        const supersededSet = new UUIDSet(supersededIds);
         const versions = this.BrandKitVersions;
-        for (const cachedVersion of versions) {
-            if (supersededSet.Has(cachedVersion.ID)) {
-                cachedVersion.Status = 'Superseded';
-            }
+        const cachedKit = this.BrandKits.find(k => UUIDsEqual(k.ID, kitEntity.ID));
+        const incomingVersionNum = newVersion.VersionNumber ?? 0;
+
+        // Guard against out-of-order completion: never overwrite a newer Published version or pointer
+        const currentPointerVersion = cachedKit?.CurrentPublishedVersionID
+            ? versions.find(v => UUIDsEqual(v.ID, cachedKit.CurrentPublishedVersionID))
+            : undefined;
+        const newerCachedVersion = versions.find(
+            v =>
+                UUIDsEqual(v.BrandKitID, kitEntity.ID) &&
+                !UUIDsEqual(v.ID, newVersion.ID) &&
+                v.Status === 'Published' &&
+                (v.VersionNumber ?? 0) > incomingVersionNum,
+        );
+        if (
+            newerCachedVersion ||
+            (currentPointerVersion &&
+                !UUIDsEqual(currentPointerVersion.ID, newVersion.ID) &&
+                (currentPointerVersion.VersionNumber ?? 0) > incomingVersionNum)
+        ) {
+            return;
         }
-        const alreadyInVersions = versions.some(v => UUIDsEqual(v.ID, newVersion.ID));
-        if (!alreadyInVersions) {
-            versions.push(newVersion);
-        }
-        if (this._brandKitVersions !== versions) {
-            for (const v of this._brandKitVersions) {
-                if (supersededSet.Has(v.ID)) {
-                    v.Status = 'Superseded';
+
+        const supersededSet = new UUIDSet(supersededIds);
+        const markSuperseded = (list: MJBrandKitVersionEntity[]): void => {
+            for (const cachedVersion of list) {
+                if (
+                    UUIDsEqual(cachedVersion.BrandKitID, kitEntity.ID) &&
+                    !UUIDsEqual(cachedVersion.ID, newVersion.ID) &&
+                    (supersededSet.Has(cachedVersion.ID) ||
+                        (cachedVersion.Status === 'Published' && (cachedVersion.VersionNumber ?? 0) <= incomingVersionNum))
+                ) {
+                    cachedVersion.Status = 'Superseded';
                 }
             }
-            if (!this._brandKitVersions.some(v => UUIDsEqual(v.ID, newVersion.ID))) {
-                this._brandKitVersions.push(newVersion);
+            if (!list.some(v => UUIDsEqual(v.ID, newVersion.ID))) {
+                list.push(newVersion);
             }
+        };
+
+        markSuperseded(versions);
+        if (this._brandKitVersions !== versions) {
+            markSuperseded(this._brandKitVersions);
         }
-        const cachedKit = this.BrandKits.find(k => UUIDsEqual(k.ID, kitEntity.ID));
         if (cachedKit && cachedKit !== kitEntity) {
             cachedKit.CurrentPublishedVersionID = newVersion.ID;
         }
     }
 
     private static isRunViewProvider(provider: IMetadataProvider): boolean {
-        return typeof (provider as { RunView?: unknown }).RunView === 'function';
+        return 'RunView' in provider && typeof provider.RunView === 'function';
+    }
+
+    private static isPlainObject(value: unknown): value is Record<string, unknown> {
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    private static deepCloneJson<T>(value: T): T {
+        if (value === null || value === undefined || typeof value !== 'object') {
+            return value;
+        }
+        return JSON.parse(JSON.stringify(value)) as T;
+    }
+
+    private static detachEntitySnapshot<T extends object>(entity: T): T {
+        const snapshotObjectKeys = new Set([
+            'ConfigurationObject',
+            'AssetSnapshotObject',
+            'StyleObject',
+            'VoiceObject',
+            'GenerationPolicyObject',
+            'NeverInventObject',
+        ]);
+        return new Proxy(entity, {
+            get(target, prop, receiver) {
+                if (typeof prop === 'string' && snapshotObjectKeys.has(prop)) {
+                    const val: unknown = Reflect.get(target, prop, target);
+                    return BrandKitEngine.deepCloneJson(val);
+                }
+                if (prop === 'GetAll') {
+                    const fn: unknown = Reflect.get(target, prop, target);
+                    if (typeof fn === 'function') {
+                        return (...args: unknown[]) => BrandKitEngine.deepCloneJson(fn.apply(target, args));
+                    }
+                }
+                if (prop === 'Set') {
+                    return () => {
+                        throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
+                    };
+                }
+                const val: unknown = Reflect.get(target, prop, receiver);
+                if (typeof val === 'function') {
+                    return val.bind(target);
+                }
+                return val;
+            },
+            set() {
+                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
+            },
+            defineProperty() {
+                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
+            },
+            deleteProperty() {
+                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
+            },
+        });
     }
 
     private static toAssetSnapshotItem(asset: MJBrandKitAssetEntity): IBrandKitAssetSnapshotItem {
@@ -924,25 +1231,105 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
     }
 
     private static readVersionConfiguration(version: MJBrandKitVersionEntity): IBrandKitConfiguration {
-        const raw = BrandKitEngine.safeReadTypedJson<IBrandKitConfiguration>(
-            () => version.ConfigurationObject,
-            () => version.Configuration,
-        );
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        let objVal: unknown;
+        try {
+            objVal = version.ConfigurationObject;
+        } catch {
+            return { GenerationPolicy: BrandKitEngine.failClosedPolicy() };
+        }
+        let raw: unknown = objVal;
+        if (raw === undefined || raw === null) {
+            const strVal = version.Configuration;
+            if (typeof strVal === 'string' && strVal.trim().length > 0) {
+                try {
+                    raw = JSON.parse(strVal);
+                } catch {
+                    return { GenerationPolicy: BrandKitEngine.failClosedPolicy() };
+                }
+            }
+        }
+        if (raw === undefined || raw === null) {
             return {};
         }
-        return BrandKitEngine.cloneConfiguration(raw);
+        if (!BrandKitEngine.isPlainObject(raw)) {
+            return { GenerationPolicy: BrandKitEngine.failClosedPolicy() };
+        }
+        return BrandKitEngine.cloneConfiguration(raw as IBrandKitConfiguration);
+    }
+
+    private static tryReadVersionAssets(
+        version: MJBrandKitVersionEntity,
+    ): { present: boolean; valid: boolean; items: IBrandKitAssetSnapshotItem[] } {
+        let objVal: unknown;
+        try {
+            objVal = version.AssetSnapshotObject;
+        } catch {
+            return { present: true, valid: false, items: [] };
+        }
+        if (objVal !== undefined && objVal !== null) {
+            if (!Array.isArray(objVal)) {
+                return { present: true, valid: false, items: [] };
+            }
+            return {
+                present: true,
+                valid: true,
+                items: BrandKitEngine.deepCloneJson(objVal as IBrandKitAssetSnapshotItem[]),
+            };
+        }
+        const strVal = version.AssetSnapshot;
+        if (typeof strVal === 'string' && strVal.trim().length > 0) {
+            try {
+                const parsed: unknown = JSON.parse(strVal);
+                if (!Array.isArray(parsed)) {
+                    return { present: true, valid: false, items: [] };
+                }
+                return {
+                    present: true,
+                    valid: true,
+                    items: BrandKitEngine.deepCloneJson(parsed as IBrandKitAssetSnapshotItem[]),
+                };
+            } catch {
+                return { present: true, valid: false, items: [] };
+            }
+        }
+        return { present: false, valid: true, items: [] };
     }
 
     private static readVersionAssets(version: MJBrandKitVersionEntity): IBrandKitAssetSnapshotItem[] {
-        const raw = BrandKitEngine.safeReadTypedJson<IBrandKitAssetSnapshotItem[]>(
-            () => version.AssetSnapshotObject,
-            () => version.AssetSnapshot,
-        );
-        if (!Array.isArray(raw)) {
-            return [];
+        const parsed = BrandKitEngine.tryReadVersionAssets(version);
+        return parsed.valid ? parsed.items : [];
+    }
+
+    private static readLiveGenerationPolicy(
+        kit: MJBrandKitEntity,
+    ): { present: boolean; value?: IBrandVersionGenerationPolicy } {
+        let objVal: unknown;
+        try {
+            objVal = kit.GenerationPolicyObject;
+        } catch {
+            return { present: true, value: BrandKitEngine.failClosedPolicy() };
         }
-        return raw.map(item => ({ ...item }));
+        let raw: unknown = objVal;
+        if (raw === undefined || raw === null) {
+            const strVal = kit.GenerationPolicy;
+            if (typeof strVal === 'string' && strVal.trim().length > 0) {
+                try {
+                    raw = JSON.parse(strVal);
+                } catch {
+                    return { present: true, value: BrandKitEngine.failClosedPolicy() };
+                }
+            }
+        }
+        if (raw === undefined || raw === null) {
+            return { present: false };
+        }
+        if (!BrandKitEngine.isPlainObject(raw)) {
+            return { present: true, value: BrandKitEngine.failClosedPolicy() };
+        }
+        return {
+            present: true,
+            value: BrandKitEngine.deepCloneJson(raw as IBrandVersionGenerationPolicy),
+        };
     }
 
     private static buildConfigurationFromLiveKit(kit: MJBrandKitEntity): IBrandKitConfiguration {
@@ -958,37 +1345,51 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
             () => kit.ConfigurationObject,
             () => kit.Configuration,
         );
-        const generationPolicy = BrandKitEngine.safeReadTypedJson(
-            () => kit.GenerationPolicyObject,
-            () => kit.GenerationPolicy,
-        );
+        const generationPolicy = BrandKitEngine.readLiveGenerationPolicy(kit);
         const neverInvent = BrandKitEngine.safeReadTypedJson(
             () => kit.NeverInventObject,
             () => kit.NeverInvent,
         );
 
         return {
-            ...(style ? { Style: style } : {}),
-            ...(ttsVoice ? { TTSVoice: ttsVoice } : {}),
-            ...(extra?.EditorialVoice ? { EditorialVoice: extra.EditorialVoice } : {}),
-            ...(generationPolicy ? { GenerationPolicy: generationPolicy } : {}),
-            ...(Array.isArray(neverInvent) ? { NeverInvent: [...neverInvent] } : {}),
-            ...(Array.isArray(extra?.CanonConceptRefs) ? { CanonConceptRefs: [...extra.CanonConceptRefs] } : {}),
-            ...(extra?.WebTokens ? { WebTokens: extra.WebTokens } : {}),
-            ...(extra?.Custom ? { Custom: extra.Custom } : {}),
+            ...(BrandKitEngine.isPlainObject(style) ? { Style: BrandKitEngine.deepCloneJson(style) } : {}),
+            ...(BrandKitEngine.isPlainObject(ttsVoice) ? { TTSVoice: BrandKitEngine.deepCloneJson(ttsVoice) } : {}),
+            ...(BrandKitEngine.isPlainObject(extra?.EditorialVoice)
+                ? { EditorialVoice: BrandKitEngine.deepCloneJson(extra.EditorialVoice) }
+                : {}),
+            ...(generationPolicy.present && generationPolicy.value
+                ? { GenerationPolicy: generationPolicy.value }
+                : {}),
+            ...(Array.isArray(neverInvent) ? { NeverInvent: BrandKitEngine.deepCloneJson(neverInvent) } : {}),
+            ...(Array.isArray(extra?.CanonConceptRefs)
+                ? { CanonConceptRefs: BrandKitEngine.deepCloneJson(extra.CanonConceptRefs) }
+                : {}),
+            ...(BrandKitEngine.isPlainObject(extra?.WebTokens)
+                ? { WebTokens: BrandKitEngine.deepCloneJson(extra.WebTokens) }
+                : {}),
+            ...(BrandKitEngine.isPlainObject(extra?.Custom) ? { Custom: BrandKitEngine.deepCloneJson(extra.Custom) } : {}),
         };
     }
 
     private static cloneConfiguration(config: IBrandKitConfiguration): IBrandKitConfiguration {
+        const clonedPolicy = config.GenerationPolicy !== undefined
+            ? (BrandKitEngine.isPlainObject(config.GenerationPolicy)
+                ? BrandKitEngine.deepCloneJson(config.GenerationPolicy)
+                : BrandKitEngine.failClosedPolicy())
+            : undefined;
         return {
-            ...(config.Style ? { Style: { ...config.Style } } : {}),
-            ...(config.TTSVoice ? { TTSVoice: { ...config.TTSVoice } } : {}),
-            ...(config.EditorialVoice ? { EditorialVoice: { ...config.EditorialVoice } } : {}),
-            ...(config.GenerationPolicy ? { GenerationPolicy: { ...config.GenerationPolicy } } : {}),
-            ...(Array.isArray(config.NeverInvent) ? { NeverInvent: [...config.NeverInvent] } : {}),
-            ...(Array.isArray(config.CanonConceptRefs) ? { CanonConceptRefs: config.CanonConceptRefs.map(r => ({ ...r })) } : {}),
-            ...(config.WebTokens ? { WebTokens: { ...config.WebTokens } } : {}),
-            ...(config.Custom ? { Custom: { ...config.Custom } } : {}),
+            ...(BrandKitEngine.isPlainObject(config.Style) ? { Style: BrandKitEngine.deepCloneJson(config.Style) } : {}),
+            ...(BrandKitEngine.isPlainObject(config.TTSVoice) ? { TTSVoice: BrandKitEngine.deepCloneJson(config.TTSVoice) } : {}),
+            ...(BrandKitEngine.isPlainObject(config.EditorialVoice)
+                ? { EditorialVoice: BrandKitEngine.deepCloneJson(config.EditorialVoice) }
+                : {}),
+            ...(clonedPolicy !== undefined ? { GenerationPolicy: clonedPolicy } : {}),
+            ...(Array.isArray(config.NeverInvent) ? { NeverInvent: BrandKitEngine.deepCloneJson(config.NeverInvent) } : {}),
+            ...(Array.isArray(config.CanonConceptRefs)
+                ? { CanonConceptRefs: BrandKitEngine.deepCloneJson(config.CanonConceptRefs) }
+                : {}),
+            ...(BrandKitEngine.isPlainObject(config.WebTokens) ? { WebTokens: BrandKitEngine.deepCloneJson(config.WebTokens) } : {}),
+            ...(BrandKitEngine.isPlainObject(config.Custom) ? { Custom: BrandKitEngine.deepCloneJson(config.Custom) } : {}),
         };
     }
 
@@ -999,9 +1400,15 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         if (!overrides) {
             return base;
         }
-        return {
+        const overridePolicy = overrides.GenerationPolicy !== undefined
+            ? (BrandKitEngine.isPlainObject(overrides.GenerationPolicy)
+                ? BrandKitEngine.deepCloneJson(overrides.GenerationPolicy)
+                : BrandKitEngine.failClosedPolicy())
+            : base.GenerationPolicy;
+        return BrandKitEngine.cloneConfiguration({
             ...base,
             ...overrides,
+            ...(overridePolicy !== undefined ? { GenerationPolicy: overridePolicy } : {}),
             ...(base.Style || overrides.Style ? { Style: { ...(base.Style ?? { Palette: [], Typography: [] }), ...(overrides.Style ?? {}) } } : {}),
             ...(base.EditorialVoice || overrides.EditorialVoice
                 ? { EditorialVoice: { ...(base.EditorialVoice ?? {}), ...(overrides.EditorialVoice ?? {}) } }
@@ -1009,7 +1416,7 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
             ...(base.WebTokens || overrides.WebTokens
                 ? { WebTokens: { ...(base.WebTokens ?? {}), ...(overrides.WebTokens ?? {}) } }
                 : {}),
-        };
+        });
     }
 
     private static evaluateGenerationPolicyValue(raw: unknown, label: string): EffectiveBrandGenerationPolicy {

@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 
 let backing: Record<string, unknown[]> = {};
 let loadedConfigs: Array<Record<string, unknown>> = [];
 const logErrorSpy = vi.fn();
 
-const mockRunViewResults = new Map<string, { Success: boolean; Results: unknown[] }>();
+const mockRunViewResults = new Map<string, { Success: boolean; Results: unknown[]; ErrorMessage?: string }>();
 
 vi.mock('@memberjunction/core', () => ({
     BaseEngine: class MockBaseEngine {
@@ -28,9 +30,16 @@ vi.mock('@memberjunction/core', () => ({
         }
     },
     RunView: {
-        FromMetadataProvider: () => ({
-            RunView: async (params: { EntityName: string }) =>
-                mockRunViewResults.get(params.EntityName) ?? { Success: true, Results: [] },
+        FromMetadataProvider: (provider?: { RunView?: (params: { EntityName: string }, user?: unknown) => Promise<{ Success: boolean; Results: unknown[]; ErrorMessage?: string }> }) => ({
+            RunView: async (params: { EntityName: string }, user?: unknown) => {
+                if (mockRunViewResults.has(params.EntityName)) {
+                    return mockRunViewResults.get(params.EntityName)!;
+                }
+                if (provider && typeof provider.RunView === 'function') {
+                    return provider.RunView(params, user);
+                }
+                return { Success: true, Results: [] };
+            },
         }),
     },
     TransactionVariable: class MockTransactionVariable {
@@ -243,6 +252,8 @@ describe('BrandKitEngine', () => {
         loadedConfigs = [];
         mockRunViewResults.clear();
         logErrorSpy.mockClear();
+        (BrandKitEngine.Instance as unknown as { ProviderToUse?: unknown }).ProviderToUse = undefined;
+        (BrandKitEngine.Instance as unknown as { ContextUser?: unknown }).ContextUser = undefined;
     });
 
     afterEach(() => {
@@ -631,6 +642,48 @@ describe('BrandKitEngine', () => {
             expect(themeResult.brandKitOverrides['--mj-radius-md']).toBe('14px');
             expect(themeResult.logos.lightMarkURL).toBe('https://cdn.example.com/v2-logo.svg');
         });
+
+        it('isolates nested values across pinned resolutions', async () => {
+            const resolve = () => BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            const first = await resolve();
+            first!.Style!.Palette[0].Value = '#ffffff';
+            first!.EditorialVoice!.ToneTraits!.push('changed');
+            const second = await resolve();
+            expect(second!.Style!.Palette[0].Value).toBe('#0076B6');
+            expect(second!.EditorialVoice!.ToneTraits).not.toContain('changed');
+        });
+
+        it('prevents mutation of cached snapshot state through returned entity references', async () => {
+            const first = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            expect(() => {
+                first!.BrandKitVersion!.ConfigurationObject.Style!.Palette[0].Value = '#111111';
+            }).not.toThrow();
+            const second = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            expect(second!.Style!.Palette[0].Value).toBe('#0076B6');
+        });
+
+        it('refuses to pin an editable draft', async () => {
+            backing._brandKitVersions = [makeVersion({ Status: 'Draft' })];
+            expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID })).toBeNull();
+        });
+
+        it('does not substitute live edits for a missing published version', async () => {
+            backing._brandKitVersions = [];
+            expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID })).toBeNull();
+        });
+
+        it('refuses follow-latest resolution when CurrentPublishedVersionID points to a Draft version', async () => {
+            backing._brandKits = [makeKit({ CurrentPublishedVersionID: VERSION_1_ID })];
+            backing._brandKitVersions = [makeVersion({ ID: VERSION_1_ID, Status: 'Draft' })];
+            expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID })).toBeNull();
+        });
+
+        it('keeps malformed snapshot generation policies fail-closed', async () => {
+            backing._brandKits = [makeKit({ CurrentPublishedVersionID: VERSION_1_ID })];
+            backing._brandKitVersions = [makeVersion({ Configuration: JSON.stringify({ GenerationPolicy: [] }) })];
+            const kit = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID });
+            expect(kit!.GenerationPolicy).toMatchObject({ AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false });
+        });
     });
 
     describe('PublishBrandKitVersion', () => {
@@ -768,6 +821,202 @@ describe('BrandKitEngine', () => {
             expect(store.versions.get(VERSION_1_ID.toLowerCase())?.Status).toBe('Published');
             expect(store.versions.has(VERSION_NEW_ID.toLowerCase())).toBe(false);
             expect(store.kits.get(ORG_KIT_ID.toLowerCase())?.CurrentPublishedVersionID).toBe(VERSION_1_ID);
+        });
+
+        it('does not submit when the kit fails transaction enlistment', async () => {
+            const kit = makeKit({ Save: async () => false });
+            const store: MockEntityStore = { kits: new Map([[ORG_KIT_ID, kit]]), versions: new Map(), assets: [], useTransactionGroup: true, tgSubmittedCount: 0, tgVariables: [] };
+            const provider = createMockPublishProvider(store);
+            const result = await BrandKitEngine.Instance.PublishBrandKitVersion({ brandKitId: ORG_KIT_ID, provider: provider as never });
+            expect(result.Success).toBe(false);
+            expect(store.tgSubmittedCount).toBe(0);
+        });
+
+        it('does not downgrade failed CreateTransactionGroup initialization to an unprotected publish', async () => {
+            const kit = makeKit({});
+            const store: MockEntityStore = { kits: new Map([[ORG_KIT_ID, kit]]), versions: new Map(), assets: [], tgSubmittedCount: 0, tgVariables: [] };
+            const provider = createMockPublishProvider(store);
+            provider.CreateTransactionGroup = async () => {
+                throw new Error('Transaction initialization failed');
+            };
+            const result = await BrandKitEngine.Instance.PublishBrandKitVersion({ brandKitId: ORG_KIT_ID, provider: provider as never });
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('Transaction initialization failed');
+            expect(store.versions.size).toBe(0);
+        });
+
+        it('compensates a rejected kit save', async () => {
+            const kit = makeKit({ Save: async () => { throw new Error('write rejected'); } });
+            const store: MockEntityStore = { kits: new Map([[ORG_KIT_ID, kit]]), versions: new Map(), assets: [], tgSubmittedCount: 0, tgVariables: [] };
+            const provider = createMockPublishProvider(store);
+            await BrandKitEngine.Instance.PublishBrandKitVersion({ brandKitId: ORG_KIT_ID, provider: provider as never }).catch(() => undefined);
+            expect(store.versions.size).toBe(0);
+        });
+
+        it('publishes the selected provider assets instead of cached assets', async () => {
+            backing._brandKitAssets = [makeAsset({ Name: 'Provider A logo' })];
+            const kit = makeKit({});
+            const store: MockEntityStore = { kits: new Map([[ORG_KIT_ID, kit]]), versions: new Map(), assets: [], tgSubmittedCount: 0, tgVariables: [] };
+            mockRunViewResults.set('MJ: Brand Kit Assets', { Success: true, Results: [makeAsset({ Name: 'Provider B logo' })] });
+            const provider = createMockPublishProvider(store);
+            const result = await BrandKitEngine.Instance.PublishBrandKitVersion({ brandKitId: ORG_KIT_ID, provider: provider as never });
+            expect(JSON.parse(result.Version!.AssetSnapshot!)[0].Name).toBe('Provider B logo');
+        });
+
+        it('isolates two providers with the same kit ID and requires explicit acting principal on server database providers', async () => {
+            const kitA = makeKit({ ID: ORG_KIT_ID, CurrentPublishedVersionID: VERSION_1_ID });
+            const verA = makeVersion({ ID: VERSION_1_ID, BrandKitID: ORG_KIT_ID, VersionNumber: 1, Status: 'Published' });
+            backing._brandKits = [kitA];
+            backing._brandKitVersions = [verA];
+            backing._brandKitAssets = [makeAsset({ Name: 'Provider A logo' })];
+            const providerA = { InstanceConnectionString: 'db-a' };
+            await BrandKitEngine.Instance.Config(false, { ID: 'system-user' } as never, providerA as never);
+
+            const kitB = makeKit({ ID: ORG_KIT_ID, CurrentPublishedVersionID: null });
+            const storeB: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), kitB]]),
+                versions: new Map(),
+                assets: [makeAsset({ Name: 'Provider B logo' })],
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const providerB = createMockPublishProvider(storeB);
+            providerB.ProviderType = 'Database';
+
+            // Omitting publishedByUser on a server Database provider must fail closed instead of falling back to BaseEngine.ContextUser
+            const denied = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: providerB as never,
+            });
+            expect(denied.Success).toBe(false);
+            expect(storeB.versions.size).toBe(0);
+
+            const ok = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                publishedByUser: { ID: 'publisher-b' } as never,
+                provider: providerB as never,
+            });
+            expect(ok.Success).toBe(true);
+            expect(ok.Version!.VersionNumber).toBe(1);
+            expect(JSON.parse(ok.Version!.AssetSnapshot!)[0].Name).toBe('Provider B logo');
+            // Provider A's cached pointer and version status remain untouched
+            expect(kitA.CurrentPublishedVersionID).toBe(VERSION_1_ID);
+            expect(verA.Status).toBe('Published');
+        });
+
+        it('keeps malformed live generation policy fail-closed after publishing and resolving the snapshot', async () => {
+            const kitRow = makeKit({
+                ID: ORG_KIT_ID,
+                GenerationPolicy: '[]',
+                GenerationPolicyObject: [] as unknown,
+            });
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), kitRow]]),
+                versions: new Map(),
+                assets: [],
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+            const beforePolicy = BrandKitEngine.Instance.GetEffectiveGenerationPolicy(kitRow as unknown as MJBrandKitEntity);
+            expect(beforePolicy).toMatchObject({ AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false });
+
+            const published = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: provider as never,
+            });
+            expect(published.Success).toBe(true);
+            backing._brandKits = [kitRow];
+            backing._brandKitVersions = [published.Version!];
+            const afterResolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID });
+            expect(afterResolved!.GenerationPolicy).toMatchObject({ AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false });
+        });
+
+        it('ignores a stale publish completion after a newer version', async () => {
+            const engine = BrandKitEngine.Instance;
+            const kit = makeKit({ CurrentPublishedVersionID: VERSION_2_ID });
+            const newer = makeVersion({ ID: VERSION_2_ID, VersionNumber: 2 });
+            const older = makeVersion({ ID: VERSION_1_ID, VersionNumber: 1 });
+            backing._brandKits = [kit];
+            backing._brandKitVersions = [newer];
+            engine['syncLocalCacheAfterPublish'](older as never, [], makeKit({ CurrentPublishedVersionID: VERSION_1_ID }) as never);
+            expect((await engine.ResolveBrandKit({ brandKitId: ORG_KIT_ID }))?.VersionNumber).toBe(2);
+        });
+
+        it('preserves an explicitly empty AssetSnapshot ([]) on a promoted Draft instead of restoring live assets', async () => {
+            const kitRow = makeKit({ ID: ORG_KIT_ID });
+            const draftRow = makeVersion({
+                ID: VERSION_1_ID,
+                BrandKitID: ORG_KIT_ID,
+                VersionNumber: 1,
+                Status: 'Draft',
+                Configuration: JSON.stringify({ Style: { Palette: [], Typography: [] } }),
+                AssetSnapshot: '[]',
+                AssetSnapshotObject: [],
+            });
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), kitRow]]),
+                versions: new Map([[VERSION_1_ID.toLowerCase(), draftRow]]),
+                assets: [makeAsset({ Name: 'Live Logo Should Not Return' })],
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+
+            const res = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                sourceDraftVersionId: VERSION_1_ID,
+                provider: provider as never,
+            });
+            expect(res.Success).toBe(true);
+            expect(JSON.parse(res.Version!.AssetSnapshot!)).toEqual([]);
+        });
+
+        it('aborts publication when reading BrandKitAssets from the provider fails', async () => {
+            const kitRow = makeKit({ ID: ORG_KIT_ID });
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), kitRow]]),
+                versions: new Map(),
+                assets: [],
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+            mockRunViewResults.set('MJ: Brand Kit Assets', { Success: false, Results: [], ErrorMessage: 'Asset query failed' });
+
+            const res = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: provider as never,
+            });
+            expect(res.Success).toBe(false);
+            expect(res.ErrorMessage).toContain('Asset query failed');
+            expect(store.versions.size).toBe(0);
+        });
+    });
+
+    describe('Public API JSDoc coverage', () => {
+        it('documents every exported type alias, interface, class, function, and const with JSDoc', () => {
+            const files = [
+                path.resolve(__dirname, '../engines/BrandKitEngine.ts'),
+                path.resolve(__dirname, '../engines/CanonGraphEngine.ts'),
+                path.resolve(__dirname, '../../../ThemeEngine/src/brand-kit-sync.ts'),
+            ];
+            const exportRe = /^export\s+(?:async\s+)?(?:type|interface|class|function|const)\s+([A-Za-z0-9_]+)/;
+            const missing: string[] = [];
+
+            for (const filePath of files) {
+                const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+                for (let i = 0; i < lines.length; i++) {
+                    const match = exportRe.exec(lines[i]);
+                    if (!match) continue;
+                    const prev = i > 0 ? lines[i - 1].trim() : '';
+                    if (!prev.endsWith('*/')) {
+                        missing.push(`${path.basename(filePath)}:${i + 1} (${match[1]})`);
+                    }
+                }
+            }
+
+            expect(missing).toEqual([]);
         });
     });
 
