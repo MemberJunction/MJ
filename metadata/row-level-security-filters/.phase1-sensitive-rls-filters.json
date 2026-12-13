@@ -205,6 +205,26 @@
   },
   {
     "fields": {
+      "Name": "Magic Link: Own Workspace Items",
+      "Description": "Restricts Workspace Items to items in workspaces the current user owns. Workspace Items has no UserID column, so it scopes through the parent Workspace.",
+      "FilterText": "[WorkspaceID] IN (SELECT [w].[ID] FROM [__mj].[Workspace] [w] WHERE [w].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"WorkspaceID\" IN (SELECT w.\"ID\" FROM \"__mj\".\"Workspace\" w WHERE w.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "C05BB9E8-C2F5-4439-A741-CCCC8B3D2FFE"
+    }
+  },
+  {
+    "fields": {
       "Name": "UI: Own Projects",
       "Description": "Restricts write access on MJ: Projects to projects owned by the current user.",
       "FilterText": "([OwnerUserID] = '{{UserID}}')",
