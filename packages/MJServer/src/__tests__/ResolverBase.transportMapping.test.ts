@@ -119,6 +119,28 @@ describe('ResolverBase.RunViewGenericInternal — cache safety', () => {
         expect(probe.filteredRows).not.toBeNull();
         expect(probe.filteredRows![0]).not.toBe(cachedRow);
     });
+
+    it('returns the same wire shape as spread-then-MapFields, from a frozen cached row, without touching it', async () => {
+        // The resolver builds each wire row with `MapFieldsToCopy` instead of `{ ...r }` followed by
+        // in-place renames (which `delete` keys and leave every row in V8 dictionary mode). The wire
+        // output must not change: same keys, same values, same key order, so serialized bodies and
+        // their ETags stay byte-identical.
+        const cachedRow = Object.freeze({
+            ID: 'a1', __mj_CreatedAt: 'T0', Name: 'Cat', __mj_UpdatedAt: 'T1', Description: null,
+        }) as CachedRow;
+        const expected = new FieldMapper().MapFields({ ...cachedRow })!;
+        const probe = new Probe();
+
+        const result = await probe.Run(fakeProvider([cachedRow]), fakeViewInfo(), fakePayload());
+
+        const wire = (result?.Results as Record<string, unknown>[])[0];
+        expect(wire).toEqual(expected);
+        expect(Object.keys(wire)).toEqual(Object.keys(expected));
+        expect(JSON.stringify(wire)).toBe(JSON.stringify(expected));
+        // The wire row stays mutable, because the encrypted-field filter redacts in place.
+        expect(Object.isFrozen(wire)).toBe(false);
+        expect(cachedRow.__mj_CreatedAt).toBe('T0');
+    });
 });
 
 describe('FieldMapper transport mapping — the invariants the fix rests on', () => {
@@ -285,5 +307,19 @@ describe('ResolverBase.RunViewsGenericInternal (batch) — cache safety', () => 
 
         expect(probe.filteredRows).not.toBeNull();
         expect(probe.filteredRows![0]).not.toBe(cachedRow);
+    });
+
+    it('returns the same wire shape as spread-then-MapFields for every view', async () => {
+        const rowA = Object.freeze({ ID: 'a1', __mj_CreatedAt: 'T0', Name: 'Cat' }) as CachedRow;
+        const rowB = Object.freeze({ __mj_UpdatedAt: 'T3', ID: 'b1', Name: 'Dog', __mj_CreatedAt: 'T2' }) as CachedRow;
+        const mapper = new FieldMapper();
+        const probe = new BatchProbe();
+
+        const results = await probe.RunBatch(fakeBatchProvider([[rowA], [rowB]]), [fakeViewInfo(), fakeViewInfo()], fakePayload());
+
+        const wireA = (results[0].Results as Record<string, unknown>[])[0];
+        const wireB = (results[1].Results as Record<string, unknown>[])[0];
+        expect(JSON.stringify(wireA)).toBe(JSON.stringify(mapper.MapFields({ ...rowA })));
+        expect(JSON.stringify(wireB)).toBe(JSON.stringify(mapper.MapFields({ ...rowB })));
     });
 });

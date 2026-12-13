@@ -2018,8 +2018,13 @@ export class ResolverBase {
       // SHALLOW copy, which is sufficient here because the only post-map mutators
       // rename top-level keys and redact scalar fields — and the cache's freeze is
       // deep, so a nested value can no longer be reached through the copy either.
+      //
+      // `MapFieldsToCopy` builds that same shallow copy with the transport names
+      // already in place, rather than spreading and then deleting keys: a `delete`
+      // turns each row into a V8 dictionary-mode object, which every row of every
+      // response would then carry through serialization.
       if (result?.Success && result.Results?.length) {
-        result.Results = result.Results.map(r => SharedFieldMapper.MapFields({ ...r }));
+        result.Results = result.Results.map(r => SharedFieldMapper.MapFieldsToCopy(r));
         // Filter encrypted fields before sending to API client
         await this.ArrayFilterEncryptedFieldsForAPI(
           viewInfo.Entity,
@@ -2164,7 +2169,7 @@ export class ResolverBase {
         if (runViewResult?.Success && runViewResult.Results?.length) {
           // Copy-then-map, same reason as the single-view path above: these rows
           // are cache-held references and MapFields renames keys in place.
-          runViewResult.Results = runViewResult.Results.map(r => SharedFieldMapper.MapFields({ ...r }));
+          runViewResult.Results = runViewResult.Results.map(r => SharedFieldMapper.MapFieldsToCopy(r));
           // Filter encrypted fields before sending to API client
           // Use the corresponding param's entity name
           const entityName = params[i]?.viewInfo?.Entity;
