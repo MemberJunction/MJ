@@ -4,7 +4,14 @@ import {
   Message,
   type SendingEnvelope,
 } from '@memberjunction/communication-types';
-import { BrandKitEngine, type ResolvedBrandKit } from '@memberjunction/core-entities';
+import { EntityInfo, FieldPermissionAccess, FieldSecurityError, Metadata, type UserInfo } from '@memberjunction/core';
+import {
+  BrandKitEngine,
+  MJBrandKitAssetEntity,
+  MJBrandKitEntity,
+  MJBrandKitVersionEntity,
+  type ResolvedBrandKit,
+} from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { UUIDsEqual } from '@memberjunction/global';
 import { CommunicationSendService } from '../CommunicationSendService';
@@ -481,20 +488,21 @@ describe('CommunicationSender BrandKit inheritance', () => {
       return null;
     });
 
-    const providerWithFls = CommunicationEngineBase.Instance.ProviderToUse as unknown as Record<string, unknown>;
     const denyReadForCaller = new Set<string>(['MJ: Brand Kits']);
     const deniedBrandKitFields = new Set<string>(['editorialvoice', 'description']);
-    providerWithFls.EntityByName = (name: string) => ({
-      ID: `entity-${name}`,
-      Name: name,
-      FieldLevelSecurityApplies: name === 'MJ: Brand Kit Versions',
-      GetUserPermisions: (u: { ID: string }) => ({
-        CanRead: u.ID === users.SystemUser.ID || !denyReadForCaller.has(name),
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, {
+      EntityByName: (name: string) => ({
+        ID: `entity-${name}`,
+        Name: name,
+        FieldLevelSecurityApplies: name === 'MJ: Brand Kit Versions',
+        GetUserPermisions: (u: { ID: string }) => ({
+          CanRead: u.ID === users.SystemUser.ID || !denyReadForCaller.has(name),
+        }),
+        GetDeniedReadFields: (u: { ID: string }) =>
+          u.ID === users.CallerUser.ID && name === 'MJ: Brand Kit Versions'
+            ? deniedBrandKitFields
+            : new Set<string>(),
       }),
-      GetDeniedReadFields: (u: { ID: string }) =>
-        u.ID === users.CallerUser.ID && name === 'MJ: Brand Kit Versions'
-          ? deniedBrandKitFields
-          : new Set<string>(),
     });
 
     const sysCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.SystemUser);
@@ -758,5 +766,272 @@ describe('CommunicationSender BrandKit inheritance', () => {
     ]);
     // MJ: Brands row was hidden by RLS for CallerUser -> BrandName is null
     expect((ctx['BrandKit'] as { BrandName: string | null }).BrandName).toBeNull();
+  });
+
+  it('isolates overlapping provider resolutions', async () => {
+    const other = new FakeCommsDb();
+    for (const [database, name] of [[db, 'A'], [other, 'B']] as const) {
+      SeedSender(database, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID, TemplateContext: JSON.stringify({ Tag: name }) });
+      database.Seed('MJ: Brand Kits', { ID: CHILD_BRAND_KIT_ID, Name: name, Status: 'Active', CurrentPublishedVersionID: null });
+    }
+    const provider = vi.spyOn(CommunicationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(db.Provider);
+    const pending = service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    provider.mockReturnValue(other.Provider);
+    const first = await pending;
+    const second = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(first).toMatchObject({ Tag: 'A', BrandKit: { BrandKitName: 'A' } });
+    expect(second).toMatchObject({ Tag: 'B', BrandKit: { BrandKitName: 'B' } });
+  });
+
+  it('rechecks Configuration access on a warm cache', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
+    db.Seed('MJ: Brand Kits', { ID: CHILD_BRAND_KIT_ID, Name: 'Kit', CurrentPublishedVersionID: null, Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }) });
+    const denied = new Set<string>();
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ ID: Name, Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', GetDeniedReadFields: () => denied }) });
+    const read = () => service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(await read()).toHaveProperty('WebTokens.BorderRadiusPx', 10);
+    denied.add('configuration');
+    expect(await read()).not.toHaveProperty('WebTokens');
+  });
+
+  it('invalidates warm merged-context cache when linked BrandKitVersion row visibility is revoked', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID, TemplateContext: JSON.stringify({ Tag: 'sender-ok' }) });
+    db.Seed('MJ: Brand Kits', {
+      ID: CHILD_BRAND_KIT_ID,
+      Name: 'Versioned Kit',
+      Status: 'Active',
+      CurrentPublishedVersionID: CHILD_VERSION_1_ID,
+    });
+    db.Seed('MJ: Brand Kit Versions', {
+      ID: CHILD_VERSION_1_ID,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      VersionNumber: 1,
+      Status: 'Published',
+      Configuration: JSON.stringify({
+        WebTokens: { BorderRadiusPx: 12 },
+        EditorialVoice: { ToneTraits: ['Sharp'] },
+      }),
+    });
+
+    let versionVisible = true;
+    const provider = CommunicationEngineBase.Instance.ProviderToUse as unknown as {
+      EntityByName?: (name: string) => unknown;
+      RunView: (params: { EntityName: string }, user?: unknown) => Promise<{ Success: boolean; Results: unknown[] }>;
+    };
+    const origRunView = provider.RunView.bind(provider);
+    provider.RunView = async (params, user) => {
+      if (params.EntityName === 'MJ: Brand Kit Versions' && !versionVisible) {
+        return { Success: true, Results: [] };
+      }
+      return origRunView(params, user);
+    };
+    provider.EntityByName = (name: string) => ({
+      ID: `entity-${name}`,
+      Name: name,
+      FieldLevelSecurityApplies: false,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: () => new Set<string>(),
+      UserExemptFromRowLevelSecurity: () => name !== 'MJ: Brand Kit Versions',
+    });
+
+    const first = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(first['WebTokens']).toEqual({ BorderRadiusPx: 12 });
+    expect(first['Tag']).toBe('sender-ok');
+
+    // Revoke linked-version row visibility while warm cache holds the previous merged context
+    versionVisible = false;
+    const second = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(second['Tag']).toBe('sender-ok');
+    expect(second['WebTokens']).toBeUndefined();
+    expect(second['BrandKit']).toBeUndefined();
+  });
+
+  it('omits denied ORM fields on real generated BaseEntity getters without throwing FieldSecurityError while preserving permitted sender context', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ FooterText: 'Permitted Footer' }),
+    });
+
+    const callerRoleId = users.CallerUser.UserRoles[0]?.RoleID ?? IDS.SendRole;
+    const allowPerm = (fieldId: string) => [
+      { ID: `${fieldId}-perm`, EntityFieldID: fieldId, RoleID: callerRoleId, ReadAccess: FieldPermissionAccess.Allow },
+    ];
+    const denyPerm = (fieldId: string) => [
+      { ID: `${fieldId}-deny`, EntityFieldID: fieldId, RoleID: callerRoleId, ReadAccess: FieldPermissionAccess.NoAccess },
+    ];
+    const makeField = (entityId: string, entityName: string, seq: number, name: string, type: string, denied: boolean, isPk = false) => ({
+      ID: `${entityId}-${name}`,
+      EntityID: entityId,
+      Sequence: seq,
+      Name: name,
+      Entity: entityName,
+      Type: type,
+      IsPrimaryKey: isPk,
+      AllowsNull: !isPk,
+      AllowUpdateAPI: !isPk,
+      EntityFieldPermissions: denied ? denyPerm(`${entityId}-${name}`) : allowPerm(`${entityId}-${name}`),
+    });
+
+    const kitsEntityInfo = new EntityInfo({
+      ID: 'ent-brand-kits',
+      Name: 'MJ: Brand Kits',
+      BaseTable: 'BrandKit',
+      BaseView: 'vwBrandKits',
+      EnableFieldLevelSecurity: true,
+      Permissions: [{ EntityID: 'ent-brand-kits', RoleID: callerRoleId, CanRead: true }],
+      Fields: [
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 1, 'ID', 'uniqueidentifier', false, true),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 2, 'Name', 'nvarchar', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 3, 'BrandID', 'uniqueidentifier', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 4, 'CurrentPublishedVersionID', 'uniqueidentifier', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 5, 'Status', 'nvarchar', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 6, 'Style', 'nvarchar', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 7, 'Voice', 'nvarchar', false),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 8, 'Configuration', 'nvarchar', true),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 9, 'GenerationPolicy', 'nvarchar', true),
+        makeField('ent-brand-kits', 'MJ: Brand Kits', 10, 'NeverInvent', 'nvarchar', true),
+      ],
+    });
+
+    const versionsEntityInfo = new EntityInfo({
+      ID: 'ent-brand-kit-versions',
+      Name: 'MJ: Brand Kit Versions',
+      BaseTable: 'BrandKitVersion',
+      BaseView: 'vwBrandKitVersions',
+      EnableFieldLevelSecurity: true,
+      Permissions: [{ EntityID: 'ent-brand-kit-versions', RoleID: callerRoleId, CanRead: true }],
+      Fields: [
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 1, 'ID', 'uniqueidentifier', false, true),
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 2, 'BrandKitID', 'uniqueidentifier', false),
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 3, 'VersionNumber', 'int', false),
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 4, 'Status', 'nvarchar', false),
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 5, 'Configuration', 'nvarchar', true),
+        makeField('ent-brand-kit-versions', 'MJ: Brand Kit Versions', 6, 'AssetSnapshot', 'nvarchar', false),
+      ],
+    });
+
+    const assetsEntityInfo = new EntityInfo({
+      ID: 'ent-brand-kit-assets',
+      Name: 'MJ: Brand Kit Assets',
+      BaseTable: 'BrandKitAsset',
+      BaseView: 'vwBrandKitAssets',
+      EnableFieldLevelSecurity: true,
+      Permissions: [{ EntityID: 'ent-brand-kit-assets', RoleID: callerRoleId, CanRead: true }],
+      Fields: [
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 1, 'ID', 'uniqueidentifier', false, true),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 2, 'BrandKitID', 'uniqueidentifier', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 3, 'FileID', 'uniqueidentifier', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 4, 'Name', 'nvarchar', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 5, 'AssetType', 'nvarchar', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 6, 'IsPrimary', 'bit', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 7, 'Sequence', 'int', false),
+        makeField('ent-brand-kit-assets', 'MJ: Brand Kit Assets', 8, 'Configuration', 'nvarchar', true),
+      ],
+    });
+
+    const makeRealKit = (currentPublishedVersionId: string | null): MJBrandKitEntity => {
+      const kit = new MJBrandKitEntity(kitsEntityInfo);
+      kit.ContextCurrentUser = users.CallerUser as UserInfo;
+      kit.Hydrate({
+        ID: CHILD_BRAND_KIT_ID,
+        Name: 'Real ORM Kit',
+        BrandID: null,
+        CurrentPublishedVersionID: currentPublishedVersionId,
+        Status: 'Active',
+        Style: JSON.stringify({ Palette: [{ Name: 'Primary', Value: '#0F172A' }], Typography: [] }),
+        Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }),
+        NeverInvent: JSON.stringify(['Secret']),
+      });
+      return kit;
+    };
+
+    const realVersion = new MJBrandKitVersionEntity(versionsEntityInfo);
+    realVersion.ContextCurrentUser = users.CallerUser as UserInfo;
+    realVersion.Hydrate({
+      ID: CHILD_VERSION_1_ID,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      VersionNumber: 1,
+      Status: 'Published',
+      Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 12 }, Style: { Palette: [{ Name: 'Primary', Value: '#1D4ED8' }], Typography: [] } }),
+      AssetSnapshot: JSON.stringify([
+        {
+          AssetID: '55555555-5555-4555-8555-555555550099',
+          FileID: 'file-real-1',
+          Name: 'Real Mark',
+          AssetType: 'LogoMark',
+          IsPrimary: true,
+          PublicURL: 'https://cdn.example.com/secret.svg',
+        },
+      ]),
+    });
+
+    const realAsset = new MJBrandKitAssetEntity(assetsEntityInfo);
+    realAsset.ContextCurrentUser = users.CallerUser as UserInfo;
+    realAsset.Hydrate({
+      ID: '55555555-5555-4555-8555-555555550099',
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      FileID: 'file-real-1',
+      Name: 'Real Mark',
+      AssetType: 'LogoMark',
+      IsPrimary: true,
+      Sequence: 1,
+      Configuration: JSON.stringify({ PublicURL: 'https://cdn.example.com/secret.svg' }),
+    });
+
+    // Sanity check: direct generated getters throw FieldSecurityError on the real entities
+    expect(() => makeRealKit(null).Configuration).toThrow(FieldSecurityError);
+    expect(() => realVersion.Configuration).toThrow(FieldSecurityError);
+    expect(() => realAsset.Configuration).toThrow(FieldSecurityError);
+
+    let activeKit = makeRealKit(null);
+    const provider = CommunicationEngineBase.Instance.ProviderToUse as unknown as {
+      EntityByName?: (name: string) => EntityInfo | undefined;
+      RunView: (params: { EntityName: string }, user?: unknown) => Promise<{ Success: boolean; Results: unknown[] }>;
+      RunViews: (paramsList: Array<{ EntityName: string }>, user?: unknown) => Promise<Array<{ Success: boolean; Results: unknown[] }>>;
+    };
+    const origEntityByName = provider.EntityByName?.bind(provider);
+    const origRunView = provider.RunView.bind(provider);
+    const entityMap = new Map<string, EntityInfo>([
+      ['MJ: Brand Kits', kitsEntityInfo],
+      ['MJ: Brand Kit Versions', versionsEntityInfo],
+      ['MJ: Brand Kit Assets', assetsEntityInfo],
+    ]);
+    provider.EntityByName = (name: string) => entityMap.get(name) ?? origEntityByName?.(name);
+    provider.RunView = async (params, user) => {
+      if (params.EntityName === 'MJ: Brand Kits') return { Success: true, Results: [activeKit] };
+      if (params.EntityName === 'MJ: Brand Kit Versions') return { Success: true, Results: [realVersion] };
+      if (params.EntityName === 'MJ: Brand Kit Assets') return { Success: true, Results: [realAsset] };
+      return origRunView(params, user);
+    };
+    provider.RunViews = async (paramsList, user) => Promise.all(paramsList.map((p) => provider.RunView(p, user)));
+
+    // Live path with denied Configuration/GenerationPolicy/NeverInvent + Asset.Configuration
+    const liveCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(liveCtx['FooterText']).toBe('Permitted Footer');
+    expect(liveCtx['PrimaryColor']).toBe('#0F172A');
+    expect(liveCtx['WebTokens']).toBeUndefined();
+    expect(liveCtx['LogoURL']).toBeUndefined();
+    expect(liveCtx['AssetSnapshot']).toEqual([
+      {
+        AssetID: '55555555-5555-4555-8555-555555550099',
+        FileID: 'file-real-1',
+        Name: 'Real Mark',
+        AssetType: 'LogoMark',
+        IsPrimary: true,
+      },
+    ]);
+
+    // Versioned path with denied Version.Configuration
+    activeKit = makeRealKit(CHILD_VERSION_1_ID);
+    service.ClearCache();
+    const versionedCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(versionedCtx['FooterText']).toBe('Permitted Footer');
+    expect(versionedCtx['WebTokens']).toBeUndefined();
+    expect(versionedCtx['PrimaryColor']).toBeUndefined();
+    expect(versionedCtx['LogoURL']).toBeUndefined();
+    expect((versionedCtx['BrandKit'] as { BrandKitName: string; VersionNumber: number }).BrandKitName).toBe('Real ORM Kit');
+    expect((versionedCtx['BrandKit'] as { BrandKitName: string; VersionNumber: number }).VersionNumber).toBe(1);
+    void Metadata;
   });
 });
