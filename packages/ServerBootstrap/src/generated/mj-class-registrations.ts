@@ -1680,7 +1680,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (154 classes)
+// @memberjunction/core-entities-server (158 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1719,15 +1719,19 @@ import {
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -3528,15 +3532,19 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -4035,7 +4043,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1710;
+export const CLASS_REGISTRATIONS_COUNT = 1714;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
