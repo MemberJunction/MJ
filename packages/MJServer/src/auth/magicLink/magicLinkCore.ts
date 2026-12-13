@@ -274,3 +274,228 @@ export function buildSessionClaims(args: {
 }): MagicLinkJWTClaims {
   return BuildSessionClaims(args);
 }
+
+/** Maximum permitted length for `MagicLinkInvite.RedirectPathTemplate` (matches NVARCHAR(500)). */
+const MAX_REDIRECT_PATH_TEMPLATE_LENGTH = 500; // ProtocolLimit: matches SQL column RedirectPathTemplate NVARCHAR(500)
+
+const ALLOWED_REDIRECT_TEMPLATE_PLACEHOLDERS = new Set<string>([
+  'resourceType',
+  'resourceId',
+  'inviteId',
+  'appPath',
+]);
+
+/**
+ * Normalizes one allowed embed framing domain/origin for `MJ: Magic Link Invite Allowed Domains`.
+ * Accepts explicit `http(s)://host[:port]` origins or subdomain wildcards (`https://*.example.com`).
+ * Rejects bare `'*'`, non-http schemes, paths/queries, and CSP injection characters.
+ */
+export function NormalizeEmbedAllowedDomain(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*' || /[;\r\n\t\s'"]/.test(trimmed)) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+    return null;
+  }
+
+  // Wildcard subdomain form: `https://*.example.com`
+  const schemeIdx = lower.indexOf('://');
+  const scheme = lower.slice(0, schemeIdx);
+  const afterScheme = lower.slice(schemeIdx + 3).replace(/\/+$/, '');
+  if (afterScheme.startsWith('*.')) {
+    const rest = afterScheme.slice(2);
+    if (!rest || rest.includes('*') || rest.includes('/') || rest.includes('?') || rest.includes('#')) {
+      return null;
+    }
+    try {
+      const parsed = new URL(`${scheme}://${rest}`);
+      if (!parsed.hostname || parsed.username || parsed.password) {
+        return null;
+      }
+      const portPart = parsed.port ? `:${parsed.port}` : '';
+      return `${scheme}://*.${parsed.hostname.toLowerCase()}${portPart}`;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validates and normalizes an array of external embed framing domains.
+ * Rejects empty lists (when required), invalid schemes/URLs, and bare `'*'` wildcards.
+ */
+export function ValidateAllowedEmbedDomains(
+  domains: readonly string[] | undefined,
+): { Ok: true; Domains: string[] } | { Ok: false; Error: string } {
+  if (!domains || domains.length === 0) {
+    return { Ok: false, Error: "An 'anonymous-embed' invite requires at least one entry in AllowedDomains." };
+  }
+  const normalized: string[] = [];
+  for (const raw of domains) {
+    const clean = NormalizeEmbedAllowedDomain(raw);
+    if (!clean) {
+      return {
+        Ok: false,
+        Error: `AllowedDomains entry '${String(raw)}' is invalid. Provide explicit http(s) origins (wildcard '*' is prohibited).`,
+      };
+    }
+    if (!normalized.includes(clean)) {
+      normalized.push(clean);
+    }
+  }
+  return { Ok: true, Domains: normalized };
+}
+
+/**
+ * Checks whether an HTTP `Origin` or `Referer` URL belongs to one of `allowedDomains`.
+ * Supports exact normalized origin matches and `https://*.domain` subdomain matches.
+ */
+export function DoesEmbedOriginMatchAllowedDomains(
+  candidateOriginOrUrl: string | null | undefined,
+  allowedDomains: readonly string[],
+): boolean {
+  if (typeof candidateOriginOrUrl !== 'string' || !candidateOriginOrUrl.trim() || allowedDomains.length === 0) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidateOriginOrUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const candidateOrigin = parsed.origin.toLowerCase();
+  const candidateProtocol = parsed.protocol.toLowerCase().replace(/:$/, '');
+  const candidateHost = parsed.hostname.toLowerCase();
+  const candidatePort = parsed.port;
+
+  for (const rawAllowed of allowedDomains) {
+    const normalized = NormalizeEmbedAllowedDomain(rawAllowed);
+    if (!normalized) {
+      continue;
+    }
+    if (normalized === candidateOrigin) {
+      return true;
+    }
+    const schemeSep = normalized.indexOf('://');
+    const allowedScheme = normalized.slice(0, schemeSep);
+    const allowedAuthority = normalized.slice(schemeSep + 3);
+    if (allowedAuthority.startsWith('*.')) {
+      const [allowedDomain, allowedPort = ''] = allowedAuthority.slice(2).split(':');
+      if (
+        allowedScheme === candidateProtocol &&
+        allowedPort === candidatePort &&
+        candidateHost.endsWith(`.${allowedDomain}`) &&
+        candidateHost.length > allowedDomain.length + 1
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Builds the `Content-Security-Policy` `frame-ancestors` directive string for embed responses.
+ * Fails closed to `frame-ancestors 'none'` when no valid allowed domains exist.
+ */
+export function BuildEmbedFrameAncestorsCsp(allowedDomains: readonly string[]): string {
+  const clean: string[] = [];
+  for (const domain of allowedDomains) {
+    const normalized = NormalizeEmbedAllowedDomain(domain);
+    if (normalized && !clean.includes(normalized)) {
+      clean.push(normalized);
+    }
+  }
+  if (clean.length === 0) {
+    return "frame-ancestors 'none'";
+  }
+  return `frame-ancestors ${clean.join(' ')}`;
+}
+
+/**
+ * Validates `RedirectPathTemplate`: must be a relative path starting with `/` (never `//` or
+ * an absolute URL/scheme), contain no traversal (`..`) or control chars, and use only
+ * supported placeholders (`{resourceType}`, `{resourceId}`, `{inviteId}`, `{appPath}`).
+ */
+export function ValidateRedirectPathTemplate(
+  template: string | null | undefined,
+): { Ok: true; Template: string | null } | { Ok: false; Error: string } {
+  if (template === undefined || template === null) {
+    return { Ok: true, Template: null };
+  }
+  const trimmed = template.trim();
+  if (!trimmed) {
+    return { Ok: true, Template: null };
+  }
+  if (trimmed.length > MAX_REDIRECT_PATH_TEMPLATE_LENGTH) {
+    return { Ok: false, Error: `RedirectPathTemplate exceeds maximum length of ${MAX_REDIRECT_PATH_TEMPLATE_LENGTH} characters.` };
+  }
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return { Ok: false, Error: "RedirectPathTemplate must be a relative path starting with a single '/'." };
+  }
+  if (/[\r\n\0\s]/.test(trimmed)) {
+    return { Ok: false, Error: 'RedirectPathTemplate cannot contain whitespace or control characters.' };
+  }
+  const pathPart = trimmed.split('?')[0]?.split('#')[0] ?? trimmed;
+  if (pathPart.split('/').some((seg) => seg === '..')) {
+    return { Ok: false, Error: "RedirectPathTemplate cannot contain '..' path traversal segments." };
+  }
+  const placeholderMatches = trimmed.matchAll(/\{([^}]+)\}/g);
+  for (const match of placeholderMatches) {
+    if (!ALLOWED_REDIRECT_TEMPLATE_PLACEHOLDERS.has(match[1])) {
+      return {
+        Ok: false,
+        Error: `Unsupported RedirectPathTemplate placeholder '{${match[1]}}'. Allowed: ${Array.from(ALLOWED_REDIRECT_TEMPLATE_PLACEHOLDERS).join(', ')}.`,
+      };
+    }
+  }
+  return { Ok: true, Template: trimmed };
+}
+
+/**
+ * Substitutes URL-encoded template variables into a validated `RedirectPathTemplate`
+ * and verifies the resolved relative path remains safe.
+ */
+export function ResolveRedirectPathTemplate(
+  template: string | null | undefined,
+  vars: {
+    resourceType?: string;
+    resourceId?: string;
+    inviteId?: string;
+    appPath?: string;
+  },
+): string | null {
+  const checked = ValidateRedirectPathTemplate(template);
+  if (!checked.Ok || !checked.Template) {
+    return null;
+  }
+  const replacements: Record<string, string> = {
+    resourceType: encodeURIComponent(vars.resourceType ?? ''),
+    resourceId: encodeURIComponent(vars.resourceId ?? ''),
+    inviteId: encodeURIComponent(vars.inviteId ?? ''),
+    appPath: encodeURIComponent(vars.appPath ?? ''),
+  };
+  const resolved = checked.Template.replace(/\{([a-zA-Z]+)\}/g, (_full, key: string) => replacements[key] ?? '');
+  if (!resolved.startsWith('/') || resolved.startsWith('//')) {
+    return null;
+  }
+  return resolved;
+}

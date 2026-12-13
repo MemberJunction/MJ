@@ -100,10 +100,9 @@ export interface MagicLinkJWTClaims {
 }
 
 /**
- * Invite kinds `MagicLinkService.CreateInvite` mints. `anonymous-embed` is left out: its documented
- * issuance requirements (allowed framing domains, a tier capability) have no implementation yet.
+ * Invite kinds `MagicLinkService.CreateInvite` and `MintAnonymousResourceInvite` can mint.
  */
-export type MintableMagicLinkInviteKind = Exclude<MJMagicLinkInviteEntity['Kind'], 'anonymous-embed'>;
+export type MintableMagicLinkInviteKind = MJMagicLinkInviteEntity['Kind'];
 
 /** Fields shared by every invite, whatever its identity mode. */
 export interface CreateMagicLinkInviteBaseParams {
@@ -126,6 +125,17 @@ export interface CreateMagicLinkInviteBaseParams {
    */
   RedirectUrl?: string;
   /**
+   * Optional relative redirect path template applied after redemption (for example
+   * `/embed/{resourceType}/{resourceId}`). Validated as a relative path with no traversal.
+   */
+  RedirectPathTemplate?: string;
+  /**
+   * Allowed external framing origins (e.g. `['https://partner.example.com']`) persisted to
+   * `MJ: Magic Link Invite Allowed Domains` and enforced via `Content-Security-Policy: frame-ancestors`
+   * plus Origin/Referer checks. Required when `Kind` is `'anonymous-embed'`.
+   */
+  AllowedDomains?: string[];
+  /**
    * When `false`, skips MJServer's default invite email delivery and returns `rawToken` +
    * `redemptionUrl` so the caller (e.g. a `BaseServerExtension`) can send its own branded message.
    * Defaults to `true` when a communication provider is configured. An anonymous invite is emailed
@@ -133,14 +143,35 @@ export interface CreateMagicLinkInviteBaseParams {
    */
   SendEmail?: boolean;
   /**
-   * Invite kind. Defaults to `'app-session'`. `'resource-share'` scopes the session to the single
-   * resource named by `ResourceTypeID` + `ResourceID`, both required for that kind.
+   * Invite kind. Defaults to `'app-session'`. `'resource-share'` and `'anonymous-embed'` scope the
+   * session to the single resource named by `ResourceTypeID` + `ResourceID`.
    */
   Kind?: MintableMagicLinkInviteKind;
-  /** For `'resource-share'`: the Resource Type of the shared resource. */
+  /** For `'resource-share'` / `'anonymous-embed'`: the Resource Type of the shared resource. */
   ResourceTypeID?: string;
-  /** For `'resource-share'`: the ID of the shared resource. */
+  /** For `'resource-share'` / `'anonymous-embed'`: the ID of the shared resource. */
   ResourceID?: string;
+}
+
+/** Parameters for minting an anonymous resource-share or anonymous-embed invite. */
+export interface MintAnonymousResourceInviteParams {
+  ApplicationId: string;
+  ResourceTypeID: string;
+  ResourceID: string;
+  /** Invite kind — defaults to `'anonymous-embed'` when `AllowedDomains` is provided, else `'resource-share'`. */
+  Kind?: Extract<MJMagicLinkInviteEntity['Kind'], 'resource-share' | 'anonymous-embed'>;
+  /** Allowed external framing origins (required when `Kind` is `'anonymous-embed'`). */
+  AllowedDomains?: string[];
+  /** Optional relative redirect path template applied after redemption. */
+  RedirectPathTemplate?: string;
+  /** Optional explicit post-redemption redirect URL. */
+  RedirectUrl?: string;
+  RoleId?: string;
+  ExpiresInHours?: number;
+  MaxUses?: number;
+  SendEmail?: boolean;
+  /** Optional delivery address only; never binds identity. */
+  email?: string;  // case-violation-ok-legacy-back-compat: same member as CreateAnonymousMagicLinkInviteParams
 }
 
 /** An invite that provisions (or links) a per-email user. The default identity mode. */
@@ -190,7 +221,12 @@ export interface CreateMagicLinkInviteResult {
    * role is not grantable via magic-link; `invalid_redirect_url` — `RedirectUrl`
    * failed HTTP(S) or origin allowlist validation. Drives the HTTP status in the router.
    */
-  errorCode?: 'forbidden' | 'invalid_role' | 'invalid_redirect_url';  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  errorCode?:
+    | 'forbidden'
+    | 'invalid_role'
+    | 'invalid_redirect_url'
+    | 'invalid_allowed_domain'
+    | 'invalid_redirect_path_template';  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
 }
 
 /** Result of revoking or updating expiry on an existing invite. */
@@ -204,7 +240,7 @@ export interface ManageMagicLinkInviteResult {
 }
 
 /** Why a redemption failed. */
-export type RedeemErrorCode = 'not_found' | 'expired' | 'consumed' | 'revoked' | 'invalid' | 'provisioning_failed' | 'server_error';
+export type RedeemErrorCode = 'not_found' | 'expired' | 'consumed' | 'revoked' | 'invalid' | 'domain_not_allowed' | 'provisioning_failed' | 'server_error';
 
 /**
  * Per-request forensic context captured for the redemption audit trail
@@ -215,6 +251,7 @@ export interface RedeemAuditContext {
   ipAddress?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   userAgent?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  referer?: string;  // case-violation-ok-legacy-back-compat: optional, matches RedeemAuditContext HTTP header naming
 }
 
 /** Result of redeeming an invite. */
@@ -230,6 +267,16 @@ export interface RedeemMagicLinkResult {
   applicationName?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The Application's URL path slug (preferred for deep-linking; falls back to name). */
   applicationPath?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  /** Resolved relative redirect path from `RedirectPathTemplate` when configured on the invite. */
+  redirectPath?: string;  // case-violation-ok-legacy-back-compat: matches RedeemMagicLinkResult wire shape
+  /** Allowed external framing origins resolved from `MJ: Magic Link Invite Allowed Domains` for embeds. */
+  allowedFrameDomains?: string[];  // case-violation-ok-legacy-back-compat: matches RedeemMagicLinkResult wire shape
+  /** Invite kind of the redeemed invite. */
+  kind?: MJMagicLinkInviteEntity['Kind'];  // case-violation-ok-legacy-back-compat: matches RedeemMagicLinkResult wire shape
+  /** Resource type name for resource-share / anonymous-embed invites. */
+  resourceType?: string;  // case-violation-ok-legacy-back-compat: matches RedeemMagicLinkResult wire shape
+  /** Resource ID for resource-share / anonymous-embed invites. */
+  resourceId?: string;  // case-violation-ok-legacy-back-compat: matches RedeemMagicLinkResult wire shape
   email?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   error?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   errorCode?: RedeemErrorCode;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
