@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "comms.dispatch",
-      "Description": "Chunked outbound communication dispatch work items for V2SendService.",
+      "Description": "Chunked outbound communication dispatch work items for CommunicationSendService.",
       "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
       "IsFifo": false,
       "AllowExternalPublish": false,
@@ -22,7 +22,7 @@
   {
     "fields": {
       "Name": "comms.render",
-      "Description": "Batched template rendering and V2 send work items for TemplatedCommunicationService.",
+      "Description": "Batched template rendering and compliance-pipeline send work items for TemplatedCommunicationService.",
       "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
       "IsFifo": false,
       "AllowExternalPublish": false,

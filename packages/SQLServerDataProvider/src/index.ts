@@ -22,6 +22,15 @@ export {
   InjectSQLServerSubqueryStartupGuard,
 } from "./rlsEnforcementDriver";
 export {
+  SQL_SERVER_DEADLOCK_ERROR_NUMBER,
+  DEFAULT_MAX_DEADLOCK_RETRIES,
+  DEFAULT_DEADLOCK_BACKOFF_MS,
+  IsSqlServerDeadlockError,
+  ComputeDeadlockRetryDelayMs,
+  ExecuteWithDeadlockRetry,
+  type DeadlockRetryOptions,
+} from "./deadlockRetry";
+export {
   BuildSQLServerCompiledBranchWithBarriers,
   BuildSQLServerBarrierHelperName,
   ResolveTSQLColumnTypeForEntity,

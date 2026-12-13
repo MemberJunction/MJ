@@ -1944,7 +1944,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (231 classes)
+// @memberjunction/core-actions (235 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1993,6 +1993,7 @@ import {
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction as CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -2052,6 +2053,7 @@ import {
     GetSkillDetailsAction,
     GetStockPriceAction,
     GetUploadUrlAction,
+    GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
     GitHubAddCommentAction,
@@ -2084,6 +2086,7 @@ import {
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -2168,6 +2171,7 @@ import {
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -3762,6 +3766,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -3821,6 +3826,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetSkillDetailsAction,
     GetStockPriceAction,
     GetUploadUrlAction,
+    GetViewTypeSchemaAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
     GitHubAddCommentAction,
@@ -3853,6 +3859,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -3895,13 +3902,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
-    RevertInteractiveFormAction,
-    ReviewCanonProposalsAction,
-    RevokeListInvitationAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RevertInteractiveFormAction,
+    ReviewCanonProposalsAction,
+    RevokeListInvitationAction,
     RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
@@ -3941,6 +3948,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -4027,7 +4035,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1706;
+export const CLASS_REGISTRATIONS_COUNT = 1710;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

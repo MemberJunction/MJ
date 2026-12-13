@@ -69,4 +69,22 @@ describe('ClusterViewPropSheetComponent (DOM)', () => {
     expect(changes.length).toBe(1);
     expect(changes[0]['maxRecords']).toBe(1000);
   });
+
+  it('preserves cachedLabels when patching unrelated config fields', () => {
+    const cachedLabels = {
+      fingerprint: 'v1:kmeans:5:0123456789abcdef',
+      updatedAt: '2026-12-12T20:00:00.000Z',
+      labels: [
+        { clusterId: 0, label: 'Revenue Analytics', isUserEdited: false },
+        { clusterId: 1, label: 'Customer Operations', isUserEdited: true },
+      ],
+    };
+    const fixture = renderSheet({ algorithm: 'kmeans', k: 5, cachedLabels });
+    const changes = capture<Record<string, unknown>>(fixture.componentInstance.configChange);
+    fixture.componentInstance.Patch({ colorBy: 'entity' });
+
+    expect(changes.length).toBe(1);
+    expect(changes[0]['colorBy']).toBe('entity');
+    expect(changes[0]['cachedLabels']).toEqual(cachedLabels);
+  });
 });

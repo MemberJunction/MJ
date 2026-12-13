@@ -4,7 +4,7 @@ Captured 2026-06-07. These are explicitly queued by Amith to do AFTER the curren
 taxonomy-hierarchy + IA-split work is merged. Do not lose.
 
 ## 1. P6 — ViewType Plug-in Architecture (NEXT)
-Full detailed design saved separately in **`plans/p6-viewtype-plugin-design-from-amith.md`**.
+Full detailed design saved separately in **`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`**.
 Process: review → update `plans/knowledge-hub-unified-plan.md` Phase 6 → ask questions →
 investigate + propose ONLY the "filtered-view → cluster subset (fast, vector-DB-provider-
 independent)" item first → finalize with Amith → then build.

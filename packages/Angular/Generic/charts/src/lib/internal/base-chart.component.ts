@@ -1,7 +1,7 @@
-import { ChangeDetectorRef, Directive, HostBinding, inject, Input, OnDestroy } from '@angular/core';
-import { ChartValueFormatter, DefaultValueFormatter } from '../chart.types';
+import { ChangeDetectorRef, Directive, EventEmitter, HostBinding, inject, Input, OnDestroy, Output } from '@angular/core';
+import { ChartSeriesToggleEvent, ChartValueFormatter, DefaultValueFormatter } from '../chart.types';
 import { ChartController } from './chart-controller';
-import { ActivePoint, ChartFrameKey } from './geometry.types';
+import { ActivePoint, ChartFrameKey, LegendItem } from './geometry.types';
 import { DeferredInput, ResolveAspectRatioInput, ResolveHeightInput } from './inputs';
 import { ChartContext } from './prepare-helpers';
 import { LocalPoint, PointerKindOf } from './pointer';
@@ -16,6 +16,8 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
     protected readonly cdr = inject(ChangeDetectorRef);
     protected formatter: ChartValueFormatter = DefaultValueFormatter;
     protected ariaLabel = '';
+    protected hiddenSeries: ReadonlyArray<string> = [];
+    protected showDataLabels = false;
     // Checked on first read (see DeferredInput) so a clamp log names the chart even when AriaLabel is bound after these.
     private readonly height = new DeferredInput<number | 'fill' | null | undefined, number | 'fill'>(
         undefined, (v) => ResolveHeightInput(v, this.Controller.Log, this.Context()));
@@ -45,7 +47,22 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
 
     @Input() ShowLegend = true;
     @Input() ShowTooltip = true;
+    @Input() InteractiveLegend = false;
     @Input() EmptyMessage = 'No data';
+
+    @Input() set ShowDataLabels(value: boolean | null | undefined) {
+        this.showDataLabels = Boolean(value);
+        this.Controller.MarkDirty();
+    }
+    get ShowDataLabels(): boolean { return this.showDataLabels; }
+
+    @Input() set HiddenSeries(value: ReadonlyArray<string> | null | undefined) {
+        this.hiddenSeries = value ?? [];
+        this.Controller.MarkDirty();
+    }
+    get HiddenSeries(): ReadonlyArray<string> { return this.hiddenSeries; }
+
+    @Output() SeriesToggle = new EventEmitter<ChartSeriesToggleEvent>();
 
     protected get HeightValue(): number | 'fill' { return this.height.Value; }
     protected get AspectRatioValue(): number | null { return this.aspectRatio.Value; }
@@ -81,6 +98,22 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
 
     public OnKeyCommand(key: ChartFrameKey): void {
         this.emitIfAny(this.Controller.Key(key));
+    }
+
+    protected IsSeriesHidden(name: string): boolean {
+        if (this.hiddenSeries.length === 0) {
+            return false;
+        }
+        const needle = name.trim().toLowerCase();
+        return this.hiddenSeries.some((h) => h.trim().toLowerCase() === needle);
+    }
+
+    protected EmitLegendToggle(item: LegendItem, seriesIndex: number): void {
+        this.SeriesToggle.emit({
+            SeriesName: item.Label,
+            SeriesIndex: seriesIndex,
+            Visible: Boolean(item.Muted),
+        });
     }
 
     public ngOnDestroy(): void {

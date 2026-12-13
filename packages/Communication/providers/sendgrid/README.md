@@ -48,7 +48,7 @@ COMMUNICATION_VENDOR_API_KEY__SENDGRID=SG.your-api-key-here
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
-| `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | Unless every call passes credentials | SendGrid API key, used for sends and for sending-domain and suppression calls when no credentials are passed. A secret. Not used when the credentials set `disableEnvironmentFallback`, which Communications V2 does for any sender that has a linked credential. |
+| `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | Unless every call passes credentials | SendGrid API key, used for sends and for sending-domain and suppression calls when no credentials are passed. A secret. Not used when the credentials set `disableEnvironmentFallback`, which Communications does for any sender that has a linked credential. |
 | `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | For MJAPI's `POST /comms/webhooks/sendgrid` route | SendGrid Event Webhook public verification key. Read by `@memberjunction/server`, not by this package; see [Event Webhook](#event-webhook). |
 
 ## Supported Operations
@@ -172,15 +172,15 @@ interface SendGridCredentials extends ProviderCredentialsBase {
 }
 ```
 
-## Communications V2
+## Communications
 
 The provider supports the three provider-side parts of
-[Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md): correlated sends, delivery events, and
+[Communications](../../../../guides/COMMUNICATIONS_GUIDE.md): correlated sends, delivery events, and
 sending-domain authentication.
 
 ### Sends
 
-For a message sent through the V2 pipeline, the provider:
+For a message sent through the compliance pipeline, the provider:
 
 - passes `Message.Headers` to SendGrid unchanged, so `List-Unsubscribe` and `List-Unsubscribe-Post` arrive as set;
 - sends the log ID as `customArgs.mj_log_id` when `Message.CorrelationLogID` is set, and nothing else: caller
@@ -240,7 +240,7 @@ A timestamp more than 10 minutes from now is rejected.
 `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID`, or, for more than one SendGrid account, as the
 `webhookVerificationKey` value of an `MJ: Credentials` row whose type or name contains "sendgrid", posting to
 `/comms/webhooks/sendgrid/<credential ID>`. MJAPI handles the route, the queueing and the processing; see
-[`@memberjunction/server`](../../../MJServer/README.md#communications-v2).
+[`@memberjunction/server`](../../../MJServer/README.md#communications).
 
 ### Sending-domain authentication
 

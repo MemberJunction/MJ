@@ -80,7 +80,7 @@ export interface SchedulingHealthRunItem {
  * Standalone compiled Angular dashboard widget displaying Scheduled Job health score,
  * active/locked job counts, and recent job runs across Home, Dashboard, and Tray surfaces.
  */
-@RegisterClass(BaseDashboardPart, SCHEDULING_HEALTH_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'SchedulingHealthWidget')
 @Component({
   standalone: true,
   selector: 'mj-scheduling-health-widget',

@@ -1,6 +1,6 @@
 # MemberJunction Dashboard Development Best Practices
 
-> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build them well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
+> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build code-authored dashboards and compiled parts well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)). For configuring the **Home App**, **Card Grid & Golden Layout metadata dashboards**, all 5 built-in part types, `Properties` & event wires, 6 role blueprints, and MJ Academy labs, see the **[Home App & Metadata Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md)**.
 
 This guide covers patterns and best practices for building dashboards in MemberJunction Angular applications. These patterns have been refined through production use and are designed to work well with MJ's metadata-driven architecture.
 

@@ -30,7 +30,8 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/MultiProviderCompliance.test.ts \
   src/__tests__/FieldSecurityEgressCompliance.test.ts \
   src/__tests__/PlatformStringCompliance.test.ts \
-  src/__tests__/StaticNumericLiteralCompliance.test.ts || status=1
+  src/__tests__/StaticNumericLiteralCompliance.test.ts \
+  src/__tests__/RawSqlPoolCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
@@ -76,6 +77,7 @@ if [ "$status" -ne 0 ]; then
   echo "  global Metadata provider        -> .claude/rules/data-access.md (Don't Reach for the Global Metadata Provider)"
   echo "  primary-key assumptions         -> .claude/rules/data-access.md (Primary keys: never assume a column named ID)"
   echo "  entity serialization at egress  -> guides/FIELD_LEVEL_SECURITY_GUIDE.md (Building on field-level security)"
+  echo "  raw SQL Server pool.request()   -> route SQL through SQLServerDataProvider.ExecuteSQL / ExecuteSQLWithPool (never bypass executeSQLCore)"
   echo "  platform-name branch (SQL path) -> read the fact from the dialect's facets (@memberjunction/sql-dialect)"
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"
   echo "  competing validator seeds       -> use the earlier migration's wording (.github/scripts/check-migration-validator-seeds.mjs)"
