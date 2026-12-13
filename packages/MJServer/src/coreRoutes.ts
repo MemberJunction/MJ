@@ -22,6 +22,7 @@ import { CreateUserConnectedAccountOAuthRouters } from './oauth/UserConnectedAcc
 import { IsNonLoopbackPublicUrl } from './oauth/connectedAccountStateCrypto.js';
 import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js';
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
+import { CreateCommsWebhookRouter, type CommsWebhookRouterOptions } from './comms/CommsWebhookRouter.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
 import { CreateRealtimeSdpBrokerRouter } from './rest/RealtimeSdpBrokerHandler.js';
 import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, RegisterMagicLinkAuthProvider, MAGIC_LINK_MOUNT_PATH } from './auth/magicLink/index.js';
@@ -85,6 +86,16 @@ export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: Event
     app.get(ApiRoute('/healthcheck/live'), cors<cors.CorsRequest>(), (_req, res) => {
         res.status(200).json({ status: 'alive' });
     });
+}
+
+/**
+ * Mounts the pluggable `/comms/webhooks/:provider` router directly under {@link ApiRoute}.
+ */
+export function MountCommsWebhookRouter(
+    app: Application,
+    options: CommsWebhookRouterOptions = {},
+): void {
+    app.use(ApiRoute('/comms/webhooks'), cors<cors.CorsRequest>(), CreateCommsWebhookRouter(options));
 }
 
 /**

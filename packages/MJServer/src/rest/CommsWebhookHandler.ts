@@ -56,6 +56,7 @@ import {
     RenderCommsErrorPage,
     RenderCommsPreferenceHostPage,
 } from './CommsPreferenceHostPage.js';
+import { CreateCommsWebhookRouter } from '../comms/CommsWebhookRouter.js';
 
 /** Work-queue topic the public `/comms` routes publish activity onto. */
 export const COMMS_ACTIVITY_TOPIC = 'comms.activity';
@@ -86,7 +87,9 @@ export const CONFIRMATION_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
 export interface CommsActivityWorkPayload {
     [key: string]: string | number | boolean | null | Record<string, string> | undefined;
     /** Which route produced the item. */
-    Source: 'sendgrid-webhook' | 'unsubscribe' | 'open-pixel' | 'click-redirect';
+    Source: 'sendgrid-webhook' | 'provider-webhook' | 'unsubscribe' | 'open-pixel' | 'click-redirect';
+    /** Optional communication provider key or entity name for pluggable provider webhooks. */
+    ProviderKey?: string;
     /** ISO 8601 time the request was received. */
     OccurredAt: string;
     /**
@@ -314,13 +317,15 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         next();
     });
 
-    const rawBodyParser = BodyParser.raw({ type: '*/*', limit: '10mb' });
-    router.post('/webhooks/sendgrid/:credentialId', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
-    });
-    router.post('/webhooks/sendgrid', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
-    });
+    router.use(
+        '/webhooks',
+        CreateCommsWebhookRouter({
+            ResolveWebhookKey: resolveKey,
+            PublishActivity: publishActivity,
+            WebhookRateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+            NowSeconds: nowSeconds,
+        }),
+    );
 
     router.get('/unsubscribe', unsubscribeLimiter, async (req, res) => {
         await handleUnsubscribeRedirect(req, res, resolveUnsubRedirect);
@@ -416,17 +421,20 @@ export function MergeRouteRateLimit(
     return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-async function handleSendGridWebhook(
+/** Handles SendGrid event webhook verification, replay check, and durable queueing. */
+export async function HandleSendGridWebhookRequest(
     req: express.Request,
-    res: express.Response,
+    res: express.Response | { status(code: number): { json(body: Record<string, unknown>): unknown } },
     resolveKey: (credentialId?: string) => Promise<string | undefined>,
     publishActivity: (payload: CommsActivityWorkPayload) => Promise<void>,
     nowSeconds: () => number,
+    explicitCredentialId?: string,
+    explicitRawBodyBuf?: Buffer,
 ): Promise<void> {
     const rawCredId = req.params.credentialId;
-    const credentialId = Array.isArray(rawCredId) ? rawCredId[0] : rawCredId;
+    const credentialId = explicitCredentialId ?? (Array.isArray(rawCredId) ? rawCredId[0] : rawCredId);
 
-    const rawBodyBuf = extractRawBodyBuffer(req);
+    const rawBodyBuf = explicitRawBodyBuf ?? ExtractWebhookRawBodyBuffer(req);
     if (!rawBodyBuf || rawBodyBuf.length === 0) {
         res.status(400).json({ error: 'Empty webhook body' });
         return;
@@ -480,7 +488,7 @@ async function handleSendGridWebhook(
     const MAX_QUEUE_PAYLOAD_BYTES = 180_000;
     try {
         const occurredAt = new Date(nowSeconds() * 1000).toISOString();
-        const headers = normalizeHeaders(req.headers);
+        const headers = NormalizeWebhookHeaders(req.headers);
         if (Buffer.byteLength(rawBodyText, 'utf8') <= MAX_QUEUE_PAYLOAD_BYTES) {
             await publishActivity({
                 Source: 'sendgrid-webhook',
@@ -681,7 +689,8 @@ function isSafeHttpUrl(rawUrl: string): boolean {
     }
 }
 
-function extractRawBodyBuffer(req: express.Request): Buffer | undefined {
+/** Extracts the raw request body buffer from Express/BodyParser raw middleware. */
+export function ExtractWebhookRawBodyBuffer(req: express.Request): Buffer | undefined {
     if (Buffer.isBuffer(req.body)) {
         return req.body;
     }
@@ -728,7 +737,8 @@ function getHeaderString(req: express.Request, name: string): string | undefined
     return undefined;
 }
 
-function normalizeHeaders(headers: express.Request['headers']): Record<string, string> {
+/** Flattens incoming HTTP request headers into a single-value record. */
+export function NormalizeWebhookHeaders(headers: express.Request['headers']): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(headers)) {
         if (typeof value === 'string') {
@@ -856,6 +866,11 @@ async function defaultResolveWebhookKey(credentialId?: string): Promise<string |
         return resolved.values.webhookVerificationKey ?? resolved.values.verificationKey ?? resolved.values.publicKey;
     }
     return process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID;
+}
+
+/** Default WorkQueue activity publisher used by `/comms/webhooks/:provider` routes. */
+export async function PublishDefaultCommsActivity(payload: CommsActivityWorkPayload): Promise<void> {
+    await defaultPublishActivity(payload);
 }
 
 async function defaultPublishActivity(payload: CommsActivityWorkPayload): Promise<void> {

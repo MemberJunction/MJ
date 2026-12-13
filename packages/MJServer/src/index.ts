@@ -3133,6 +3133,17 @@ export type { StartupSummarySnapshot } from './logging/StartupLogger.js';
 export { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 export type { CommsActivityWorkPayload, CommsWebhookHandlerOptions } from './rest/CommsWebhookHandler.js';
 export {
+    CreateCommsWebhookRouter,
+    NormalizeWebhookProviderSlug,
+} from './comms/CommsWebhookRouter.js';
+export { MountCommsWebhookRouter } from './coreRoutes.js';
+export type {
+    CommsWebhookDispatchResponse,
+    CommsWebhookProviderHandler,
+    CommsWebhookRequestContext,
+    CommsWebhookRouterOptions,
+} from './comms/CommsWebhookRouter.js';
+export {
     COMMS_INBOUND_TOPIC,
     ComputeClientStateHash,
     CreateCommsInboundHandler,

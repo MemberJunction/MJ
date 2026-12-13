@@ -430,6 +430,34 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
             return events;
         }
 
+        if (payload.Source === 'provider-webhook' && payload.ProviderKey && payload.RawBody) {
+            const providerEntity = CommunicationEngine.Instance.Providers.find(
+                (p) => p.Name.toLowerCase() === payload.ProviderKey!.toLowerCase(),
+            );
+            const providerName = providerEntity?.Name ?? payload.ProviderKey;
+            const provider = CommunicationEngine.Instance.GetProvider(providerName);
+            if (!provider?.ParseNotification) {
+                return [];
+            }
+            const parsed = await provider.ParseNotification({
+                RawBody: payload.RawBody,
+                Headers: payload.Headers ?? {},
+                QueryParams: {},
+            });
+            if (!parsed.Success) {
+                throw new Error(parsed.ErrorMessage ?? `${providerName} ParseNotification failed`);
+            }
+            const events = (parsed.Notifications ?? []).flatMap((n) => n.ActivityEvents ?? []);
+            if (providerEntity?.ID) {
+                for (const ev of events) {
+                    if (!ev.CommunicationProviderID) {
+                        ev.CommunicationProviderID = providerEntity.ID;
+                    }
+                }
+            }
+            return events;
+        }
+
         if (!payload.EventType) {
             return [];
         }
