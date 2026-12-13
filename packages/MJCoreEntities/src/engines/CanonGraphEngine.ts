@@ -1,5 +1,5 @@
-import { EmitConsolidatedVisibilityAuditEvent, EntityInfo, HasRegisteredVisibilityRule, IMetadataProvider, RunView, RunViewParams, UserInfo, type VisibilityDecision } from '@memberjunction/core';
-import { BaseSingleton, EscapeSQLString, IndexByUUID, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EmitConsolidatedVisibilityAuditEvent, EntityInfo, HasRegisteredVisibilityRule, IMetadataProvider, LogError, RunView, RunViewParams, UserInfo, type VisibilityDecision } from '@memberjunction/core';
+import { BaseSingleton, EscapeSQLString, IndexByUUID, IsValidUUID, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import type { MJGraphConceptEntityType } from '../generated/entities/__mj';
 import { BrandKitEngine } from './BrandKitEngine';
@@ -20,6 +20,7 @@ import {
     ClampGraphMaxNodes,
     EntityReadRLSExemptOrMatchesFilterOnly,
     GraphEngine,
+    IsActivePrincipal,
     IsCanonGraph,
     IsFieldReadableByAll,
     IsGraphConceptStatusVisible,
@@ -389,7 +390,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         userOrOptions?: UserInfo | GetGraphsForScopeOptions,
         maybeOptions?: GetGraphsForScopeOptions,
     ): Promise<MJGraphEntity[]> {
-        const options = parseScopeLookupOptions(userOrOptions, maybeOptions);
+        const parsed = parseScopeLookupArgs(userOrOptions, maybeOptions);
+        if (parsed.PrincipalRejected) {
+            return [];
+        }
+        const options = parsed.Options;
         const trimmedEntity = entityName?.trim() ?? '';
         const trimmedRecord = recordId?.trim() ?? '';
         if (!trimmedEntity || !trimmedRecord) {
@@ -409,14 +414,19 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         userOrOptions?: UserInfo | GetGraphsForScopeOptions,
         maybeOptions?: GetGraphsForScopeOptions,
     ): Promise<MJGraphEntity[]> {
-        const options = parseScopeLookupOptions(userOrOptions, maybeOptions);
+        const parsed = parseScopeLookupArgs(userOrOptions, maybeOptions);
+        if (parsed.PrincipalRejected) {
+            return [];
+        }
+        const options = parsed.Options;
         const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
         if (!IsGraphDataProvider(provider)) {
             return [];
         }
 
+        const principals = resolveScopeLookupPrincipals(options);
         const graphsEntity = provider.EntityByName(GRAPHS_ENTITY);
-        if (options.User && graphsEntity && !CanPrincipalsReadEntity(graphsEntity, [options.User, ...(options.AudienceReaders ?? [])])) {
+        if (principals.length > 0 && (!graphsEntity || !CanPrincipalsReadEntity(graphsEntity, principals))) {
             return [];
         }
 
@@ -454,9 +464,18 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const runViewBatch: RunViewParams[] = [];
 
         for (const bucket of recordIdsByEntityId.values()) {
-            const expandedIds = expandScopeRecordIds(bucket.RecordIds);
-            for (let i = 0; i < expandedIds.length; i += SCOPE_BATCH_CHUNK_SIZE) {
-                const chunk = expandedIds.slice(i, i + SCOPE_BATCH_CHUNK_SIZE);
+            const { uuidIds, exactIds } = partitionScopeRecordIds(bucket.RecordIds);
+            for (let i = 0; i < uuidIds.length; i += SCOPE_BATCH_CHUNK_SIZE) {
+                const chunk = uuidIds.slice(i, i + SCOPE_BATCH_CHUNK_SIZE);
+                const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                runViewBatch.push({
+                    EntityName: GRAPHS_ENTITY,
+                    ExtraFilter: `[ScopeEntityID] = '${EscapeSQLString(bucket.EntityInfo.ID)}' AND LOWER([ScopeRecordID]) IN (${inList})${statusClause}`,
+                    ResultType: 'entity_object',
+                });
+            }
+            for (let i = 0; i < exactIds.length; i += SCOPE_BATCH_CHUNK_SIZE) {
+                const chunk = exactIds.slice(i, i + SCOPE_BATCH_CHUNK_SIZE);
                 const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
                 runViewBatch.push({
                     EntityName: GRAPHS_ENTITY,
@@ -479,9 +498,10 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return [];
         }
 
+        const primaryPrincipal = principals[0];
         const results = await RunView.FromMetadataProvider(provider).RunViews<MJGraphEntity>(
             runViewBatch,
-            options.User,
+            primaryPrincipal,
         );
 
         const candidatesById = new Map<string, MJGraphEntity>();
@@ -506,10 +526,13 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
 
         const matched = Array.from(candidatesById.values()).sort((a, b) => compareText(a.Name ?? '', b.Name ?? ''));
-        if (!options.User || matched.length === 0) {
+        if (principals.length === 0 || matched.length === 0) {
             return matched;
         }
-        return this.filterReadableGraphsAllowingStatus(matched, options.User, options);
+        return this.filterReadableGraphsAllowingStatus(matched, principals[0], {
+            ...options,
+            AudienceReaders: principals.slice(1),
+        });
     }
 
     /**
@@ -522,7 +545,11 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         userOrOptions?: UserInfo | GetGraphsForBrandOptions,
         maybeOptions?: GetGraphsForBrandOptions,
     ): Promise<MJGraphEntity[]> {
-        const options = parseBrandScopeLookupOptions(userOrOptions, maybeOptions);
+        const parsed = parseScopeLookupArgs<GetGraphsForBrandOptions>(userOrOptions, maybeOptions);
+        if (parsed.PrincipalRejected) {
+            return [];
+        }
+        const options = parsed.Options;
         const trimmedBrandId = brandId?.trim() ?? '';
         if (!trimmedBrandId) {
             return options.IncludeOrgWide
@@ -549,22 +576,55 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         user: UserInfo,
         options: GetGraphsForScopeOptions,
     ): Promise<MJGraphEntity[]> {
-        if (!options.IncludeDisabled) {
-            return this.filterReadableGraphs(graphs, user, {
-                AudienceReaders: options.AudienceReaders,
-                Provider: options.Provider,
-            });
+        if (graphs.length === 0) {
+            return [];
         }
-        const activeGraphs = graphs.filter((g) => g.Status === 'Active');
-        const disabledGraphs = graphs.filter((g) => g.Status !== 'Active');
-        const readableActive = await this.filterReadableGraphs(activeGraphs, user, {
-            AudienceReaders: options.AudienceReaders,
-            Provider: options.Provider,
-        });
         const provider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+        if (!IsGraphDataProvider(provider)) {
+            return [];
+        }
+        const graphsEntity = provider.EntityByName(GRAPHS_ENTITY);
+        if (!graphsEntity) {
+            return [];
+        }
         const principals = [user, ...(options.AudienceReaders ?? [])];
+        if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
+            return [];
+        }
+
+        const rlsCoveredByGraphPermissions =
+            !graphsEntity.FieldLevelSecurityApplies &&
+            GraphAccessPolicyRegistry.GetNodePolicy(GRAPHS_ENTITY) == null &&
+            !HasRegisteredVisibilityRule(graphsEntity, provider) &&
+            principals.every((p) => EntityReadRLSExemptOrMatchesFilterOnly(graphsEntity, p, UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID));
+
+        const statusScoped = options.IncludeDisabled ? [...graphs] : graphs.filter((g) => g.Status === 'Active');
+        let candidateGraphs: MJGraphEntity[];
+        if (rlsCoveredByGraphPermissions) {
+            candidateGraphs = statusScoped;
+        } else {
+            const refs: GraphNodeRef[] = statusScoped.map((g) => ({ EntityName: GRAPHS_ENTITY, RecordID: g.ID }));
+            const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
+                Provider: provider,
+            });
+            const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
+            candidateGraphs = statusScoped.filter((g) => visibleGraphIds.Has(g.ID));
+        }
+
+        if (!options.IncludeDisabled) {
+            return GraphEngine.Instance.FilterReadableGraphs(candidateGraphs, user, options.AudienceReaders, provider);
+        }
+
+        const activeCandidates = candidateGraphs.filter((g) => g.Status === 'Active');
+        const disabledCandidates = candidateGraphs.filter((g) => g.Status !== 'Active');
+        const readableActive = await GraphEngine.Instance.FilterReadableGraphs(
+            activeCandidates,
+            user,
+            options.AudienceReaders,
+            provider,
+        );
         const readableDisabled: MJGraphEntity[] = [];
-        for (const g of disabledGraphs) {
+        for (const g of disabledCandidates) {
             let allowed = true;
             for (const p of principals) {
                 if (!(await GraphEngine.Instance.CheckGraphPermission(p, g.ID, 'Read', provider))) {
@@ -2378,43 +2438,126 @@ function isUserInfoCandidate(value: unknown): value is UserInfo {
     );
 }
 
-function parseScopeLookupOptions(
-    userOrOptions: UserInfo | GetGraphsForScopeOptions | undefined,
-    maybeOptions: GetGraphsForScopeOptions | undefined,
-): GetGraphsForScopeOptions {
-    if (isUserInfoCandidate(userOrOptions)) {
-        return { ...(maybeOptions ?? {}), User: maybeOptions?.User ?? userOrOptions };
-    }
-    return userOrOptions ?? maybeOptions ?? {};
+interface ParsedScopeLookup<TOptions extends GetGraphsForScopeOptions> {
+    Options: TOptions;
+    PrincipalRejected: boolean;
 }
 
-function parseBrandScopeLookupOptions(
-    userOrOptions: UserInfo | GetGraphsForBrandOptions | undefined,
-    maybeOptions: GetGraphsForBrandOptions | undefined,
-): GetGraphsForBrandOptions {
-    if (isUserInfoCandidate(userOrOptions)) {
-        return { ...(maybeOptions ?? {}), User: maybeOptions?.User ?? userOrOptions };
-    }
-    return userOrOptions ?? maybeOptions ?? {};
-}
+function parseScopeLookupArgs<TOptions extends GetGraphsForScopeOptions>(
+    userOrOptions: UserInfo | TOptions | undefined,
+    maybeOptions: TOptions | undefined,
+): ParsedScopeLookup<TOptions> {
+    const empty = {} as TOptions;
 
-function expandScopeRecordIds(recordIds: readonly string[]): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const add = (val: string): void => {
-        if (!seen.has(val)) {
-            seen.add(val);
-            out.push(val);
+    if (isUserInfoCandidate(userOrOptions)) {
+        if (!IsActivePrincipal(userOrOptions)) {
+            LogError('CanonGraphEngine: rejected inactive positional caller principal.');
+            return { Options: empty, PrincipalRejected: true };
         }
+        if (maybeOptions !== undefined) {
+            if (maybeOptions == null || typeof maybeOptions !== 'object') {
+                LogError('CanonGraphEngine: invalid options object supplied alongside positional user.');
+                return { Options: empty, PrincipalRejected: true };
+            }
+            if ('User' in maybeOptions) {
+                const optUser = maybeOptions.User;
+                if (!isUserInfoCandidate(optUser) || !IsActivePrincipal(optUser) || !UUIDsEqual(userOrOptions.ID, optUser.ID)) {
+                    LogError('CanonGraphEngine: conflicting or invalid options.User alongside positional caller principal.');
+                    return { Options: empty, PrincipalRejected: true };
+                }
+            }
+        }
+        const merged = { ...(maybeOptions ?? {}), User: userOrOptions } as TOptions;
+        if (hasInvalidAudienceReaders(merged)) {
+            return { Options: empty, PrincipalRejected: true };
+        }
+        return { Options: merged, PrincipalRejected: false };
+    }
+
+    if (maybeOptions !== undefined) {
+        LogError('CanonGraphEngine: positional caller principal was supplied as an invalid or missing UserInfo.');
+        return { Options: empty, PrincipalRejected: true };
+    }
+
+    if (userOrOptions !== undefined) {
+        if (userOrOptions == null || typeof userOrOptions !== 'object') {
+            LogError('CanonGraphEngine: invalid scope lookup options argument.');
+            return { Options: empty, PrincipalRejected: true };
+        }
+        const opts = userOrOptions;
+        if ('User' in opts && (!isUserInfoCandidate(opts.User) || !IsActivePrincipal(opts.User))) {
+            LogError('CanonGraphEngine: explicit options.User is missing or inactive.');
+            return { Options: empty, PrincipalRejected: true };
+        }
+        if (hasInvalidAudienceReaders(opts)) {
+            return { Options: empty, PrincipalRejected: true };
+        }
+        return { Options: opts, PrincipalRejected: false };
+    }
+
+    return { Options: empty, PrincipalRejected: false };
+}
+
+function hasInvalidAudienceReaders(options: GetGraphsForScopeOptions): boolean {
+    if (!('AudienceReaders' in options) || options.AudienceReaders === undefined) {
+        return false;
+    }
+    if (!Array.isArray(options.AudienceReaders)) {
+        LogError('CanonGraphEngine: AudienceReaders must be an array of active UserInfo principals.');
+        return true;
+    }
+    if (options.AudienceReaders.length === 0 && !options.User) {
+        LogError('CanonGraphEngine: empty AudienceReaders supplied with no User.');
+        return true;
+    }
+    for (const reader of options.AudienceReaders) {
+        if (!IsActivePrincipal(reader)) {
+            LogError('CanonGraphEngine: AudienceReaders contains an inactive or invalid principal.');
+            return true;
+        }
+    }
+    return false;
+}
+
+function resolveScopeLookupPrincipals(options: GetGraphsForScopeOptions): UserInfo[] {
+    const out: UserInfo[] = [];
+    const seenIds = new UUIDSet();
+    const append = (principal: UserInfo | undefined): void => {
+        if (!IsActivePrincipal(principal) || seenIds.Has(principal.ID)) {
+            return;
+        }
+        seenIds.Add(principal.ID);
+        out.push(principal);
     };
-    for (const id of recordIds) {
-        add(id);
-        if (IsValidUUID(id)) {
-            add(id.toLowerCase());
-            add(id.toUpperCase());
-        }
+    append(options.User);
+    for (const reader of options.AudienceReaders ?? []) {
+        append(reader);
     }
     return out;
+}
+
+function partitionScopeRecordIds(recordIds: readonly string[]): { uuidIds: string[]; exactIds: string[] } {
+    const uuidIds: string[] = [];
+    const exactIds: string[] = [];
+    const seenUuids = new Set<string>();
+    const seenExact = new Set<string>();
+    for (const raw of recordIds) {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            continue;
+        }
+        if (IsValidUUID(trimmed)) {
+            const lower = NormalizeUUID(trimmed);
+            if (!seenUuids.has(lower)) {
+                seenUuids.add(lower);
+                uuidIds.push(lower);
+            }
+        } else if (!seenExact.has(trimmed)) {
+            seenExact.add(trimmed);
+            exactIds.push(trimmed);
+        }
+    }
+    return { uuidIds, exactIds };
 }
 
 function matchesScopeTargets(

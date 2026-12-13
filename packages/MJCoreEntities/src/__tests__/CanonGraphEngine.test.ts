@@ -144,7 +144,7 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
         const graphReads = provider.ReadsOf('MJ: Graphs');
         expect(graphReads).toHaveLength(1);
         expect(graphReads[0].Filter).toContain(`[ScopeEntityID] = '${PRODUCTS_ENTITY_ID}'`);
-        expect(graphReads[0].Filter).toContain('[ScopeRecordID] IN');
+        expect(graphReads[0].Filter).toContain('LOWER([ScopeRecordID]) IN');
     });
 
     it('GetGraphsForScopes batches multiple entities and record IDs into a single RunViews batch', async () => {
@@ -224,5 +224,187 @@ describe('CanonGraphEngine polymorphic scope helpers', () => {
             GRAPH_CHILD_BRAND_ID,
             GRAPH_RESTRICTED_BRAND_ID,
         ]);
+    });
+
+    it('does not replace a restricted caller with an options user', async () => {
+        const graphs = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, restrictedUser, {
+            Provider: provider,
+            User: analyst,
+        });
+        expect(graphs.map((g) => g.ID)).not.toContain(GRAPH_RESTRICTED_BRAND_ID);
+    });
+
+    it('honors audience restrictions without a positional caller', async () => {
+        const graphs = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+            Provider: provider,
+            AudienceReaders: [restrictedUser],
+        });
+        expect(graphs.map((g) => g.ID)).not.toContain(GRAPH_RESTRICTED_BRAND_ID);
+        expect(graphs.map((g) => g.ID)).toEqual([GRAPH_CHILD_BRAND_ID]);
+    });
+
+    it('fails closed when the required principal cannot be established and enforces permissions on disabled graphs', async () => {
+        const missingPositional = await CanonGraphEngine.Instance.GetGraphsForBrand(
+            BRAND_CHILD_ID,
+            null as unknown as typeof restrictedUser,
+            { Provider: provider },
+        );
+        expect(missingPositional).toEqual([]);
+
+        const explicitUndefinedUserOpt = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+            Provider: provider,
+            User: undefined,
+        });
+        expect(explicitUndefinedUserOpt).toEqual([]);
+
+        const emptyAudienceOpt = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+            Provider: provider,
+            AudienceReaders: [],
+        });
+        expect(emptyAudienceOpt).toEqual([]);
+
+        const invalidAudienceOpt = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, {
+            Provider: provider,
+            AudienceReaders: [analyst, null as unknown as typeof restrictedUser],
+        });
+        expect(invalidAudienceOpt).toEqual([]);
+
+        const conflictingIdentity = await CanonGraphEngine.Instance.GetGraphsForBrand(BRAND_CHILD_ID, analyst, {
+            Provider: provider,
+            User: restrictedUser,
+        });
+        expect(conflictingIdentity).toEqual([]);
+
+        // Disabled graph restricted to Analyst must NOT leak to restrictedUser even with IncludeDisabled: true
+        const rows = buildRows();
+        rows['MJ: Graph Permissions'].push({
+            ID: 'perm-disabled-analyst-only',
+            GraphID: GRAPH_CHILD_DISABLED_ID,
+            RoleID: 'role-Analyst',
+            UserID: null,
+            PermissionLevel: 'Read',
+        });
+        const rlsProvider = new FakeGraphProvider();
+        rlsProvider.Reset(rows, [
+            ...StandardEntitySpecs(),
+            {
+                ID: BRANDS_ENTITY_ID,
+                Name: 'MJ: Brands',
+                NameField: 'Name',
+            },
+            { ID: PRODUCTS_ENTITY_ID, Name: 'Products', NameField: 'Name' },
+            { ID: '22222222-2222-4222-8222-222222222299', Name: 'MJ: Graph Permissions', NameField: 'ID' },
+        ]);
+        const graphsForRestrictedWithDisabled = await CanonGraphEngine.Instance.GetGraphsForBrand(
+            BRAND_CHILD_ID,
+            restrictedUser,
+            { Provider: rlsProvider, IncludeDisabled: true },
+        );
+        expect(graphsForRestrictedWithDisabled.map((g) => g.ID)).toEqual([GRAPH_CHILD_BRAND_ID]);
+
+        // Entity read denial on MJ: Graphs also blocks disabled graphs (not just active graphs)
+        const noReadSpecs = [
+            ...StandardEntitySpecs({ 'MJ: Graphs': { ReadRoles: ['Analyst'] } }),
+            { ID: BRANDS_ENTITY_ID, Name: 'MJ: Brands', NameField: 'Name' },
+            { ID: PRODUCTS_ENTITY_ID, Name: 'Products', NameField: 'Name' },
+            { ID: '22222222-2222-4222-8222-222222222299', Name: 'MJ: Graph Permissions', NameField: 'ID' },
+        ];
+        const denyEntityProvider = new FakeGraphProvider();
+        denyEntityProvider.Reset(buildRows(), noReadSpecs);
+        const deniedDisabled = await CanonGraphEngine.Instance.GetGraphsForBrand(
+            BRAND_CHILD_ID,
+            restrictedUser,
+            { Provider: denyEntityProvider, IncludeDisabled: true },
+        );
+        expect(deniedDisabled).toEqual([]);
+
+        // RLS (RowFiltered) on MJ: Graphs routes both active and disabled graphs through FilterNodesForUser
+        const rlsSpecs = [
+            ...StandardEntitySpecs({ 'MJ: Graphs': { ReadRoles: 'all', RowFiltered: true } }),
+            { ID: BRANDS_ENTITY_ID, Name: 'MJ: Brands', NameField: 'Name' },
+            { ID: PRODUCTS_ENTITY_ID, Name: 'Products', NameField: 'Name' },
+            { ID: '22222222-2222-4222-8222-222222222299', Name: 'MJ: Graph Permissions', NameField: 'ID' },
+        ];
+        const rowFilteredProvider = new FakeGraphProvider();
+        rowFilteredProvider.Reset(rows, rlsSpecs);
+        const withRls = await CanonGraphEngine.Instance.GetGraphsForBrand(
+            BRAND_CHILD_ID,
+            restrictedUser,
+            { Provider: rowFilteredProvider, IncludeDisabled: true },
+        );
+        expect(withRls.map((g) => g.ID)).toEqual([GRAPH_CHILD_BRAND_ID]);
+    });
+
+    it('uses LOWER([ScopeRecordID]) for UUID scopes so mixed-case stored UUIDs match case-insensitively while preserving exact case for non-UUID text keys', async () => {
+        const mixedCaseUuidGraphId = '11111111-1111-4111-8111-111111119099';
+        const textUpperGraphId = '11111111-1111-4111-8111-111111119098';
+        const textLowerGraphId = '11111111-1111-4111-8111-111111119097';
+        const rows = buildRows();
+        rows['MJ: Graphs'].push(
+            {
+                ID: mixedCaseUuidGraphId,
+                Name: 'Mixed Case UUID Brand Canon',
+                GraphTypeID: IDS.GraphTypeCanon,
+                GraphType: 'Canon',
+                LoadMode: 'Preload',
+                Status: 'Active',
+                ScopeEntityID: BRANDS_ENTITY_ID,
+                ScopeRecordID: 'BbBbBbBb-bBbB-4BbB-8bBb-bBbBbBbB0002',
+            },
+            {
+                ID: textUpperGraphId,
+                Name: 'Text Key Upper Canon',
+                GraphTypeID: IDS.GraphTypeCanon,
+                GraphType: 'Canon',
+                LoadMode: 'Preload',
+                Status: 'Active',
+                ScopeEntityID: PRODUCTS_ENTITY_ID,
+                ScopeRecordID: 'acct-ABC',
+            },
+            {
+                ID: textLowerGraphId,
+                Name: 'Text Key Lower Canon',
+                GraphTypeID: IDS.GraphTypeCanon,
+                GraphType: 'Canon',
+                LoadMode: 'Preload',
+                Status: 'Active',
+                ScopeEntityID: PRODUCTS_ENTITY_ID,
+                ScopeRecordID: 'acct-abc',
+            },
+        );
+        rows['MJ: Graph Permissions'].push(
+            { ID: 'perm-mixed-uuid', GraphID: mixedCaseUuidGraphId, RoleID: 'role-Analyst', UserID: null, PermissionLevel: 'Read' },
+            { ID: 'perm-text-upper', GraphID: textUpperGraphId, RoleID: 'role-Analyst', UserID: null, PermissionLevel: 'Read' },
+            { ID: 'perm-text-lower', GraphID: textLowerGraphId, RoleID: 'role-Analyst', UserID: null, PermissionLevel: 'Read' },
+        );
+        const caseProvider = new FakeGraphProvider();
+        caseProvider.Reset(rows, [
+            ...StandardEntitySpecs(),
+            { ID: BRANDS_ENTITY_ID, Name: 'MJ: Brands', NameField: 'Name' },
+            { ID: PRODUCTS_ENTITY_ID, Name: 'Products', NameField: 'Name' },
+            { ID: '22222222-2222-4222-8222-222222222299', Name: 'MJ: Graph Permissions', NameField: 'ID' },
+        ]);
+
+        const uuidGraphs = await CanonGraphEngine.Instance.GetGraphsForScope(
+            'MJ: Brands',
+            BRAND_CHILD_ID.toLowerCase(),
+            analyst,
+            { Provider: caseProvider },
+        );
+        expect(uuidGraphs.map((g) => g.ID)).toContain(mixedCaseUuidGraphId);
+        const uuidRead = caseProvider.ReadsOf('MJ: Graphs').find((r) => r.Filter.includes(BRANDS_ENTITY_ID));
+        expect(uuidRead?.Filter).toContain(`LOWER([ScopeRecordID]) IN ('${BRAND_CHILD_ID.toLowerCase()}')`);
+
+        caseProvider.ReadLog = [];
+        const textGraphs = await CanonGraphEngine.Instance.GetGraphsForScope(
+            'products',
+            'acct-ABC',
+            analyst,
+            { Provider: caseProvider },
+        );
+        expect(textGraphs.map((g) => g.ID)).toEqual([textUpperGraphId]);
+        const textRead = caseProvider.ReadsOf('MJ: Graphs').find((r) => r.Filter.includes(PRODUCTS_ENTITY_ID));
+        expect(textRead?.Filter).toContain(`[ScopeRecordID] IN ('acct-ABC')`);
+        expect(textRead?.Filter).not.toContain('LOWER([ScopeRecordID])');
     });
 });
