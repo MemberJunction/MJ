@@ -1,21 +1,19 @@
 # @memberjunction/clustering-engine
 
-Framework-agnostic clustering and dimensionality-reduction engine for MemberJunction with persistence to `MJ: Cluster Analysis` and `MJ: Cluster Analysis Clusters`.
+Framework-agnostic clustering and dimensionality-reduction engine for MemberJunction with pluggable algorithm drivers, streaming execution at 100K+ scale, bounded sampled metrics/projection, centroid-nearest LLM cluster naming, and persistence to `MJ: Cluster Analysis` and `MJ: Cluster Analysis Clusters`.
 
 ## Features
 
-- **Algorithms**: K-Means (with K-Means++ initialization), X-Means BIC-guided binary splitting, and DBSCAN via `@memberjunction/ai-vectors-memory`.
-- **Automatic K Selection**: `SuggestK` defaults to bounded sampled silhouette scoring (`Strategy: 'silhouette'`), and also supports BIC-guided recursive X-Means (`Strategy: 'xmeans'`) and the legacy elbow heuristic (`Strategy: 'elbow'`). In `RunPipeline`, omitting `K` or setting `AutoK: true` runs BIC-guided splitting (or the configured `Strategy`) automatically without manual `K` selection.
-- **Per-Stage Latency Telemetry**: `RunPipeline` records high-resolution `StageTimingsMs` (`FetchMs`, `ClusterMs`, `SilhouetteMs`, `UmapMs`, `NamingMs`, `TotalMs`) on `ClusterMetrics` and persists them alongside `MJ: Cluster Analysis` metrics.
-- **Benchmark Harness**: `benchmarks/stage-timings.mjs` measures all five pipeline stages across `n = 500`, `5,000`, and `50,000` vectors for repeatable latency profiling.
-- **Deterministic Reproducibility**: Supply an optional `Seed` in `ClusterConfig` to seed K-Means++ initialization, X-means splitting, DBSCAN visit/tie-breaking order, UMAP/PCA dimensionality reduction, and sampled silhouette evaluation. Unseeded K-Means runs automatically generate and record a deterministic 32-bit unsigned `Seed` so persisted analyses re-run identically.
-- **Bounded Silhouette Scoring**: Evaluates exact pairwise silhouette scores when `n <= SilhouetteSampleSize`, and switches to uniform bounded sampling (`SilhouetteSampleSize`, default `2,500`, clamped to `[2, 10000]`) with `SilhouetteSampled = true` when `n` exceeds the cap.
-- **Persistence & Reload**: `SaveAnalysis`, `LoadAnalysisConfig`, `ReloadAndRunAnalysis`, `ParsePersistedConfig`, and `ParsePersistedMetrics` persist and restore `Seed`, `SilhouetteSampleSize`, `AutoK`, `Strategy`, and `StageTimingsMs` cleanly while remaining backward-compatible with historical `MJ: Cluster Analysis` records.
-- **Dimensionality Reduction**: 2D and 3D scatter projection using UMAP (`umap-js`) with deterministic PCA fallback.
-- **Vector Source Adapters & Keyset Streaming**: Includes `InMemoryVectorSource` and `EntityDocumentVectorSource` (`IClusterVectorSource`), both supporting buffered `FetchVectors(config)` (preserving small-n `MaxRecords` defaults) and keyset-paginated `StreamVectors(config, pageSize)` (`AfterKey`, `OrderBy: 'ID ASC'`, `ResultType: 'simple'`, `SkipTotalRowCount: true`) to stream arbitrarily large corpora (>5,000 rows) in bounded chunks without hitting the legacy 5,000-row ceiling.
-- **L2 / Cosine Normalization Utilities**: Exports `NormalizeVectorL2`, `NormalizeBatchL2`, `NormalizeCentroidsL2`, `VectorNormL2`, `CosineSimilarity`, and `SquaredL2Distance` with zero-vector safety so L2 distance rankings match cosine similarity exactly and centroids stay unit-normalized for downstream scoring.
-- **Pluggable Algorithm Drivers**: Defines `IClusterAlgorithmDriver`, `@RequiresSubclass()` abstract `BaseClusterAlgorithm` (with `SupportsStreaming` and optional `ClusterStream(vectorStream, config, context)`), `ClusterDriverCapabilities`, `ClusterDriverContext`, and `VectorClusterResult`, with `InProcessClusterDriver` (`'InProcess'`) and `RemoteEMeansClusterDriver` (`'RemoteEMeans'`) registered with `MJGlobal.Instance.ClassFactory`.
-- **Config & Corpus-Size Driver Selection**: `ClusteringEngine.ResolveDriver(config, vectorCount)` preserves `ClusterConfig.Algorithm` (`'kmeans' | 'dbscan'`) as the user-facing choice while resolving explicit `DriverKey` overrides, routing corpora above `LargeScaleThreshold` (default `50,000`) to a compatible registered large-scale driver (`LargeScaleDriverKey`, default `'RemoteEMeans'`, or highest-priority compatible registration), or falling back cleanly to `'InProcess'` (with optional `MaxInProcessVectors` safety ceiling). All downstream pipeline stages (UMAP/PCA projection, LLM naming, and `MJ: Cluster Analysis` persistence) remain unified in `ClusteringEngine`.
+- **Pluggable Algorithm Drivers (`BaseClusterAlgorithm` / `IClusterAlgorithmDriver`)**: Resolved via `MJGlobal.Instance.ClassFactory`. Ships with `InProcessClusterDriver` (`'InProcess'`, backed by `@memberjunction/ai-vectors-memory`) and `RemoteEMeansClusterDriver` (`'RemoteEMeans'`, streaming HTTP client for Meta FAIR's Faiss e-means microservice).
+- **Config & Corpus-Size Driver Selection**: `ClusteringEngine.ResolveDriver(config, vectorCount)` keeps `ClusterConfig.Algorithm` (`'kmeans' | 'dbscan'`) as the user-facing choice while resolving explicit `DriverKey` overrides, auto-routing corpora above `LargeScaleThreshold` (default `50,000`) to a compatible configured large-scale driver (`LargeScaleDriverKey`, default `'RemoteEMeans'`), or falling back cleanly to `'InProcess'` (enforcing optional `MaxInProcessVectors`).
+- **True Streaming Pipeline (`StreamVectors -> ClusterStream`)**: When a streaming-capable driver (`Capabilities.SupportsStreaming` + `ClusterStream`) is selected and the `IClusterVectorSource` provides `StreamVectors` (such as `EntityDocumentVectorSource` keyset `AfterKey` pagination), `ClusteringEngine.RunPipeline` pipes bounded `VectorChunk` batches directly into `driver.ClusterStream` without buffering all `n` embeddings in Node memory.
+- **Automatic K Selection (`AutoK` & `SuggestK`)**: `SuggestK` supports bounded sampled silhouette scoring (`Strategy: 'silhouette'`, default), BIC-guided recursive X-Means (`Strategy: 'xmeans'`), and the elbow heuristic (`Strategy: 'elbow'`). In `RunPipeline`, omitting `K` or setting `AutoK: true` discovers `K` automatically — both in-process via `XMeansCluster` and in streaming mode via a bounded `Seed`-controlled reservoir sample (`SilhouetteSampleSize`, default `2,500`) prior to starting the remote streaming session.
+- **Deterministic `Seed` Reproducibility**: Supplying `Seed` in `ClusterConfig` seeds K-Means++ initialization, X-means splitting, DBSCAN visitation/tie-breaking order, UMAP/PCA dimensionality reduction, sampled silhouette evaluation, reservoir sampling, and stratified UMAP sampling. Unseeded K-Means runs generate and persist a deterministic 32-bit unsigned `Seed` so saved analyses reload identically.
+- **Bounded Sampled Silhouette Scoring**: Computes exact pairwise silhouette scores when `n <= SilhouetteSampleSize`, and switches to uniform bounded sampling (`SilhouetteSampleSize`, default `2,500`, clamped to `[2, 10000]`) with `SilhouetteSampled = true` when `n` exceeds the cap.
+- **Sampled UMAP Projection (`UmapSampleSize`)**: When `n <= UmapSampleSize` (default `DEFAULT_UMAP_SAMPLE_SIZE = 5,000`), `DimensionalityReducer` projects all `n` vectors to 2D/3D (`ProjectionSampled = false`). When `n > UmapSampleSize`, `ClusteringEngine` embeds **cluster centroids plus a deterministic stratified seeded sample** of up to `UmapSampleSize` points (`ProjectionSampled = true`, `ProjectionSampleSize <= UmapSampleSize`), preserving visual cluster topology in bounded time and heap memory while keeping full `RecordCount` and `ClusterInfo.MemberCount` counts exact.
+- **Bounded Centroid-Nearest Representative Naming (`ClusterNamer`)**: Uses `BoundedClusterTopMSelector` (per-cluster bounded max-heaps of capacity `RepresentativeSampleSize`, default `12`, in `O(k * m)` memory) over driver `DistancesToCentroid` or streaming centroid distances to feed the closest representatives per cluster to `ClusterNamer` without holding `n` embeddings in memory.
+- **Per-Stage Latency Telemetry**: `RunPipeline` records `StageTimingsMs` (`FetchMs`, `ClusterMs`, `SilhouetteMs`, `UmapMs`, `NamingMs`, `TotalMs`) on `ClusterMetrics`.
+- **Persistence & Reload**: `SaveAnalysis`, `LoadAnalysisConfig`, `ReloadAndRunAnalysis`, `ParsePersistedConfig`, and `ParsePersistedMetrics` persist and restore `Seed`, `SilhouetteSampleSize`, `UmapSampleSize`, `RepresentativeSampleSize`, `AutoK`, `Strategy`, `DriverKey`, `ProjectionSampled`, `ProjectionSampleSize`, and `StageTimingsMs` while redacting runtime credentials (`ApiKey`, embedded URL userinfo) and remaining backward-compatible with historical records.
 
 ## Quick Start
 
@@ -38,70 +36,69 @@ const config = {
     DistanceMetric: 'euclidean' as const,
     Seed: 42,
     SilhouetteSampleSize: 2500,
+    UmapSampleSize: 5000,
+    RepresentativeSampleSize: 12,
 };
 
 const result = await engine.RunPipeline(config, source, contextUser);
 console.log('Stage timings (ms):', result.Metrics.StageTimingsMs);
-const analysisId = await engine.SaveAnalysis(result, config, { Name: 'Segmentation', UserID: contextUser.ID }, contextUser, provider);
+console.log('Projection sampled:', result.Metrics.ProjectionSampled, result.Metrics.ProjectionSampleSize);
+
+const analysisId = await engine.SaveAnalysis(
+    result,
+    config,
+    { Name: 'Segmentation', UserID: contextUser.ID },
+    contextUser,
+    provider,
+);
 const rerun = await engine.ReloadAndRunAnalysis(analysisId!, source, contextUser, provider);
 ```
 
-## Pluggable Algorithm Drivers & Streaming
+## Driver Architecture & Streaming Pipeline
 
-`@memberjunction/clustering-engine` exposes a ClassFactory-resolved driver contract (`IClusterAlgorithmDriver` / `BaseClusterAlgorithm`) so clustering execution strategies can be swapped or extended without modifying pipeline orchestration:
+`@memberjunction/clustering-engine` separates **algorithm choice** (`ClusterConfig.Algorithm`) from **execution strategy** (`BaseClusterAlgorithm` resolved through `MJGlobal.Instance.ClassFactory`):
 
-- **`BaseClusterAlgorithm` / `IClusterAlgorithmDriver`**: Declares `DriverKey`, `Capabilities` (`ClusterDriverCapabilities`), `SupportsStreaming`, `Cluster(vectors, config, context)`, and optional `ClusterStream(vectorStream, config, context)` returning a `VectorClusterResult` (including optional `DistancesToCentroid` and `DistanceKeys` for streaming/out-of-core drivers). Decorated with `@RequiresSubclass()` so resolving an unregistered driver key fails loudly.
-- **`EntityDocumentVectorSource.StreamVectors(config, pageSize)`**: Streams `MJ: Entity Record Documents` in bounded `VectorChunk` batches (`DEFAULT_VECTOR_STREAM_PAGE_SIZE = 2_000`, capped at `MAX_VECTOR_STREAM_PAGE_SIZE = 5_000`) using keyset `AfterKey` seek pagination (`OrderBy: 'ID ASC'`, `ResultType: 'simple'`, `BypassCache: true`), honoring optional `ClusterConfig.MaxVectors` while leaving `FetchVectors` small-n limits unchanged.
-- **`VectorNormalization`**: `NormalizeVectorL2` and `NormalizeBatchL2` convert `number[]`, `Float32Array`, and `ClusterInputVector[]` embeddings to unit L2 norm (returning zero-filled vectors safely for zero inputs) so L2 distance rankings match cosine similarity (`||u - v||^2 = 2 - 2 cos(u, v)`), and `NormalizeCentroidsL2` re-normalizes returned centroid vectors/maps after averaging.
-- **`InProcessClusterDriver`**: Default driver decorated with `@RegisterClass(BaseClusterAlgorithm, 'InProcess')`. Delegates Lloyd K-Means, X-Means / `SuggestK` auto-K selection, and DBSCAN to `SimpleVectorService` with full `Seed` and bounded sampled silhouette parity.
-- **`RemoteEMeansClusterDriver`**: Optional remote streaming driver decorated with `@RegisterClass(BaseClusterAlgorithm, 'RemoteEMeans')` targeting the standalone Python Faiss e-means HTTP service (`services/emeans/app.py`). Configured via `MJ_EMEANS_SERVICE_URL` (and optional `MJ_EMEANS_API_KEY` / `MJ_EMEANS_ALLOWED_HOSTS`) or `ClusterConfig.DriverOptions` (`RemoteEMeansConfig`), it streams vector chunks incrementally via `ClusterStream` using compact binary Float32 framing (`application/octet-stream`), L2-normalizes outgoing chunks for `DistanceMetric: 'cosine'`, forwards `Seed`, re-normalizes returned centroids via `NormalizeCentroidsL2`, enforces SSRF and credential-exfiltration guards, cleans up aborted remote sessions (`DELETE /v1/sessions/:id`), and strips `ApiKey` / URL credentials prior to `MJ: Cluster Analysis` persistence.
-- **`ClusteringEngine.ResolveDriver(config, vectorCount)`**: Resolves the clustering driver via `MJGlobal.Instance.ClassFactory`:
-  - **`DriverKey`**: Explicit driver key override; throws loudly if unregistered or incompatible with `config.Algorithm`, `config.DistanceMetric`, or `AutoK`.
-  - **`LargeScaleThreshold`** (default `DEFAULT_LARGE_SCALE_THRESHOLD` = `50_000`) & **`LargeScaleDriverKey`** (default `DEFAULT_LARGE_SCALE_DRIVER_KEY` = `'RemoteEMeans'`): When `DriverKey` is omitted and `vectorCount > LargeScaleThreshold`, routes to the preferred configured large-scale driver (or highest-priority compatible configured large-scale driver) whose `Capabilities` support the requested algorithm, metric, and `AutoK` mode; when `RemoteEMeansClusterDriver` is unconfigured (`IsConfigured() === false`), falls back cleanly to `'InProcess'`.
-  - **`MaxInProcessVectors`**: Optional hard safety ceiling enforced when executing via an `'in-process'` driver so oversized runs without a compatible large-scale driver fail fast rather than exhausting memory.
-- **`EnsureClusterDriversRegistered()` / `LoadInProcessClusterDriver()` / `LoadRemoteEMeansClusterDriver()`**: Tree-shaking guard helpers invoked at module initialization so bundlers preserve built-in `@RegisterClass` registrations.
+| Export | Kind | Purpose |
+|---|---|---|
+| `IClusterAlgorithmDriver` / `BaseClusterAlgorithm` | Interface / Abstract Class (`@RequiresSubclass()`) | Enforces cancellation (`AbortSignal`), context budgets, capability validation, and optional `ClusterStream(vectorStream, config, context)` |
+| `InProcessClusterDriver` | Class (`@RegisterClass(BaseClusterAlgorithm, 'InProcess')`) | Default in-process driver delegating Lloyd K-Means, X-Means/`SuggestK` auto-K, and DBSCAN to `SimpleVectorService` |
+| `RemoteEMeansClusterDriver` | Class (`@RegisterClass(BaseClusterAlgorithm, 'RemoteEMeans')`) | Streaming HTTP driver targeting the standalone Python Faiss e-means microservice (`services/emeans/app.py`) |
+| `EntityDocumentVectorSource` | Class (`IClusterVectorSource`) | Provides small-n `FetchVectors`, lightweight `CountVectors` (`ResultType: 'count_only'`), and keyset `AfterKey` `StreamVectors` (`DEFAULT_VECTOR_STREAM_PAGE_SIZE = 2_000`, max `5_000`) |
+| `SeededReservoirSampler` / `BoundedClusterTopMSelector` | Streaming Utilities | `O(sampleSize)` deterministic reservoir sampling and `O(k * m)` per-cluster top-m centroid-nearest representative selection |
+| `VectorNormalization` | Utilities | `NormalizeVectorL2`, `NormalizeBatchL2`, `NormalizeCentroidsL2`, `CosineSimilarity`, and `SquaredL2Distance` with zero-vector safety |
+| `EnsureClusterDriversRegistered()` | Function | Tree-shaking guard retaining built-in `@RegisterClass` drivers |
 
-See the [Faiss E-Means Service README](./services/emeans/README.md) for deployment and endpoint configuration details.
+### Automatic Large-Scale Streaming Flow
 
-```typescript
-import {
-    ClusteringEngine,
-    DefaultClusterConfig,
-    InMemoryVectorSource,
-} from '@memberjunction/clustering-engine';
+1. **Threshold Detection**: When `DriverKey` is omitted and a compatible streaming large-scale driver is configured (`IsConfigured(config) === true`), `ClusteringEngine` checks `vectorSource.CountVectors(config)` (a lightweight `count_only` query on `EntityDocumentVectorSource`) without materializing vectors. Corpora `<= LargeScaleThreshold` (`50,000` by default) remain on `InProcessClusterDriver` with unchanged `MaxRecords` defaults.
+2. **Sampled Auto-K (when `K` is omitted / `AutoK: true`)**: If the selected streaming driver reports `SupportsAutoK: false` (such as `RemoteEMeans`), `ClusteringEngine` draws a deterministic `Seed`-controlled reservoir sample (`SilhouetteSampleSize`, default `2,500`) from `StreamVectors`, resolves `K` via `SuggestK`, and forwards `K` to `ClusterStream`.
+3. **Chunked Ingestion & Bounded Reservoir**: `ClusteringEngine` pipes `StreamVectors` directly into `driver.ClusterStream` while maintaining a bounded `SeededReservoirSampler` (`max(UmapSampleSize, SilhouetteSampleSize)` items, default `5,000`).
+4. **Sampled UMAP & Silhouette**: Silhouette scoring (when omitted by the remote driver) runs on `<= SilhouetteSampleSize` sampled points, and UMAP embeds cluster centroids plus a stratified seeded sample of `<= UmapSampleSize` points (`ProjectionSampled = true`, `ProjectionSampleSize <= UmapSampleSize`).
+5. **Centroid-Nearest LLM Naming**: `BoundedClusterTopMSelector` retains strictly the top-`RepresentativeSampleSize` (`12` by default) nearest-to-centroid members per cluster (`O(k * m)` memory) and passes them closest-first to `ClusterNamer.NameClusters`.
 
-const engine = new ClusteringEngine();
-const result = await engine.RunPipeline(
-    {
-        ...DefaultClusterConfig(),
-        Algorithm: 'kmeans',
-        K: 4,
-        DistanceMetric: 'cosine',
-        LargeScaleThreshold: 50_000,   // Auto-routes above 50K when a compatible large-scale driver is registered
-        LargeScaleDriverKey: 'RemoteEMeans',
-        MaxInProcessVectors: 100_000,  // Optional safety cap for in-process fallback
-        Seed: 42,
-    },
-    new InMemoryVectorSource(vectors),
-    contextUser,
-);
-console.log('Executed via driver:', result.Metrics.DriverKey);
-```
+## Remote E-Means Configuration (`RemoteEMeansClusterDriver`)
+
+Configure the external Python Faiss e-means service (`services/emeans/app.py`) via environment variables or `ClusterConfig.DriverOptions` (`RemoteEMeansConfig`):
+
+| Variable / Option | Default | Purpose |
+|---|---|---|
+| `MJ_EMEANS_SERVICE_URL` / `DriverOptions.ServiceUrl` | *(unset)* | Base HTTP(S) URL of the Faiss e-means service. When unset, `IsConfigured()` returns `false` and `ResolveDriver` falls back to `'InProcess'`. |
+| `MJ_EMEANS_API_KEY` / `DriverOptions.ApiKey` | *(unset)* | Optional Bearer / custom-header credential (automatically redacted before `SaveAnalysis` persists `Configuration`). |
+| `MJ_EMEANS_ALLOWED_HOSTS` / `DriverOptions.AllowedHosts` | *(unset)* | Comma-separated host allowlist guarding dynamic `ServiceUrl` overrides and preventing credential exfiltration. |
+| `DriverOptions.AllowServiceUrlOverride` | `false` | Explicit opt-in required to override a server-configured `MJ_EMEANS_SERVICE_URL` origin with `DriverOptions.ServiceUrl`. |
+| `DriverOptions.BatchSize` | `2_000` | Vectors per HTTP streaming chunk (`POST /v1/sessions/:id/chunks`). |
+| `DriverOptions.BinaryUpload` | `true` | Sends compact little-endian Float32 frames (`application/octet-stream`) instead of JSON. |
+| `DriverOptions.Epochs` / `BatchLaw` | `5` / `'auto'` | Forwarded to Faiss `NumpyEmeans` / `Emeans` (`'auto' | 'quality' | 'throughput'`). |
+| `DriverOptions.TimeoutMs` / `MaxRetries` | `120_000` / `2` | Per-request timeout and bounded exponential-backoff retries on `429`/`5xx`/network errors. |
+
+See the [Faiss E-Means Service README](./services/emeans/README.md) for Python installation, GPU acceleration (`EMEANS_USE_GPU=true`), and HTTP endpoint details.
 
 ## Benchmark Harness
 
-Run the repeatable multi-scale benchmark harness to measure per-stage latency at `n = 500`, `5,000`, and `50,000` (16 dimensions, 5 clusters, `SilhouetteSampleSize = 2,500`, `Seed = 42`):
+Run the multi-scale benchmark harness to measure per-stage latency at `n = 500`, `5,000`, and `50,000` (16 dimensions, 5 clusters, `SilhouetteSampleSize = 2,500`, `Seed = 42`):
 
 ```bash
 node packages/AI/Clustering/benchmarks/stage-timings.mjs
 ```
 
-### Reference Baseline Latencies
-
-| Corpus Size (`n`) | `FetchMs` | `ClusterMs` | `SilhouetteMs` | `UmapMs` | `NamingMs` | `TotalMs` |
-|---:|---:|---:|---:|---:|---:|---:|
-| `500` | ~0.02 | ~2.9 | ~5.3 | ~359 | ~0.05 | ~368 |
-| `5,000` | ~0.01 | ~7.5 | ~94.0 | ~3,470 | ~0.16 | ~3,573 |
-| `50,000` | ~0.11 | ~86.1 | ~126.2 | ~37,098 | ~1.99 | ~37,343 |
-
-See the [Vector Clustering, Deterministic Seeding, and Silhouette Evaluation Guide](../../../guides/CLUSTERING_GUIDE.md) for architecture details and persistence semantics.
+See the [Vector Clustering, Deterministic Seeding, and Silhouette Evaluation Guide](../../../guides/CLUSTERING_GUIDE.md) for detailed architecture, persistence semantics, and streaming API examples.

@@ -155,6 +155,18 @@ export interface ClusterConfig {
     Dimensions?: 2 | 3;
     /** When true, skips 2D/3D dimensionality reduction (useful for server-only clustering without scatter plots). */
     SkipProjection?: boolean;
+    /**
+     * Maximum number of data points sampled (alongside cluster centroids) when running UMAP
+     * dimensionality reduction. Defaults to {@link DEFAULT_UMAP_SAMPLE_SIZE} (`5,000`). When corpus size
+     * exceeds this limit, UMAP embeds centroids plus a deterministic seeded sample and sets
+     * `ClusterMetrics.ProjectionSampled = true`.
+     */
+    UmapSampleSize?: number;
+    /**
+     * Number of centroid-nearest representative members retained per cluster for LLM cluster naming.
+     * Defaults to {@link DEFAULT_REPRESENTATIVE_SAMPLE_SIZE} (`12`).
+     */
+    RepresentativeSampleSize?: number;
     /** Optional deterministic PRNG seed for reproducible k-means++, DBSCAN tie-breaking, projection, and sampled silhouette scoring. */
     Seed?: number;
     /** Optional sample size cap for silhouette evaluation (clamped to `[2, 10000]`; defaults to `2500`). */
@@ -262,6 +274,10 @@ export interface ClusterMetrics {
     OutlierCount: number;
     /** ClassFactory key of the {@link BaseClusterAlgorithm} driver that executed the clustering stage. */
     DriverKey?: string;
+    /** True when UMAP projection operated on cluster centroids plus a seeded point sample because record count exceeded `UmapSampleSize`. */
+    ProjectionSampled?: boolean;
+    /** Number of data points included in the UMAP projection sample (or `RecordCount` when unsampled, `0` when `SkipProjection` is true). */
+    ProjectionSampleSize?: number;
 }
 
 /** Complete result of a clustering pipeline run. */
@@ -300,6 +316,16 @@ export interface IClusterVectorSource {
      * @returns An `AsyncIterable` yielding non-empty {@link VectorChunk} pages in deterministic key order.
      */
     StreamVectors?(config: ClusterConfig, pageSize?: number): AsyncIterable<VectorChunk>;
+
+    /**
+     * Optional lightweight count query returning the total number of matching vectors
+     * without materializing embeddings in Node memory, allowing {@link ClusteringEngine}
+     * to select threshold-based streaming execution before loading any vectors.
+     *
+     * @param config The clustering configuration (entity, document(s), filter, optional `MaxVectors`).
+     * @returns Total matching vector count.
+     */
+    CountVectors?(config: ClusterConfig): Promise<number>;
 }
 
 /** Default vector count threshold above which {@link ClusteringEngine} auto-routes to a registered large-scale driver. */
@@ -307,6 +333,43 @@ export const DEFAULT_LARGE_SCALE_THRESHOLD = 50_000; // Matches InProcessCluster
 
 /** Default preferred ClassFactory driver key checked first when corpus size exceeds {@link DEFAULT_LARGE_SCALE_THRESHOLD}. */
 export const DEFAULT_LARGE_SCALE_DRIVER_KEY = 'RemoteEMeans';
+
+/** Default maximum number of data points passed to UMAP (alongside cluster centroids) before switching to sampled projection. */
+export const DEFAULT_UMAP_SAMPLE_SIZE = 5_000; // Tuning: caps JS UMAP k-NN graph memory and latency while preserving visual topology at 100K+ scale
+
+/** Minimum configurable UMAP sample size when sampled projection is enabled. */
+export const MIN_UMAP_SAMPLE_SIZE = 2; // Tuning: at least 2 points are required for meaningful 2D/3D dimensionality reduction
+
+/** Maximum configurable UMAP sample size to protect Node memory and request latency. */
+export const MAX_UMAP_SAMPLE_SIZE = 50_000; // ResourceGuard: upper ceiling on UMAP point graph construction in Node
+
+/** Default number of centroid-nearest representative members retained per cluster for LLM cluster naming. */
+export const DEFAULT_REPRESENTATIVE_SAMPLE_SIZE = 12; // Tuning: concise representative sample per cluster keeping LLM naming prompts compact
+
+/** Maximum number of centroid-nearest representative members retained per cluster for LLM cluster naming. */
+export const MAX_REPRESENTATIVE_SAMPLE_SIZE = 100; // ResourceGuard: upper bound on per-cluster representatives forwarded to LLM naming
+
+/**
+ * Clamp a caller-supplied `UmapSampleSize` to `[MIN_UMAP_SAMPLE_SIZE, MAX_UMAP_SAMPLE_SIZE]`,
+ * falling back to {@link DEFAULT_UMAP_SAMPLE_SIZE} (`5,000`) when omitted.
+ */
+export function ClampUmapSampleSize(sampleSize?: number): number {
+    if (sampleSize === undefined || !Number.isFinite(sampleSize)) {
+        return DEFAULT_UMAP_SAMPLE_SIZE;
+    }
+    return Math.min(MAX_UMAP_SAMPLE_SIZE, Math.max(MIN_UMAP_SAMPLE_SIZE, Math.trunc(sampleSize)));
+}
+
+/**
+ * Clamp a caller-supplied `RepresentativeSampleSize` to `[1, MAX_REPRESENTATIVE_SAMPLE_SIZE]`,
+ * falling back to {@link DEFAULT_REPRESENTATIVE_SAMPLE_SIZE} (`12`) when omitted.
+ */
+export function ClampRepresentativeSampleSize(sampleSize?: number): number {
+    if (sampleSize === undefined || !Number.isFinite(sampleSize)) {
+        return DEFAULT_REPRESENTATIVE_SAMPLE_SIZE;
+    }
+    return Math.min(MAX_REPRESENTATIVE_SAMPLE_SIZE, Math.max(1, Math.trunc(sampleSize)));
+}
 
 /** Default cluster color palette — 10 distinct, accessible colors. */
 export const CLUSTER_COLORS: string[] = [

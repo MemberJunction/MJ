@@ -278,3 +278,18 @@ const unitCentroids = NormalizeCentroidsL2(rawCentroidsMap);
 - **Chunked Streaming Session Protocol**: `ClusterStream` uploads bounded batches incrementally (`POST /v1/sessions` → `POST /v1/sessions/:id/chunks` → `POST /v1/sessions/:id/finalize`) using little-endian binary Float32 frames (`application/octet-stream` by default) without holding the full vector corpus in Node memory. On error, timeout, or `AbortSignal`, `DELETE /v1/sessions/:id` runs in `finally` alongside server-side idle session TTL eviction.
 - **Cosine L2 Normalization & Deterministic Seeding**: When `DistanceMetric === 'cosine'`, outgoing chunks are L2-normalized with `NormalizeBatchL2` before upload, `Seed` is forwarded to the remote solver, and returned centroids are re-normalized with `NormalizeCentroidsL2`.
 - **SSRF & Secret Persistence Guards**: Rejects non-HTTP(S) schemes, embedded URL credentials, link-local/cloud metadata hosts (`169.254.0.0/16`, `fe80::/10`, `metadata.google.internal`), and un-allowlisted dynamic `ServiceUrl` overrides; prevents forwarding `MJ_EMEANS_API_KEY` to non-allowlisted override hosts; and redacts `ApiKey` and URL credentials before `ClusteringEngine.SaveAnalysis()` persists `ClusterConfig` to `MJ: Cluster Analysis`.
+
+---
+
+## 11. Sampled UMAP Projection & Bounded Centroid-Nearest Cluster Naming
+
+At 100K+ vector scale, fitting a full `n`-point UMAP k-NN graph or retaining `n` raw embeddings for cluster naming would exhaust Node heap and stall request threads:
+
+- **Sampled UMAP Projection (`UmapSampleSize`, default `5,000`)**:
+  - When `RecordCount <= UmapSampleSize` (default `DEFAULT_UMAP_SAMPLE_SIZE = 5_000`), `ClusteringEngine` projects all `n` vectors through `DimensionalityReducer` and sets `ProjectionSampled = false` and `ProjectionSampleSize = n`.
+  - When `RecordCount > UmapSampleSize` (unless `SkipProjection: true`), `ClusteringEngine` draws a deterministic `Seed`-controlled stratified sample (`SelectStratifiedUmapSample`, up to `UmapSampleSize` points) and passes **both the cluster centroids and the sampled points** into `DimensionalityReducer.Reduce`. Synthetic centroid landmarks are stripped before constructing `ClusterResult.Points`, while `ClusterMetrics.ProjectionSampled = true`, `ClusterMetrics.ProjectionSampleSize` records the sampled point count, `ClusterMetrics.RecordCount` retains the full corpus count `n`, and `ClusterInfo.MemberCount` preserves exact per-cluster counts across all `n` vectors.
+- **Bounded Centroid-Nearest Representative Selection (`RepresentativeSampleSize`, default `12`)**:
+  - `BoundedClusterTopMSelector` maintains per-cluster bounded max-heaps of capacity `RepresentativeSampleSize` (`O(k * m)` memory) over `VectorClusterResult.DistancesToCentroid` (or streaming centroid distance computation when `DistancesToCentroid` is omitted).
+  - The top-`m` closest-to-centroid members per cluster are passed (closest-first) to `ClusterNamer.NameClusters`, keeping LLM prompt payloads compact (`MAX_SAMPLE_LABEL_CHARS = 160`, batched at `MAX_CLUSTERS_PER_NAMING_PROMPT = 50`) without retaining `n` embeddings in memory.
+- **Streaming Auto-K Without Manual `K`**:
+  - When `K` is omitted (or `AutoK: true`) on a large corpus routed to a streaming driver with `SupportsAutoK: false` (such as `RemoteEMeans`), `ClusteringEngine` draws a bounded `SeededReservoirSampler` (`SilhouetteSampleSize`, default `2,500`) from `StreamVectors`, resolves `K` via `SuggestK`, and streams the full corpus into `ClusterStream` with the discovered `K`.

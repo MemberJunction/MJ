@@ -22,6 +22,8 @@ import {
 import { MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity } from '@memberjunction/core-entities';
 import {
     CLUSTER_COLORS,
+    ClampRepresentativeSampleSize,
+    ClampUmapSampleSize,
     ClusterConfig,
     ClusterInfo,
     ClusterInputVector,
@@ -37,7 +39,12 @@ import {
     SuggestKOptions,
     ToPersistedAlgorithm,
     ToVectorMetric,
+    VectorChunk,
 } from './types';
+import {
+    DEFAULT_VECTOR_STREAM_PAGE_SIZE,
+    MAX_VECTOR_STREAM_PAGE_SIZE,
+} from './adapters/EntityDocumentVectorSource';
 import {
     BaseClusterAlgorithm,
     ClusterDriverContext,
@@ -50,6 +57,14 @@ import {
 import { LoadRemoteEMeansClusterDriver } from './drivers/RemoteEMeansClusterDriver';
 import { DimensionalityReducer } from './DimensionalityReducer';
 import { ClusterNamer } from './ClusterNamer';
+import {
+    BoundedClusterTopMSelector,
+    ComputeVectorCentroidDistance,
+    RepresentativeCandidate,
+    SeededReservoirSampler,
+    SelectStratifiedUmapSample,
+} from './utils/StreamingSampling';
+import { NormalizeVectorL2 } from './utils/VectorNormalization';
 
 /**
  * The serialized shape persisted into `ClusterAnalysis.ProjectedPoints`. A flat
@@ -86,14 +101,11 @@ export class ClusteringEngine {
         const pipelineStart = performance.now();
         const effectiveConfig = this.resolveRunConfig(config);
 
-        const fetchStart = performance.now();
-        const vectors = await vectorSource.FetchVectors(effectiveConfig);
-        const fetchMs = this.roundMs(performance.now() - fetchStart);
-
-        if (vectors.length === 0) {
+        const streamingPlan = await this.planStreamingExecution(effectiveConfig, vectorSource);
+        if (streamingPlan?.Empty) {
             const totalMs = this.roundMs(performance.now() - pipelineStart);
             return this.buildEmptyResult(effectiveConfig, {
-                FetchMs: fetchMs,
+                FetchMs: streamingPlan.PreCountMs,
                 ClusterMs: 0,
                 SilhouetteMs: 0,
                 UmapMs: 0,
@@ -101,40 +113,20 @@ export class ClusteringEngine {
                 TotalMs: totalMs,
             });
         }
-
-        const { VectorResult, ClusterMs, SilhouetteMs, DriverKey } = await this.executeClusterStage(
-            vectors,
-            effectiveConfig,
-            contextUser,
-            driverContext,
-        );
-
-        const umapStart = performance.now();
-        const projected = effectiveConfig.SkipProjection
-            ? new Map<string, number[]>()
-            : this.project(vectors, effectiveConfig);
-        const umapMs = effectiveConfig.SkipProjection ? 0 : this.roundMs(performance.now() - umapStart);
-
-        const result = this.buildResult(vectors, VectorResult, projected, effectiveConfig, DriverKey);
-
-        const namingStart = performance.now();
-        if (effectiveConfig.NameClusters) {
-            await this.namer.NameClusters(result.Clusters, result.Points, contextUser);
+        if (streamingPlan?.Driver) {
+            return this.runStreamingPipeline(
+                effectiveConfig,
+                vectorSource,
+                streamingPlan.Driver,
+                streamingPlan.NeedsSampledAutoK,
+                streamingPlan.PreCountMs,
+                pipelineStart,
+                contextUser,
+                driverContext,
+            );
         }
-        const namingMs = effectiveConfig.NameClusters ? this.roundMs(performance.now() - namingStart) : 0;
-        const totalMs = this.roundMs(performance.now() - pipelineStart);
 
-        result.Metrics.ComputationTimeMs = Math.round(totalMs);
-        result.Metrics.StageTimingsMs = {
-            FetchMs: fetchMs,
-            ClusterMs,
-            SilhouetteMs,
-            UmapMs: umapMs,
-            NamingMs: namingMs,
-            TotalMs: totalMs,
-        };
-
-        return result;
+        return this.runBufferedPipeline(effectiveConfig, vectorSource, pipelineStart, contextUser, driverContext);
     }
 
     /**
@@ -319,6 +311,20 @@ export class ClusteringEngine {
         } else {
             delete merged.SilhouetteSampleSize;
         }
+        if (typeof parsed.UmapSampleSize === 'number' && Number.isFinite(parsed.UmapSampleSize) && parsed.UmapSampleSize >= 1) {
+            merged.UmapSampleSize = ClampUmapSampleSize(parsed.UmapSampleSize);
+        } else {
+            delete merged.UmapSampleSize;
+        }
+        if (
+            typeof parsed.RepresentativeSampleSize === 'number' &&
+            Number.isFinite(parsed.RepresentativeSampleSize) &&
+            parsed.RepresentativeSampleSize >= 1
+        ) {
+            merged.RepresentativeSampleSize = ClampRepresentativeSampleSize(parsed.RepresentativeSampleSize);
+        } else {
+            delete merged.RepresentativeSampleSize;
+        }
         if (typeof parsed.DriverKey === 'string' && parsed.DriverKey.trim().length > 0) {
             merged.DriverKey = parsed.DriverKey.trim();
         } else {
@@ -386,6 +392,10 @@ export class ClusteringEngine {
             ...(stageTimings ? { StageTimingsMs: stageTimings } : {}),
             RecordCount: typeof parsed?.RecordCount === 'number' ? parsed.RecordCount : 0,
             OutlierCount: typeof parsed?.OutlierCount === 'number' ? parsed.OutlierCount : 0,
+            ProjectionSampled: Boolean(parsed?.ProjectionSampled ?? false),
+            ...(typeof parsed?.ProjectionSampleSize === 'number' && Number.isFinite(parsed.ProjectionSampleSize)
+                ? { ProjectionSampleSize: parsed.ProjectionSampleSize }
+                : {}),
             ...(typeof parsed?.DriverKey === 'string' && parsed.DriverKey.trim().length > 0
                 ? { DriverKey: parsed.DriverKey.trim() }
                 : {}),
@@ -445,10 +455,21 @@ export class ClusteringEngine {
     // Pipeline steps
     // ================================================================
 
-    /** Resolve effective seed and clamped silhouette sample size for a run. */
+    /** Resolve effective seed and clamped sample sizes for a run. */
     private resolveRunConfig(config: ClusterConfig): ClusterConfig {
         if (config.Seed !== undefined && !Number.isFinite(config.Seed)) {
             throw new Error(`ClusterConfig.Seed must be a finite number, got ${config.Seed}`);
+        }
+        if (config.UmapSampleSize !== undefined && (!Number.isFinite(config.UmapSampleSize) || config.UmapSampleSize < 1)) {
+            throw new Error(`ClusterConfig.UmapSampleSize must be a positive finite number, got ${config.UmapSampleSize}`);
+        }
+        if (
+            config.RepresentativeSampleSize !== undefined &&
+            (!Number.isFinite(config.RepresentativeSampleSize) || config.RepresentativeSampleSize < 1)
+        ) {
+            throw new Error(
+                `ClusterConfig.RepresentativeSampleSize must be a positive finite number, got ${config.RepresentativeSampleSize}`,
+            );
         }
         const effectiveSeed = config.Seed !== undefined
             ? config.Seed
@@ -460,8 +481,734 @@ export class ClusteringEngine {
             ...(config.SilhouetteSampleSize !== undefined
                 ? { SilhouetteSampleSize: ClampSilhouetteSampleSize(config.SilhouetteSampleSize) }
                 : {}),
+            ...(config.UmapSampleSize !== undefined
+                ? { UmapSampleSize: ClampUmapSampleSize(config.UmapSampleSize) }
+                : {}),
+            ...(config.RepresentativeSampleSize !== undefined
+                ? { RepresentativeSampleSize: ClampRepresentativeSampleSize(config.RepresentativeSampleSize) }
+                : {}),
         };
         return resolved;
+    }
+
+    /** Run the classic buffered pipeline (`FetchVectors -> driver.Cluster -> UMAP/PCA -> ClusterNamer`). */
+    private async runBufferedPipeline(
+        effectiveConfig: ClusterConfig,
+        vectorSource: IClusterVectorSource,
+        pipelineStart: number,
+        contextUser?: UserInfo,
+        driverContext?: ClusterDriverContext,
+    ): Promise<ClusterResult> {
+        const fetchStart = performance.now();
+        const vectors = await vectorSource.FetchVectors(effectiveConfig);
+        const fetchMs = this.roundMs(performance.now() - fetchStart);
+
+        if (vectors.length === 0) {
+            const totalMs = this.roundMs(performance.now() - pipelineStart);
+            return this.buildEmptyResult(effectiveConfig, {
+                FetchMs: fetchMs,
+                ClusterMs: 0,
+                SilhouetteMs: 0,
+                UmapMs: 0,
+                NamingMs: 0,
+                TotalMs: totalMs,
+            });
+        }
+
+        const { VectorResult, ClusterMs, SilhouetteMs, DriverKey } = await this.executeClusterStage(
+            vectors,
+            effectiveConfig,
+            contextUser,
+            driverContext,
+        );
+
+        const keyToCluster = this.buildAssignmentMap(VectorResult);
+        const umapSampleSize = ClampUmapSampleSize(effectiveConfig.UmapSampleSize);
+        const isProjectionSampled = !effectiveConfig.SkipProjection && vectors.length > umapSampleSize;
+
+        const umapStart = performance.now();
+        let projected: Map<string, number[]>;
+        let pointsToProject: ClusterInputVector[];
+        if (effectiveConfig.SkipProjection) {
+            projected = new Map<string, number[]>();
+            pointsToProject = vectors;
+        } else if (isProjectionSampled) {
+            pointsToProject = SelectStratifiedUmapSample(
+                vectors,
+                (v) => keyToCluster.get(v.Key) ?? -1,
+                umapSampleSize,
+                effectiveConfig.Seed,
+            );
+            projected = this.projectWithCentroids(pointsToProject, VectorResult.Centroids, effectiveConfig);
+        } else {
+            pointsToProject = vectors;
+            projected = this.project(vectors, effectiveConfig);
+        }
+        const umapMs = effectiveConfig.SkipProjection ? 0 : this.roundMs(performance.now() - umapStart);
+
+        const projectionSampleSize = effectiveConfig.SkipProjection ? 0 : pointsToProject.length;
+        const result = this.buildResult(
+            pointsToProject,
+            vectors.length,
+            VectorResult,
+            projected,
+            effectiveConfig,
+            DriverKey,
+            keyToCluster,
+            isProjectionSampled,
+            projectionSampleSize,
+        );
+
+        const namingStart = performance.now();
+        if (effectiveConfig.NameClusters) {
+            const repLimit = ClampRepresentativeSampleSize(effectiveConfig.RepresentativeSampleSize);
+            const namingPoints = this.selectBufferedRepresentatives(
+                vectors,
+                VectorResult,
+                keyToCluster,
+                effectiveConfig,
+                repLimit,
+                result.Points,
+            );
+            await this.namer.NameClusters(result.Clusters, namingPoints, contextUser, undefined, repLimit);
+        }
+        const namingMs = effectiveConfig.NameClusters ? this.roundMs(performance.now() - namingStart) : 0;
+        const totalMs = this.roundMs(performance.now() - pipelineStart);
+
+        result.Metrics.ComputationTimeMs = Math.round(totalMs);
+        result.Metrics.StageTimingsMs = {
+            FetchMs: fetchMs,
+            ClusterMs,
+            SilhouetteMs,
+            UmapMs: umapMs,
+            NamingMs: namingMs,
+            TotalMs: totalMs,
+        };
+
+        return result;
+    }
+
+    /**
+     * Plan whether `RunPipeline` should execute via incremental streaming (`StreamVectors -> ClusterStream`)
+     * rather than buffering the entire corpus in Node memory.
+     */
+    private async planStreamingExecution(
+        config: ClusterConfig,
+        vectorSource: IClusterVectorSource,
+    ): Promise<{ Driver?: BaseClusterAlgorithm; NeedsSampledAutoK: boolean; PreCountMs: number; Empty: boolean } | null> {
+        if (typeof vectorSource.StreamVectors !== 'function') {
+            return null;
+        }
+
+        LoadInProcessClusterDriver();
+        LoadRemoteEMeansClusterDriver();
+
+        const explicitKey = config.DriverKey?.trim();
+        if (explicitKey && explicitKey.length > 0) {
+            const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, explicitKey);
+            if (!reg) {
+                return null;
+            }
+            const driver = this.instantiateRegisteredDriver(reg.Key ?? explicitKey);
+            if (!driver.Capabilities.SupportsStreaming || typeof driver.ClusterStream !== 'function') {
+                return null;
+            }
+            this.assertAlgorithmAndMetricCompatible(driver, config);
+            const needsAutoK = config.Algorithm === 'kmeans' && this.shouldUseAutoK(config) && !driver.Capabilities.SupportsAutoK;
+            return { Driver: driver, NeedsSampledAutoK: needsAutoK, PreCountMs: 0, Empty: false };
+        }
+
+        const candidate = this.findConfiguredStreamingLargeScaleDriver(config);
+        if (!candidate) {
+            return null;
+        }
+
+        const threshold = config.LargeScaleThreshold ?? DEFAULT_LARGE_SCALE_THRESHOLD;
+        let preCountMs = 0;
+        let estimatedCount: number | undefined;
+        if (typeof vectorSource.CountVectors === 'function') {
+            const countStart = performance.now();
+            estimatedCount = await vectorSource.CountVectors(config);
+            preCountMs = this.roundMs(performance.now() - countStart);
+            if (estimatedCount === 0) {
+                return { NeedsSampledAutoK: false, PreCountMs: preCountMs, Empty: true };
+            }
+            if (estimatedCount <= threshold) {
+                return null;
+            }
+        } else if (
+            (config.MaxVectors === undefined || config.MaxVectors <= threshold) &&
+            config.MaxRecords <= threshold
+        ) {
+            return null;
+        }
+
+        const needsAutoK = config.Algorithm === 'kmeans' && this.shouldUseAutoK(config) && !candidate.Capabilities.SupportsAutoK;
+        return { Driver: candidate, NeedsSampledAutoK: needsAutoK, PreCountMs: preCountMs, Empty: false };
+    }
+
+    /**
+     * Find a configured, streaming-capable large-scale driver (`Capabilities.SupportsStreaming && ClusterStream`)
+     * compatible with the requested algorithm and metric.
+     */
+    private findConfiguredStreamingLargeScaleDriver(config: ClusterConfig): BaseClusterAlgorithm | null {
+        const preferredKey = config.LargeScaleDriverKey?.trim() || DEFAULT_LARGE_SCALE_DRIVER_KEY;
+        if (preferredKey.toLowerCase() !== IN_PROCESS_CLUSTER_DRIVER_KEY.toLowerCase()) {
+            const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, preferredKey);
+            if (reg) {
+                const driver = this.instantiateRegisteredDriver(reg.Key ?? preferredKey);
+                if (
+                    driver.IsConfigured(config) &&
+                    driver.Capabilities.SupportsStreaming &&
+                    typeof driver.ClusterStream === 'function' &&
+                    this.isAlgorithmAndMetricCompatible(driver, config)
+                ) {
+                    return driver;
+                }
+            }
+        }
+
+        const allRegs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseClusterAlgorithm);
+        const seenKeys = new Set<string>([IN_PROCESS_CLUSTER_DRIVER_KEY.toLowerCase()]);
+        const candidates: Array<{ Driver: BaseClusterAlgorithm; Registration: ClassRegistration }> = [];
+
+        for (const rawReg of allRegs) {
+            const normalizedKey = rawReg.Key?.trim().toLowerCase();
+            if (!normalizedKey || seenKeys.has(normalizedKey)) {
+                continue;
+            }
+            seenKeys.add(normalizedKey);
+            const winningReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseClusterAlgorithm, rawReg.Key);
+            if (!winningReg) {
+                continue;
+            }
+            const driver = this.instantiateRegisteredDriver(winningReg.Key ?? rawReg.Key!);
+            if (
+                driver.IsConfigured(config) &&
+                driver.Capabilities.SupportsStreaming &&
+                typeof driver.ClusterStream === 'function' &&
+                this.isAlgorithmAndMetricCompatible(driver, config)
+            ) {
+                candidates.push({ Driver: driver, Registration: winningReg });
+            }
+        }
+
+        candidates.sort((a, b) => this.compareLargeScaleCandidates(a, b));
+        return candidates.length > 0 ? candidates[0].Driver : null;
+    }
+
+    /**
+     * Execute the full clustering pipeline in bounded-memory streaming mode:
+     * optional sampled Auto-K -> `StreamVectors -> driver.ClusterStream` with bounded reservoir ->
+     * sampled silhouette -> centroids + sampled UMAP projection -> top-m centroid-nearest LLM naming.
+     */
+    private async runStreamingPipeline(
+        effectiveConfig: ClusterConfig,
+        vectorSource: IClusterVectorSource,
+        driver: BaseClusterAlgorithm,
+        needsSampledAutoK: boolean,
+        preCountMs: number,
+        pipelineStart: number,
+        contextUser?: UserInfo,
+        driverContext?: ClusterDriverContext,
+    ): Promise<ClusterResult> {
+        const streamPageSize = this.resolveStreamPageSize(effectiveConfig);
+        let autoKFetchMs = 0;
+        let autoKComputeMs = 0;
+        let clusterRunConfig = effectiveConfig;
+
+        if (needsSampledAutoK) {
+            const autoKOutcome = await this.resolveAutoKFromStream(effectiveConfig, vectorSource, streamPageSize);
+            autoKFetchMs = autoKOutcome.FetchMs;
+            autoKComputeMs = autoKOutcome.ComputeMs;
+            if (autoKOutcome.ObservedCount === 0) {
+                const totalMs = this.roundMs(performance.now() - pipelineStart);
+                return this.buildEmptyResult(effectiveConfig, {
+                    FetchMs: this.roundMs(preCountMs + autoKFetchMs),
+                    ClusterMs: autoKComputeMs,
+                    SilhouetteMs: 0,
+                    UmapMs: 0,
+                    NamingMs: 0,
+                    TotalMs: totalMs,
+                });
+            }
+            clusterRunConfig = {
+                ...effectiveConfig,
+                K: autoKOutcome.K,
+                AutoK: false,
+            };
+        }
+
+        const umapSampleSize = ClampUmapSampleSize(effectiveConfig.UmapSampleSize);
+        const silhouetteSampleCap = ClampSilhouetteSampleSize(effectiveConfig.SilhouetteSampleSize);
+        const repLimit = ClampRepresentativeSampleSize(effectiveConfig.RepresentativeSampleSize);
+        const reservoirCapacity = effectiveConfig.SkipProjection
+            ? silhouetteSampleCap
+            : Math.max(umapSampleSize, silhouetteSampleCap);
+        const reservoir = new SeededReservoirSampler<ClusterInputVector>(reservoirCapacity, effectiveConfig.Seed);
+
+        let streamFetchMs = 0;
+        let totalVectorCount = 0;
+        let hasDistinctLabels = false;
+
+        async function* instrumentedVectorStream(): AsyncGenerator<VectorChunk, void, undefined> {
+            const sourceIterable = vectorSource.StreamVectors!(effectiveConfig, streamPageSize);
+            const iterator = sourceIterable[Symbol.asyncIterator]();
+            let streamDone = false;
+            while (!streamDone) {
+                const stepStart = performance.now();
+                const next = await iterator.next();
+                streamFetchMs += performance.now() - stepStart;
+                streamDone = Boolean(next.done);
+                if (streamDone) {
+                    continue;
+                }
+                const chunk = next.value;
+                if (chunk.length === 0) {
+                    continue;
+                }
+                totalVectorCount += chunk.length;
+                for (let i = 0; i < chunk.length; i++) {
+                    const item = chunk[i];
+                    reservoir.Add(item);
+                    if (!hasDistinctLabels && isRichLabelOrMetadata(item)) {
+                        hasDistinctLabels = true;
+                    }
+                }
+                yield chunk;
+            }
+        }
+
+        const context = this.buildDriverContext(contextUser, driverContext);
+        const clusterStart = performance.now();
+        const vectorResult = await driver.ClusterStream!(instrumentedVectorStream(), clusterRunConfig, context);
+        const clusterWallMs = Math.max(0, performance.now() - clusterStart);
+
+        const fetchMs = this.roundMs(preCountMs + autoKFetchMs + streamFetchMs);
+        if (totalVectorCount === 0) {
+            const totalMs = this.roundMs(performance.now() - pipelineStart);
+            return this.buildEmptyResult(effectiveConfig, {
+                FetchMs: fetchMs,
+                ClusterMs: autoKComputeMs,
+                SilhouetteMs: 0,
+                UmapMs: 0,
+                NamingMs: 0,
+                TotalMs: totalMs,
+            });
+        }
+
+        const keyToCluster = this.buildAssignmentMap(vectorResult);
+        const reservoirItems = reservoir.Items();
+
+        let silhouetteMs = this.roundMs(vectorResult.Metadata?.SilhouetteDurationMs ?? 0);
+        const clusterMs = this.roundMs(autoKComputeMs + Math.max(0, clusterWallMs - streamFetchMs - silhouetteMs));
+
+        let enrichedVectorResult = vectorResult;
+        if (vectorResult.Metadata?.SilhouetteScore === undefined) {
+            const silEval = this.computeSampledSilhouetteFromReservoir(
+                reservoirItems,
+                keyToCluster,
+                vectorResult,
+                totalVectorCount,
+                silhouetteSampleCap,
+                effectiveConfig,
+            );
+            silhouetteMs = silEval.DurationMs;
+            enrichedVectorResult = {
+                ...vectorResult,
+                Metadata: {
+                    Metric: vectorResult.Metadata?.Metric ?? ToVectorMetric(effectiveConfig.DistanceMetric),
+                    ...vectorResult.Metadata,
+                    SilhouetteScore: silEval.Score,
+                    SilhouetteSampled: silEval.Sampled,
+                    SilhouetteSampleSize: silEval.SampleSize,
+                    SilhouetteDurationMs: silEval.DurationMs,
+                },
+            };
+        }
+
+        const isProjectionSampled = !effectiveConfig.SkipProjection && totalVectorCount > umapSampleSize;
+        const umapStart = performance.now();
+        let projected: Map<string, number[]>;
+        let pointsToProject: ClusterInputVector[];
+        if (effectiveConfig.SkipProjection) {
+            projected = new Map<string, number[]>();
+            pointsToProject = [];
+        } else if (isProjectionSampled) {
+            pointsToProject = SelectStratifiedUmapSample(
+                reservoirItems,
+                (v) => keyToCluster.get(v.Key) ?? -1,
+                umapSampleSize,
+                effectiveConfig.Seed,
+            );
+            projected = this.projectWithCentroids(pointsToProject, enrichedVectorResult.Centroids, effectiveConfig);
+        } else {
+            pointsToProject = reservoirItems;
+            projected = this.project(reservoirItems, effectiveConfig);
+        }
+        const umapMs = effectiveConfig.SkipProjection ? 0 : this.roundMs(performance.now() - umapStart);
+
+        const projectionSampleSize = effectiveConfig.SkipProjection ? 0 : pointsToProject.length;
+        const result = this.buildResult(
+            pointsToProject,
+            totalVectorCount,
+            enrichedVectorResult,
+            projected,
+            effectiveConfig,
+            driver.DriverKey,
+            keyToCluster,
+            isProjectionSampled,
+            projectionSampleSize,
+        );
+
+        const namingStart = performance.now();
+        if (effectiveConfig.NameClusters) {
+            const namingPoints = await this.selectStreamingRepresentatives(
+                vectorSource,
+                effectiveConfig,
+                streamPageSize,
+                enrichedVectorResult,
+                keyToCluster,
+                reservoirItems,
+                hasDistinctLabels,
+                repLimit,
+            );
+            await this.namer.NameClusters(result.Clusters, namingPoints, contextUser, undefined, repLimit);
+        }
+        const namingMs = effectiveConfig.NameClusters ? this.roundMs(performance.now() - namingStart) : 0;
+        const totalMs = this.roundMs(performance.now() - pipelineStart);
+
+        result.Metrics.ComputationTimeMs = Math.round(totalMs);
+        result.Metrics.StageTimingsMs = {
+            FetchMs: fetchMs,
+            ClusterMs: clusterMs,
+            SilhouetteMs: silhouetteMs,
+            UmapMs: umapMs,
+            NamingMs: namingMs,
+            TotalMs: totalMs,
+        };
+
+        return result;
+    }
+
+    /** Draw a bounded deterministic reservoir sample from `StreamVectors` and resolve `K` via `SuggestK`. */
+    private async resolveAutoKFromStream(
+        config: ClusterConfig,
+        vectorSource: IClusterVectorSource,
+        pageSize: number,
+    ): Promise<{ K: number; ObservedCount: number; FetchMs: number; ComputeMs: number }> {
+        const sampleCap = ClampSilhouetteSampleSize(config.SilhouetteSampleSize);
+        const sampler = new SeededReservoirSampler<ClusterInputVector>(sampleCap, config.Seed);
+        let fetchMs = 0;
+
+        const stream = vectorSource.StreamVectors!(config, pageSize);
+        const iterator = stream[Symbol.asyncIterator]();
+        let streamDone = false;
+        while (!streamDone) {
+            const stepStart = performance.now();
+            const next = await iterator.next();
+            fetchMs += performance.now() - stepStart;
+            streamDone = Boolean(next.done);
+            if (!streamDone) {
+                sampler.AddMany(next.value);
+            }
+        }
+
+        if (sampler.TotalSeen === 0) {
+            return { K: 0, ObservedCount: 0, FetchMs: this.roundMs(fetchMs), ComputeMs: 0 };
+        }
+
+        const computeStart = performance.now();
+        const sample = sampler.Items();
+        const resolvedK = this.SuggestK(sample, {
+            Strategy: config.Strategy ?? 'xmeans',
+            MinK: config.MinK,
+            MaxK: config.MaxK,
+            Seed: config.Seed,
+            SampleSize: sampleCap,
+            DistanceMetric: config.DistanceMetric,
+        });
+        const computeMs = this.roundMs(performance.now() - computeStart);
+
+        return {
+            K: Math.max(1, resolvedK),
+            ObservedCount: sampler.TotalSeen,
+            FetchMs: this.roundMs(fetchMs),
+            ComputeMs: computeMs,
+        };
+    }
+
+    /** Evaluate sampled silhouette score over the bounded reservoir when the streaming driver omits it. */
+    private computeSampledSilhouetteFromReservoir(
+        reservoirItems: readonly ClusterInputVector[],
+        keyToCluster: Map<string, number>,
+        vectorResult: VectorClusterResult,
+        totalVectorCount: number,
+        silhouetteSampleCap: number,
+        config: ClusterConfig,
+    ): { Score: number; Sampled: boolean; SampleSize: number; DurationMs: number } {
+        if (vectorResult.Clusters.size < 2 || reservoirItems.length < 2) {
+            return {
+                Score: 0,
+                Sampled: totalVectorCount > reservoirItems.length,
+                SampleSize: Math.min(totalVectorCount, reservoirItems.length),
+                DurationMs: 0,
+            };
+        }
+
+        const start = performance.now();
+        const sample = SelectStratifiedUmapSample(
+            reservoirItems,
+            (v) => keyToCluster.get(v.Key) ?? -1,
+            silhouetteSampleCap,
+            config.Seed,
+        );
+        const sampledClusters = new Map<number, string[]>();
+        for (const item of sample) {
+            const cid = keyToCluster.get(item.Key) ?? -1;
+            if (cid < 0) {
+                continue;
+            }
+            const bucket = sampledClusters.get(cid);
+            if (bucket) {
+                bucket.push(item.Key);
+            } else {
+                sampledClusters.set(cid, [item.Key]);
+            }
+        }
+        if (sampledClusters.size < 2) {
+            return {
+                Score: 0,
+                Sampled: totalVectorCount > sample.length,
+                SampleSize: sample.length,
+                DurationMs: this.roundMs(performance.now() - start),
+            };
+        }
+
+        const svc = this.loadService(sample);
+        const scoreRes = svc.ComputeSilhouetteScore(
+            { clusters: sampledClusters },
+            ToVectorMetric(config.DistanceMetric),
+            { Seed: config.Seed, SilhouetteSampleSize: silhouetteSampleCap },
+        );
+        return {
+            Score: scoreRes.Score,
+            Sampled: totalVectorCount > sample.length || scoreRes.Sampled,
+            SampleSize: sample.length,
+            DurationMs: this.roundMs(performance.now() - start),
+        };
+    }
+
+    /**
+     * Select top-`m` centroid-nearest representatives in bounded `O(k * m)` memory
+     * for streaming runs without holding all `n` embeddings in Node memory.
+     */
+    private async selectStreamingRepresentatives(
+        vectorSource: IClusterVectorSource,
+        config: ClusterConfig,
+        pageSize: number,
+        vectorResult: VectorClusterResult,
+        keyToCluster: Map<string, number>,
+        reservoirItems: readonly ClusterInputVector[],
+        hasDistinctLabels: boolean,
+        repLimit: number,
+    ): Promise<ClusterPoint[]> {
+        const selector = new BoundedClusterTopMSelector(repLimit);
+        const reservoirByKey = new Map<string, ClusterInputVector>();
+        for (const item of reservoirItems) {
+            reservoirByKey.set(item.Key, item);
+        }
+
+        if (vectorResult.DistancesToCentroid && vectorResult.DistanceKeys) {
+            const distances = vectorResult.DistancesToCentroid;
+            const keys = vectorResult.DistanceKeys;
+            const len = Math.min(distances.length, keys.length);
+            for (let i = 0; i < len; i++) {
+                const key = keys[i];
+                const cid = keyToCluster.get(key) ?? -1;
+                if (cid < 0) {
+                    continue;
+                }
+                const known = reservoirByKey.get(key);
+                selector.Offer({
+                    Key: key,
+                    Label: known?.Label ?? key,
+                    ClusterIndex: cid,
+                    Distance: distances[i],
+                    Metadata: known?.Metadata ?? {},
+                });
+            }
+        } else if (vectorResult.Centroids && vectorResult.Centroids.size > 0 && typeof vectorSource.StreamVectors === 'function') {
+            for await (const chunk of vectorSource.StreamVectors(config, pageSize)) {
+                for (let i = 0; i < chunk.length; i++) {
+                    const item = chunk[i];
+                    const cid = keyToCluster.get(item.Key) ?? -1;
+                    if (cid < 0) {
+                        continue;
+                    }
+                    const centroid = vectorResult.Centroids.get(cid);
+                    if (!centroid) {
+                        continue;
+                    }
+                    const distance = ComputeVectorCentroidDistance(item.Vector, centroid, config.DistanceMetric);
+                    selector.Offer({
+                        Key: item.Key,
+                        Label: item.Label ?? item.Key,
+                        ClusterIndex: cid,
+                        Distance: distance,
+                        Metadata: item.Metadata ?? {},
+                    });
+                }
+            }
+        } else {
+            vectorResult.Clusters.forEach((members, clusterId) => {
+                const limit = Math.min(repLimit, members.length);
+                for (let i = 0; i < limit; i++) {
+                    const key = members[i];
+                    const known = reservoirByKey.get(key);
+                    selector.Offer({
+                        Key: key,
+                        Label: known?.Label ?? key,
+                        ClusterIndex: clusterId,
+                        Distance: i,
+                        Metadata: known?.Metadata ?? {},
+                    });
+                }
+            });
+        }
+
+        const topCandidates = selector.GetAllOrdered();
+        if (hasDistinctLabels && topCandidates.length > 0 && typeof vectorSource.StreamVectors === 'function') {
+            const missingKeys = new Set<string>();
+            for (const c of topCandidates) {
+                if (!reservoirByKey.has(c.Key)) {
+                    missingKeys.add(c.Key);
+                }
+            }
+            if (missingKeys.size > 0) {
+                const resolvedLabels = await this.lookupLabelsFromStream(vectorSource, config, pageSize, missingKeys);
+                for (const c of topCandidates) {
+                    const found = resolvedLabels.get(c.Key);
+                    if (found) {
+                        c.Label = found.Label;
+                        c.Metadata = found.Metadata;
+                    }
+                }
+            }
+        }
+
+        return candidatesToClusterPoints(topCandidates);
+    }
+
+    /** Stream once to resolve `{ Label, Metadata }` solely for the `<= k * m` winning representative keys. */
+    private async lookupLabelsFromStream(
+        vectorSource: IClusterVectorSource,
+        config: ClusterConfig,
+        pageSize: number,
+        missingKeys: Set<string>,
+    ): Promise<Map<string, { Label: string; Metadata: ClusterPoint['Metadata'] }>> {
+        const resolved = new Map<string, { Label: string; Metadata: ClusterPoint['Metadata'] }>();
+        if (missingKeys.size === 0 || typeof vectorSource.StreamVectors !== 'function') {
+            return resolved;
+        }
+        try {
+            for await (const chunk of vectorSource.StreamVectors(config, pageSize)) {
+                for (let i = 0; i < chunk.length; i++) {
+                    const item = chunk[i];
+                    if (missingKeys.has(item.Key)) {
+                        resolved.set(item.Key, {
+                            Label: item.Label ?? item.Key,
+                            Metadata: item.Metadata ?? {},
+                        });
+                        missingKeys.delete(item.Key);
+                        if (missingKeys.size === 0) {
+                            return resolved;
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Non-reiterable custom stream sources fall back cleanly to Key labels.
+        }
+        return resolved;
+    }
+
+    /**
+     * Select top-`m` centroid-nearest representatives in `O(k * m)` extra heap memory for buffered runs,
+     * falling back to `projectedPoints` when the algorithm has no centroids (e.g. DBSCAN).
+     */
+    private selectBufferedRepresentatives(
+        vectors: readonly ClusterInputVector[],
+        vectorResult: VectorClusterResult,
+        keyToCluster: Map<string, number>,
+        config: ClusterConfig,
+        repLimit: number,
+        projectedPoints: ClusterPoint[],
+    ): ClusterPoint[] {
+        const hasDistances = Boolean(vectorResult.DistancesToCentroid && vectorResult.DistanceKeys);
+        const hasCentroids = Boolean(vectorResult.Centroids && vectorResult.Centroids.size > 0);
+        if (!hasDistances && !hasCentroids) {
+            return projectedPoints;
+        }
+
+        const selector = new BoundedClusterTopMSelector(repLimit);
+        if (hasDistances) {
+            const vectorByKey = new Map<string, ClusterInputVector>();
+            for (const v of vectors) {
+                vectorByKey.set(v.Key, v);
+            }
+            const distances = vectorResult.DistancesToCentroid!;
+            const keys = vectorResult.DistanceKeys!;
+            const len = Math.min(distances.length, keys.length);
+            for (let i = 0; i < len; i++) {
+                const key = keys[i];
+                const cid = keyToCluster.get(key) ?? -1;
+                if (cid < 0) {
+                    continue;
+                }
+                const v = vectorByKey.get(key);
+                selector.Offer({
+                    Key: key,
+                    Label: v?.Label ?? key,
+                    ClusterIndex: cid,
+                    Distance: distances[i],
+                    Metadata: v?.Metadata ?? {},
+                });
+            }
+        } else {
+            const centroids = vectorResult.Centroids!;
+            for (let i = 0; i < vectors.length; i++) {
+                const v = vectors[i];
+                const cid = keyToCluster.get(v.Key) ?? -1;
+                if (cid < 0) {
+                    continue;
+                }
+                const centroid = centroids.get(cid);
+                if (!centroid) {
+                    continue;
+                }
+                const distance = ComputeVectorCentroidDistance(v.Vector, centroid, config.DistanceMetric);
+                selector.Offer({
+                    Key: v.Key,
+                    Label: v.Label ?? v.Key,
+                    ClusterIndex: cid,
+                    Distance: distance,
+                    Metadata: v.Metadata ?? {},
+                });
+            }
+        }
+
+        const ordered = selector.GetAllOrdered();
+        return ordered.length > 0 ? candidatesToClusterPoints(ordered) : projectedPoints;
+    }
+
+    /** Resolve bounded streaming page size from `DriverOptions.BatchSize` or default. */
+    private resolveStreamPageSize(config: ClusterConfig): number {
+        const requested = config.DriverOptions?.BatchSize;
+        if (requested !== undefined && Number.isFinite(requested) && requested >= 1) {
+            return Math.min(Math.max(1, Math.trunc(requested)), MAX_VECTOR_STREAM_PAGE_SIZE);
+        }
+        return DEFAULT_VECTOR_STREAM_PAGE_SIZE;
     }
 
     /** Generate a random unsigned 32-bit integer seed for unseeded K-Means runs. */
@@ -691,6 +1438,29 @@ export class ClusteringEngine {
         return this.getDriverIncompatibilityReason(driver, config) === null;
     }
 
+    /** Returns true when `driver.Capabilities` supports the caller's algorithm and distance metric (ignoring AutoK). */
+    private isAlgorithmAndMetricCompatible(driver: BaseClusterAlgorithm, config: ClusterConfig): boolean {
+        const caps = driver.Capabilities;
+        return caps.SupportedAlgorithms.includes(config.Algorithm) && caps.SupportedMetrics.includes(config.DistanceMetric);
+    }
+
+    /** Throws a descriptive error if `driver` cannot satisfy `Algorithm` or `DistanceMetric`. */
+    private assertAlgorithmAndMetricCompatible(driver: BaseClusterAlgorithm, config: ClusterConfig): void {
+        const caps = driver.Capabilities;
+        if (!caps.SupportedAlgorithms.includes(config.Algorithm)) {
+            throw new Error(
+                `Cluster driver '${driver.DriverKey}' does not support algorithm '${config.Algorithm}'. ` +
+                `Supported algorithms: ${caps.SupportedAlgorithms.join(', ')}`,
+            );
+        }
+        if (!caps.SupportedMetrics.includes(config.DistanceMetric)) {
+            throw new Error(
+                `Cluster driver '${driver.DriverKey}' does not support distance metric '${config.DistanceMetric}'. ` +
+                `Supported metrics: ${caps.SupportedMetrics.join(', ')}`,
+            );
+        }
+    }
+
     /** Throws a descriptive error if `driver` cannot satisfy `config`. */
     private assertDriverCompatible(driver: BaseClusterAlgorithm, config: ClusterConfig): void {
         const reason = this.getDriverIncompatibilityReason(driver, config);
@@ -750,6 +1520,43 @@ export class ClusteringEngine {
         return this.reducer.Reduce(vectorMap, config.Dimensions ?? 2, config.Seed);
     }
 
+    /**
+     * Project cluster centroids alongside a stratified seeded sample of vectors via UMAP/PCA,
+     * stripping synthetic centroid landmark keys before returning point coordinates.
+     */
+    private projectWithCentroids(
+        sampledVectors: readonly ClusterInputVector[],
+        centroids: ReadonlyMap<number, number[]> | undefined,
+        config: ClusterConfig,
+    ): Map<string, number[]> {
+        const vectorMap = new Map<string, number[]>();
+        const normalizeForCosine = config.DistanceMetric === 'cosine' && Boolean(centroids && centroids.size > 0);
+        for (const v of sampledVectors) {
+            vectorMap.set(v.Key, normalizeForCosine ? NormalizeVectorL2(v.Vector) : v.Vector);
+        }
+
+        const syntheticCentroidKeys = new Set<string>();
+        if (centroids && centroids.size > 0) {
+            const expectedDims = sampledVectors[0]?.Vector.length;
+            const sortedCentroidIds = Array.from(centroids.keys()).sort((a, b) => a - b);
+            for (const clusterId of sortedCentroidIds) {
+                const centroidVec = centroids.get(clusterId);
+                if (!centroidVec || (expectedDims !== undefined && centroidVec.length !== expectedDims)) {
+                    continue;
+                }
+                const syntheticKey = buildUniqueCentroidKey(clusterId, vectorMap);
+                syntheticCentroidKeys.add(syntheticKey);
+                vectorMap.set(syntheticKey, normalizeForCosine ? NormalizeVectorL2(centroidVec) : centroidVec);
+            }
+        }
+
+        const reduced = this.reducer.Reduce(vectorMap, config.Dimensions ?? 2, config.Seed);
+        for (const syntheticKey of syntheticCentroidKeys) {
+            reduced.delete(syntheticKey);
+        }
+        return reduced;
+    }
+
     /** Load vectors into a fresh SimpleVectorService instance. */
     private loadService(vectors: ClusterInputVector[]): SimpleVectorService {
         const svc = new SimpleVectorService();
@@ -768,17 +1575,28 @@ export class ClusteringEngine {
 
     /** Build a {@link ClusterResult} from raw clustering + projection output. */
     private buildResult(
-        vectors: ClusterInputVector[],
+        projectedVectors: readonly ClusterInputVector[],
+        totalRecordCount: number,
         vectorResult: VectorClusterResult,
         projected: Map<string, number[]>,
         config: ClusterConfig,
         driverKey: string,
+        keyToCluster: Map<string, number>,
+        projectionSampled: boolean,
+        projectionSampleSize: number,
     ): ClusterResult {
-        const keyToCluster = this.buildAssignmentMap(vectorResult);
         const dimensions = config.Dimensions ?? 2;
-        const points = vectors.map((v) => this.buildPoint(v, projected, keyToCluster, dimensions));
+        const points = projectedVectors.map((v) => this.buildPoint(v, projected, keyToCluster, dimensions));
         const clusters = this.buildClusterInfos(vectorResult);
-        const metrics = this.buildMetrics(vectors, vectorResult, clusters, config, driverKey);
+        const metrics = this.buildMetrics(
+            totalRecordCount,
+            vectorResult,
+            clusters,
+            config,
+            driverKey,
+            projectionSampled,
+            projectionSampleSize,
+        );
 
         return { Points: points, Clusters: clusters, Metrics: metrics, Config: config };
     }
@@ -836,21 +1654,25 @@ export class ClusteringEngine {
 
     /** Build run metrics. */
     private buildMetrics(
-        vectors: ClusterInputVector[],
+        totalRecordCount: number,
         vectorResult: VectorClusterResult,
         clusters: ClusterInfo[],
         config: ClusterConfig,
         driverKey: string,
+        projectionSampled: boolean,
+        projectionSampleSize: number,
     ): ClusterMetrics {
         const metrics: ClusterMetrics = {
             SilhouetteScore: vectorResult.Metadata?.SilhouetteScore ?? 0,
             SilhouetteSampled: vectorResult.Metadata?.SilhouetteSampled ?? false,
-            SilhouetteSampleSize: vectorResult.Metadata?.SilhouetteSampleSize ?? vectors.length,
+            SilhouetteSampleSize: vectorResult.Metadata?.SilhouetteSampleSize ?? totalRecordCount,
             ClusterCount: clusters.length,
             ComputationTimeMs: 0,
-            RecordCount: vectors.length,
+            RecordCount: totalRecordCount,
             OutlierCount: vectorResult.Outliers?.length ?? 0,
             DriverKey: driverKey,
+            ProjectionSampled: projectionSampled,
+            ProjectionSampleSize: projectionSampleSize,
         };
         if (config.Seed !== undefined) {
             metrics.Seed = config.Seed;
@@ -873,6 +1695,8 @@ export class ClusteringEngine {
                 StageTimingsMs: stageTimings,
                 RecordCount: 0,
                 OutlierCount: 0,
+                ProjectionSampled: false,
+                ProjectionSampleSize: 0,
             },
             Config: config,
         };
@@ -1009,6 +1833,10 @@ export class ClusteringEngine {
             ...(result.Config.SilhouetteSampleSize !== undefined
                 ? { SilhouetteSampleSize: result.Config.SilhouetteSampleSize }
                 : {}),
+            ...(result.Config.UmapSampleSize !== undefined ? { UmapSampleSize: result.Config.UmapSampleSize } : {}),
+            ...(result.Config.RepresentativeSampleSize !== undefined
+                ? { RepresentativeSampleSize: result.Config.RepresentativeSampleSize }
+                : {}),
         };
         if (sanitizedDriverOpts) {
             persistedConfig.DriverOptions = sanitizedDriverOpts;
@@ -1059,4 +1887,39 @@ export class ClusteringEngine {
         }
         return allOk;
     }
+}
+
+function buildUniqueCentroidKey(clusterId: number, existingKeys: ReadonlyMap<string, number[]>): string {
+    let candidate = `__mj_cluster_centroid__:${clusterId}`;
+    let suffix = 0;
+    while (existingKeys.has(candidate)) {
+        suffix++;
+        candidate = `__mj_cluster_centroid__:${clusterId}:${suffix}`;
+    }
+    return candidate;
+}
+
+function candidatesToClusterPoints(candidates: readonly RepresentativeCandidate[]): ClusterPoint[] {
+    return candidates.map((c) => ({
+        X: 0,
+        Y: 0,
+        ClusterIndex: c.ClusterIndex,
+        Label: c.Label,
+        Key: c.Key,
+        Metadata: c.Metadata,
+    }));
+}
+
+function isRichLabelOrMetadata(item: ClusterInputVector): boolean {
+    if (item.Label !== undefined && item.Label !== item.Key) {
+        return true;
+    }
+    if (item.Metadata !== undefined) {
+        for (const key in item.Metadata) {
+            if (Object.prototype.hasOwnProperty.call(item.Metadata, key)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }

@@ -27,6 +27,17 @@ export class InMemoryVectorSource implements IClusterVectorSource {
         return this.vectors.slice(0, max);
     }
 
+    /** @inheritdoc */
+    public async CountVectors(config: ClusterConfig): Promise<number> {
+        if (config.MaxVectors !== undefined) {
+            if (!Number.isFinite(config.MaxVectors) || config.MaxVectors < 0) {
+                throw new Error(`ClusterConfig.MaxVectors must be a non-negative finite number, got ${config.MaxVectors}`);
+            }
+            return Math.min(Math.trunc(config.MaxVectors), this.vectors.length);
+        }
+        return this.vectors.length;
+    }
+
     /**
      * Stream vectors in bounded {@link VectorChunk} pages for streaming clustering drivers.
      *

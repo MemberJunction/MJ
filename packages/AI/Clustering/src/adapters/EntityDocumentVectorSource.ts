@@ -141,6 +141,59 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
         }
     }
 
+    /**
+     * Count total vectorized `MJ: Entity Record Documents` rows matching `config` without
+     * loading vector payloads (`ResultType: 'count_only'`), honoring optional `MaxVectors`.
+     */
+    public async CountVectors(config: ClusterConfig): Promise<number> {
+        const maxVectors = resolveMaxVectorsCeiling(config.MaxVectors);
+        if (maxVectors === 0) {
+            return 0;
+        }
+
+        const entityDocumentIDs = await this.resolveEntityDocumentIDs(config);
+        if (entityDocumentIDs.length === 0) {
+            return 0;
+        }
+        if (entityDocumentIDs.length > 1) {
+            await this.assertCompatibleDocuments(entityDocumentIDs);
+        }
+
+        const trimmedFilter = config.Filter?.trim() ?? '';
+        if (trimmedFilter.length > 0) {
+            this.screenCallerFilter(trimmedFilter);
+        }
+
+        let total = 0;
+        const rv = this.rv();
+        for (const docID of entityDocumentIDs) {
+            const filterParts: string[] = [
+                `EntityDocumentID = '${docID}'`,
+                `(VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)`,
+            ];
+            if (trimmedFilter.length > 0) {
+                filterParts.push(`(${trimmedFilter})`);
+            }
+            const res = await rv.RunView<MJEntityRecordDocumentEntity>(
+                {
+                    EntityName: 'MJ: Entity Record Documents',
+                    ExtraFilter: filterParts.join(' AND '),
+                    ResultType: 'count_only',
+                },
+                this.contextUser,
+            );
+            if (!res.Success) {
+                LogError(`EntityDocumentVectorSource.CountVectors: RunView failed: ${res.ErrorMessage}`);
+                throw new Error('EntityDocumentVectorSource.CountVectors: failed to count matching vectors');
+            }
+            total += res.TotalRowCount ?? 0;
+            if (maxVectors !== undefined && total >= maxVectors) {
+                return maxVectors;
+            }
+        }
+        return total;
+    }
+
     /** Stream keyset-paginated chunks for a single Entity Document ID. */
     private async *streamDocumentPages(
         docID: string,

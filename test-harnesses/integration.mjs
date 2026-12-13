@@ -18,6 +18,7 @@ import { runClusterDriverContractCheck } from '../packages/IntegrationTests/chec
 import { runClusteringDriverSelectionCheck } from '../packages/IntegrationTests/checks/clustering-driver-selection.check.mjs';
 import { runStreamingVectorSourceCheck } from '../packages/IntegrationTests/checks/streaming-vector-source.check.mjs';
 import { runRemoteEMeansDriverCheck } from '../packages/IntegrationTests/checks/remote-emeans-driver.check.mjs';
+import { runLargeScaleClusteringCheck } from '../packages/IntegrationTests/checks/large-scale-clustering.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -31,6 +32,7 @@ const CHECKS = {
     'clustering-driver-selection': runClusteringDriverSelectionCheck,
     'streaming-vector-source': runStreamingVectorSourceCheck,
     'remote-emeans-driver': runRemoteEMeansDriverCheck,
+    'large-scale-clustering': runLargeScaleClusteringCheck,
 };
 
 function parseArgs(argv) {

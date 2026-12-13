@@ -24,6 +24,13 @@ export {
   DEFAULT_UNIT_NORM_TOLERANCE,
 } from './utils/VectorNormalization';
 export {
+  SeededReservoirSampler,
+  BoundedClusterTopMSelector,
+  ComputeVectorCentroidDistance,
+  SelectStratifiedUmapSample,
+  RepresentativeCandidate,
+} from './utils/StreamingSampling';
+export {
   BaseClusterAlgorithm,
   IClusterAlgorithmDriver,
   ClusterDriverCapabilities,
