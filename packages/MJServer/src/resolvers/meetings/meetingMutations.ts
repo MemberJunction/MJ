@@ -10,6 +10,7 @@ import type {
   MJMeetingEntity,
   MJMeetingParticipantEntity,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
@@ -21,11 +22,19 @@ import {
   MeetingResult,
   StartMeetingResult,
   CreateMeetingInput,
+  CreateInstantMeetingInput,
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingParticipantType,
   MeetingParticipantInput,
 } from './meetingTypes.js';
+import {
+  GenerateUniqueJoinCode,
+  HashMeetingPasscode,
+  NormalizeAccessPolicy,
+  NormalizeLockState,
+  NormalizeScreenSharePolicy,
+} from './meetingSecurityHelpers.js';
 import * as defaultHelpers from './meetingHelpers.js';
 
 export type MeetingHelpers = typeof defaultHelpers;
@@ -108,8 +117,12 @@ export async function ExecuteCreateMeeting(
       }
     }
 
-    // Room name is always unguessable and generated: mj-mtg-<uuid>
+    // Room name is always unguessable and generated: mj-mtg-<uuid>; JoinCode is a 10-char external key
     const roomName = `mj-mtg-${randomUUID()}`;
+    const joinCode = await GenerateUniqueJoinCode(user, provider);
+    if (!joinCode) {
+      return { Success: false, ErrorMessage: 'Failed to allocate a unique meeting join code.' };
+    }
 
     const meeting = await provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', user);
     meeting.Title = trimmedTitle;
@@ -124,6 +137,16 @@ export async function ExecuteCreateMeeting(
     meeting.DialInCode = allowDialIn ? dialInCode! : null;
     meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
     meeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
+    meeting.JoinCode = joinCode;
+    meeting.AccessPolicy = NormalizeAccessPolicy(input.AccessPolicy, 'AuthenticatedOnly');
+    meeting.WaitingRoomEnabled = Boolean(input.WaitingRoomEnabled);
+    meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, 'Everyone');
+    meeting.LockState = 'Unlocked';
+    meeting.SourceEntityID = input.SourceEntityID?.trim() || null;
+    meeting.SourceRecordID = input.SourceRecordID?.trim() || null;
+    if (input.Passcode && input.Passcode.trim()) {
+      meeting.PasscodeHash = HashMeetingPasscode(input.Passcode);
+    }
 
     if (!(await meeting.Save())) {
       const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to save meeting.';
@@ -244,6 +267,28 @@ export async function ExecuteUpdateMeeting(
 
     if (input.ChatPolicy !== undefined) {
       meeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
+    }
+
+    if (input.AccessPolicy !== undefined) {
+      meeting.AccessPolicy = NormalizeAccessPolicy(input.AccessPolicy, meeting.AccessPolicy);
+    }
+
+    if (input.WaitingRoomEnabled !== undefined) {
+      meeting.WaitingRoomEnabled = Boolean(input.WaitingRoomEnabled);
+    }
+
+    if (input.ClearPasscode) {
+      meeting.PasscodeHash = null;
+    } else if (input.Passcode && input.Passcode.trim()) {
+      meeting.PasscodeHash = HashMeetingPasscode(input.Passcode);
+    }
+
+    if (input.ScreenSharePolicy !== undefined) {
+      meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, meeting.ScreenSharePolicy);
+    }
+
+    if (input.LockState !== undefined) {
+      meeting.LockState = NormalizeLockState(input.LockState);
     }
 
     if (input.AllowPhoneDialIn !== undefined) {
@@ -588,9 +633,25 @@ export async function ExecuteRSVPMeeting(
     }
 
     const participant = pResult.Results[0];
-    participant.InviteStatus = matchedStatus;
-    if (!(await participant.Save())) {
-      return { Success: false, ErrorMessage: participant.LatestResult?.CompleteMessage ?? 'Failed to save RSVP response.' };
+    // Preserve host-only write RLS on MeetingParticipant by performing validated RSVP status save as system user when available
+    let targetToSave = participant;
+    const systemUser = UserCache.Instance?.GetSystemUser();
+    if (systemUser) {
+      const sysRes = await rv.RunView<MJMeetingParticipantEntity>(
+        {
+          EntityName: 'MJ: Meeting Participants',
+          ExtraFilter: `ID = '${EscapeSQLString(participant.ID)}'`,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (sysRes.Success && sysRes.Results && sysRes.Results.length > 0) {
+        targetToSave = sysRes.Results[0];
+      }
+    }
+    targetToSave.InviteStatus = matchedStatus;
+    if (!(await targetToSave.Save())) {
+      return { Success: false, ErrorMessage: targetToSave.LatestResult?.CompleteMessage ?? 'Failed to save RSVP response.' };
     }
 
     const meeting = await h.LoadMeetingEntity(input.MeetingID, user, provider);
@@ -606,6 +667,93 @@ export async function ExecuteRSVPMeeting(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] RSVPMeeting exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Creates an instant ad-hoc Live meeting with zero required AI agent and a collision-safe
+ * 10-character JoinCode, immediately minting the Host's LiveKit JWT so the caller enters
+ * the live room in a single round-trip.
+ */
+export async function ExecuteCreateInstantMeeting(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  input?: CreateInstantMeetingInput,
+  helpers?: Partial<MeetingHelpers>,
+): Promise<StartMeetingResult> {
+  const h = resolveHelpers(helpers);
+  try {
+    const tokenService = new LiveKitTokenService();
+    tokenService.AssertConfigured();
+
+    const joinCode = await GenerateUniqueJoinCode(user, provider);
+    if (!joinCode) {
+      return { Success: false, ErrorMessage: 'Failed to generate a unique join code for this instant meeting.' };
+    }
+
+    const now = new Date();
+    const roomName = `mj-mtg-${randomUUID()}`;
+    const hostDisplay = user.Name?.trim() || user.Email?.trim() || 'Host';
+    const title = input?.Title?.trim() || `${hostDisplay}'s Instant Meeting`;
+
+    const meeting = await provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', user);
+    meeting.Title = title;
+    meeting.Description = input?.Description?.trim() || null;
+    meeting.HostUserID = user.ID;
+    meeting.RoomName = roomName;
+    meeting.Status = 'Live';
+    meeting.StartedAt = now;
+    meeting.AllowPhoneDialIn = false;
+    meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input?.RecordingPolicy);
+    meeting.ChatPolicy = h.NormalizeChatPolicy(input?.ChatPolicy);
+    meeting.JoinCode = joinCode;
+    meeting.AccessPolicy = NormalizeAccessPolicy(input?.AccessPolicy, input?.Passcode ? 'Passcode' : 'MagicLink');
+    meeting.WaitingRoomEnabled = input?.WaitingRoomEnabled ?? false;
+    meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input?.ScreenSharePolicy, 'Everyone');
+    meeting.LockState = 'Unlocked';
+    meeting.SourceEntityID = input?.SourceEntityID?.trim() || null;
+    meeting.SourceRecordID = input?.SourceRecordID?.trim() || null;
+    if (input?.Passcode && input.Passcode.trim()) {
+      meeting.PasscodeHash = HashMeetingPasscode(input.Passcode);
+    }
+
+    if (!(await meeting.Save())) {
+      const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to create instant meeting.';
+      LogError(`[MeetingResolver] CreateInstantMeeting save failed: ${err}`);
+      return { Success: false, ErrorMessage: err };
+    }
+
+    const hostParticipant = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', user);
+    hostParticipant.MeetingID = meeting.ID;
+    hostParticipant.UserID = user.ID;
+    hostParticipant.Role = 'Host';
+    hostParticipant.InviteStatus = 'Accepted';
+    hostParticipant.JoinedAt = now;
+    await hostParticipant.Save();
+
+    await h.EnsureMeetingInteraction(meeting, user, provider);
+
+    const participants = [h.MapParticipantToType(hostParticipant, user.Name, user.Email)];
+    const tokenResult = await tokenService.MintToken({
+      RoomName: meeting.RoomName,
+      Identity: LiveKitUserIdentity(user.ID),
+      DisplayName: hostDisplay,
+      Role: 'host',
+      CanPublish: true,
+      CanSubscribe: true,
+      CanPublishData: true,
+    });
+
+    return {
+      Success: true,
+      RoomName: meeting.RoomName,
+      ClientToken: tokenResult.Token,
+      Meeting: h.MapMeetingToType(meeting, participants),
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    LogError(`[MeetingResolver] CreateInstantMeeting exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
 }

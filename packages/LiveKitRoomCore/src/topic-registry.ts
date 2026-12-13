@@ -19,6 +19,9 @@ export const LIVEKIT_CANONICAL_TOPICS = {
   AgentState: 'lk.agent.state',
 } as const;
 
+/** Canonical topic for targeted host/co-host moderation notices (`mj.moderation`). */
+export const LIVEKIT_MODERATION_TOPIC = 'mj.moderation' as const;
+
 /** Canonical topic for host-synchronized room layout state (Host Spotlight pinning, share policy, and annotation lock). */
 export const LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState' as const;
 

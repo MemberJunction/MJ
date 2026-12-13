@@ -16,7 +16,7 @@ import { LoadLiveKitBridge } from '@memberjunction/ai-bridge-livekit';
 // fails with "No bridge driver registered for DriverClass 'LiveKitBridge'".
 LoadLiveKitBridge();
 
-export { LiveKitTokenService, LiveKitUserIdentity, type LiveKitServerConfig, type LiveKitTokenRole, type MintTokenParams, type MintBotTokenOptions, type MintedToken } from './livekit-token-service';
+export { LiveKitTokenService, LiveKitUserIdentity, GuestParticipantIdentity, type LiveKitServerConfig, type LiveKitTokenRole, type MintTokenParams, type MintBotTokenOptions, type MintedToken } from './livekit-token-service';
 
 export {
   LiveKitAgentRoomCoordinator,

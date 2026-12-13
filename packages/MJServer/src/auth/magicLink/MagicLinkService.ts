@@ -232,16 +232,42 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     actingUser: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<CreateMagicLinkInviteResult> {
-    if (!this.config.artifactGuestSharing?.enabled) {
-      return {
-        success: false,
-        error: 'External artifact guest sharing is disabled on this server (magicLink.artifactGuestSharing.enabled is false).',
-      };
-    }
     if (params.Kind !== 'resource-share' || params.IdentityMode !== 'anonymous') {
       return {
         success: false,
         error: "CreateResourceShareInvite only permits Kind='resource-share' with IdentityMode='anonymous'.",
+      };
+    }
+    const md = provider ?? Metadata.Provider;
+    const rt = params.ResourceTypeID
+      ? md.Entities.find((e) => e.Name === 'MJ: Resource Types')
+      : undefined;
+    let isMeetingResourceShare = false;
+    if (params.ResourceTypeID && rt) {
+      const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+      const rtCheck = await rv.RunView<{ Name?: string }>(
+        {
+          EntityName: 'MJ: Resource Types',
+          ExtraFilter: `ID = '${EscapeSQLString(params.ResourceTypeID)}'`,
+          Fields: ['Name'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        actingUser,
+      );
+      isMeetingResourceShare = rtCheck.Success && rtCheck.Results?.[0]?.Name?.trim() === 'MJ: Meetings';
+    }
+    if (isMeetingResourceShare) {
+      if (this.config.meetingGuestSharing?.enabled === false) {
+        return {
+          success: false,
+          error: 'External meeting guest sharing is disabled on this server (magicLink.meetingGuestSharing.enabled is false).',
+        };
+      }
+    } else if (!this.config.artifactGuestSharing?.enabled) {
+      return {
+        success: false,
+        error: 'External artifact guest sharing is disabled on this server (magicLink.artifactGuestSharing.enabled is false).',
       };
     }
     return this.createInviteInternal(params, actingUser, provider, true);
@@ -639,14 +665,8 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       }
       inviteId = invite.ID;
 
-      // Fast, friendly pre-check (returns a precise reason). NOT the authority —
-      // the atomic consume below is what actually enforces single-use.
-      const allowResourceShareOnly = Boolean(
-        this.config.artifactGuestSharing?.enabled &&
-          invite.Kind === 'resource-share' &&
-          invite.IdentityMode === 'anonymous',
-      );
-      if (this.config.enabled === false && !allowResourceShareOnly) {
+      const candidateResourceShare = invite.Kind === 'resource-share' && invite.IdentityMode === 'anonymous';
+      if (this.config.enabled === false && !candidateResourceShare) {
         return done({ success: false, errorCode: 'invalid', error: 'Magic link invites are disabled on this server.' });
       }
 
@@ -685,6 +705,15 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       if (invite.Kind === 'resource-share' && (!resourceTypeName || !invite.ResourceID)) {
         LogError(`[MagicLink] Resource-share invite ${invite.ID} is missing valid ResourceType (${invite.ResourceTypeID}) or ResourceID (${invite.ResourceID}).`);
         return done({ success: false, errorCode: 'server_error', error: 'Invite resource metadata is incomplete.' });
+      }
+      if (invite.Kind === 'resource-share' && invite.IdentityMode === 'anonymous') {
+        const isMeetingShare = resourceTypeName === 'MJ: Meetings';
+        const allowedForType = isMeetingShare
+          ? this.config.meetingGuestSharing?.enabled !== false
+          : Boolean(this.config.artifactGuestSharing?.enabled);
+        if (!allowedForType && this.config.enabled === false) {
+          return done({ success: false, errorCode: 'invalid', error: 'Magic link resource guest sharing is disabled for this resource type.' });
+        }
       }
 
       const role = md.Roles.find((r) => UUIDsEqual(r.ID, invite.RoleID));

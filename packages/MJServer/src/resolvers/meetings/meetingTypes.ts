@@ -43,6 +43,15 @@ export class MeetingParticipantType {
 
   @Field(() => Date, { nullable: true })
   LeftAt?: Date;
+
+  @Field(() => Boolean)
+  CanShareScreen: boolean;
+
+  @Field(() => Date, { nullable: true })
+  PromotedToCoHostAt?: Date;
+
+  @Field(() => Date, { nullable: true })
+  BannedAt?: Date;
 }
 
 @ObjectType()
@@ -97,6 +106,30 @@ export class MeetingType {
 
   @Field(() => String)
   ChatPolicy: string;
+
+  @Field(() => String, { nullable: true })
+  JoinCode?: string;
+
+  @Field(() => String)
+  AccessPolicy: string;
+
+  @Field(() => Boolean)
+  WaitingRoomEnabled: boolean;
+
+  @Field(() => Boolean)
+  HasPasscode: boolean;
+
+  @Field(() => String)
+  ScreenSharePolicy: string;
+
+  @Field(() => String)
+  LockState: string;
+
+  @Field(() => String, { nullable: true })
+  SourceEntityID?: string;
+
+  @Field(() => String, { nullable: true })
+  SourceRecordID?: string;
 
   @Field(() => String, { nullable: true })
   TranscriptID?: string;
@@ -206,8 +239,59 @@ export class CreateMeetingInput {
   @Field(() => String, { nullable: true })
   ChatPolicy?: string;
 
+  @Field(() => String, { nullable: true })
+  AccessPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  WaitingRoomEnabled?: boolean;
+
+  @Field(() => String, { nullable: true })
+  Passcode?: string;
+
+  @Field(() => String, { nullable: true })
+  ScreenSharePolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  SourceEntityID?: string;
+
+  @Field(() => String, { nullable: true })
+  SourceRecordID?: string;
+
   @Field(() => [MeetingParticipantInput], { nullable: true })
   Participants?: MeetingParticipantInput[];
+}
+
+@InputType()
+export class CreateInstantMeetingInput {
+  @Field(() => String, { nullable: true })
+  Title?: string;
+
+  @Field(() => String, { nullable: true })
+  Description?: string;
+
+  @Field(() => String, { nullable: true })
+  AccessPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  WaitingRoomEnabled?: boolean;
+
+  @Field(() => String, { nullable: true })
+  Passcode?: string;
+
+  @Field(() => String, { nullable: true })
+  ScreenSharePolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingPolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  ChatPolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  SourceEntityID?: string;
+
+  @Field(() => String, { nullable: true })
+  SourceRecordID?: string;
 }
 
 @InputType()
@@ -238,6 +322,24 @@ export class UpdateMeetingInput {
 
   @Field(() => String, { nullable: true })
   ChatPolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  AccessPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  WaitingRoomEnabled?: boolean;
+
+  @Field(() => String, { nullable: true })
+  Passcode?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  ClearPasscode?: boolean;
+
+  @Field(() => String, { nullable: true })
+  ScreenSharePolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  LockState?: string;
 
   @Field(() => [MeetingParticipantInput], { nullable: true })
   Participants?: MeetingParticipantInput[];
@@ -406,4 +508,349 @@ export class MeetingCaptionsResult {
 
   @Field(() => String, { nullable: true })
   WebVTTContent?: string;
+}
+
+@ObjectType()
+export class ModerationActionResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => MeetingType, { nullable: true })
+  Meeting?: MeetingType;
+
+  @Field(() => MeetingParticipantType, { nullable: true })
+  Participant?: MeetingParticipantType;
+}
+
+@ObjectType()
+export class MuteAllResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => [String])
+  MutedIdentities: string[];
+}
+
+@InputType()
+export class PromoteToCoHostInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  ParticipantID: string;
+
+  @Field(() => Boolean, { nullable: true })
+  Promote?: boolean;
+}
+
+@InputType()
+export class HostMuteParticipantInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  TargetIdentity: string;
+
+  @Field(() => Boolean, { nullable: true })
+  Muted?: boolean;
+}
+
+@InputType()
+export class RemoveAndBanParticipantInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  TargetParticipantID?: string;
+
+  @Field(() => String, { nullable: true })
+  TargetIdentity?: string;
+
+  @Field(() => String, { nullable: true })
+  TargetWaitingRoomEntryID?: string;
+
+  @Field(() => String, { nullable: true })
+  Reason?: string;
+}
+
+@InputType()
+export class LockMeetingInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  LockState: string;
+}
+
+@ObjectType()
+export class WaitingRoomLobbyMessageType {
+  @Field(() => String)
+  MessageID: string;
+
+  @Field(() => String)
+  SenderRole: string;
+
+  @Field(() => String)
+  SenderName: string;
+
+  @Field(() => String)
+  Body: string;
+
+  @Field(() => String)
+  SentAt: string;
+}
+
+@ObjectType()
+export class WaitingRoomEntryType {
+  @Field(() => String)
+  ID: string;
+
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  MeetingParticipantID?: string;
+
+  @Field(() => String)
+  GuestDisplayName: string;
+
+  @Field(() => String, { nullable: true })
+  GuestEmail?: string;
+
+  @Field(() => String)
+  Status: string;
+
+  @Field(() => [WaitingRoomLobbyMessageType])
+  LobbyMessages: WaitingRoomLobbyMessageType[];
+
+  @Field(() => Date)
+  RequestedAt: Date;
+
+  @Field(() => Date, { nullable: true })
+  DecidedAt?: Date;
+
+  @Field(() => String, { nullable: true })
+  DecisionNote?: string;
+}
+
+@ObjectType()
+export class GuestMeetingPreviewType {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => String, { nullable: true })
+  ErrorCode?: string;
+
+  @Field(() => String, { nullable: true })
+  MeetingID?: string;
+
+  @Field(() => String, { nullable: true })
+  Title?: string;
+
+  @Field(() => String, { nullable: true })
+  Status?: string;
+
+  @Field(() => String, { nullable: true })
+  JoinCode?: string;
+
+  @Field(() => String, { nullable: true })
+  AccessPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  WaitingRoomEnabled?: boolean;
+
+  @Field(() => Boolean, { nullable: true })
+  RequiresPasscode?: boolean;
+
+  @Field(() => String, { nullable: true })
+  LockState?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingPolicy?: string;
+
+  @Field(() => String, { nullable: true })
+  ScreenSharePolicy?: string;
+}
+
+@ObjectType()
+export class GuestMeetingSessionResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => String, { nullable: true })
+  ErrorCode?: string;
+
+  @Field(() => String, { nullable: true })
+  MeetingID?: string;
+
+  @Field(() => String, { nullable: true })
+  SessionToken?: string;
+
+  @Field(() => String, { nullable: true })
+  ExpiresAt?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  RequiresWaitingRoom?: boolean;
+
+  @Field(() => String, { nullable: true })
+  LiveKitUrl?: string;
+
+  @Field(() => String, { nullable: true })
+  RoomName?: string;
+
+  @Field(() => String, { nullable: true })
+  LiveKitToken?: string;
+
+  @Field(() => String, { nullable: true })
+  ParticipantIdentity?: string;
+
+  @Field(() => Number, { nullable: true })
+  RetryAfterSeconds?: number;
+}
+
+@ObjectType()
+export class WaitingRoomAdmissionResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => String, { nullable: true })
+  ErrorCode?: string;
+
+  @Field(() => String, { nullable: true })
+  EntryID?: string;
+
+  @Field(() => String, { nullable: true })
+  Status?: string;
+
+  @Field(() => String, { nullable: true })
+  SessionNonce?: string;
+
+  @Field(() => [WaitingRoomLobbyMessageType], { nullable: true })
+  LobbyMessages?: WaitingRoomLobbyMessageType[];
+
+  @Field(() => String, { nullable: true })
+  DecisionNote?: string;
+
+  @Field(() => String, { nullable: true })
+  LiveKitUrl?: string;
+
+  @Field(() => String, { nullable: true })
+  RoomName?: string;
+
+  @Field(() => String, { nullable: true })
+  LiveKitToken?: string;
+
+  @Field(() => String, { nullable: true })
+  ParticipantIdentity?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingPolicy?: string;
+}
+
+@ObjectType()
+export class CreateMeetingGuestInviteResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  @Field(() => String, { nullable: true })
+  InviteID?: string;
+
+  @Field(() => String, { nullable: true })
+  RedemptionUrl?: string;
+
+  @Field(() => String, { nullable: true })
+  ExpiresAt?: string;
+}
+
+@InputType()
+export class StartGuestMeetingSessionInput {
+  @Field(() => String)
+  JoinCode: string;
+
+  @Field(() => String, { nullable: true })
+  Passcode?: string;
+
+  @Field(() => String, { nullable: true })
+  DisplayName?: string;
+
+  @Field(() => String, { nullable: true })
+  GuestEmail?: string;
+}
+
+@InputType()
+export class RequestWaitingRoomAdmissionInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  DisplayName: string;
+
+  @Field(() => String, { nullable: true })
+  GuestEmail?: string;
+}
+
+@InputType()
+export class PollGuestAdmissionInput {
+  @Field(() => String)
+  EntryID: string;
+
+  @Field(() => String)
+  SessionNonce: string;
+}
+
+@InputType()
+export class PostWaitingRoomLobbyMessageInput {
+  @Field(() => String)
+  EntryID: string;
+
+  @Field(() => String)
+  Body: string;
+
+  @Field(() => String, { nullable: true })
+  SessionNonce?: string;
+}
+
+@InputType()
+export class DecideWaitingRoomEntryInput {
+  @Field(() => String)
+  EntryID: string;
+
+  @Field(() => String, { nullable: true })
+  Note?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  Ban?: boolean;
+}
+
+@InputType()
+export class CreateMeetingGuestInviteInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  Email?: string;
+
+  @Field(() => Number, { nullable: true })
+  ExpiresInHours?: number;
+
+  @Field(() => Number, { nullable: true })
+  MaxUses?: number;
 }

@@ -239,6 +239,8 @@ export function NormalizeParticipantRole(
       return 'CoHost';
     case 'agent':
       return 'Agent';
+    case 'guest':
+      return 'Guest';
     case 'attendee':
     default:
       return defaultRole;
@@ -294,6 +296,14 @@ export function MapMeetingToType(m: MJMeetingEntity, participants?: MeetingParti
     DialInCode: m.DialInCode ?? undefined,
     RecordingPolicy: m.RecordingPolicy,
     ChatPolicy: m.ChatPolicy ?? 'Everyone',
+    JoinCode: m.JoinCode ?? undefined,
+    AccessPolicy: m.AccessPolicy ?? 'AuthenticatedOnly',
+    WaitingRoomEnabled: Boolean(m.WaitingRoomEnabled),
+    HasPasscode: Boolean(m.PasscodeHash),
+    ScreenSharePolicy: m.ScreenSharePolicy ?? 'Everyone',
+    LockState: m.LockState ?? 'Unlocked',
+    SourceEntityID: m.SourceEntityID ?? undefined,
+    SourceRecordID: m.SourceRecordID ?? undefined,
     TranscriptID: m.TranscriptID ?? undefined,
     CaptionsFileID: m.CaptionsFileID ?? undefined,
     ConversationID: m.ConversationID ?? undefined,
@@ -344,5 +354,8 @@ export function MapParticipantToType(
     InviteStatus: p.InviteStatus,
     JoinedAt: p.JoinedAt ?? undefined,
     LeftAt: p.LeftAt ?? undefined,
+    CanShareScreen: p.CanShareScreen ?? true,
+    PromotedToCoHostAt: p.PromotedToCoHostAt ?? undefined,
+    BannedAt: p.BannedAt ?? undefined,
   };
 }

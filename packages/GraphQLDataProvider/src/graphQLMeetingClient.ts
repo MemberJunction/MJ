@@ -13,10 +13,13 @@ export interface MeetingParticipantInfo {
   ExternalName?: string;
   ExternalEmail?: string;
   ExternalPhone?: string;
-  Role: 'Host' | 'CoHost' | 'Attendee' | 'Agent';
+  Role: 'Host' | 'CoHost' | 'Attendee' | 'Agent' | 'Guest';
   InviteStatus: 'Accepted' | 'Declined' | 'Invited' | 'Tentative';
   JoinedAt?: string;
   LeftAt?: string;
+  CanShareScreen?: boolean;
+  PromotedToCoHostAt?: string;
+  BannedAt?: string;
 }
 
 export interface MeetingInfo {
@@ -37,12 +40,184 @@ export interface MeetingInfo {
   DialInCode?: string;
   RecordingPolicy: 'Off' | 'Allowed' | 'Automatic';
   ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled';
+  JoinCode?: string;
+  AccessPolicy?: 'AuthenticatedOnly' | 'InvitedOnly' | 'Passcode' | 'MagicLink' | 'Open';
+  WaitingRoomEnabled?: boolean;
+  HasPasscode?: boolean;
+  ScreenSharePolicy?: 'Everyone' | 'HostOnly' | 'Disabled';
+  LockState?: 'Unlocked' | 'Locked';
+  SourceEntityID?: string;
+  SourceRecordID?: string;
   TranscriptID?: string;
   CaptionsFileID?: string;
   ConversationID?: string;
   Participants?: MeetingParticipantInfo[];
   CreatedAt: string;
   UpdatedAt: string;
+}
+
+export interface CreateInstantMeetingInput {
+  Title?: string;
+  Description?: string;
+  AccessPolicy?: string;
+  WaitingRoomEnabled?: boolean;
+  Passcode?: string;
+  ScreenSharePolicy?: string;
+  RecordingPolicy?: string;
+  ChatPolicy?: string;
+  SourceEntityID?: string;
+  SourceRecordID?: string;
+}
+
+export interface ModerationActionResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  Meeting?: MeetingInfo;
+  Participant?: MeetingParticipantInfo;
+}
+
+export interface MuteAllResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  MutedIdentities: string[];
+}
+
+export interface PromoteToCoHostInput {
+  MeetingID: string;
+  ParticipantID: string;
+  Promote?: boolean;
+}
+
+export interface HostMuteParticipantInput {
+  MeetingID: string;
+  TargetIdentity: string;
+  Muted?: boolean;
+}
+
+export interface RemoveAndBanParticipantInput {
+  MeetingID: string;
+  TargetParticipantID?: string;
+  TargetIdentity?: string;
+  TargetWaitingRoomEntryID?: string;
+  Reason?: string;
+}
+
+export interface LockMeetingInput {
+  MeetingID: string;
+  LockState: string;
+}
+
+export interface WaitingRoomLobbyMessageInfo {
+  MessageID: string;
+  SenderRole: string;
+  SenderName: string;
+  Body: string;
+  SentAt: string;
+}
+
+export interface WaitingRoomEntryInfo {
+  ID: string;
+  MeetingID: string;
+  MeetingParticipantID?: string;
+  GuestDisplayName: string;
+  GuestEmail?: string;
+  Status: string;
+  LobbyMessages: WaitingRoomLobbyMessageInfo[];
+  RequestedAt: string;
+  DecidedAt?: string;
+  DecisionNote?: string;
+}
+
+export interface GuestMeetingPreviewInfo {
+  Success: boolean;
+  ErrorMessage?: string;
+  ErrorCode?: string;
+  MeetingID?: string;
+  Title?: string;
+  Status?: string;
+  JoinCode?: string;
+  AccessPolicy?: string;
+  WaitingRoomEnabled?: boolean;
+  RequiresPasscode?: boolean;
+  LockState?: string;
+  RecordingPolicy?: string;
+  ScreenSharePolicy?: string;
+}
+
+export interface GuestMeetingSessionResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  ErrorCode?: string;
+  MeetingID?: string;
+  SessionToken?: string;
+  ExpiresAt?: string;
+  RequiresWaitingRoom?: boolean;
+  LiveKitUrl?: string;
+  RoomName?: string;
+  LiveKitToken?: string;
+  ParticipantIdentity?: string;
+  RetryAfterSeconds?: number;
+}
+
+export interface WaitingRoomAdmissionResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  ErrorCode?: string;
+  EntryID?: string;
+  Status?: string;
+  SessionNonce?: string;
+  LobbyMessages?: WaitingRoomLobbyMessageInfo[];
+  DecisionNote?: string;
+  LiveKitUrl?: string;
+  RoomName?: string;
+  LiveKitToken?: string;
+  ParticipantIdentity?: string;
+  RecordingPolicy?: string;
+}
+
+export interface CreateMeetingGuestInviteInput {
+  MeetingID: string;
+  Email?: string;
+  ExpiresInHours?: number;
+  MaxUses?: number;
+}
+
+export interface CreateMeetingGuestInviteResult {
+  Success: boolean;
+  ErrorMessage?: string;
+  InviteID?: string;
+  RedemptionUrl?: string;
+  ExpiresAt?: string;
+}
+
+export interface StartGuestMeetingSessionInput {
+  JoinCode: string;
+  Passcode?: string;
+  DisplayName?: string;
+  GuestEmail?: string;
+}
+
+export interface RequestWaitingRoomAdmissionInput {
+  MeetingID: string;
+  DisplayName: string;
+  GuestEmail?: string;
+}
+
+export interface PollGuestAdmissionInput {
+  EntryID: string;
+  SessionNonce: string;
+}
+
+export interface PostWaitingRoomLobbyMessageInput {
+  EntryID: string;
+  Body: string;
+  SessionNonce?: string;
+}
+
+export interface DecideWaitingRoomEntryInput {
+  EntryID: string;
+  Note?: string;
+  Ban?: boolean;
 }
 
 export interface DialInPhoneNumberInfo {
@@ -69,6 +244,12 @@ export interface CreateMeetingInput {
   DialInPhoneNumberID?: string;
   RecordingPolicy?: string;
   ChatPolicy?: string;
+  AccessPolicy?: string;
+  WaitingRoomEnabled?: boolean;
+  Passcode?: string;
+  ScreenSharePolicy?: string;
+  SourceEntityID?: string;
+  SourceRecordID?: string;
   Participants?: MeetingParticipantInput[];
 }
 
@@ -82,6 +263,12 @@ export interface UpdateMeetingInput {
   DialInPhoneNumberID?: string;
   RecordingPolicy?: string;
   ChatPolicy?: string;
+  AccessPolicy?: string;
+  WaitingRoomEnabled?: boolean;
+  Passcode?: string;
+  ClearPasscode?: boolean;
+  ScreenSharePolicy?: string;
+  LockState?: string;
   Participants?: MeetingParticipantInput[];
 }
 
@@ -165,6 +352,26 @@ export interface StartMeetingResult {
   ClientToken?: string;
 }
 
+const PARTICIPANT_FIELDS = `
+  ID
+  MeetingID
+  UserID
+  UserName
+  UserEmail
+  AgentID
+  AgentName
+  ExternalName
+  ExternalEmail
+  ExternalPhone
+  Role
+  InviteStatus
+  JoinedAt
+  LeftAt
+  CanShareScreen
+  PromotedToCoHostAt
+  BannedAt
+`;
+
 const MEETING_FIELDS = `
   ID
   Title
@@ -183,26 +390,21 @@ const MEETING_FIELDS = `
   DialInCode
   RecordingPolicy
   ChatPolicy
+  JoinCode
+  AccessPolicy
+  WaitingRoomEnabled
+  HasPasscode
+  ScreenSharePolicy
+  LockState
+  SourceEntityID
+  SourceRecordID
   TranscriptID
   CaptionsFileID
   ConversationID
   CreatedAt
   UpdatedAt
   Participants {
-    ID
-    MeetingID
-    UserID
-    UserName
-    UserEmail
-    AgentID
-    AgentName
-    ExternalName
-    ExternalEmail
-    ExternalPhone
-    Role
-    InviteStatus
-    JoinedAt
-    LeftAt
+    ${PARTICIPANT_FIELDS}
   }
 `;
 
@@ -583,6 +785,469 @@ export class GraphQLMeetingClient {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GraphQLMeetingClient.StopMeetingCaptions error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async CreateInstantMeeting(input?: CreateInstantMeetingInput): Promise<StartMeetingResult> {
+    try {
+      const mutation = gql`
+        mutation CreateInstantMeeting($input: CreateInstantMeetingInput) {
+          CreateInstantMeeting(input: $input) {
+            Success
+            ErrorMessage
+            RoomName
+            ClientToken
+            Meeting {
+              ${MEETING_FIELDS}
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, input ? { input } : {});
+      return (result?.CreateInstantMeeting ?? { Success: false, ErrorMessage: 'No response' }) as StartMeetingResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.CreateInstantMeeting error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async PromoteToCoHost(input: PromoteToCoHostInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation PromoteToCoHost($input: PromoteToCoHostInput!) {
+          PromoteToCoHost(input: $input) {
+            Success
+            ErrorMessage
+            Meeting { ${MEETING_FIELDS} }
+            Participant { ${PARTICIPANT_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.PromoteToCoHost ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.PromoteToCoHost error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async HostMuteParticipant(input: HostMuteParticipantInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation HostMuteParticipant($input: HostMuteParticipantInput!) {
+          HostMuteParticipant(input: $input) {
+            Success
+            ErrorMessage
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.HostMuteParticipant ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.HostMuteParticipant error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async HostMuteAll(meetingID: string): Promise<MuteAllResult> {
+    try {
+      const mutation = gql`
+        mutation HostMuteAll($meetingID: String!) {
+          HostMuteAll(meetingID: $meetingID) {
+            Success
+            ErrorMessage
+            MutedIdentities
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID });
+      return (result?.HostMuteAll ?? { Success: false, ErrorMessage: 'No response', MutedIdentities: [] }) as MuteAllResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.HostMuteAll error: ${msg}`);
+      return { Success: false, ErrorMessage: msg, MutedIdentities: [] };
+    }
+  }
+
+  public async RequestParticipantUnmute(input: HostMuteParticipantInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation RequestParticipantUnmute($input: HostMuteParticipantInput!) {
+          RequestParticipantUnmute(input: $input) {
+            Success
+            ErrorMessage
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.RequestParticipantUnmute ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.RequestParticipantUnmute error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async StopParticipantVideo(input: HostMuteParticipantInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation StopParticipantVideo($input: HostMuteParticipantInput!) {
+          StopParticipantVideo(input: $input) {
+            Success
+            ErrorMessage
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.StopParticipantVideo ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.StopParticipantVideo error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async RemoveAndBanParticipant(input: RemoveAndBanParticipantInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation RemoveAndBanParticipant($input: RemoveAndBanParticipantInput!) {
+          RemoveAndBanParticipant(input: $input) {
+            Success
+            ErrorMessage
+            Meeting { ${MEETING_FIELDS} }
+            Participant { ${PARTICIPANT_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.RemoveAndBanParticipant ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.RemoveAndBanParticipant error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async LockMeeting(input: LockMeetingInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation LockMeeting($input: LockMeetingInput!) {
+          LockMeeting(input: $input) {
+            Success
+            ErrorMessage
+            Meeting { ${MEETING_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.LockMeeting ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.LockMeeting error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async ReclaimHost(meetingID: string, demoteCoHosts?: boolean): Promise<StartMeetingResult> {
+    try {
+      const mutation = gql`
+        mutation ReclaimHost($meetingID: String!, $demoteCoHosts: Boolean) {
+          ReclaimHost(meetingID: $meetingID, demoteCoHosts: $demoteCoHosts) {
+            Success
+            ErrorMessage
+            RoomName
+            ClientToken
+            Meeting { ${MEETING_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID, demoteCoHosts });
+      return (result?.ReclaimHost ?? { Success: false, ErrorMessage: 'No response' }) as StartMeetingResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.ReclaimHost error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async ResolveGuestMeetingPreview(args: { joinCode?: string; meetingID?: string }): Promise<GuestMeetingPreviewInfo> {
+    try {
+      const query = gql`
+        query ResolveGuestMeetingPreview($joinCode: String, $meetingID: String) {
+          ResolveGuestMeetingPreview(joinCode: $joinCode, meetingID: $meetingID) {
+            Success
+            ErrorMessage
+            ErrorCode
+            MeetingID
+            Title
+            Status
+            JoinCode
+            AccessPolicy
+            WaitingRoomEnabled
+            RequiresPasscode
+            LockState
+            RecordingPolicy
+            ScreenSharePolicy
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, args);
+      return (result?.ResolveGuestMeetingPreview ?? { Success: false, ErrorMessage: 'No response' }) as GuestMeetingPreviewInfo;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.ResolveGuestMeetingPreview error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async StartGuestMeetingSession(input: StartGuestMeetingSessionInput): Promise<GuestMeetingSessionResult> {
+    try {
+      const mutation = gql`
+        mutation StartGuestMeetingSession($input: StartGuestMeetingSessionInput!) {
+          StartGuestMeetingSession(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            MeetingID
+            SessionToken
+            ExpiresAt
+            RequiresWaitingRoom
+            LiveKitUrl
+            RoomName
+            LiveKitToken
+            ParticipantIdentity
+            RetryAfterSeconds
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.StartGuestMeetingSession ?? { Success: false, ErrorMessage: 'No response' }) as GuestMeetingSessionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.StartGuestMeetingSession error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async RequestWaitingRoomAdmission(input: RequestWaitingRoomAdmissionInput): Promise<WaitingRoomAdmissionResult> {
+    try {
+      const mutation = gql`
+        mutation RequestWaitingRoomAdmission($input: RequestWaitingRoomAdmissionInput!) {
+          RequestWaitingRoomAdmission(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EntryID
+            Status
+            SessionNonce
+            LobbyMessages {
+              MessageID
+              SenderRole
+              SenderName
+              Body
+              SentAt
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.RequestWaitingRoomAdmission ?? { Success: false, ErrorMessage: 'No response' }) as WaitingRoomAdmissionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.RequestWaitingRoomAdmission error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async PollGuestAdmissionStatus(input: PollGuestAdmissionInput): Promise<WaitingRoomAdmissionResult> {
+    try {
+      const query = gql`
+        query PollGuestAdmissionStatus($input: PollGuestAdmissionInput!) {
+          PollGuestAdmissionStatus(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EntryID
+            Status
+            DecisionNote
+            LiveKitUrl
+            RoomName
+            LiveKitToken
+            ParticipantIdentity
+            RecordingPolicy
+            LobbyMessages {
+              MessageID
+              SenderRole
+              SenderName
+              Body
+              SentAt
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { input });
+      return (result?.PollGuestAdmissionStatus ?? { Success: false, ErrorMessage: 'No response' }) as WaitingRoomAdmissionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.PollGuestAdmissionStatus error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async PostWaitingRoomLobbyMessage(input: PostWaitingRoomLobbyMessageInput): Promise<WaitingRoomAdmissionResult> {
+    try {
+      const mutation = gql`
+        mutation PostWaitingRoomLobbyMessage($input: PostWaitingRoomLobbyMessageInput!) {
+          PostWaitingRoomLobbyMessage(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EntryID
+            Status
+            LobbyMessages {
+              MessageID
+              SenderRole
+              SenderName
+              Body
+              SentAt
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.PostWaitingRoomLobbyMessage ?? { Success: false, ErrorMessage: 'No response' }) as WaitingRoomAdmissionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.PostWaitingRoomLobbyMessage error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async ListWaitingRoomEntries(meetingID: string): Promise<WaitingRoomEntryInfo[]> {
+    try {
+      const query = gql`
+        query ListWaitingRoomEntries($meetingID: String!) {
+          ListWaitingRoomEntries(meetingID: $meetingID) {
+            ID
+            MeetingID
+            MeetingParticipantID
+            GuestDisplayName
+            GuestEmail
+            Status
+            RequestedAt
+            DecidedAt
+            DecisionNote
+            LobbyMessages {
+              MessageID
+              SenderRole
+              SenderName
+              Body
+              SentAt
+            }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { meetingID });
+      return (result?.ListWaitingRoomEntries ?? []) as WaitingRoomEntryInfo[];
+    } catch (error) {
+      LogError(`GraphQLMeetingClient.ListWaitingRoomEntries error: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  public async AdmitWaitingRoomEntry(input: DecideWaitingRoomEntryInput): Promise<WaitingRoomAdmissionResult> {
+    try {
+      const mutation = gql`
+        mutation AdmitWaitingRoomEntry($input: DecideWaitingRoomEntryInput!) {
+          AdmitWaitingRoomEntry(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EntryID
+            Status
+            DecisionNote
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.AdmitWaitingRoomEntry ?? { Success: false, ErrorMessage: 'No response' }) as WaitingRoomAdmissionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.AdmitWaitingRoomEntry error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async AdmitAllWaitingRoom(meetingID: string): Promise<WaitingRoomEntryInfo[]> {
+    try {
+      const mutation = gql`
+        mutation AdmitAllWaitingRoom($meetingID: String!) {
+          AdmitAllWaitingRoom(meetingID: $meetingID) {
+            ID
+            MeetingID
+            MeetingParticipantID
+            GuestDisplayName
+            GuestEmail
+            Status
+            RequestedAt
+            DecidedAt
+            DecisionNote
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID });
+      return (result?.AdmitAllWaitingRoom ?? []) as WaitingRoomEntryInfo[];
+    } catch (error) {
+      LogError(`GraphQLMeetingClient.AdmitAllWaitingRoom error: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  public async DenyWaitingRoomEntry(input: DecideWaitingRoomEntryInput): Promise<WaitingRoomAdmissionResult> {
+    try {
+      const mutation = gql`
+        mutation DenyWaitingRoomEntry($input: DecideWaitingRoomEntryInput!) {
+          DenyWaitingRoomEntry(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EntryID
+            Status
+            DecisionNote
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.DenyWaitingRoomEntry ?? { Success: false, ErrorMessage: 'No response' }) as WaitingRoomAdmissionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.DenyWaitingRoomEntry error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  public async CreateMeetingGuestInvite(input: CreateMeetingGuestInviteInput): Promise<CreateMeetingGuestInviteResult> {
+    try {
+      const mutation = gql`
+        mutation CreateMeetingGuestInvite($input: CreateMeetingGuestInviteInput!) {
+          CreateMeetingGuestInvite(input: $input) {
+            Success
+            ErrorMessage
+            InviteID
+            RedemptionUrl
+            ExpiresAt
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.CreateMeetingGuestInvite ?? { Success: false, ErrorMessage: 'No response' }) as CreateMeetingGuestInviteResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.CreateMeetingGuestInvite error: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
   }

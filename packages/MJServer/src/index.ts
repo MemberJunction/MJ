@@ -399,6 +399,7 @@ export * from './resolvers/RealtimeSessionEventsResolver.js';
 export * from './resolvers/RealtimeSessionVerificationResolver.js';
 export * from './realtimeSessions/index.js';
 export * from './resolvers/MeetingResolver.js';
+export * from './resolvers/GuestMeetingResolver.js';
 export * from './resolvers/HomeConversationResolver.js';
 export * from './resolvers/RemoteBrowserActionResolver.js';
 export * from './agentSessions/index.js';

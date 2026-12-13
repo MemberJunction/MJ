@@ -79,6 +79,14 @@ export function LiveKitUserIdentity(userID: string): string {
   return `user-${userID}`.toLowerCase();
 }
 
+/**
+ * The canonical LiveKit participant identity assigned to an external guest upon Waiting Room admission.
+ * Used consistently across token minting, room presence detection, and host moderation/ban enforcement.
+ */
+export function GuestParticipantIdentity(waitingRoomEntryID: string): string {
+  return `guest-${waitingRoomEntryID}`.toLowerCase();
+}
+
 /** Mints scoped LiveKit access tokens. Stateless apart from its resolved credentials. */
 export class LiveKitTokenService {
   private readonly config: LiveKitServerConfig;

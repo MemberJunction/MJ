@@ -36,6 +36,9 @@ interface MeetingLookupRow {
   ID: string;
   Status: string;
   HostUserID: string;
+  AccessPolicy?: string | null;
+  WaitingRoomEnabled?: boolean | null;
+  LockState?: string | null;
 }
 
 interface InteractionLookupRow {
@@ -59,6 +62,8 @@ interface ParticipantLookupRow {
   ID: string;
   InviteStatus: string;
   UserID: string;
+  Role?: string | null;
+  BannedAt?: string | Date | null;
 }
 
 interface AgentSessionLookupRow {
@@ -171,7 +176,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
           {
             EntityName: 'MJ: Meetings',
             ExtraFilter: `RoomName = '${escapedRoom}'`,
-            Fields: ['ID', 'Status', 'HostUserID'],
+            Fields: ['ID', 'Status', 'HostUserID', 'AccessPolicy', 'WaitingRoomEnabled', 'LockState'],
             ResultType: 'simple',
           },
           {
@@ -248,7 +253,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
           {
             EntityName: 'MJ: Meeting Participants',
             ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND UserID = '${escapedUserID}'`,
-            Fields: ['ID', 'InviteStatus', 'UserID'],
+            Fields: ['ID', 'InviteStatus', 'UserID', 'Role', 'BannedAt'],
             ResultType: 'simple',
           },
           user,
@@ -262,10 +267,20 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
         const participants = (participantResult.Results ?? []) as ParticipantLookupRow[];
         if (participants.length > 0) {
           const participant = participants[0];
+          if (participant.BannedAt != null) {
+            return { Authorized: false, Reason: 'Participant is banned from this meeting.' };
+          }
           if (participant.InviteStatus === 'Declined') {
             return { Authorized: false, Reason: 'User declined the invitation to this meeting.' };
           }
+          if (meeting.LockState === 'Locked' && participant.Role !== 'Host' && participant.Role !== 'CoHost') {
+            return { Authorized: false, Reason: 'Meeting is locked by the host.' };
+          }
           return { Authorized: true };
+        }
+
+        if (meeting.LockState === 'Locked') {
+          return { Authorized: false, Reason: 'Meeting is locked by the host.' };
         }
 
         return { Authorized: false, Reason: 'User is not a host or participant in this meeting.' };
