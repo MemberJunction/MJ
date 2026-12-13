@@ -427,15 +427,20 @@ const MEETING_CHAT_MESSAGE_FIELDS = `
   IsDeleted
 `;
 
+/** Minimal GraphQL query executor accepted by {@link GraphQLMeetingClient} (including standalone unauthenticated adapters). */
+export interface GraphQLMeetingExecutor {
+  ExecuteGQL(query: string, variables?: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
 /**
  * Typed client for the MemberJunction **Meeting** GraphQL surface (MJServer `MeetingResolver`).
  */
 export class GraphQLMeetingClient {
-  private _dataProvider: GraphQLDataProvider;
+  private _dataProvider: GraphQLMeetingExecutor;
 
-  constructor(dataProvider?: GraphQLDataProvider | IMetadataProvider) {
+  constructor(dataProvider?: GraphQLMeetingExecutor | IMetadataProvider) {
     if (dataProvider && 'ExecuteGQL' in dataProvider) {
-      this._dataProvider = dataProvider as GraphQLDataProvider;
+      this._dataProvider = dataProvider;
     } else {
       this._dataProvider = GraphQLDataProvider.Instance;
     }

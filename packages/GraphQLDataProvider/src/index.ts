@@ -186,6 +186,7 @@ export type {
 
 export { GraphQLMeetingClient } from './graphQLMeetingClient';
 export type {
+  GraphQLMeetingExecutor,
   MeetingInfo,
   MeetingParticipantInfo,
   DialInPhoneNumberInfo,

@@ -1,18 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GraphQLMeetingClient } from '../graphQLMeetingClient';
-import type { GraphQLDataProvider } from '../graphQLDataProvider';
+import { GraphQLMeetingClient, type GraphQLMeetingExecutor } from '../graphQLMeetingClient';
 
 function makeProvider(reply: Record<string, unknown> | (() => never)) {
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
-  const provider = {
-    ExecuteGQL: vi.fn(async (query: string, variables: Record<string, unknown>) => {
+  const provider: GraphQLMeetingExecutor = {
+    ExecuteGQL: vi.fn(async (query: string, variables: Record<string, unknown> = {}) => {
       calls.push({ query, variables });
       if (typeof reply === 'function') {
         reply();
       }
       return reply;
     }),
-  } as unknown as GraphQLDataProvider;
+  };
   return { provider, calls };
 }
 

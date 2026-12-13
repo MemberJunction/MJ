@@ -14,6 +14,7 @@ import type { Subscription } from 'rxjs';
 import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
+  type GraphQLMeetingExecutor,
   type GuestMeetingPreviewInfo,
   type WaitingRoomAdmissionResult,
   type WaitingRoomLobbyMessageInfo,
@@ -368,8 +369,10 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly recordingPolicyService = inject(RecordingPolicyService);
 
-  /** Explicit GraphQL provider override (used cleanly in DOM tests). */
+  /** Explicit GraphQL provider override (forwarded to `<mj-livekit-agent-room>`). */
   @Input() public Provider?: GraphQLDataProvider;
+  /** Optional minimal GraphQL executor override (used for standalone unauthenticated fetches or DOM tests). */
+  @Input() public MeetingExecutor?: GraphQLMeetingExecutor;
   /** Optional explicit JoinCode input (overriding route param). */
   @Input() public JoinCode: string | null = null;
   /** Optional explicit GraphQL endpoint URI for standalone unauthenticated fetches. */
@@ -405,7 +408,8 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   private activeMeetingID: string | null = null;
   private readonly subs: Subscription[] = [];
 
-  public get EffectiveProvider(): GraphQLDataProvider {
+  /** Resolved {@link GraphQLDataProvider} forwarded to `<mj-livekit-agent-room>` when available. */
+  public get EffectiveProvider(): GraphQLDataProvider | null {
     if (this.Provider) {
       return this.Provider;
     }
@@ -413,21 +417,26 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     if (inst?.ConfigData?.URL?.trim()) {
       return inst;
     }
-    return this.buildStandaloneFetchAdapter() as unknown as GraphQLDataProvider;
+    return null;
+  }
+
+  /** Resolved {@link GraphQLMeetingExecutor} used for guest GraphQL operations (provider or standalone fetch). */
+  public get EffectiveMeetingExecutor(): GraphQLMeetingExecutor {
+    return this.MeetingExecutor ?? this.EffectiveProvider ?? this.buildStandaloneFetchAdapter();
   }
 
   public readonly PollAdmissionBound = async (
     entryID: string,
     sessionNonce: string,
   ): Promise<WaitingRoomAdmissionResult> => {
-    const client = new GraphQLMeetingClient(this.EffectiveProvider);
+    const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
     return client.PollGuestAdmissionStatus({ EntryID: entryID, SessionNonce: sessionNonce });
   };
 
   public readonly SendLobbyMessageBound = async (
     body: string,
   ): Promise<WaitingRoomLobbyMessageInfo[] | null> => {
-    const client = new GraphQLMeetingClient(this.EffectiveProvider);
+    const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
     const res = await client.PostWaitingRoomLobbyMessage({
       EntryID: this.WaitingRoomEntryID,
       SessionNonce: this.WaitingRoomSessionNonce,
@@ -503,7 +512,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const client = new GraphQLMeetingClient(this.EffectiveProvider);
+      const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
       const preview = await client.ResolveGuestMeetingPreview({
         joinCode: this.JoinCode ?? undefined,
         meetingID: this.activeMeetingID ?? undefined,
@@ -545,7 +554,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     try {
-      const client = new GraphQLMeetingClient(this.EffectiveProvider);
+      const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
       const session = await client.StartGuestMeetingSession({
         JoinCode: code,
         DisplayName: displayName,
@@ -718,11 +727,11 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     return `${DEFAULT_LOCAL_GRAPHQL_ORIGIN}/`;
   }
 
-  private buildStandaloneFetchAdapter(): Pick<GraphQLDataProvider, 'ExecuteGQL'> {
+  private buildStandaloneFetchAdapter(): GraphQLMeetingExecutor {
     const getEndpoint = () => this.resolveGraphqlEndpoint();
     const getToken = () => this.guestSessionToken;
     return {
-      ExecuteGQL: async <T = unknown>(query: string, variables?: Record<string, unknown>): Promise<T> => {
+      ExecuteGQL: async (query: string, variables?: Record<string, unknown>): Promise<Record<string, unknown>> => {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const token = getToken();
         if (token) {
@@ -733,11 +742,11 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
           headers,
           body: JSON.stringify({ query, variables: variables ?? {} }),
         });
-        const json = (await resp.json()) as { data?: T; errors?: { message: string }[] };
+        const json = (await resp.json()) as { data?: Record<string, unknown>; errors?: { message: string }[] };
         if (json.errors && json.errors.length > 0) {
           throw new Error(json.errors.map((e) => e.message).join('; '));
         }
-        return (json.data ?? {}) as T;
+        return json.data ?? {};
       },
     };
   }

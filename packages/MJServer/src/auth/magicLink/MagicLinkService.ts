@@ -240,7 +240,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     }
     const md = provider ?? Metadata.Provider;
     const rt = params.ResourceTypeID
-      ? md.Entities.find((e) => e.Name === 'MJ: Resource Types')
+      ? md.EntityByName('MJ: Resource Types')
       : undefined;
     let isMeetingResourceShare = false;
     if (params.ResourceTypeID && rt) {

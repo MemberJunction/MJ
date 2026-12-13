@@ -17,7 +17,7 @@ import { PublicMeetingGuestComponent } from './public-meeting-guest.component';
 })
 class StubLiveKitAgentRoomComponent {
   @Input() public Mode = 'join';
-  @Input() public Provider?: GraphQLDataProvider;
+  @Input() public Provider: GraphQLDataProvider | null = null;
   @Input() public RoomName: string | null = null;
   @Input() public Title: string | null = null;
   @Input() public DisplayName: string | null = null;
@@ -123,7 +123,7 @@ describe('PublicMeetingGuestComponent (/meet/:code & /guest/meet)', () => {
         },
       ],
       inputs: {
-        Provider: { ExecuteGQL: executeGql } as unknown as GraphQLDataProvider,
+        MeetingExecutor: { ExecuteGQL: executeGql },
       },
     });
     const inst = fixture.componentInstance;
