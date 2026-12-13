@@ -245,9 +245,12 @@ Same code, same flow. If the endpoint hands you raw CDP over a websocket, set `C
 
 ### Recipe D — Attach to a hosted Chrome with a raw CDP WebSocket
 
-Some hosted-browser services return a browser-level `wss://` URL instead of an HTML discovery URL. That URL speaks Chrome DevTools Protocol, so set `ConnectType = 'cdp'` explicitly and keep the complete credential-bearing URL in a private environment value:
+Start a disposable Chrome with your browser host and copy its complete browser-level CDP WebSocket URL into the private `BROWSER_CDP_URL` environment variable. The URL may contain credentials, so keep it out of logs and source control. Set `ConnectType` explicitly because both protocols can use WebSocket URLs.
 
 ```typescript
+import { writeSync } from 'node:fs';
+import { BrowserConfig, PlaywrightBrowserAdapter } from '@memberjunction/computer-use';
+
 const endpoint = process.env.BROWSER_CDP_URL;
 if (!endpoint) throw new Error('Set BROWSER_CDP_URL to a browser-level CDP endpoint');
 
@@ -255,11 +258,20 @@ const cfg = new BrowserConfig();
 cfg.Connect = endpoint;
 cfg.ConnectType = 'cdp';
 cfg.ReuseExistingContext = false;
+
+const adapter = new PlaywrightBrowserAdapter();
+try {
+  await adapter.Launch(cfg);
+  await adapter.Navigate('about:blank');
+} finally {
+  await adapter.Close();
+}
+
+writeSync(1, 'Connected to the test browser.\n');
+process.exit(0); // Exit this standalone probe and release its client connection.
 ```
 
-The default isolated context is appropriate for independent checks. Set `ReuseExistingContext = true` only when the agent should intentionally share the attached browser's existing cookies and session. The provider owns browser lifecycle; `Close()` closes the adapter's page, or the context it created, and leaves the hosted browser running.
-
-For one verified hosted setup, the [Cloudbrowser virtual-browser guide](https://cloudbrowser.tv/virtual-browser) shows how to prepare a Chrome profile and issue a browser-level CDP URL.
+This standalone probe only opens a blank tab. It exits after closing the adapter because the client connection can otherwise keep Node running. The default isolated context does not use the cookies in the remote browser's default profile. Set `ReuseExistingContext = true` only when the adapter should intentionally share that existing session. `Close()` removes the page and any isolated context the adapter created. The provider retains the running browser and any pre-existing tabs.
 
 ---
 
