@@ -2562,6 +2562,17 @@
         "primaryKey": {
           "ID": "5C6BF3D2-764E-4146-BF67-1856A54A8ED5"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T173 - MJ Meet Screen Share Audio Policy Zoom Fit and Annotations",
+          "Sequence": 173,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "08D5A30D-A6F5-49C4-8C81-DB3DEAAB13B1"
+        }
       }
     ]
   },

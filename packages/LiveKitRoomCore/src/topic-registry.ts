@@ -19,8 +19,11 @@ export const LIVEKIT_CANONICAL_TOPICS = {
   AgentState: 'lk.agent.state',
 } as const;
 
-/** Canonical topic for host-synchronized room layout state (Host Spotlight pinning). */
+/** Canonical topic for host-synchronized room layout state (Host Spotlight pinning, share policy, and annotation lock). */
 export const LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState' as const;
+
+/** Canonical topic for live normalized 0..1 screen-share vector annotations (`mj.annotate`). */
+export const LIVEKIT_ANNOTATE_TOPIC = 'mj.annotate' as const;
 
 /** Legacy hyphenated topics accepted on read for one release during migration. */
 export const LIVEKIT_LEGACY_TOPICS = {
@@ -142,6 +145,11 @@ export function IsHandRaisedTopic(topic: string | undefined): boolean {
 /** Returns true for canonical `mj.roomState`. */
 export function IsRoomStateTopic(topic: string | undefined): boolean {
   return NormalizeLiveKitTopic(topic) === LIVEKIT_ROOM_STATE_TOPIC;
+}
+
+/** Returns true for canonical `mj.annotate`. */
+export function IsAnnotateTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_ANNOTATE_TOPIC;
 }
 
 /** Returns true for either canonical `lk.agent.state` or legacy `lk-agent-state`. */

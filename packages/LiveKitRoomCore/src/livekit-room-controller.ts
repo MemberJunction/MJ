@@ -42,11 +42,13 @@ import { AllowsAgentVision, IsAgentWatching } from '@memberjunction/ai';
 import {
   CapturedSurfaceOf,
   RequestDisplayCapture,
+  type DisplayCaptureContentHint,
   type DisplayCaptureOptions,
   type DisplayCaptureResult,
   type DisplayCaptureSurface,
 } from '@memberjunction/ai-realtime-client/media';
 import { ReadAvatarAudioOnly } from './agent-avatar';
+import { ParseAnnotateMessage, SerializeAnnotateMessage, type LiveKitAnnotateMessage } from './annotation-sync';
 import { CreateEmptyConnectionStats, ParseRtcStatsReports, type LiveKitStatsSampleCursor, type RtcStatsReportLike } from './connection-stats';
 import { LiveKitDeviceHotSwapMonitor, type MediaDevicesHotSwapSource } from './device-hotswap';
 import { LiveKitRoomEventBus } from './events';
@@ -55,8 +57,15 @@ import { LiveKitScreenShare } from './livekit-screen-share';
 import { ToMediaDeviceKind } from './media-adapters';
 import { MutedSpeechDetector } from './muted-speech-detector';
 import { LiveKitRoomTelemetryTracker, type LiveKitRoomTelemetrySnapshot } from './room-telemetry';
-import { ParseRoomStateMessage, SerializeRoomStateMessage } from './room-state-sync';
-import { IsRoomStateTopic, LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS, LIVEKIT_ROOM_STATE_TOPIC } from './topic-registry';
+import { CanParticipantShareScreen, ParseRoomStateMessage, SerializeRoomStateMessage, type LiveKitSharePolicy } from './room-state-sync';
+import {
+  IsAnnotateTopic,
+  IsRoomStateTopic,
+  LIVEKIT_ANNOTATE_TOPIC,
+  LIVEKIT_CANONICAL_TOPICS,
+  LIVEKIT_LEGACY_TOPICS,
+  LIVEKIT_ROOM_STATE_TOPIC,
+} from './topic-registry';
 import {
   LiveKitBackgroundEffect,
   LiveKitByteStreamEvent,
@@ -272,6 +281,12 @@ export interface ILiveKitRoomController {
   SwitchDevice(kind: LiveKitDevice['Kind'], deviceId: string): Promise<void>;
   /** Sets or clears the Host Spotlight participant and broadcasts via `mj.roomState`. */
   SetHostSpotlight?(identity: string | null): Promise<boolean>;
+  /** Sets and broadcasts the screen-share permission policy (`Everyone` | `HostOnly`) via `mj.roomState`. */
+  SetSharePolicy?(policy: LiveKitSharePolicy): Promise<boolean>;
+  /** Sets and broadcasts whether participants may annotate over shared screens via `mj.roomState` / `mj.annotate`. */
+  SetAllowAnnotations?(allow: boolean): Promise<boolean>;
+  /** Publishes a normalized `mj.annotate` stroke, laser pointer, undo, clear, or lock packet. */
+  SendAnnotation?(message: LiveKitAnnotateMessage): Promise<boolean>;
 }
 
 /**
@@ -322,6 +337,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private connectedServerUrl: string | undefined;
   private hasKrispLicenseOverride: boolean | undefined;
   private hostSpotlightIdentity: string | null = null;
+  private sharePolicy: LiveKitSharePolicy = 'Everyone';
+  private allowAnnotations = true;
   private readonly lastSpokeAtByIdentity = new Map<string, number>();
   private readonly rnnoiseWorkletFactory?: LiveKitNoiseFilterApplyOptions['RnnoiseWorkletFactory'];
   private readonly mediaDevicesOverride?: MediaDevicesHotSwapSource | null;
@@ -638,12 +655,64 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     const normalized = typeof identity === 'string' && identity.trim().length > 0 ? identity.trim() : null;
     this.hostSpotlightIdentity = normalized;
     this.patchState({ HostSpotlightIdentity: normalized });
+    return this.broadcastRoomState();
+  }
+
+  /**
+   * Sets the room's screen-share policy (`'Everyone'` or `'HostOnly'`) and broadcasts over `mj.roomState`.
+   */
+  public async SetSharePolicy(policy: LiveKitSharePolicy): Promise<boolean> {
+    this.sharePolicy = policy;
+    this.patchState({ SharePolicy: policy });
+    return this.broadcastRoomState();
+  }
+
+  /**
+   * Sets whether participants may draw annotations on screen shares and broadcasts over `mj.roomState` and `mj.annotate`.
+   */
+  public async SetAllowAnnotations(allow: boolean): Promise<boolean> {
+    this.allowAnnotations = allow;
+    this.patchState({ AllowAnnotations: allow });
+    const stateSent = await this.broadcastRoomState();
+    const annotateSent = await this.SendAnnotation({
+      Version: 1,
+      Action: 'lock',
+      SenderIdentity: this.room?.localParticipant?.identity,
+      AllowAnnotations: allow,
+      UpdatedAt: Date.now(),
+    });
+    return stateSent || annotateSent;
+  }
+
+  /**
+   * Publishes a canonical `mj.annotate` packet over the room data channel.
+   */
+  public async SendAnnotation(message: LiveKitAnnotateMessage): Promise<boolean> {
+    if (!this.room) {
+      return false;
+    }
+    if (!this.allowAnnotations && message.Action !== 'lock' && message.Action !== 'clear-all') {
+      const localRole = this.room.localParticipant ? this.roleResolver(this.room.localParticipant) : 'participant';
+      if (localRole !== 'host') {
+        return false;
+      }
+    }
+    const payload = SerializeAnnotateMessage({
+      ...message,
+      SenderIdentity: message.SenderIdentity ?? this.room.localParticipant?.identity,
+    });
+    return this.SendData(payload, LIVEKIT_ANNOTATE_TOPIC);
+  }
+
+  private async broadcastRoomState(): Promise<boolean> {
     if (!this.room) {
       return false;
     }
     const payload = SerializeRoomStateMessage({
       Version: 1,
-      SpotlightIdentity: normalized,
+      SpotlightIdentity: this.hostSpotlightIdentity,
+      SharePolicy: this.sharePolicy,
+      AllowAnnotations: this.allowAnnotations,
       UpdatedByIdentity: this.room.localParticipant?.identity,
       UpdatedAt: Date.now(),
     });
@@ -1241,8 +1310,16 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     if (IsRoomStateTopic(topic)) {
       const parsed = ParseRoomStateMessage(text);
       if (parsed) {
-        this.hostSpotlightIdentity = parsed.SpotlightIdentity;
-        this.patchState({ HostSpotlightIdentity: parsed.SpotlightIdentity });
+        this.applyInboundRoomState(parsed);
+      }
+    } else if (IsAnnotateTopic(topic)) {
+      const parsed = ParseAnnotateMessage(text);
+      if (parsed?.Action === 'lock' && parsed.AllowAnnotations !== undefined) {
+        const senderIsHost = participant ? this.roleResolver(participant) === 'host' : false;
+        if (senderIsHost) {
+          this.allowAnnotations = parsed.AllowAnnotations;
+          this.patchState({ AllowAnnotations: parsed.AllowAnnotations });
+        }
       }
     }
     this.Events.Emit('dataReceived', {
@@ -1297,6 +1374,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       E2EEEnabled: this.e2eeEnabled,
       AgentWatching: agentWatchesIn(room),
       HostSpotlightIdentity: this.hostSpotlightIdentity,
+      SharePolicy: this.sharePolicy,
+      AllowAnnotations: this.allowAnnotations,
       LastSpokeAtByIdentity: Object.fromEntries(this.lastSpokeAtByIdentity),
     });
   }
@@ -1372,14 +1451,25 @@ export class LiveKitRoomController implements ILiveKitRoomController {
   private readLocalMedia(room: ILiveKitRoomSdk): LiveKitLocalMediaState {
     const lp = room.localParticipant;
     const screen = lp?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack;
+    const screenAudioPub = lp?.getTrackPublication(Track.Source.ScreenShareAudio);
+    const screenAudioEnabled = Boolean(screenAudioPub && !screenAudioPub.isMuted);
     const capture = this.screenShare.Capture;
     const panelLabel = capture && capture.Track === screen ? capture.PanelLabel : undefined;
+    const rawHint = screen?.contentHint;
+    const contentHint: DisplayCaptureContentHint | undefined =
+      rawHint === 'detail' || rawHint === 'motion'
+        ? rawHint
+        : capture && capture.Track === screen
+          ? capture.ContentHint
+          : undefined;
     return {
       MicrophoneEnabled: lp ? lp.isMicrophoneEnabled : false,
       CameraEnabled: lp ? lp.isCameraEnabled : false,
       ScreenShareEnabled: lp ? lp.isScreenShareEnabled : false,
       ...(screen ? { ScreenShareSurface: CapturedSurfaceOf(screen) } : {}),
       ...(panelLabel ? { ScreenSharePanelLabel: panelLabel } : {}),
+      ...(screenAudioEnabled ? { ScreenShareAudioEnabled: true } : {}),
+      ...(contentHint ? { ScreenShareContentHint: contentHint } : {}),
       AgentVisionOn: lp ? AllowsAgentVision(lp.attributes) : false,
     };
   }
@@ -1428,9 +1518,36 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       await this.screenShare.Stop(lp);
       return;
     }
+    const isHost = this.roleResolver(lp) === 'host';
+    if (!CanParticipantShareScreen(this.sharePolicy, isHost)) {
+      throw new Error('Only the host can share their screen in this room.');
+    }
     const outcome = await this.screenShare.Start(lp, request);
     if (outcome.Status === 'failed') {
       throw new Error(outcome.Message);
+    }
+  }
+
+  /** Applies parsed `mj.roomState` updates and revokes non-host local share if HostOnly activates. */
+  private applyInboundRoomState(parsed: ReturnType<typeof ParseRoomStateMessage>): void {
+    if (!parsed) {
+      return;
+    }
+    this.hostSpotlightIdentity = parsed.SpotlightIdentity;
+    if (parsed.SharePolicy !== undefined) {
+      this.sharePolicy = parsed.SharePolicy;
+    }
+    if (parsed.AllowAnnotations !== undefined) {
+      this.allowAnnotations = parsed.AllowAnnotations;
+    }
+    this.patchState({
+      HostSpotlightIdentity: this.hostSpotlightIdentity,
+      SharePolicy: this.sharePolicy,
+      AllowAnnotations: this.allowAnnotations,
+    });
+    const lp = this.room?.localParticipant;
+    if (lp && this.sharePolicy === 'HostOnly' && this.roleResolver(lp) !== 'host' && this.screenShare.Capture) {
+      void this.SetScreenShareEnabled(false);
     }
   }
 
@@ -1608,6 +1725,8 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       E2EEEnabled: false,
       AgentWatching: false,
       HostSpotlightIdentity: null,
+      SharePolicy: 'Everyone',
+      AllowAnnotations: true,
       LastSpokeAtByIdentity: undefined,
     };
   }

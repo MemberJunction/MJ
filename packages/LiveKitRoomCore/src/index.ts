@@ -150,6 +150,7 @@ export {
 export {
   LIVEKIT_CANONICAL_TOPICS,
   LIVEKIT_ROOM_STATE_TOPIC,
+  LIVEKIT_ANNOTATE_TOPIC,
   LIVEKIT_LEGACY_TOPICS,
   LIVEKIT_LEGACY_TOPIC_TO_CANONICAL,
   LIVEKIT_TOPIC_COMPAT_ALIASES,
@@ -162,6 +163,7 @@ export {
   IsWhiteboardTopic,
   IsHandRaisedTopic,
   IsRoomStateTopic,
+  IsAnnotateTopic,
   IsAgentStateTopic,
   IsValidAgentState,
   ReadAgentStateAttribute,
@@ -171,6 +173,15 @@ export {
   type LiveKitCanonicalAttribute,
   type LiveKitAgentState,
 } from './topic-registry';
+
+export {
+  LiveKitScreenShare,
+  ToDisplayCaptureOptions,
+  CapScreenShareTrack,
+  type LiveKitScreenShareParticipant,
+  type ScreenShareRequester,
+  type ScreenShareStartOutcome,
+} from './livekit-screen-share';
 
 export {
   GALLERY_PAGE_SIZES,
@@ -183,7 +194,27 @@ export {
 } from './gallery-tile-sorter';
 
 export {
+  CanParticipantShareScreen,
   SerializeRoomStateMessage,
   ParseRoomStateMessage,
+  type LiveKitSharePolicy,
   type LiveKitRoomStateMessage,
 } from './room-state-sync';
+
+export {
+  NORMALIZED_ANNOTATION_MIN,
+  NORMALIZED_ANNOTATION_MAX,
+  DEFAULT_ANNOTATION_LASER_FADE_MS,
+  ClampNormalizedCoord,
+  NormalizeAnnotationPoints,
+  SerializeAnnotateMessage,
+  ParseAnnotateMessage,
+  ApplyAnnotateMessage,
+  PruneExpiredLasers,
+  type LiveKitAnnotationTool,
+  type LiveKitAnnotationPoint,
+  type LiveKitAnnotationStroke,
+  type LiveKitAnnotateAction,
+  type LiveKitAnnotateMessage,
+  type LiveKitAnnotationRoomState,
+} from './annotation-sync';

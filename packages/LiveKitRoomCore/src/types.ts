@@ -12,7 +12,8 @@
 
 import type { Participant, RoomOptions, Track } from 'livekit-client';
 import type { RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
-import type { CapturedDisplaySurface, MediaDeviceKind, MediaParticipant } from '@memberjunction/ai-realtime-client/media';
+import type { CapturedDisplaySurface, DisplayCaptureContentHint, MediaDeviceKind, MediaParticipant } from '@memberjunction/ai-realtime-client/media';
+import type { LiveKitSharePolicy } from './room-state-sync';
 
 /**
  * The connection lifecycle of a LiveKit room as the core normalizes it. Maps the livekit-client
@@ -237,6 +238,10 @@ export interface LiveKitLocalMediaState {
    * (`DisplayCaptureOptions.PanelLabel`). The share preview names it.
    */
   ScreenSharePanelLabel?: string;
+  /** Whether tab/system audio (`Track.Source.ScreenShareAudio`) is active alongside the local screen share. */
+  ScreenShareAudioEnabled?: boolean;
+  /** Encoder `contentHint` (`'detail' | 'motion'`) applied to the active local screen share track. */
+  ScreenShareContentHint?: DisplayCaptureContentHint;
   /**
    * Whether the local participant lets agents see their camera and shared screen: their own choice, whether or not an
    * agent watches now. Absent means no.
@@ -318,6 +323,10 @@ export interface LiveKitRoomState {
   AgentWatching?: boolean;
   /** Host-pinned participant identity synchronized over `mj.roomState`, or `null`/`undefined` when none. */
   HostSpotlightIdentity?: string | null;
+  /** Screen-share permission policy (`'Everyone' | 'HostOnly'`) synchronized over `mj.roomState`. */
+  SharePolicy?: LiveKitSharePolicy;
+  /** Whether participants are allowed to draw annotations over screen shares (`mj.roomState` / `mj.annotate`). */
+  AllowAnnotations?: boolean;
   /** Epoch-ms timestamps of recent speech activity per participant identity (drives gallery page-1 bubbling). */
   LastSpokeAtByIdentity?: Readonly<Record<string, number>>;
 }

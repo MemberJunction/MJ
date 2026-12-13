@@ -24,3 +24,5 @@ export * from './lib/avatar-notice-text';
 export * from './lib/agent-vision-text';
 export * from './lib/share-panel-registry';
 export * from './lib/share-panel.directive';
+export * from './lib/annotation-overlay/annotation-models';
+export * from './lib/annotation-overlay/media-annotation-overlay.component';

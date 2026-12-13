@@ -36,11 +36,13 @@ import {
   type MediaStageSize,
 } from '../pip-geometry';
 
-/**
- * Where `mj-media-stage` shows a surface: filling the stage (or over the host's stage slot), in a picture-in-picture
+/** Where `mj-media-stage` shows a surface: filling the stage (or over the host's stage slot), in a picture-in-picture
  * box over it, over the tab slot while the surface's tab is the active one, or out of sight.
  */
 export type MediaStagePlacement = MediaPlacement;
+
+/** Viewport zoom mode for an active screen-share surface on `<mj-media-stage>`. */
+export type MediaStageScreenShareZoomMode = 'fit' | '100%';
 
 /** One surface on the stage. */
 export interface MediaStageSurface {
@@ -62,6 +64,8 @@ export interface MediaStageSurface {
   HasVideo?: boolean;
   /** Optional explicit speaking marker when {@link Participant} is omitted. */
   IsSpeaking?: boolean;
+  /** True when this surface hosts an active screen share supporting Fit / 100% pan viewport controls. */
+  IsScreenShare?: boolean;
 }
 
 /** A picture-in-picture box the user moved or resized, as fractions of the stage. */
@@ -139,6 +143,18 @@ interface PipGesture {
   Handle: HTMLElement;
   /** The surface's box element, styled directly while the pointer moves. */
   Surface: HTMLElement;
+}
+
+/** An active pointer pan gesture on a zoomed (100%) screen-share surface. */
+interface SharePanGesture {
+  StartX: number;
+  StartY: number;
+  OriginPanX: number;
+  OriginPanY: number;
+  MaxPanX: number;
+  MaxPanY: number;
+  Scale: number;
+  Viewport: HTMLElement;
 }
 
 let nextStageId = 0;
@@ -331,12 +347,61 @@ let nextStageId = 0;
             }
           </div>
         }
-        @if (SurfaceTemplate) {
-          <ng-container
-            [ngTemplateOutlet]="SurfaceTemplate.Template"
-            [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: IsShown(surface), Placement: surface.Placement }"
-          ></ng-container>
+        @if (surface.IsScreenShare && ShowScreenShareZoomControls) {
+          <div class="stage-share-zoom" data-testid="share-zoom-pan-toolbar">
+            <button
+              type="button"
+              mjButton
+              [Variant]="ScreenShareZoomMode === 'fit' ? 'primary' : 'outline'"
+              Size="sm"
+              data-testid="share-zoom-fit"
+              [attr.aria-pressed]="ScreenShareZoomMode === 'fit'"
+              (click)="SetScreenShareZoomMode('fit')"
+            >
+              <i class="fa-solid fa-compress" aria-hidden="true"></i>
+              <span>Fit</span>
+            </button>
+            <button
+              type="button"
+              mjButton
+              [Variant]="ScreenShareZoomMode === '100%' ? 'primary' : 'outline'"
+              Size="sm"
+              data-testid="share-zoom-100"
+              [attr.aria-pressed]="ScreenShareZoomMode === '100%'"
+              (click)="SetScreenShareZoomMode('100%')"
+            >
+              <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i>
+              <span>100%</span>
+            </button>
+            @if (ScreenShareZoomMode === '100%' && (SharePanX !== 0 || SharePanY !== 0)) {
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="share-zoom-reset-pan"
+                (click)="ResetSharePan()"
+              >
+                <span>Center</span>
+              </button>
+            }
+          </div>
         }
+        <div
+          class="stage-surface__viewport"
+          [class.stage-surface__viewport--share-zoom]="surface.IsScreenShare && ScreenShareZoomMode === '100%'"
+          [attr.data-zoom-mode]="surface.IsScreenShare ? ScreenShareZoomMode : null"
+          [attr.data-testid]="surface.IsScreenShare ? 'share-zoom-pan-viewport' : null"
+          [style.transform]="ShareViewportTransformFor(surface)"
+          (pointerdown)="StartSharePanGesture(surface, $event)"
+        >
+          @if (SurfaceTemplate) {
+            <ng-container
+              [ngTemplateOutlet]="SurfaceTemplate.Template"
+              [ngTemplateOutletContext]="{ $implicit: surface.Key, Visible: IsShown(surface), Placement: surface.Placement }"
+            ></ng-container>
+          }
+        </div>
         @if (surface.Placement === 'pip') {
           <div class="stage-pip-resize" aria-hidden="true" (pointerdown)="StartPipGesture(surface, 'resize', $event)"></div>
         }
@@ -364,6 +429,7 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
   /** Where the user put each picture-in-picture box, as fractions of the stage. */
   private pipRects = new Map<string, MediaPipRect>();
   private gesture: PipGesture | null = null;
+  private sharePanGesture: SharePanGesture | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private settleFrame: number | null = null;
   private settleUntil = 0;
@@ -449,6 +515,44 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
 
   /** The user moved or resized a picture-in-picture box: the host saves it. */
   @Output() public PipRectChange = new EventEmitter<MediaStagePipRectChange>();
+
+  // ── Screen-share Zoom & Pan inputs/outputs ──────────────────────────────────────
+  private static readonly DEFAULT_SHARE_ZOOM_SCALE = 2; // 2x magnification fallback when intrinsic media size matches or is unknown
+  private screenShareZoomMode: MediaStageScreenShareZoomMode = 'fit';
+
+  /** Viewport zoom mode (`'fit'` or `'100%'` pan) applied to surfaces marked `IsScreenShare`. */
+  @Input()
+  public set ScreenShareZoomMode(value: MediaStageScreenShareZoomMode) {
+    if (value !== this.screenShareZoomMode) {
+      this.screenShareZoomMode = value;
+      if (value === 'fit') {
+        this.SharePanX = 0;
+        this.SharePanY = 0;
+      }
+    }
+  }
+  public get ScreenShareZoomMode(): MediaStageScreenShareZoomMode {
+    return this.screenShareZoomMode;
+  }
+
+  /** Shows Fit / 100% pan controls over surfaces marked `IsScreenShare`. */
+  @Input() public ShowScreenShareZoomControls = true;
+  /** Fallback magnification factor in `'100%'` zoom mode when intrinsic video dimensions are unavailable. */
+  @Input() public ScreenShareZoomScale = MediaStageComponent.DEFAULT_SHARE_ZOOM_SCALE;
+  /** Optional intrinsic pixel width of the shared video stream for accurate 100% pixel zoom. */
+  @Input() public ScreenShareMediaWidth = 0;
+  /** Optional intrinsic pixel height of the shared video stream for accurate 100% pixel zoom. */
+  @Input() public ScreenShareMediaHeight = 0;
+
+  /** Emitted when the user switches screen-share zoom between `'fit'` and `'100%'`. */
+  @Output() public ScreenShareZoomModeChange = new EventEmitter<MediaStageScreenShareZoomMode>();
+  /** Emitted when a pan gesture finishes in `'100%'` mode. */
+  @Output() public ScreenSharePanChange = new EventEmitter<{ X: number; Y: number }>();
+
+  /** Current horizontal pan offset (px) in `'100%'` screen-share mode. */
+  public SharePanX = 0;
+  /** Current vertical pan offset (px) in `'100%'` screen-share mode. */
+  public SharePanY = 0;
 
   // ── Paginated Gallery & Host Spotlight inputs/outputs ───────────────────────────
   /** Enables paginated gallery grid mode with active-speaker page-1 bubbling, view filters, and Host Spotlight. */
@@ -594,6 +698,7 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
   public ngOnDestroy(): void {
     this.destroyed = true;
     this.endGesture();
+    this.endSharePanGesture();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.settleFrame !== null) {
@@ -678,6 +783,125 @@ export class MediaStageComponent implements AfterViewInit, OnDestroy {
     const next = event.shiftKey ? ResizePipBox(box, dx, dy, this.stageSize) : MovePipBox(box, dx, dy, this.stageSize);
     this.TopPipKey = surface.Key;
     this.commitPip(surface.Key, next);
+  }
+
+  /** Sets the screen-share viewport zoom mode (`'fit'` or `'100%'`) and resets pan when returning to `'fit'`. */
+  public SetScreenShareZoomMode(mode: MediaStageScreenShareZoomMode): void {
+    this.ScreenShareZoomMode = mode;
+    if (mode === 'fit') {
+      this.SharePanX = 0;
+      this.SharePanY = 0;
+      this.ScreenSharePanChange.emit({ X: 0, Y: 0 });
+    }
+    this.ScreenShareZoomModeChange.emit(mode);
+    this.cdr.markForCheck();
+  }
+
+  /** Re-centers the panned screen-share viewport in `'100%'` mode. */
+  public ResetSharePan(): void {
+    this.SharePanX = 0;
+    this.SharePanY = 0;
+    this.ScreenSharePanChange.emit({ X: 0, Y: 0 });
+    this.cdr.markForCheck();
+  }
+
+  /** Computes the resolved CSS transform scale factor for an active screen-share surface. */
+  public ResolvedShareZoomScale(surface: MediaStageSurface): number {
+    if (!surface.IsScreenShare || this.ScreenShareZoomMode !== '100%') {
+      return 1;
+    }
+    const box = this.BoxFor(surface) ?? (this.stageSize ? { Left: 0, Top: 0, Width: this.stageSize.Width, Height: this.stageSize.Height } : null);
+    if (box && box.Width > 0 && box.Height > 0 && this.ScreenShareMediaWidth > 0 && this.ScreenShareMediaHeight > 0) {
+      const ratio = Math.max(this.ScreenShareMediaWidth / box.Width, this.ScreenShareMediaHeight / box.Height);
+      if (ratio > 1) {
+        return ratio;
+      }
+    }
+    return Math.max(1, this.ScreenShareZoomScale);
+  }
+
+  /** Returns the CSS transform string for a surface viewport, or `null` when unzoomed. */
+  public ShareViewportTransformFor(surface: MediaStageSurface): string | null {
+    if (!surface.IsScreenShare || this.ScreenShareZoomMode !== '100%') {
+      return null;
+    }
+    const scale = this.ResolvedShareZoomScale(surface);
+    return `translate3d(${this.SharePanX}px, ${this.SharePanY}px, 0) scale(${scale})`;
+  }
+
+  /** Begins a pointer pan drag on a zoomed (`100%`) screen-share surface outside Angular's zone. */
+  public StartSharePanGesture(surface: MediaStageSurface, event: PointerEvent): void {
+    const viewport = event.currentTarget;
+    if (
+      !surface.IsScreenShare ||
+      this.ScreenShareZoomMode !== '100%' ||
+      event.button !== 0 ||
+      !(viewport instanceof HTMLElement)
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest('button, a, input, select, [role="menuitem"], .mj-annot__svg--interactive, .mj-annot__toolbar')
+    ) {
+      return;
+    }
+    event.preventDefault();
+    this.endSharePanGesture();
+    const scale = this.ResolvedShareZoomScale(surface);
+    const box = this.BoxFor(surface) ?? (this.stageSize ? { Left: 0, Top: 0, Width: this.stageSize.Width, Height: this.stageSize.Height } : { Left: 0, Top: 0, Width: 800, Height: 600 });
+    const maxPanX = Math.max(0, ((scale - 1) * box.Width) / 2);
+    const maxPanY = Math.max(0, ((scale - 1) * box.Height) / 2);
+    this.sharePanGesture = {
+      StartX: event.clientX,
+      StartY: event.clientY,
+      OriginPanX: this.SharePanX,
+      OriginPanY: this.SharePanY,
+      MaxPanX: maxPanX,
+      MaxPanY: maxPanY,
+      Scale: scale,
+      Viewport: viewport,
+    };
+    viewport.setPointerCapture?.(event.pointerId);
+    this.zone.runOutsideAngular(() => {
+      viewport.addEventListener('pointermove', this.onSharePanMove);
+      viewport.addEventListener('pointerup', this.onSharePanUp);
+      viewport.addEventListener('pointercancel', this.onSharePanUp);
+    });
+  }
+
+  private readonly onSharePanMove = (event: PointerEvent): void => {
+    const g = this.sharePanGesture;
+    if (!g) {
+      return;
+    }
+    const nextX = clampPanOffset(g.OriginPanX + (event.clientX - g.StartX), g.MaxPanX);
+    const nextY = clampPanOffset(g.OriginPanY + (event.clientY - g.StartY), g.MaxPanY);
+    this.SharePanX = nextX;
+    this.SharePanY = nextY;
+    g.Viewport.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(${g.Scale})`;
+  };
+
+  private readonly onSharePanUp = (): void => {
+    const hadGesture = this.sharePanGesture !== null;
+    this.endSharePanGesture();
+    if (hadGesture) {
+      this.zone.run(() => {
+        this.ScreenSharePanChange.emit({ X: this.SharePanX, Y: this.SharePanY });
+        this.cdr.markForCheck();
+      });
+    }
+  };
+
+  private endSharePanGesture(): void {
+    const g = this.sharePanGesture;
+    if (!g) {
+      return;
+    }
+    this.sharePanGesture = null;
+    g.Viewport.removeEventListener('pointermove', this.onSharePanMove);
+    g.Viewport.removeEventListener('pointerup', this.onSharePanUp);
+    g.Viewport.removeEventListener('pointercancel', this.onSharePanUp);
   }
 
   /** Where a picture-in-picture box is: mid-drag, where the user put it, or stacked in the corner, clear of {@link PipKeepClear}. */
@@ -839,4 +1063,11 @@ function applyBox(element: HTMLElement, box: MediaStageBox): void {
   element.style.top = `${box.Top}px`;
   element.style.width = `${box.Width}px`;
   element.style.height = `${box.Height}px`;
+}
+
+function clampPanOffset(value: number, maxAbs: number): number {
+  if (!Number.isFinite(value) || maxAbs <= 0) {
+    return 0;
+  }
+  return Math.min(maxAbs, Math.max(-maxAbs, value));
 }

@@ -12,9 +12,13 @@ import {
   RemoteParticipant,
   Room,
   RoomEvent,
+  Track,
+  TrackPublication,
   type ByteStreamHandler,
   type DataPublishOptions,
   type LocalParticipant,
+  type LocalTrack,
+  type LocalTrackPublication,
   type PerformRpcParams,
   type RoomConnectOptions,
   type RoomEventCallbacks,
@@ -23,6 +27,7 @@ import {
   type TextStreamHandler,
   type TextStreamInfo,
   type TextStreamWriter,
+  type TrackPublishOptions,
 } from 'livekit-client';
 import type { ILiveKitRoomSdk } from './livekit-room-controller';
 
@@ -47,6 +52,35 @@ export interface FakePublishedDataCall {
   Options?: DataPublishOptions;
 }
 
+class FakeRoomTrack extends Track {
+  constructor(mediaTrack: MediaStreamTrack, kind: Track.Kind) {
+    super(mediaTrack, kind);
+  }
+  public override get isLocal(): boolean {
+    return true;
+  }
+  public override startMonitor(): void {
+    // In-memory fake room does not poll WebRTC sender stats.
+  }
+}
+
+class FakeRoomTrackPublication extends TrackPublication {
+  public override track: FakeRoomTrack;
+
+  constructor(mediaTrack: MediaStreamTrack, source?: Track.Source) {
+    const kind = mediaTrack.kind === 'audio' ? Track.Kind.Audio : Track.Kind.Video;
+    super(kind, mediaTrack.id || 'fake-track-id', mediaTrack.label || 'fake-track');
+    this.source = source ?? Track.Source.Unknown;
+    const roomTrack = new FakeRoomTrack(mediaTrack, kind);
+    this.track = roomTrack;
+    this.setTrack(roomTrack);
+  }
+
+  public override get isLocal(): boolean {
+    return true;
+  }
+}
+
 /**
  * In-memory implementation of {@link ILiveKitRoomSdk} backed by `livekit-client` participant classes
  * so unit and DOM tests run deterministically with no network or WebRTC.
@@ -59,6 +93,7 @@ export class FakeLiveKitRoomSdk extends Room implements ILiveKitRoomSdk {
   public readonly SentTextCalls: FakeSentTextCall[] = [];
   public readonly SentFileCalls: FakeSentFileCall[] = [];
   public readonly PublishedDataCalls: FakePublishedDataCall[] = [];
+  public readonly PublishedTracks = new Map<Track.Source, FakeRoomTrackPublication>();
   public readonly StreamWrites: string[] = [];
   public StreamClosed = false;
 
@@ -181,6 +216,27 @@ export class FakeLiveKitRoomSdk extends Room implements ILiveKitRoomSdk {
   private wireLocalParticipantStubs(): void {
     this.localParticipant.setMicrophoneEnabled = async () => undefined;
     this.localParticipant.setCameraEnabled = async () => undefined;
+    this.localParticipant.getTrackPublication = ((source: Track.Source) =>
+      this.PublishedTracks.get(source)) as typeof this.localParticipant.getTrackPublication;
+    Object.defineProperty(this.localParticipant, 'isScreenShareEnabled', {
+      configurable: true,
+      get: () => this.PublishedTracks.has(Track.Source.ScreenShare),
+    });
+    this.localParticipant.publishTrack = (async (track: MediaStreamTrack, options?: TrackPublishOptions) => {
+      const pub = new FakeRoomTrackPublication(track, options?.source);
+      if (options?.source) {
+        this.PublishedTracks.set(options.source, pub);
+      }
+      return pub as LocalTrackPublication;
+    }) as typeof this.localParticipant.publishTrack;
+    this.localParticipant.unpublishTrack = (async (track: MediaStreamTrack) => {
+      for (const [src, pub] of this.PublishedTracks.entries()) {
+        if (pub.track.mediaStreamTrack === track) {
+          this.PublishedTracks.delete(src);
+        }
+      }
+      return undefined;
+    }) as typeof this.localParticipant.unpublishTrack;
     this.localParticipant.setName = async (displayName: string) => {
       this.localParticipant.name = displayName;
     };

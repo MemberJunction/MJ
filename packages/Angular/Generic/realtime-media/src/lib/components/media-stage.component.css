@@ -14,6 +14,41 @@
   pointer-events: auto;
 }
 
+.stage-surface__viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  transform-origin: center center;
+}
+
+.stage-surface__viewport--share-zoom {
+  cursor: grab;
+  touch-action: none;
+}
+
+.stage-surface__viewport--share-zoom:active {
+  cursor: grabbing;
+}
+
+.stage-share-zoom {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--mj-radius-md);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-elevated);
+  box-shadow: var(--mj-shadow-sm);
+}
+
 .stage-surface--stage {
   inset: 0;
 }

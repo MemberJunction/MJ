@@ -37,7 +37,7 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
   handle LiveKit credentials in the browser.
 - **Agent sessions** — `Mode="agent"` starts the agent's presence in the room via the realtime bridge and
   emits `SessionStarted` with the bridge id.
-- **Server-authorized recording & meeting controls** — `EnableRecording` wires the record button to egress mutations, and `LiveKitMeetingControlsComponent` (`<mj-livekit-meeting-controls>`) emits canonical `mj.handRaised` packets and actuates host mute through the server `MuteParticipantHandler` (`RoomServiceClient.mutePublishedTrack`).
+- **Server-authorized recording & meeting controls** — `EnableRecording` wires the record button to egress mutations, and `LiveKitMeetingControlsComponent` (`<mj-livekit-meeting-controls>`) emits canonical `mj.handRaised` packets, enforces host `SharePolicy` (`Everyone` | `HostOnly`) with a confirmation takeover dialog when replacing an active share, toggles screen-share audio & content hints (`detail` | `motion`), syncs normalized `mj.annotate` vector annotations, and actuates host mute through the server `MuteParticipantHandler` (`RoomServiceClient.mutePublishedTrack`).
 - **Multi-provider** — extends `BaseAngularComponent`; pass `[Provider]` to scope to a specific MJ server.
 - **Saved layout** — the user's layout of the room is saved per user (see [Saved layout](#saved-layout)).
 - **Avatar notices** — when an agent's bot says the agent's avatar can't be shown, the room shows one info notice per
@@ -54,6 +54,8 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 `ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter` (default `true`),
 `EnableBackgroundEffects` (default `true`), `EnableGalleryToolbar` (default `true`), `GalleryPageSize` (`9 | 16 | 25`),
 `IsHost`, `PreferredMicrophoneDeviceId`, `PreferredCameraDeviceId`, `PreferredSpeakerDeviceId`, `InitialBackgroundEffect`,
+`EnableScreenShareStage` (default `true`), `EnableAnnotations` (default `true`), `InitialSharePolicy` (`'Everyone' | 'HostOnly'`),
+`InitialAllowAnnotations` (default `true`),
 `ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
 `ShowE2EEBanner` (default `true`), `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
 `StartWithCamera`, `AgentAvatarUrl`, `E2EEPassphrase`, `E2EEWorker`, and the device-control gates.
@@ -61,7 +63,7 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 ## Outputs
 
 `SessionStarted`, `Connected`, `StateChanged`, `Disconnected`, `ParticipantJoined`, `ParticipantLeft`, `DataReceived`,
-`ErrorOccurred`.
+`SharePolicyChanged`, `AllowAnnotationsChanged`, `ErrorOccurred`.
 
 ## Pre-Join Green Room (`<mj-meeting-lobby>`)
 

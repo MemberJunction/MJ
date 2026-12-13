@@ -4,23 +4,52 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
 import { GraphQLDataProvider, GraphQLLiveKitClient, GraphQLMeetingClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { LIVEKIT_ROOM_CONTROLLER_FACTORY, LiveKitRoomComponent, LiveKitTurnStateComponent, SummarizeFloor, type LiveKitRoomLayout } from '@memberjunction/ng-livekit-room';
-import { AgentVisionText, AvatarNoticeText, LOCAL_MEDIA_CONTROLLER_FACTORY, type AvatarNoticeOverrides } from '@memberjunction/ng-realtime-media';
-import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
-import { MJAlertComponent } from '@memberjunction/ng-ui-components';
-import { UserInfoEngine } from '@memberjunction/core-entities';
-import { MediaLayoutPrefs, type MediaPipRect, type MediaPlacementMove } from '@memberjunction/ai-realtime-client/media';
 import {
+  AgentVisionText,
+  AvatarNoticeText,
+  LOCAL_MEDIA_CONTROLLER_FACTORY,
+  MediaAnnotationOverlayComponent,
+  MediaStageComponent,
+  MediaStageSurfaceDirective,
+  MediaTileComponent,
+  type AvatarNoticeOverrides,
+  type MediaAnnotationStroke,
+  type MediaStageScreenShareZoomMode,
+  type MediaStageSurface,
+} from '@memberjunction/ng-realtime-media';
+import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  MediaLayoutPrefs,
+  type DisplayCaptureContentHint,
+  type MediaParticipant,
+  type MediaPipRect,
+  type MediaPlacementMove,
+} from '@memberjunction/ai-realtime-client/media';
+import {
+  ApplyAnnotateMessage,
+  CanParticipantShareScreen,
   DEFAULT_GALLERY_PAGE_SIZE,
+  IsAnnotateTopic,
+  IsRoomStateTopic,
   LiveKitPreviewRoomController,
+  ParseAnnotateMessage,
+  ParseRoomStateMessage,
+  ToMediaParticipant,
   type GalleryPageSize,
   type ILiveKitRoomController,
+  type LiveKitAnnotationRoomState,
   type LiveKitBackgroundEffect,
+  type LiveKitBeforeMediaToggleEvent,
   type LiveKitDataMessage,
   type LiveKitDisconnectedEvent,
   type LiveKitParticipantJoinedEvent,
   type LiveKitParticipantLeftEvent,
+  type LiveKitParticipantView,
   type LiveKitRoomError,
   type LiveKitRoomState,
+  type LiveKitSharePolicy,
 } from '@memberjunction/livekit-room-core';
 import { AgentAvatarNotices, type AgentAvatarNotice } from './agent-avatar-notices';
 import { DeviceErrorNoticeText } from './device-error-notice';
@@ -100,7 +129,17 @@ export interface AgentInRoom {
   selector: 'mj-livekit-agent-room',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LiveKitRoomComponent, LiveKitTurnStateComponent, MJStorageMediaPlayerComponent, MJAlertComponent],
+  imports: [
+    LiveKitRoomComponent,
+    LiveKitTurnStateComponent,
+    MJStorageMediaPlayerComponent,
+    MJAlertComponent,
+    MJButtonDirective,
+    MediaStageComponent,
+    MediaStageSurfaceDirective,
+    MediaTileComponent,
+    MediaAnnotationOverlayComponent,
+  ],
   providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useFactory: roomControllerFactory }],
   template: `
     @if (recordingFileId && showRecordingPanel) {
@@ -183,12 +222,197 @@ export interface AgentInRoom {
         (EndForAll)="EndMeeting()"
         (ParticipantJoined)="ParticipantJoined.emit($event)"
         (ParticipantLeft)="ParticipantLeft.emit($event)"
-        (DataReceived)="DataReceived.emit($event)"
+        (DataReceived)="OnRoomDataReceived($event)"
         (ToggleRecording)="onToggleRecording()"
-        (BeforeMediaToggle)="OnDeviceChangeRequested()"
+        (BeforeMediaToggle)="OnBeforeMediaToggle($event)"
         (BeforeDeviceSwitch)="OnDeviceChangeRequested()"
         (ErrorOccurred)="OnRoomError($event)"
       ></mj-livekit-room>
+
+      @if (EnableScreenShareStage && ActiveScreenSharer; as sharer) {
+        @if (!ScreenShareStageCollapsed) {
+          <div class="mj-lk-share-stage" data-testid="mj-screen-share-stage">
+            <div class="mj-lk-share-stage__header">
+              <span class="mj-lk-share-stage__title">
+                <i class="fa-solid fa-display" aria-hidden="true"></i>
+                <span>{{ sharer.DisplayName }} is sharing</span>
+              </span>
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="mj-screen-share-stage-collapse"
+                (click)="ScreenShareStageCollapsed = true"
+              >
+                <i class="fa-solid fa-minimize" aria-hidden="true"></i>
+                <span>Minimize</span>
+              </button>
+            </div>
+            <div class="mj-lk-share-stage__canvas">
+              <mj-media-stage
+                [Surfaces]="ScreenShareStageSurfaces"
+                [ScreenShareZoomMode]="ScreenShareZoomMode"
+                [ScreenShareMediaWidth]="ScreenShareMediaWidth"
+                [ScreenShareMediaHeight]="ScreenShareMediaHeight"
+                (ScreenShareZoomModeChange)="ScreenShareZoomMode = $event"
+              >
+                <ng-template mjMediaStageSurface let-key>
+                  <div class="mj-lk-share-stage__surface" [attr.data-share-surface]="key">
+                    @if (ActiveScreenSharerMediaParticipant; as mediaParticipant) {
+                      <mj-media-tile
+                        class="mj-lk-share-stage__tile"
+                        [Participant]="mediaParticipant"
+                        [ShowName]="false"
+                        [ShowMeter]="false"
+                        [ShowConnectionQuality]="false"
+                        [ShowActiveSpeakerRing]="false"
+                      ></mj-media-tile>
+                    }
+                    @if (EnableAnnotations) {
+                      <mj-media-annotation-overlay
+                        [Strokes]="AnnotationState.Strokes"
+                        [LaserStrokes]="AnnotationState.Lasers"
+                        [LocalIdentity]="LocalParticipantIdentity"
+                        [LocalDisplayName]="resolvedDisplayName ?? undefined"
+                        [AllowAnnotations]="AnnotationState.AllowAnnotations"
+                        [IsHost]="EffectiveIsHost"
+                        [MediaWidth]="ScreenShareMediaWidth"
+                        [MediaHeight]="ScreenShareMediaHeight"
+                        (StrokeCommitted)="OnAnnotationStroke($event)"
+                        (LaserPointerMoved)="OnAnnotationLaser($event)"
+                        (UndoRequested)="OnAnnotationUndo()"
+                        (ClearMineRequested)="OnAnnotationClearMine()"
+                        (ClearAllRequested)="OnAnnotationClearAll()"
+                        (AllowAnnotationsChange)="OnAllowAnnotationsChange($event)"
+                      ></mj-media-annotation-overlay>
+                    }
+                  </div>
+                </ng-template>
+              </mj-media-stage>
+            </div>
+          </div>
+        } @else {
+          <button
+            type="button"
+            mjButton
+            Variant="primary"
+            Size="sm"
+            class="mj-lk-share-stage__restore"
+            data-testid="mj-screen-share-stage-restore"
+            (click)="ScreenShareStageCollapsed = false"
+          >
+            <i class="fa-solid fa-display" aria-hidden="true"></i>
+            <span>Show shared screen ({{ sharer.DisplayName }})</span>
+          </button>
+        }
+      }
+
+      @if (EnableScreenShareControl || EffectiveIsHost) {
+        <div class="mj-lk-share-policy" data-testid="mj-share-policy-bar">
+          @if (EnableScreenShareControl) {
+            <button
+              type="button"
+              mjButton
+              [Variant]="LocalIsScreenSharing ? 'primary' : 'outline'"
+              Size="sm"
+              [disabled]="!CanLocalShareScreen"
+              data-testid="mj-share-screen-action"
+              (click)="OnRequestScreenShare()"
+            >
+              <i class="fa-solid fa-display" aria-hidden="true"></i>
+              <span>{{ LocalIsScreenSharing ? 'Stop sharing' : 'Share' }}</span>
+            </button>
+
+            <label class="mj-lk-share-policy__check">
+              <input
+                type="checkbox"
+                data-testid="mj-share-audio-toggle"
+                [checked]="IncludeScreenShareAudio"
+                (change)="OnIncludeScreenShareAudioChange($event)"
+              />
+              <span>Share audio</span>
+            </label>
+
+            <select
+              class="mj-lk-share-policy__select"
+              aria-label="Screen share content hint"
+              data-testid="mj-share-content-hint"
+              [value]="ScreenShareContentHint"
+              (change)="OnScreenShareContentHintChange($event)"
+            >
+              <option value="detail">Text / Slides (detail)</option>
+              <option value="motion">Video (motion)</option>
+            </select>
+          }
+
+          @if (EffectiveIsHost) {
+            <select
+              class="mj-lk-share-policy__select"
+              aria-label="Screen share policy"
+              data-testid="mj-share-policy-select"
+              [value]="SharePolicy"
+              (change)="OnSharePolicyChange($event)"
+            >
+              <option value="Everyone">Share: Everyone</option>
+              <option value="HostOnly">Share: Host only</option>
+            </select>
+
+            @if (EnableAnnotations) {
+              <button
+                type="button"
+                mjButton
+                [Variant]="AnnotationState.AllowAnnotations ? 'outline' : 'warning'"
+                Size="sm"
+                data-testid="mj-allow-annotations-toggle"
+                [attr.aria-pressed]="!AnnotationState.AllowAnnotations"
+                (click)="OnAllowAnnotationsChange(!AnnotationState.AllowAnnotations)"
+              >
+                <i class="fa-solid" [class.fa-lock-open]="AnnotationState.AllowAnnotations" [class.fa-lock]="!AnnotationState.AllowAnnotations" aria-hidden="true"></i>
+                <span>{{ AnnotationState.AllowAnnotations ? 'Annotations open' : 'Annotations locked' }}</span>
+              </button>
+            }
+          } @else if (!CanLocalShareScreen) {
+            <span class="mj-lk-share-policy__locked" data-testid="mj-share-policy-locked-notice">
+              <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+              <span>Host only</span>
+            </span>
+          }
+        </div>
+      }
+
+      @if (ShowTakeoverDialog) {
+        <div class="mj-lk-takeover-backdrop" role="presentation">
+          <div class="mj-lk-takeover-dialog" role="dialog" aria-modal="true" aria-label="Replace screen share" data-testid="share-takeover-dialog">
+            <h3 class="mj-lk-takeover-dialog__title">Replace active screen share?</h3>
+            <p class="mj-lk-takeover-dialog__body">
+              <strong>{{ TakeoverSharerName }}</strong> is currently sharing their screen. Starting your share will stop theirs.
+            </p>
+            <div class="mj-lk-takeover-dialog__actions">
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                data-testid="share-takeover-confirm"
+                (click)="ConfirmScreenShareTakeover()"
+              >
+                Take over screen share
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="outline"
+                Size="sm"
+                data-testid="share-takeover-cancel"
+                (click)="CancelScreenShareTakeover()"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      }
 
       @if (AgentVisionNotice || DeviceNotice || AvatarNotices.length > 0) {
         <div class="mj-lk-notices">
@@ -562,6 +786,129 @@ export interface AgentInRoom {
         color: var(--mj-text-primary);
         background: var(--mj-bg-surface-hover);
       }
+      .mj-lk-share-stage {
+        position: absolute;
+        inset: 52px 16px 84px 16px;
+        z-index: 25;
+        display: flex;
+        flex-direction: column;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-strong);
+        background: var(--mj-bg-surface);
+        box-shadow: var(--mj-shadow-lg);
+        overflow: hidden;
+      }
+      .mj-lk-share-stage__header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-primary);
+        font-size: var(--mj-text-xs);
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-share-stage__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-lk-share-stage__canvas {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-lk-share-stage__surface {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+      .mj-lk-share-stage__tile {
+        width: 100%;
+        height: 100%;
+      }
+      .mj-lk-share-stage__restore {
+        position: absolute;
+        top: 60px;
+        right: 16px;
+        z-index: 26;
+      }
+      .mj-lk-share-policy {
+        position: absolute;
+        left: 50%;
+        bottom: 72px;
+        transform: translateX(-50%);
+        z-index: 38;
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 10px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-sm);
+        font-size: var(--mj-text-xs);
+      }
+      .mj-lk-share-policy__check {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        color: var(--mj-text-secondary);
+      }
+      .mj-lk-share-policy__select {
+        padding: 3px 8px;
+        border: 1px solid var(--mj-border-default);
+        border-radius: var(--mj-radius-sm);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        font-size: var(--mj-text-xs);
+      }
+      .mj-lk-share-policy__locked {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--mj-status-warning-text);
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-takeover-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--mj-bg-overlay);
+      }
+      .mj-lk-takeover-dialog {
+        width: min(420px, calc(100% - 32px));
+        padding: 18px 20px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-xl);
+      }
+      .mj-lk-takeover-dialog__title {
+        margin: 0 0 8px 0;
+        font-size: 1rem;
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-takeover-dialog__body {
+        margin: 0 0 14px 0;
+        font-size: 0.875rem;
+        color: var(--mj-text-secondary);
+      }
+      .mj-lk-takeover-dialog__actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
     `,
   ],
 })
@@ -898,8 +1245,16 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public E2EEPassphrase: string | null = null;
   /** @see LiveKitRoomComponent.E2EEWorker */
   @Input() public E2EEWorker: Worker | null = null;
-  /** Advanced livekit-client room options merged into the constructed Room (overrides speech defaults). */
+  /** @see LiveKitRoomComponent.RoomOptions */
   @Input() public RoomOptions?: RoomOptions;
+  /** Enables normalized `0..1` SVG annotations over shared screens. */
+  @Input() public EnableAnnotations = true;
+  /** Renders the interactive screen-share zoom/pan & annotation stage when a share is active. */
+  @Input() public EnableScreenShareStage = true;
+  /** Initial room screen-share policy before host broadcasts an update. */
+  @Input() public InitialSharePolicy: LiveKitSharePolicy = 'Everyone';
+  /** Initial annotation lock permission before host broadcasts an update. */
+  @Input() public InitialAllowAnnotations = true;
 
   // ── Outputs ────────────────────────────────────────────────────────────────────
   /** Emitted once the agent room session is started (agent mode). */
@@ -924,6 +1279,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Output() public DataReceived = new EventEmitter<LiveKitDataMessage>();
   /** Emitted on room errors (and on token/session-resolution failures). */
   @Output() public ErrorOccurred = new EventEmitter<LiveKitRoomError>();
+  /** Emitted when the room's screen-share policy (`Everyone` | `HostOnly`) updates. */
+  @Output() public SharePolicyChanged = new EventEmitter<LiveKitSharePolicy>();
+  /** Emitted when the room's `AllowAnnotations` lock updates. */
+  @Output() public AllowAnnotationsChanged = new EventEmitter<boolean>();
 
   // ── View state ─────────────────────────────────────────────────────────────────
   /** Whether the binding is resolving the token/session. */
@@ -987,6 +1346,100 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * `null` when there is nothing to say. A share picker the user closed is no error, so it says nothing.
    */
   public DeviceNotice: string | null = null;
+
+  /** Current room screen-share permission policy (`Everyone` | `HostOnly`). */
+  public SharePolicy: LiveKitSharePolicy = 'Everyone';
+  /** Whether newly started local screen shares capture tab/system audio (`Track.Source.ScreenShareAudio`). */
+  public IncludeScreenShareAudio = false;
+  /** Encoder `contentHint` applied to newly started local screen shares (`'detail'` or `'motion'`). */
+  public ScreenShareContentHint: DisplayCaptureContentHint = 'detail';
+  /** Active zoom mode (`'fit'` or `'100%'` pan) on the shared screen stage. */
+  public ScreenShareZoomMode: MediaStageScreenShareZoomMode = 'fit';
+  /** Whether the screen-share presentation stage is temporarily minimized. */
+  public ScreenShareStageCollapsed = false;
+  /** Whether the screen-share takeover confirmation dialog is currently open. */
+  public ShowTakeoverDialog = false;
+  /** Display name of the participant whose screen share would be replaced on takeover. */
+  public TakeoverSharerName = 'Another participant';
+  /** Current normalized SVG annotation state synced over `mj.annotate`. */
+  public AnnotationState: LiveKitAnnotationRoomState = { AllowAnnotations: true, Strokes: [], Lasers: [] };
+  /** Intrinsic shared screen video width for aspect-aware SVG projection (0 when unknown). */
+  public ScreenShareMediaWidth = 0;
+  /** Intrinsic shared screen video height for aspect-aware SVG projection (0 when unknown). */
+  public ScreenShareMediaHeight = 0;
+
+  private takeoverApproved = false;
+  private applyingShareOptions = false;
+  private hadActiveScreenShare = false;
+  private cachedSharerIdentity: string | null = null;
+  private cachedSharerMediaParticipant: MediaParticipant | null = null;
+
+  /** Effective host flag combining `[IsHost]` input and room role metadata. */
+  public get EffectiveIsHost(): boolean {
+    return this.IsHost || this.CurrentState?.Local?.Role === 'host';
+  }
+
+  /** Local participant identity fallback for annotation authorship. */
+  public get LocalParticipantIdentity(): string {
+    return this.CurrentState?.Local?.Identity ?? 'local';
+  }
+
+  /** True when the local participant is actively sharing their screen. */
+  public get LocalIsScreenSharing(): boolean {
+    return this.CurrentState?.LocalMedia.ScreenShareEnabled ?? false;
+  }
+
+  /** True when the local participant is allowed to start a screen share under {@link SharePolicy}. */
+  public get CanLocalShareScreen(): boolean {
+    return CanParticipantShareScreen(this.SharePolicy, this.EffectiveIsHost);
+  }
+
+  /** Active remote participant sharing a screen, if any. */
+  public get ActiveRemoteScreenSharer(): LiveKitParticipantView | null {
+    return this.CurrentState?.Remote.find((p) => p.IsScreenSharing) ?? null;
+  }
+
+  /** Active screen-sharing participant (remote preferred, else local). */
+  public get ActiveScreenSharer(): LiveKitParticipantView | null {
+    const remote = this.ActiveRemoteScreenSharer;
+    if (remote) {
+      return remote;
+    }
+    return this.CurrentState?.Local?.IsScreenSharing ? this.CurrentState.Local : null;
+  }
+
+  /** Stage surfaces list containing the active screen share surface. */
+  public get ScreenShareStageSurfaces(): readonly MediaStageSurface[] {
+    const sharer = this.ActiveScreenSharer;
+    if (!sharer) {
+      return [];
+    }
+    return [
+      {
+        Key: `share:${sharer.Identity}`,
+        Label: `${sharer.DisplayName}'s screen`,
+        Placement: 'stage',
+        IsScreenShare: true,
+      },
+    ];
+  }
+
+  /** Stable `MediaParticipant` wrapper for {@link ActiveScreenSharer} (avoids reattaching video tracks). */
+  public get ActiveScreenSharerMediaParticipant(): MediaParticipant | null {
+    const sharer = this.ActiveScreenSharer;
+    if (!sharer) {
+      this.cachedSharerIdentity = null;
+      this.cachedSharerMediaParticipant = null;
+      return null;
+    }
+    if (this.cachedSharerIdentity === sharer.Identity && this.cachedSharerMediaParticipant) {
+      return this.cachedSharerMediaParticipant;
+    }
+    const converted = ToMediaParticipant(sharer);
+    this.cachedSharerIdentity = sharer.Identity;
+    this.cachedSharerMediaParticipant = { ...converted, PreferredVideo: 'screen' };
+    return this.cachedSharerMediaParticipant;
+  }
 
   /** Which agents' notices show that the meeting can't show their avatar: once per agent per join. */
   private readonly avatarNotices = new AgentAvatarNotices(() => this.cdr.markForCheck());
@@ -1136,7 +1589,239 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** The room's state changed: a notice shows for each agent whose bot newly says the meeting can't show its avatar. */
   public OnRoomStateChanged(state: LiveKitRoomState): void {
     this.avatarNotices.Update(state);
+    if (state.SharePolicy !== undefined) {
+      this.SharePolicy = state.SharePolicy;
+    }
+    if (state.AllowAnnotations !== undefined && state.AllowAnnotations !== this.AnnotationState.AllowAnnotations) {
+      this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: state.AllowAnnotations };
+    }
+    const sharer = state.Remote.find((p) => p.IsScreenSharing) ?? (state.Local?.IsScreenSharing ? state.Local : null);
+    if (this.hadActiveScreenShare && !sharer) {
+      this.AnnotationState = { ...this.AnnotationState, Strokes: [], Lasers: [] };
+      this.ScreenShareZoomMode = 'fit';
+      this.ScreenShareStageCollapsed = false;
+    }
+    this.hadActiveScreenShare = sharer !== null;
     this.StateChanged.emit(state);
+  }
+
+  /** Processes inbound data-channel packets for `mj.roomState` policy sync and `mj.annotate` vector strokes. */
+  public OnRoomDataReceived(msg: LiveKitDataMessage): void {
+    this.DataReceived.emit(msg);
+    if (IsRoomStateTopic(msg.Topic)) {
+      const parsed = ParseRoomStateMessage(msg.Text);
+      if (parsed) {
+        if (parsed.SharePolicy !== undefined) {
+          this.SharePolicy = parsed.SharePolicy;
+          this.SharePolicyChanged.emit(parsed.SharePolicy);
+        }
+        if (parsed.AllowAnnotations !== undefined) {
+          this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: parsed.AllowAnnotations };
+          this.AllowAnnotationsChanged.emit(parsed.AllowAnnotations);
+        }
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (IsAnnotateTopic(msg.Topic)) {
+      const parsed = ParseAnnotateMessage(msg.Text);
+      if (!parsed) {
+        return;
+      }
+      const sender = this.CurrentState?.Remote.find((p) => p.Identity === msg.FromIdentity);
+      const isHostSender =
+        sender?.Role === 'host' || (this.EffectiveIsHost && msg.FromIdentity === this.LocalParticipantIdentity);
+      this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, parsed, { IsHostSender: isHostSender });
+      if (parsed.Action === 'lock' && parsed.AllowAnnotations !== undefined) {
+        this.AllowAnnotationsChanged.emit(this.AnnotationState.AllowAnnotations);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Enforces `SharePolicy`, triggers Takeover confirmation when replacing another share, and applies share options. */
+  public OnBeforeMediaToggle(event: LiveKitBeforeMediaToggleEvent): void {
+    this.OnDeviceChangeRequested();
+    if (event.Kind !== 'screen' || !event.Enabled) {
+      return;
+    }
+    if (!this.CanLocalShareScreen) {
+      event.Cancel = true;
+      this.DeviceNotice = 'Only the meeting host can share their screen under the current share policy.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const remoteSharer = this.ActiveRemoteScreenSharer;
+    if (remoteSharer && !this.takeoverApproved) {
+      event.Cancel = true;
+      this.TakeoverSharerName = remoteSharer.DisplayName || remoteSharer.Identity;
+      this.ShowTakeoverDialog = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    if (!this.applyingShareOptions && (this.IncludeScreenShareAudio || this.ScreenShareContentHint !== 'detail')) {
+      event.Cancel = true;
+      void this.startScreenShareWithConfiguredOptions();
+    }
+  }
+
+  /** Initiates or stops a screen share from the MJ room share bar, honoring policy and takeover confirmation. */
+  public async OnRequestScreenShare(): Promise<void> {
+    if (this.LocalIsScreenSharing) {
+      await this.roomComponent?.Controller?.SetScreenShareEnabled(false);
+      return;
+    }
+    if (!this.CanLocalShareScreen) {
+      this.DeviceNotice = 'Only the meeting host can share their screen under the current share policy.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const remoteSharer = this.ActiveRemoteScreenSharer;
+    if (remoteSharer) {
+      this.TakeoverSharerName = remoteSharer.DisplayName || remoteSharer.Identity;
+      this.ShowTakeoverDialog = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    await this.startScreenShareWithConfiguredOptions();
+  }
+
+  /** Confirms replacing another participant's active screen share. */
+  public async ConfirmScreenShareTakeover(): Promise<void> {
+    this.ShowTakeoverDialog = false;
+    this.takeoverApproved = true;
+    this.cdr.markForCheck();
+    try {
+      await this.startScreenShareWithConfiguredOptions();
+    } finally {
+      this.takeoverApproved = false;
+    }
+  }
+
+  /** Dismisses the screen-share takeover dialog without replacing the active share. */
+  public CancelScreenShareTakeover(): void {
+    this.ShowTakeoverDialog = false;
+    this.takeoverApproved = false;
+    this.cdr.markForCheck();
+  }
+
+  /** Updates screen-share audio inclusion flag. */
+  public OnIncludeScreenShareAudioChange(event: Event): void {
+    this.IncludeScreenShareAudio = (event.target as HTMLInputElement).checked;
+    this.cdr.markForCheck();
+  }
+
+  /** Updates screen-share video `contentHint` (`detail` vs `motion`). */
+  public OnScreenShareContentHintChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    this.ScreenShareContentHint = value === 'motion' ? 'motion' : 'detail';
+    this.cdr.markForCheck();
+  }
+
+  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly`). */
+  public async OnSharePolicyChange(event: Event): Promise<void> {
+    if (!this.EffectiveIsHost) {
+      return;
+    }
+    const value = (event.target as HTMLSelectElement).value;
+    const policy: LiveKitSharePolicy = value === 'HostOnly' ? 'HostOnly' : 'Everyone';
+    this.SharePolicy = policy;
+    await this.roomComponent?.Controller?.SetSharePolicy?.(policy);
+    this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  }
+
+  /** Host action updating `AllowAnnotations` over `mj.roomState` and `mj.annotate`. */
+  public async OnAllowAnnotationsChange(allow: boolean): Promise<void> {
+    if (!this.EffectiveIsHost) {
+      return;
+    }
+    this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: allow };
+    await this.roomComponent?.Controller?.SetAllowAnnotations?.(allow);
+    this.AllowAnnotationsChanged.emit(allow);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes a committed vector annotation stroke over `mj.annotate`. */
+  public async OnAnnotationStroke(stroke: MediaAnnotationStroke): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'stroke' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Stroke: stroke,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes an ephemeral laser pointer trail over `mj.annotate`. */
+  public async OnAnnotationLaser(stroke: MediaAnnotationStroke): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'laser' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Stroke: stroke,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes an undo command for the local user's latest annotation stroke. */
+  public async OnAnnotationUndo(): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'undo' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes a clear-mine command removing only the local participant's strokes. */
+  public async OnAnnotationClearMine(): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'clear-mine' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Host action clearing all participants' annotations across the room. */
+  public async OnAnnotationClearAll(): Promise<void> {
+    if (!this.EffectiveIsHost) {
+      return;
+    }
+    const msg = {
+      Version: 1 as const,
+      Action: 'clear-all' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: true });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  private async startScreenShareWithConfiguredOptions(): Promise<void> {
+    this.applyingShareOptions = true;
+    try {
+      await this.roomComponent?.Controller?.SetScreenShareEnabled(true, {
+        IncludeAudio: this.IncludeScreenShareAudio,
+        ContentHint: this.ScreenShareContentHint,
+      });
+    } finally {
+      this.applyingShareOptions = false;
+    }
   }
 
   /** The room disconnected: its notices go, and joining again shows each agent's once more. */
@@ -1187,6 +1872,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   public ngOnInit(): void {
+    this.SharePolicy = this.InitialSharePolicy;
+    this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: this.InitialAllowAnnotations };
     this.TileMoves = this.layoutPrefs.LoadMoves();
     this.PipRects = this.layoutPrefs.LoadPipRects();
     this.SelfViewHidden = this.layoutPrefs.LoadSelfViewHidden();

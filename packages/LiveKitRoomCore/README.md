@@ -58,7 +58,7 @@ await room.SendData('hello', 'mj.chat');
 |---|---|
 | Connect / leave | `Connect(url, token, options)`, `Disconnect()` |
 | Local media | `ToggleMicrophone()` / `ToggleCamera()` / `ToggleScreenShare()`, `Set*Enabled()` |
-| Screen share, including one panel of the page | `SetScreenShareEnabled(true, request?)`, `ChangeScreenShare(request?)`, `State.LocalMedia.ScreenSharePanelLabel` (see below) |
+| Screen share, audio & content hints | `SetScreenShareEnabled(true, request?)`, `ChangeScreenShare(request?)`, `Track.Source.ScreenShareAudio`, `ContentHint` (`'detail' \| 'motion'`), `State.LocalMedia.ScreenShareAudioEnabled` (see below) |
 | An agent's avatar | `ToMediaParticipant`, `LiveKitParticipantView.AvatarAudioOnly` (see below) |
 | Devices | `ListDevices(kind)`, `SwitchDevice(kind, id)` |
 | Data channel & text/byte streams | `SendData(text, topic?)`, `SendText(text, topic?)`, `StreamText(topic?)`, `SendFile(file, topic?)`, `TextStreams$`, `ByteStreams$` |
@@ -73,13 +73,13 @@ await room.SendData('hello', 'mj.chat');
 | WebRTC connection diagnostics | `GetConnectionStats()` (`LiveKitConnectionStats`), `ParseRtcStatsReports` |
 | End-to-end encryption | `Connect(..., { E2EE: { Passphrase, Worker } })` |
 | PreJoin preview (room-free) | `LiveKitMediaPreview`, `LiveKitPreviewRoomController` |
-| Audio visualizer math | `LiveKitAudioMeter` |
+| Host share policy & live annotations | `SetSharePolicy(policy)`, `SetAllowAnnotations(allow)`, `SendAnnotation(msg)`, `LIVEKIT_ANNOTATE_TOPIC` (`mj.annotate`), `LiveKitAnnotateMessage` |
 
 ## Canonical topics and attributes
 
 `topic-registry.ts` defines the canonical wire identifiers shared across client and bridge runtimes:
 
-- **Topics (`LIVEKIT_CANONICAL_TOPICS`)**: `mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`.
+- **Topics (`LIVEKIT_CANONICAL_TOPICS` & state/annotation topics)**: `mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`, `LIVEKIT_ROOM_STATE_TOPIC` (`mj.roomState`), and `LIVEKIT_ANNOTATE_TOPIC` (`mj.annotate`).
 - **Attributes (`LIVEKIT_CANONICAL_ATTRIBUTES`)**: `lk.agent.state`, `mj.agentAvatar`, `mj.agentCanSee`.
 - **Backward-compatible reads**: `NormalizeLiveKitTopic`, `IsChatTopic`, `IsWhiteboardTopic`, and `IsAgentStateTopic` normalize legacy `lk-chat`, `lk-whiteboard`, and `lk-agent-state` names on inbound reads while outbound emissions use the canonical `mj.*` / `lk.*` identifiers.
 - **Telemetry**: `LiveKitRoomTelemetryTracker` (`GetTelemetrySnapshot()`) tracks inbound/outbound message and byte counts per normalized topic and invocation/error/timeout counts per RPC method.
@@ -89,6 +89,7 @@ await room.SendData('hello', 'mj.chat');
 The controller shares through display capture (`RequestDisplayCapture` in `@memberjunction/ai-realtime-client/media`),
 not LiveKit's own capture, and publishes the shared track with `publishTrack` as the participant's screen share.
 
+- **Screen-share audio & content hints**: Passing `IncludeAudio: true` in `LiveKitScreenShareRequest` captures and publishes any shared tab/system audio track with `Track.Source.ScreenShareAudio` (rolling back cleanly if audio publication fails, and unpublishing both tracks on `Stop()`). Setting `ContentHint` (`'detail' | 'motion'`) tunes encoder priority for sharp slides/code or smooth video playback.
 - **What to share.** `SetScreenShareEnabled(true, request)` and `ChangeScreenShare(request)` take the kind of surface the
   browser's picker offers first (`'screen'`, `'window'` or `'tab'`), or `/media`'s `DisplayCaptureOptions`. The options
   can name one element of the page to share alone (`Panel`; Chrome and Edge) and its name (`PanelLabel`). While a
@@ -128,7 +129,8 @@ rebuilds the state on every attribute change, so a change mid-meeting shows at o
 ## Paginated Gallery & Host Spotlight (`mj.roomState`)
 
 - **Tile Sorting & Pagination (`SortAndPaginateGalleryTiles`)**: Pure tile pipeline supporting configurable page sizes (`GALLERY_PAGE_SIZES`: `9`, `16`, `25`), active-speaker & recent-speaker Page-1 bubbling, `HideSelfView` / `HideNonVideo` filters, and spotlight precedence (`HostSpotlightIdentity` overrides `LocalPinnedIdentity`).
-- **Host Spotlight Sync (`LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState'`)**: `controller.SetHostSpotlight(identity)` publishes structured `mj.roomState` payloads via `SendData` and syncs inbound updates across connected participants. `LiveKitRoomConnectOptions.SpeakerDeviceId` also applies saved audio-output device routing on connect.
+- **Host Spotlight, Share Policy & Annotation Lock Sync (`LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState'`)**: `controller.SetHostSpotlight(identity)` publishes structured `mj.roomState` payloads via `SendData`. `controller.SetSharePolicy('Everyone' | 'HostOnly')` restricts screen sharing to hosts and stops active non-host shares when tightened, while `controller.SetAllowAnnotations(allow)` controls whether non-host participants can draw screen-share annotations. `LiveKitRoomConnectOptions.SpeakerDeviceId` also applies saved audio-output device routing on connect.
+- **Live Screen-Share Vector Annotations (`LIVEKIT_ANNOTATE_TOPIC = 'mj.annotate'`)**: `annotation-sync.ts` provides `SerializeAnnotateMessage`, `ParseAnnotateMessage`, `ApplyAnnotateMessage`, `NormalizeAnnotationPoints`, `ClampNormalizedCoord`, and `PruneExpiredLasers` for normalized `0..1` coordinate strokes (`pen`, `highlighter`, `arrow`, `box`, and auto-fading `laser`) alongside `undo`, `clear-mine`, and host `clear-all` operations via `controller.SendAnnotation(message)`.
 
 ## The cancelable event architecture
 
