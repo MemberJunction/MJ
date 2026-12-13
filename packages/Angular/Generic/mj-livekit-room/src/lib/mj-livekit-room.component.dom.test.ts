@@ -1368,5 +1368,171 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       expect(copyBtn).not.toBeNull();
       expect(f.componentInstance.InviteUrl).toContain('/meet/ABCD234567');
     });
+
+    it('wires Host Moderation drawer and invokes HostMuteAll and LockMeeting when IsHost and MeetingID are set', async () => {
+      const listEntriesSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'ListWaitingRoomEntries')
+        .mockResolvedValue([]);
+      const participantsSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'MeetingParticipants')
+        .mockResolvedValue([
+          {
+            ID: 'p-cohost',
+            MeetingID: 'mtg-mod-1',
+            UserID: 'u-cohost',
+            Role: 'CoHost',
+            CanShareScreen: true,
+            RSVPStatus: 'Accepted',
+          },
+        ]);
+      const muteAllSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'HostMuteAll')
+        .mockResolvedValue({ Success: true });
+      const lockSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'LockMeeting')
+        .mockResolvedValue({
+          Success: true,
+          Meeting: {
+            ID: 'mtg-mod-1',
+            Title: 'Host Mod Call',
+            HostUserID: 'u-host',
+            Status: 'Active',
+            LockState: 'Locked',
+            AccessPolicy: 'Open',
+            WaitingRoomEnabled: true,
+            HasPasscode: false,
+            ChatPolicy: 'Everyone',
+            ScreenSharePolicy: 'Everyone',
+            RecordingPolicy: 'Off',
+            AllowPhoneDialIn: false,
+          },
+        });
+
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-mod-1',
+          MeetingID: 'mtg-mod-1',
+          IsHost: true,
+          EnableHostModeration: true,
+        },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentInstance.ResolvedRoomName = 'mj-mtg-mod-1';
+      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      f.detectChanges();
+      await settle(f);
+
+      const bar = f.nativeElement.querySelector('[data-testid="mj-host-moderation-bar"]');
+      expect(bar).not.toBeNull();
+
+      const modToggle = f.nativeElement.querySelector('[data-testid="mj-host-moderation-toggle"]') as HTMLButtonElement;
+      modToggle.click();
+      await settle(f);
+      expect(listEntriesSpy).toHaveBeenCalledWith('mtg-mod-1');
+      expect(participantsSpy).toHaveBeenCalledWith('mtg-mod-1');
+      expect(f.componentInstance.CoHostIdentities).toEqual(['user-u-cohost']);
+
+      const panel = f.nativeElement.querySelector('[data-testid="mj-host-moderation-panel"]');
+      expect(panel).not.toBeNull();
+
+      const muteAllBtn = f.nativeElement.querySelector('[data-testid="host-mute-all-btn"]') as HTMLButtonElement;
+      muteAllBtn.click();
+      await settle(f);
+      expect(muteAllSpy).toHaveBeenCalledWith('mtg-mod-1');
+
+      const lockBtn = f.nativeElement.querySelector('[data-testid="host-lock-meeting-btn"]') as HTMLButtonElement;
+      lockBtn.click();
+      await settle(f);
+      expect(lockSpy).toHaveBeenCalledWith({ MeetingID: 'mtg-mod-1', LockState: 'Locked' });
+      expect(f.componentInstance.LockState).toBe('Locked');
+    });
+
+    it('hides the Host Moderation bar from regular attendees', async () => {
+      const attendeeFixture = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-wait-1',
+          MeetingID: 'mtg-wait-1',
+          IsHost: false,
+          IsCoHost: false,
+          EnableHostModeration: true,
+        },
+      });
+      attendeeFixture.componentInstance.ServerUrl = 'wss://example.test';
+      attendeeFixture.componentInstance.Token = 'token';
+      attendeeFixture.componentInstance.ResolvedRoomName = 'mj-mtg-wait-1';
+      attendeeFixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      attendeeFixture.detectChanges();
+      await settle(attendeeFixture);
+      expect(attendeeFixture.nativeElement.querySelector('[data-testid="mj-host-moderation-bar"]')).toBeNull();
+    });
+
+    it('wires Host Waiting Room drawer to admit, admit all, and deny/ban entries', async () => {
+      const waitingEntry = {
+        ID: 'entry-1',
+        MeetingID: 'mtg-wait-1',
+        DisplayName: 'Guest Jamie',
+        Email: 'jamie@example.com',
+        ClientFingerprintHash: 'fp-1',
+        Status: 'Waiting' as const,
+        RequestedAt: new Date().toISOString(),
+        LobbyMessages: [],
+      };
+      vi.spyOn(GraphQLMeetingClient.prototype, 'ListWaitingRoomEntries').mockResolvedValue([waitingEntry]);
+      vi.spyOn(GraphQLMeetingClient.prototype, 'MeetingParticipants').mockResolvedValue([]);
+      const admitSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'AdmitWaitingRoomEntry')
+        .mockResolvedValue({ Success: true });
+      const admitAllSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'AdmitAllWaitingRoom')
+        .mockResolvedValue({ Success: true });
+      const denySpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'DenyWaitingRoomEntry')
+        .mockResolvedValue({ Success: true });
+
+      const hostFixture = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-wait-1',
+          MeetingID: 'mtg-wait-1',
+          IsHost: true,
+          EnableHostModeration: true,
+        },
+      });
+      hostFixture.componentInstance.ServerUrl = 'wss://example.test';
+      hostFixture.componentInstance.Token = 'token';
+      hostFixture.componentInstance.ResolvedRoomName = 'mj-mtg-wait-1';
+      hostFixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      hostFixture.detectChanges();
+      await settle(hostFixture);
+
+      const wrToggle = hostFixture.nativeElement.querySelector('[data-testid="mj-host-waiting-room-toggle"]') as HTMLButtonElement;
+      wrToggle.click();
+      await settle(hostFixture);
+
+      expect(hostFixture.nativeElement.querySelector('[data-testid="mj-host-waiting-room-panel"]')).not.toBeNull();
+      const admitBtn = hostFixture.nativeElement.querySelector('[data-testid="admit-entry-entry-1"]') as HTMLButtonElement;
+      admitBtn.click();
+      await settle(hostFixture);
+      expect(admitSpy).toHaveBeenCalledWith({ EntryID: 'entry-1' });
+
+      const admitAllBtn = hostFixture.nativeElement.querySelector('[data-testid="admit-all-waiting-btn"]') as HTMLButtonElement;
+      admitAllBtn.click();
+      await settle(hostFixture);
+      expect(admitAllSpy).toHaveBeenCalledWith('mtg-wait-1');
+
+      const banBtn = hostFixture.nativeElement.querySelector('[data-testid="ban-waiting-entry-entry-1"]') as HTMLButtonElement;
+      banBtn.click();
+      await settle(hostFixture);
+      expect(denySpy).toHaveBeenCalledWith({ EntryID: 'entry-1', Ban: true, Note: undefined });
+    });
   });
 });

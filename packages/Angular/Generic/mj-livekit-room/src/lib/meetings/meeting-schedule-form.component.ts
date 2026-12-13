@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, In
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import type { IMetadataProvider } from '@memberjunction/core';
+import type { MJMeetingEntity } from '@memberjunction/core-entities';
 import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
@@ -144,6 +145,69 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
           </select>
         </div>
 
+        <!-- External Access, Waiting Room & Screen Share Security -->
+        <div class="mj-mtg-form__section">
+          <div class="mj-mtg-form__grid">
+            <div class="mj-mtg-form__field">
+              <label class="mj-mtg-form__label" for="mtg-access">Access Policy</label>
+              <select
+                id="mtg-access"
+                class="mj-input"
+                data-testid="schedule-access-policy"
+                [(ngModel)]="AccessPolicy"
+                name="AccessPolicy">
+                <option value="AuthenticatedOnly">Authenticated Users Only</option>
+                <option value="InvitedOnly">Invited Participants Only</option>
+                <option value="Passcode">External Join Code + Passcode</option>
+                <option value="MagicLink">External Magic Link Only</option>
+                <option value="Open">Open Join Code (/meet/:code)</option>
+              </select>
+            </div>
+            <div class="mj-mtg-form__field">
+              <label class="mj-mtg-form__label" for="mtg-share-policy">Screen Share Policy</label>
+              <select
+                id="mtg-share-policy"
+                class="mj-input"
+                data-testid="schedule-share-policy"
+                [(ngModel)]="ScreenSharePolicy"
+                name="ScreenSharePolicy">
+                <option value="Everyone">Everyone</option>
+                <option value="HostOnly">Host Only</option>
+                <option value="Disabled">Disabled</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="mj-mtg-form__toggle-row">
+            <label class="mj-mtg-form__toggle-label">
+              <input
+                type="checkbox"
+                data-testid="schedule-waiting-room-toggle"
+                [(ngModel)]="WaitingRoomEnabled"
+                name="WaitingRoomEnabled"
+              />
+              <span>Require Waiting Room admission before entering call</span>
+            </label>
+          </div>
+
+          @if (AccessPolicy === 'Passcode' || AccessPolicy === 'Open' || AccessPolicy === 'MagicLink') {
+            <div class="mj-mtg-form__field mj-mtg-form__nested">
+              <label class="mj-mtg-form__label" for="mtg-passcode">
+                {{ Meeting?.HasPasscode ? 'Update Meeting Passcode (optional)' : 'Meeting Passcode (4+ chars)' }}
+              </label>
+              <input
+                id="mtg-passcode"
+                type="password"
+                class="mj-input"
+                data-testid="schedule-passcode-input"
+                placeholder="Enter passcode for external guests"
+                [(ngModel)]="Passcode"
+                name="Passcode"
+              />
+            </div>
+          }
+        </div>
+
         <!-- Participants Section -->
         <div class="mj-mtg-form__section">
           <label class="mj-mtg-form__label">Participants</label>
@@ -186,11 +250,11 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         padding: var(--mj-space-6, 24px) var(--mj-space-4, 16px);
       }
       .mj-mtg-form {
-        background: var(--mj-bg-surface, #ffffff);
-        border: 1px solid var(--mj-border-default, #e2e8f0);
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
         border-radius: 12px;
         padding: var(--mj-space-6, 24px);
-        box-shadow: var(--mj-shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.05));
+        box-shadow: var(--mj-shadow-sm);
       }
       .mj-mtg-form__header {
         margin-bottom: var(--mj-space-6, 24px);
@@ -199,12 +263,12 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         margin: 0 0 var(--mj-space-1, 4px) 0;
         font-size: 1.25rem;
         font-weight: 600;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
       }
       .mj-mtg-form__subtitle {
         margin: 0;
         font-size: 0.875rem;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
       }
       .mj-mtg-form__alert {
         display: flex;
@@ -216,9 +280,9 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         font-size: 0.875rem;
       }
       .mj-mtg-form__alert--error {
-        background: var(--mj-bg-error-subtle, #fef2f2);
-        color: var(--mj-status-error, #ef4444);
-        border: 1px solid var(--mj-border-error, #fecaca);
+        background: var(--mj-status-error-bg);
+        color: var(--mj-status-error-text);
+        border: 1px solid var(--mj-status-error-border);
       }
       .mj-mtg-form__field {
         margin-bottom: var(--mj-space-4, 16px);
@@ -228,16 +292,16 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         font-size: 0.875rem;
         font-weight: 500;
         margin-bottom: 6px;
-        color: var(--mj-text-primary, #1e293b);
+        color: var(--mj-text-primary);
       }
       .mj-input {
         width: 100%;
         padding: 9px 12px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
+        border: 1px solid var(--mj-border-default);
         border-radius: 6px;
         font-size: 0.875rem;
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #0f172a);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
         box-sizing: border-box;
       }
       .mj-input--textarea {
@@ -262,7 +326,7 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         font-size: 0.875rem;
         font-weight: 500;
         cursor: pointer;
-        color: var(--mj-text-primary, #1e293b);
+        color: var(--mj-text-primary);
       }
       .mj-mtg-form__nested {
         margin-left: 24px;
@@ -270,11 +334,11 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
       }
       .mj-mtg-form__hint {
         font-size: 0.75rem;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         margin-top: 4px;
       }
       .mj-mtg-form__hint--warn {
-        color: var(--mj-status-warning, #d97706);
+        color: var(--mj-status-warning-text);
       }
       .mj-mtg-form__actions {
         display: flex;
@@ -282,7 +346,7 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         gap: var(--mj-space-3, 12px);
         margin-top: var(--mj-space-6, 24px);
         padding-top: var(--mj-space-4, 16px);
-        border-top: 1px solid var(--mj-border-default, #e2e8f0);
+        border-top: 1px solid var(--mj-border-default);
       }
       .mj-btn {
         padding: 9px 20px;
@@ -295,14 +359,14 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         gap: 8px;
       }
       .mj-btn--primary {
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
         border: none;
       }
       .mj-btn--secondary {
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #1e293b);
-        border: 1px solid var(--mj-border-default, #cbd5e1);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        border: 1px solid var(--mj-border-default);
       }
       .mj-btn:disabled {
         opacity: 0.5;
@@ -326,7 +390,11 @@ export class MJMeetingScheduleFormComponent implements OnInit {
   public EndAt: string = '';
   public AllowPhoneDialIn: boolean = false;
   public SelectedPhoneNumberID: string = '';
-  public RecordingPolicy: 'Off' | 'Allowed' | 'Automatic' = 'Off';
+  public RecordingPolicy: MJMeetingEntity['RecordingPolicy'] = 'Off';
+  public AccessPolicy: MJMeetingEntity['AccessPolicy'] = 'AuthenticatedOnly';
+  public ScreenSharePolicy: MJMeetingEntity['ScreenSharePolicy'] = 'Everyone';
+  public WaitingRoomEnabled: boolean = false;
+  public Passcode: string = '';
   public Participants: MeetingParticipantInput[] = [];
 
   public PhoneNumbers: DialInPhoneNumberInfo[] = [];
@@ -343,6 +411,9 @@ export class MJMeetingScheduleFormComponent implements OnInit {
       this.AllowPhoneDialIn = this.Meeting.AllowPhoneDialIn;
       this.SelectedPhoneNumberID = this.Meeting.DialInPhoneNumberID || '';
       this.RecordingPolicy = this.Meeting.RecordingPolicy;
+      this.AccessPolicy = this.Meeting.AccessPolicy ?? 'AuthenticatedOnly';
+      this.ScreenSharePolicy = this.Meeting.ScreenSharePolicy ?? 'Everyone';
+      this.WaitingRoomEnabled = Boolean(this.Meeting.WaitingRoomEnabled);
       if (this.Meeting.Participants) {
         this.Participants = this.Meeting.Participants.map((p) => ({
           UserID: p.UserID,
@@ -414,6 +485,10 @@ export class MJMeetingScheduleFormComponent implements OnInit {
           AllowPhoneDialIn: this.AllowPhoneDialIn,
           DialInPhoneNumberID: this.AllowPhoneDialIn ? this.SelectedPhoneNumberID : undefined,
           RecordingPolicy: this.RecordingPolicy,
+          AccessPolicy: this.AccessPolicy,
+          ScreenSharePolicy: this.ScreenSharePolicy,
+          WaitingRoomEnabled: this.WaitingRoomEnabled,
+          Passcode: this.Passcode.trim() || undefined,
           Participants: this.Participants,
         };
         const res = await client.UpdateMeeting(updateInput);
@@ -431,6 +506,10 @@ export class MJMeetingScheduleFormComponent implements OnInit {
           AllowPhoneDialIn: this.AllowPhoneDialIn,
           DialInPhoneNumberID: this.AllowPhoneDialIn ? this.SelectedPhoneNumberID : undefined,
           RecordingPolicy: this.RecordingPolicy,
+          AccessPolicy: this.AccessPolicy,
+          ScreenSharePolicy: this.ScreenSharePolicy,
+          WaitingRoomEnabled: this.WaitingRoomEnabled,
+          Passcode: this.Passcode.trim() || undefined,
           Participants: this.Participants,
         };
         const res = await client.CreateMeeting(createInput);

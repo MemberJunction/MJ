@@ -281,4 +281,55 @@ describe('MeetingsResource', () => {
     resource.ActiveMeeting = sampleMeeting;
     expect(await resource.GetResourceDisplayName(dummyData)).toBe('Architecture Review');
   });
+
+  it('distinguishes primary host, unbanned co-host, and regular attendees', () => {
+    const baseMeeting: MeetingInfo = {
+      ...sampleMeeting,
+      HostUserID: 'other-host',
+      AccessPolicy: 'Open',
+      WaitingRoomEnabled: false,
+      HasPasscode: false,
+      ScreenSharePolicy: 'Everyone',
+      LockState: 'Unlocked',
+      Participants: [
+        { ID: 'p-co', MeetingID: sampleMeeting.ID, UserID: 'cohost-1', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true },
+        { ID: 'p-ban', MeetingID: sampleMeeting.ID, UserID: 'banned-co', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+        { ID: 'p-att', MeetingID: sampleMeeting.ID, UserID: 'att-1', Role: 'Attendee', RSVPStatus: 'Accepted', CanShareScreen: true },
+      ],
+    };
+
+    // Primary host matches ProviderToUse.CurrentUser.ID ('USER-HOST', case-insensitive UUID match)
+    resource.ActiveMeeting = { ...baseMeeting, HostUserID: 'user-host' };
+    expect(resource.IsPrimaryHost).toBe(true);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(true);
+
+    // Regular attendee (CurrentUser matches neither HostUserID nor CoHost participant)
+    resource.ActiveMeeting = baseMeeting;
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(false);
+
+    // Unbanned CoHost
+    resource.ActiveMeeting = {
+      ...baseMeeting,
+      Participants: [
+        { ID: 'p-me', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true },
+      ],
+    };
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(true);
+    expect(resource.IsHostOrCoHost).toBe(true);
+
+    // Banned CoHost loses moderation rights
+    resource.ActiveMeeting = {
+      ...baseMeeting,
+      Participants: [
+        { ID: 'p-me-banned', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+      ],
+    };
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(false);
+  });
 });

@@ -56,12 +56,15 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
             [InitialBackgroundEffect]="InitialBackgroundEffect"
             [EnableNoiseFilter]="StartWithNoiseFilter"
             [EnableGalleryToolbar]="true"
-            [IsHost]="IsHostOrCoHost"
+            [IsHost]="IsPrimaryHost"
+            [IsCoHost]="IsCoHost"
+            [InitialLockState]="ActiveMeeting?.LockState === 'Locked' ? 'Locked' : 'Unlocked'"
+            [InitialParticipants]="ActiveMeeting?.Participants ?? []"
             [ShowAgentState]="true"
             [EnableLayoutSwitcher]="true"
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
-            [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            [MeetingID]="ActiveMeeting?.ID ?? null"
             [JoinCode]="ActiveMeeting?.JoinCode ?? null"
             [RecordingPolicy]="ActiveMeeting?.RecordingPolicy ?? 'Allowed'"
             (Connected)="OnLiveRoomStateSync($event, liveMeetingRoom)"
@@ -179,21 +182,32 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   /** True while the host's join is starting the meeting. A second Join is ignored until it settles. */
   public Starting = false;
 
+  /** True when the signed-in user is the primary meeting creator (`Meeting.HostUserID`). */
+  public get IsPrimaryHost(): boolean {
+    const meeting = this.ActiveMeeting;
+    const userID = this.ProviderToUse?.CurrentUser?.ID;
+    return Boolean(meeting && userID && UUIDsEqual(meeting.HostUserID, userID));
+  }
+
+  /** True when the signed-in user holds an unbanned `CoHost` participant role for the active meeting. */
+  public get IsCoHost(): boolean {
+    const meeting = this.ActiveMeeting;
+    const userID = this.ProviderToUse?.CurrentUser?.ID;
+    if (!meeting || !userID || this.IsPrimaryHost) {
+      return false;
+    }
+    return (meeting.Participants ?? []).some(
+      (p) => (p.Role === 'Host' || p.Role === 'CoHost') && !p.BannedAt && UUIDsEqual(p.UserID, userID),
+    );
+  }
+
   /**
    * Whether the signed-in user is the active meeting's host or a co-host. Decides whether joining starts the meeting
    * and whether "End meeting for everyone" is offered. The server checks the same rule again on `StartMeeting` and
    * `EndMeeting`; this copy only shapes the UI.
    */
   public get IsHostOrCoHost(): boolean {
-    const meeting = this.ActiveMeeting;
-    const userID = this.ProviderToUse?.CurrentUser?.ID;
-    if (!meeting || !userID) {
-      return false;
-    }
-    if (UUIDsEqual(meeting.HostUserID, userID)) {
-      return true;
-    }
-    return (meeting.Participants ?? []).some((p) => (p.Role === 'Host' || p.Role === 'CoHost') && UUIDsEqual(p.UserID, userID));
+    return this.IsPrimaryHost || this.IsCoHost;
   }
 
   override ngOnInit(): void {

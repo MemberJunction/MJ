@@ -101,9 +101,10 @@ When bound to a `[MeetingID]`, `MJLiveKitRoomComponent` coordinates MemberJuncti
 ## Instant Meetings, Pre-JWT Waiting Room, Moderation & Recording Consent
 
 - **Instant Meetings & Ungated Invite Links**: `MJMeetingListComponent` surfaces a **Meet Now** CTA (`CreateInstantMeeting`), while `MJLiveKitRoomComponent` renders **Copy link** / **Invite people** across both `agent` and `join` modes and prefers standalone `/meet/:code` URLs when `JoinCode` is present.
-- **Pre-JWT Waiting Room (`<mj-waiting-room-lobby>`)**: Displays the external guest pre-admission lobby with two-way lobby messaging and polling without mounting `<mj-livekit-room>` or holding a LiveKit JWT until the host admits the entry, plus a host Waiting Room queue view (`Admit`, `Admit All`, `Deny`, `Ban`).
+- **Schedule Access & Policy Controls (`MJMeetingScheduleFormComponent`)**: Exposes `AccessPolicy` (`AuthenticatedOnly`, `InvitedOnly`, `Passcode`, `MagicLink`, `Open`), `ScreenSharePolicy` (`Everyone`, `HostOnly`, `Disabled`), `WaitingRoomEnabled`, and `Passcode` configuration when creating or editing meetings.
+- **Pre-JWT Waiting Room (`<mj-waiting-room-lobby>`)**: Displays the external guest pre-admission lobby with two-way lobby messaging and polling without mounting `<mj-livekit-room>` or holding a LiveKit JWT until the host admits the entry; hosts and co-hosts also access a live Waiting Room queue inside `MJLiveKitRoomComponent` (`Admit`, `Admit All`, `Deny`, `Ban`).
 - **Blocking Recording Consent (`RecordingPolicyService` & `<mj-recording-consent-modal>`)**: Plays a WebAudio notice chime and presents an accessible ARIA consent modal before starting recording or entering `Automatic`-policy recorded meetings.
-- **Host/Co-Host Moderation (`<mj-livekit-meeting-controls>`)**: Provides server-backed **Mute All**, **Lock/Unlock Meeting**, per-participant **Mute**, **Ask Unmute** (`mj.moderation`), **Stop Video**, **Co-Host** promotion, and **Remove & Ban** actions.
+- **Host/Co-Host Moderation (`<mj-livekit-meeting-controls>`)**: Mounted directly in `MJLiveKitRoomComponent` when `IsHost` / `IsCoHost` and `MeetingID` are present, providing server-backed **Mute All**, **Lock/Unlock Meeting**, per-participant **Mute**, **Ask Unmute** (`mj.moderation`), **Stop Video**, **Co-Host** promotion, and **Remove & Ban** actions.
 
 ## In Explorer
 
