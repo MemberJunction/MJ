@@ -44,6 +44,7 @@ import {
   LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY,
   LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY,
 } from './mj-livekit-room.component';
+import { RecordingPolicyService } from './meetings/recording-policy.service';
 
 type TestInputValue = string | number | boolean | object | null | undefined;
 
@@ -1671,6 +1672,53 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
 
       await f.componentInstance.OnRecordingConsentDeclined();
       expect(controller.Disconnect).toHaveBeenCalled();
+    });
+
+    it('closes ShowWaitingRoomPanel when opening Moderation panel and vice versa', async () => {
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: { AutoStart: false, Mode: 'join', RoomName: 'mj-mtg-drawers', MeetingID: 'mtg-d1', IsHost: true },
+      });
+      await settle(f);
+
+      await f.componentInstance.ToggleWaitingRoomPanel();
+      expect(f.componentInstance.ShowWaitingRoomPanel).toBe(true);
+      expect(f.componentInstance.ShowModerationPanel).toBe(false);
+
+      await f.componentInstance.ToggleModerationPanel();
+      expect(f.componentInstance.ShowModerationPanel).toBe(true);
+      expect(f.componentInstance.ShowWaitingRoomPanel).toBe(false);
+
+      await f.componentInstance.ToggleWaitingRoomPanel();
+      expect(f.componentInstance.ShowWaitingRoomPanel).toBe(true);
+      expect(f.componentInstance.ShowModerationPanel).toBe(false);
+    });
+
+    it('does not re-prompt blocking recording consent when LocalIdentityOverride matches pre-accepted consent', async () => {
+      const recService = new RecordingPolicyService();
+      recService.AcceptConsent('pre-accepted-room', 'guest-identity-99');
+
+      const controller = fakeController({ Status: 'idle' });
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [
+          { provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller },
+          { provide: RecordingPolicyService, useValue: recService },
+        ],
+        inputs: {
+          Mode: 'join',
+          RoomName: 'pre-accepted-room',
+          RecordingPolicy: 'Automatic',
+          LocalIdentityOverride: 'guest-identity-99',
+          PreMintedServerUrl: 'wss://example.test',
+          PreMintedToken: 'fixture',
+          ShowPreJoin: false,
+        },
+      });
+      await settle(f);
+
+      expect(f.componentInstance.RecordingConsentVisible).toBe(false);
+      expect(f.componentInstance.CanAutoConnectRoom).toBe(true);
+      expect(controller.Connect).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -615,6 +615,7 @@ export interface AgentInRoom {
         <div
           class="mj-lk-host-bar"
           [class.mj-lk-host-bar--offset]="EnableInvite"
+          [class.mj-lk-host-bar--turn-offset]="EnableTurnTaking"
           data-testid="mj-host-moderation-bar">
           <button
             type="button"
@@ -1136,6 +1137,9 @@ export interface AgentInRoom {
         display: flex;
         gap: 8px;
       }
+      .mj-lk-host-bar--turn-offset {
+        right: 108px;
+      }
       .mj-lk-host-drawer {
         position: absolute;
         right: 16px;
@@ -1173,6 +1177,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Optional collision-safe JoinCode used to build standalone `/meet/:code` copy links. */
   @Input() public JoinCode: string | null = null;
+  /** Optional participant identity override supplied before LiveKit room connection completes (e.g., pre-accepted guest consent). */
+  @Input() public LocalIdentityOverride: string | null = null;
   /** Optional explicit Explorer base URL or subpath (e.g. `/explorer/`) used when constructing `/meet/:code` invite links. */
   @Input() public ExplorerBaseUrl: string | null = null;
   /** Optional pre-issued external invitation link (for example a scoped Magic Link redemption URL) returned by `InviteUrl`. */
@@ -1711,6 +1717,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   private cachedSharerIdentity: string | null = null;
   private cachedSharerMediaParticipant: MediaParticipant | null = null;
 
+  private get effectiveConsentIdentity(): string {
+    return this.LocalIdentityOverride || this.CurrentState?.Local?.Identity || 'local';
+  }
+
   /** True when blocking recording consent has either been accepted or is not required before joining the room. */
   public get CanAutoConnectRoom(): boolean {
     if (this.Mode === 'preview') {
@@ -1720,7 +1730,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return false;
     }
     const room = this.ResolvedRoomName ?? this.RoomName ?? '';
-    const identity = this.LocalParticipantIdentity || 'local';
+    const identity = this.effectiveConsentIdentity;
     const needsConsent = this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, this.IsRecording, room, identity);
     return !needsConsent || this.RecordingConsentAcceptedForRoom;
   }
@@ -2702,6 +2712,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Toggles the floating Host/Co-Host moderation panel and refreshes participants + waiting room queue. */
   public async ToggleModerationPanel(): Promise<void> {
     this.ShowModerationPanel = !this.ShowModerationPanel;
+    if (this.ShowModerationPanel) {
+      this.ShowWaitingRoomPanel = false;
+    }
     this.cdr.markForCheck();
     if (this.ShowModerationPanel) {
       await Promise.all([this.RefreshMeetingParticipants(), this.RefreshWaitingRoomEntries()]);
@@ -2711,6 +2724,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Toggles the floating Host Waiting Room queue panel and refreshes pending entries. */
   public async ToggleWaitingRoomPanel(): Promise<void> {
     this.ShowWaitingRoomPanel = !this.ShowWaitingRoomPanel;
+    if (this.ShowWaitingRoomPanel) {
+      this.ShowModerationPanel = false;
+    }
     this.cdr.markForCheck();
     if (this.ShowWaitingRoomPanel) {
       await this.RefreshWaitingRoomEntries();
@@ -2807,7 +2823,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Evaluates blocking recording consent modal + audio chime requirement before allowing connecting/recording to proceed. */
   private async evaluateRecordingConsent(isActiveRecording: boolean): Promise<boolean> {
     const room = this.ResolvedRoomName ?? this.RoomName ?? '';
-    const identity = this.LocalParticipantIdentity || 'local';
+    const identity = this.effectiveConsentIdentity;
     if (!this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, isActiveRecording, room, identity)) {
       return true;
     }
@@ -2821,7 +2837,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Records user recording consent, connects deferred LiveKit room if awaiting join, and resumes recording start if pending. */
   public async OnRecordingConsentAccepted(): Promise<void> {
     const room = this.ResolvedRoomName ?? this.RoomName ?? '';
-    const identity = this.LocalParticipantIdentity || 'local';
+    const identity = this.effectiveConsentIdentity;
     this.recordingPolicyService.AcceptConsent(room, identity);
     this.RecordingConsentAcceptedForRoom = true;
     this.RecordingConsentDeclinedForRoom = false;
@@ -2846,7 +2862,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Records consent decline, blocks deferred connection, and disconnects cleanly from the recorded room. */
   public async OnRecordingConsentDeclined(): Promise<void> {
     const room = this.ResolvedRoomName ?? this.RoomName ?? '';
-    const identity = this.LocalParticipantIdentity || 'local';
+    const identity = this.effectiveConsentIdentity;
     this.recordingPolicyService.DeclineConsent(room, identity);
     this.RecordingConsentDeclinedForRoom = true;
     this.RecordingConsentAcceptedForRoom = false;

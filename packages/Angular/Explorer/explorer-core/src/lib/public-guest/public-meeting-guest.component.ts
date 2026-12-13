@@ -212,6 +212,7 @@ const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
                 [RoomName]="LiveRoomName"
                 [Title]="Preview?.Title || 'Meeting'"
                 [DisplayName]="DisplayName"
+                [LocalIdentityOverride]="GuestParticipantIdentity"
                 [JoinCode]="JoinCode"
                 [RecordingPolicy]="EffectiveRecordingPolicy"
                 [InitialSharePolicy]="EffectiveSharePolicy"
@@ -417,6 +418,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   /** Authoritative recording policy received on waiting-room admission or session start. */
   public AdmittedRecordingPolicy: string | null = null;
   private deferredAdmittedPayload: WaitingRoomAdmissionResult | null = null;
+  public GuestParticipantIdentity: string | null = null;
 
   private guestSessionToken: string | null = null;
   private activeMeetingID: string | null = null;
@@ -753,6 +755,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     this.PendingConsentChimePlayed = false;
     this.deferredAdmittedPayload = null;
     this.AdmittedRecordingPolicy = null;
+    this.GuestParticipantIdentity = null;
   }
 
   public OnRoomDisconnected(): void {
@@ -807,6 +810,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   }
 
   private mountLiveRoom(result: WaitingRoomAdmissionResult): void {
+    this.GuestParticipantIdentity = result.ParticipantIdentity || this.DisplayName || 'guest';
     this.LiveRoomName = result.RoomName ?? null;
     this.LiveKitServerUrl = result.LiveKitUrl ?? null;
     this.LiveKitToken = result.LiveKitToken ?? null;

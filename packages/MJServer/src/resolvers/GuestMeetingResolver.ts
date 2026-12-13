@@ -4,6 +4,7 @@ import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { Public } from '../directives/index.js';
 import {
   CreateMeetingGuestInviteInput,
   CreateMeetingGuestInviteResult,
@@ -43,6 +44,7 @@ import {
  */
 @Resolver()
 export class GuestMeetingResolver extends ResolverBase {
+  @Public()
   @Query(() => GuestMeetingPreviewType)
   async ResolveGuestMeetingPreview(
     @Arg('joinCode', () => String, { nullable: true }) joinCode: string | undefined,
@@ -63,6 +65,7 @@ export class GuestMeetingResolver extends ResolverBase {
     }
   }
 
+  @Public()
   @Mutation(() => GuestMeetingSessionResult)
   async StartGuestMeetingSession(
     @Arg('input', () => StartGuestMeetingSessionInput) input: StartGuestMeetingSessionInput,
@@ -81,6 +84,7 @@ export class GuestMeetingResolver extends ResolverBase {
     }
   }
 
+  @Public()
   @Mutation(() => WaitingRoomAdmissionResult)
   async RequestWaitingRoomAdmission(
     @Arg('input', () => RequestWaitingRoomAdmissionInput) input: RequestWaitingRoomAdmissionInput,
@@ -100,6 +104,7 @@ export class GuestMeetingResolver extends ResolverBase {
     }
   }
 
+  @Public()
   @Query(() => WaitingRoomAdmissionResult)
   async PollGuestAdmissionStatus(
     @Arg('input', () => PollGuestAdmissionInput) input: PollGuestAdmissionInput,
@@ -119,6 +124,7 @@ export class GuestMeetingResolver extends ResolverBase {
     }
   }
 
+  @Public()
   @Mutation(() => WaitingRoomAdmissionResult)
   async PostWaitingRoomLobbyMessage(
     @Arg('input', () => PostWaitingRoomLobbyMessageInput) input: PostWaitingRoomLobbyMessageInput,

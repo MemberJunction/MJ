@@ -25,6 +25,7 @@ class StubLiveKitAgentRoomComponent {
   @Input() public RoomName: string | null = null;
   @Input() public Title: string | null = null;
   @Input() public DisplayName: string | null = null;
+  @Input() public LocalIdentityOverride: string | null = null;
   @Input() public JoinCode: string | null = null;
   @Input() public RecordingPolicy = 'Allowed';
   @Input() public PreMintedServerUrl: string | null = null;
@@ -380,5 +381,37 @@ describe('PublicMeetingGuestComponent (/meet/:code & /guest/meet)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('forwards GuestParticipantIdentity to mounted live room after accepting direct consent so modal does not re-open', async () => {
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.Phase = 'waiting-room';
+    c.Preview = { Success: true, RecordingPolicy: 'Automatic' };
+    await c.OnWaitingRoomAdmitted({
+      Success: true,
+      Status: 'Admitted',
+      RecordingPolicy: 'Automatic',
+      RoomName: 'consent-once-room',
+      LiveKitUrl: 'wss://example.test',
+      LiveKitToken: 'fixture',
+      ParticipantIdentity: 'guest-wr-77',
+    });
+    expect(c.PendingDirectConsentVisible).toBe(true);
+
+    c.OnDirectConsentAccepted();
+    expect(c.PendingDirectConsentVisible).toBe(false);
+    expect(c.Phase).toBe('live');
+    expect(c.GuestParticipantIdentity).toBe('guest-wr-77');
   });
 });

@@ -2035,7 +2035,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (userEmailMapWarning) {
     console.warn(userEmailMapWarning);
   }
-  app.use(CreateUnifiedAuthMiddleware(dataSources));
+  app.use(CreateUnifiedAuthMiddleware(dataSources, { graphqlRootPath }));
   app.use(CreateImpersonationHttpGuardMiddleware(graphqlRootPath));
 
   // ─── Post-auth middleware from BaseServerMiddleware plugins ─────
