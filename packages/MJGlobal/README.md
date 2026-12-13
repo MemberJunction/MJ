@@ -803,10 +803,10 @@ Framework-agnostic data-transfer contracts exported from `@memberjunction/global
 |---|---|---|
 | `PublicClientIdentity` | Interface | Trusted-proxy client IP, CIDR hop depth, edge geo (`CountryCode`, `Region`, `City`), User-Agent, and locale metadata. |
 | `PublicTrackingContext` | Interface | Attribution metadata (UTM parameters, click IDs, allowlisted cookies/hidden fields, referrer, and visitor key). |
-| `PublicSubmissionEnvelope<TPayload>` | Interface | Canonical typed submission wrapper carrying `Payload`, `Tracking`, `TurnstileToken`, and signed honeypot verification fields (`Honeypot`). |
-| `PublicRateLimitPolicy` / `PublicRateLimitDecision` | Interfaces | Sliding-window rate-limit policy (`WindowSeconds`, `MaxRequests`, `BurstMax`, `Scope`) and evaluation outcome (`Allowed`, `Remaining`, `ResetAtEpochMs`, `RetryAfterSeconds`, `Backend`). |
-| `NormalizePublicRateLimitPolicy` | Function | Clamps and validates a partial `PublicRateLimitPolicy` against positive defaults (`DEFAULT_PUBLIC_RATE_LIMIT_WINDOW_SECONDS`, `DEFAULT_PUBLIC_RATE_LIMIT_MAX_REQUESTS`). |
-| `FilterAllowlistedRecord` | Function | Projects a string dictionary onto an explicit case-insensitive key allowlist so arbitrary cookies or query parameters are never forwarded into tracking payloads. |
+| `PublicSubmissionEnvelope<TPayload>` | Interface | Canonical typed submission wrapper carrying `Payload`, `TrackingContext`, `TurnstileToken`, and signed honeypot verification fields (`Honeypot`). |
+| `PublicRateLimitPolicy` / `PublicRateLimitDecision` | Interfaces | Sliding-window rate-limit policy (`WindowMs`, `MaxRequests`, `BurstMax`, `KeyStrategy`) and evaluation outcome (`Allowed`, `Remaining`, `ResetAtEpochMs`, `RetryAfterSeconds`, `Backend`). |
+| `NormalizePublicRateLimitPolicy` | Function | Clamps and validates a partial `PublicRateLimitPolicy` against positive defaults (`DEFAULT_PUBLIC_RATE_LIMIT_WINDOW_MS`, `DEFAULT_PUBLIC_RATE_LIMIT_MAX_REQUESTS`). |
+| `FilterAllowlistedRecord` | Function | Projects a string dictionary onto an explicit key allowlist so arbitrary cookies or query parameters are never forwarded into tracking payloads. |
 
 ```ts
 import {
@@ -816,7 +816,7 @@ import {
     type PublicTrackingContext,
 } from '@memberjunction/global';
 
-const policy = NormalizePublicRateLimitPolicy({ MaxRequests: 30, WindowSeconds: 60, BurstMax: 5 });
+const policy = NormalizePublicRateLimitPolicy({ MaxRequests: 30, WindowMs: 60_000, BurstMax: 5 });
 const tracking: PublicTrackingContext = {
     EndpointKey: 'pk_live_contact',
     UtmSource: 'newsletter',
@@ -825,7 +825,7 @@ const tracking: PublicTrackingContext = {
 const envelope: PublicSubmissionEnvelope<{ Email: string }> = {
     EndpointKey: 'pk_live_contact',
     Payload: { Email: 'visitor@example.com' },
-    Tracking: tracking,
+    TrackingContext: tracking,
 };
 ```
 

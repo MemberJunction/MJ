@@ -37,7 +37,7 @@ export async function runPublicEdgeSecurityCheck(provider) {
     const baseNowMs = 1_750_000_000_000;
 
     // 1. Cross-stack DTO normalization from @memberjunction/global -> @memberjunction/server
-    const policy = NormalizePublicRateLimitPolicy({ MaxRequests: 2, WindowSeconds: 60, BurstMax: 2 });
+    const policy = NormalizePublicRateLimitPolicy({ MaxRequests: 2, WindowMs: 60_000, BurstMax: 2 });
     assert.equal(policy.MaxRequests, 2);
     assert.equal(policy.WindowMs, 60_000);
     recordAssertion('global-dto-policy-normalization');

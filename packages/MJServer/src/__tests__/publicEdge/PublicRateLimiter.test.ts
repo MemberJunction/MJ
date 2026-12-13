@@ -13,7 +13,7 @@ import {
 } from '../../publicEdge/index.js';
 
 const BASE_EPOCH_MS = 1_700_000_000_000;
-const MINUTE_WINDOW_SECONDS = 60;
+const MINUTE_WINDOW_MS = 60_000;
 const SHORT_WINDOW_MS = 60_000;
 
 class FakeRedisZsetClient implements RedisEvalClient {
@@ -75,7 +75,7 @@ describe('InMemoryPublicRateLimiter', () => {
     });
 
     it('admits requests within the sliding window and blocks once limit is exhausted', async () => {
-        const policy: PublicRateLimitPolicy = { MaxRequests: 3, WindowSeconds: MINUTE_WINDOW_SECONDS };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 3, WindowMs: MINUTE_WINDOW_MS };
 
         const d1 = await limiter.CheckAndConsume('ip:1.2.3.4', policy, BASE_EPOCH_MS);
         const d2 = await limiter.CheckAndConsume('ip:1.2.3.4', policy, BASE_EPOCH_MS + 10_000);
@@ -103,7 +103,7 @@ describe('InMemoryPublicRateLimiter', () => {
     });
 
     it('enforces BurstMax within the 1-second burst sub-window', async () => {
-        const policy: PublicRateLimitPolicy = { MaxRequests: 10, WindowSeconds: MINUTE_WINDOW_SECONDS, BurstMax: 2 };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 10, WindowMs: MINUTE_WINDOW_MS, BurstMax: 2 };
 
         const b1 = await limiter.CheckAndConsume('burst-key', policy, BASE_EPOCH_MS);
         const b2 = await limiter.CheckAndConsume('burst-key', policy, BASE_EPOCH_MS + 100);
@@ -120,8 +120,20 @@ describe('InMemoryPublicRateLimiter', () => {
         expect(b4.Remaining).toBe(7);
     });
 
+    it('honors custom non-default WindowMs durations rather than falling back to 60s', async () => {
+        const policy: PublicRateLimitPolicy = { MaxRequests: 1, WindowMs: 10_000 };
+        const d1 = await limiter.CheckAndConsume('short-win', policy, BASE_EPOCH_MS);
+        const d2 = await limiter.CheckAndConsume('short-win', policy, BASE_EPOCH_MS + 5_000);
+        const d3 = await limiter.CheckAndConsume('short-win', policy, BASE_EPOCH_MS + 10_001);
+
+        expect(d1.Allowed).toBe(true);
+        expect(d2.Allowed).toBe(false);
+        expect(d2.RetryAfterSeconds).toBe(5);
+        expect(d3.Allowed).toBe(true);
+    });
+
     it('supports Reset() to clear accumulated window state for a key', async () => {
-        const policy: PublicRateLimitPolicy = { MaxRequests: 1, WindowSeconds: MINUTE_WINDOW_SECONDS };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 1, WindowMs: MINUTE_WINDOW_MS };
         await limiter.CheckAndConsume('reset-key', policy, BASE_EPOCH_MS);
         const blocked = await limiter.CheckAndConsume('reset-key', policy, BASE_EPOCH_MS + 10);
         expect(blocked.Allowed).toBe(false);
@@ -141,7 +153,7 @@ describe('RedisPublicRateLimiter', () => {
 
         const redis = new FakeRedisZsetClient();
         const limiter = new RedisPublicRateLimiter({ Client: redis, KeyPrefix: 'mj:test:rl' });
-        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowSeconds: MINUTE_WINDOW_SECONDS, BurstMax: 2 };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowMs: MINUTE_WINDOW_MS, BurstMax: 2 };
 
         const first = await limiter.CheckAndConsume('endpoint:pk_1:ip:203.0.113.5', policy, BASE_EPOCH_MS);
         const second = await limiter.CheckAndConsume('endpoint:pk_1:ip:203.0.113.5', policy, BASE_EPOCH_MS + 2_000);
@@ -174,7 +186,7 @@ describe('RedisPublicRateLimiter', () => {
         };
 
         const limiter = new RedisPublicRateLimiter({ Client: disconnectedClient });
-        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowSeconds: MINUTE_WINDOW_SECONDS };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowMs: MINUTE_WINDOW_MS };
 
         const r1 = await limiter.CheckAndConsume('anon:k1', policy, BASE_EPOCH_MS);
         const r2 = await limiter.CheckAndConsume('anon:k1', policy, BASE_EPOCH_MS + 1_000);
@@ -208,7 +220,7 @@ describe('RedisPublicRateLimiter', () => {
             FallbackLimiter: fallback,
             RecoveryCooldownMs: 5_000,
         });
-        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowSeconds: MINUTE_WINDOW_SECONDS };
+        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowMs: MINUTE_WINDOW_MS };
 
         // First call fails on Redis and seamlessly falls back to in-memory without dropping enforcement
         const f1 = await limiter.CheckAndConsume('k-flaky', policy, BASE_EPOCH_MS);

@@ -86,7 +86,7 @@ export const PUBLIC_EDGE_WORLD = {
             AllowedFrameDomains: JSON.stringify([]),
             RequireTurnstile: false,
             Configuration: JSON.stringify({
-                RateLimit: { MaxRequests: 10, WindowSeconds: 60 },
+                RateLimit: { MaxRequests: 10, WindowMs: 60_000 },
                 AllowTracking: true,
             }),
         },
@@ -104,7 +104,7 @@ export const PUBLIC_EDGE_WORLD = {
             AllowedFrameDomains: JSON.stringify(['https://partner-portal.meridian.example', 'https://*.partner.example']),
             RequireTurnstile: true,
             Configuration: JSON.stringify({
-                RateLimit: { MaxRequests: 2, WindowSeconds: 60, BurstMax: 2 },
+                RateLimit: { MaxRequests: 2, WindowMs: 60_000, BurstMax: 2 },
                 Honeypot: { Enabled: true, FieldName: '_mj_hp_trap', MinFillDurationMs: 1500 },
                 BlockKnownBots: true,
                 MaxBodyBytes: 16384,

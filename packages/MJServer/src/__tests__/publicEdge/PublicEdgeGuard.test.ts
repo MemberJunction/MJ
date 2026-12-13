@@ -36,7 +36,7 @@ function makeEndpoint(overrides: Partial<ResolvedPublicEndpoint> = {}): Resolved
         AllowedFrameDomains: ['https://partner.example.com'],
         RequireTurnstile: false,
         Configuration: {
-            RateLimit: { MaxRequests: 5, WindowSeconds: 60 },
+            RateLimit: { MaxRequests: 5, WindowMs: 60_000 },
             AllowTracking: true,
         },
         ...overrides,
@@ -270,7 +270,7 @@ describe('PublicEdgeGuard (CORS, CSP frame-ancestors, body cap, bot filter, rate
         expect(botResult.StatusCode).toBe(403);
         expect(botResult.ErrorCode).toBe('bot_rejected');
 
-        const tightRlEndpoint = makeEndpoint({ Configuration: { RateLimit: { MaxRequests: 1, WindowSeconds: 60 } } });
+        const tightRlEndpoint = makeEndpoint({ Configuration: { RateLimit: { MaxRequests: 1, WindowMs: 60_000 } } });
         const ok = await guard.EvaluateRequest(makeReq(), { Endpoint: tightRlEndpoint, NowMs: 1_700_000_000_000 });
         expect(ok.Allowed).toBe(true);
         const limited = await guard.EvaluateRequest(makeReq(), { Endpoint: tightRlEndpoint, NowMs: 1_700_000_001_000 });
