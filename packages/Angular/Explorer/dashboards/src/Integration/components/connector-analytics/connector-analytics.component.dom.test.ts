@@ -16,7 +16,7 @@ import {
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
 import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent, type ConnectorRunRecord } from '@memberjunction/ng-integration-analytics';
-import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
+import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll, Click } from '@memberjunction/ng-test-utils';
 import { IntegrationDataService } from '../../services/integration-data.service';
 import { HealthObservatoryService } from '../../../HealthObservatory/services/health-observatory.service';
 import { ConnectorAnalyticsComponent } from './connector-analytics.component';
@@ -163,7 +163,7 @@ describe('ConnectorAnalyticsComponent (DOM)', () => {
 
   it('shows the share preview with the returned JSON when the button is clicked', async () => {
     const fixture = await renderLoaded();
-    Query(fixture, '[data-action="share-preview"]')?.click();
+    Click(fixture, '[data-action="share-preview"]');
     await settle();
     fixture.detectChanges();
     expect(healthService.PreviewSharePackage).toHaveBeenCalledWith('HealthAndAggregatedUsage', fixture.componentInstance.ProviderToUse);
@@ -174,7 +174,7 @@ describe('ConnectorAnalyticsComponent (DOM)', () => {
   it('shows the error when the preview fails', async () => {
     healthService.PreviewSharePackage.mockRejectedValueOnce(new Error('Not allowed'));
     const fixture = await renderLoaded();
-    Query(fixture, '[data-action="share-preview"]')?.click();
+    Click(fixture, '[data-action="share-preview"]');
     await settle();
     fixture.detectChanges();
     expect(Query(fixture, '.share-preview-error')?.textContent).toContain('Not allowed');

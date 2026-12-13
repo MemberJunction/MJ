@@ -41,6 +41,8 @@ function analytics(overrides: Partial<MJCompanyIntegrationRunEntity_IConnectorRu
         Drift: [{ ObjectID: OBJECT_ID, UndeclaredFieldNames: ['nickname'], UndeclaredFieldCount: 1, MissingDeclaredFieldIDs: ['F1', 'F2'] }],
         UndeclaredObjectNames: ['Badges'],
         UndeclaredObjectCount: 1,
+        ConnectorVersion: null,
+        Trigger: null,
         ...overrides,
     };
 }
