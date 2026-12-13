@@ -3002,9 +3002,24 @@ describe('ConversationEngine', () => {
                 expect(String(params.ExtraFilter)).toContain(
                     `ConversationDetailID IN ('d-1','d-2')`
                 );
+                expect(params.ResultType).toBe('simple');
+                expect(Array.isArray(params.Fields) && params.Fields.length > 0).toBe(true);
             }
             // Mirrors GetConversationComplete — input artifacts are not rendered.
             expect(String(batch[2].ExtraFilter)).toContain(`Direction='Output'`);
+            // Detail Artifacts explicit column list omits ArtifactVersion virtual FK join (eliminating cascading RLS).
+            expect(batch[2].Fields).toEqual([
+                'ID',
+                'ConversationDetailID',
+                'ArtifactVersionID',
+                'Direction',
+                '__mj_CreatedAt',
+                '__mj_UpdatedAt',
+            ]);
+            // Agent Runs uses explicit narrow Fields + ResultType 'simple' to bypass heavy view joins/LOBs.
+            expect(batch[0].Fields).toContain('AgentID');
+            expect(batch[0].Fields).not.toContain('FinalStepOutput');
+            expect(batch[0].Fields).not.toContain('Data');
         });
 
         it('omits MJ: Conversation Detail Ratings from peripheral RunViews when user lacks CanRead permission', async () => {
@@ -3122,6 +3137,14 @@ describe('ConversationEngine', () => {
             expect(artifacts?.[0].ArtifactType).toBe('Report');
             expect(artifacts?.[0].VersionNumber).toBe(3);
             expect(artifacts?.[0].Visibility).toBe('Public');
+
+            // Verify version + artifact follow-ups request explicit narrow Fields (excluding Content LOB)
+            const versionRead = runViewParamsLog.find(p => p.EntityName === 'MJ: Artifact Versions');
+            const artifactRead = runViewParamsLog.find(p => p.EntityName === 'MJ: Artifacts');
+            expect(versionRead?.ResultType).toBe('simple');
+            expect(versionRead?.Fields).toEqual(['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Description', '__mj_CreatedAt']);
+            expect(artifactRead?.ResultType).toBe('simple');
+            expect(artifactRead?.Fields).toEqual(['ID', 'Name', 'Type', 'Description', 'Visibility']);
         });
 
         it('drops an artifact whose version or artifact row is missing (INNER JOIN parity)', async () => {

@@ -1,29 +1,28 @@
-<div class="feedback-container">
+<mj-page-layout class="feedback-container">
 
-  @if (isInitializing) {
-    <div class="loading-overlay"><div class="spinner"></div> Loading...</div>
+  @if (IsInitializing) {
+    <mj-page-body>
+      <div class="loading-overlay"><div class="spinner"></div> Loading...</div>
+    </mj-page-body>
   }
 
-  @if (!isInitializing) {
+  @if (!IsInitializing) {
 
-    <div class="sticky-header">
-      <div class="page-header">
-        <div class="page-title-area">
-          <div class="page-icon"><i class="fa-solid fa-comment-dots"></i></div>
-          <div>
-            <h1 class="page-title">Agent Feedback</h1>
-            <p class="page-subtitle">User ratings and comments on AI messages</p>
-          </div>
-        </div>
-        <div class="page-actions">
-          <button class="btn-action" (click)="loadFeedback()" [disabled]="loading">
-            <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="loading"></i> Refresh
-          </button>
-        </div>
+    <mj-page-header
+      Title="Agent Feedback"
+      Subtitle="User ratings and comments on AI messages"
+      Icon="fa-solid fa-comment-dots">
+      <div actions class="page-actions">
+        <button mjButton variant="outline" size="sm" (click)="LoadFeedback()" [disabled]="Loading">
+          <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="Loading"></i> Refresh
+        </button>
       </div>
+    </mj-page-header>
 
-      @if (error) {
-        <mj-alert Variant="error" class="feedback-error-spacing" Dismissible (Dismissed)="error = null">{{ error }}</mj-alert>
+    <mj-page-body>
+    <div class="sticky-header">
+      @if (Error) {
+        <mj-alert Variant="error" class="feedback-error-spacing" Dismissible (Dismissed)="Error = null">{{ Error }}</mj-alert>
       }
 
       <div class="stats-grid">
@@ -184,11 +183,11 @@
             } @else {
               <mj-pagination
                 class="feedback-pagination"
-                [TotalRowCount]="totalRowCount"
-                [PageNumber]="currentPage"
-                [PageSize]="pageSize"
-                [IsLoading]="loading"
-                (PageChange)="onPageChange($event)">
+                [TotalRowCount]="TotalRowCount"
+                [PageNumber]="CurrentPage"
+                [PageSize]="PageSize"
+                [IsLoading]="Loading"
+                (PageChange)="OnPageChange($event)">
               </mj-pagination>
             }
 
@@ -196,8 +195,8 @@
               <span class="page-size-label">Rows</span>
               <select
                 class="page-size-select"
-                [ngModel]="pageSize"
-                (ngModelChange)="onPageSizeChange($event)">
+                [ngModel]="PageSize"
+                (ngModelChange)="OnPageSizeChange($event)">
                 @for (size of pageSizeOptions; track size) {
                   <option [ngValue]="size">{{ size }}</option>
                 }
@@ -207,6 +206,7 @@
         }
       }
     </div>
+    </mj-page-body>
   }
 
   <!-- ===== Detail slide-out panel ===== -->
@@ -238,7 +238,7 @@
             </div>
           </div>
         </div>
-        <button class="slideout-close" (click)="closeDrawer()" title="Close (Esc)" aria-label="Close">
+        <button mjButton variant="icon" size="sm" class="slideout-close" (click)="CloseDrawer()" title="Close (Esc)" aria-label="Close">
           <i class="fa-solid fa-xmark"></i>
         </button>
       </div>
@@ -298,4 +298,4 @@
       </div>
     }
   </aside>
-</div>
+</mj-page-layout>

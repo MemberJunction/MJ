@@ -26,4 +26,5 @@ export const CONVERSATIONS_LAZY_FEATURE_CONFIG: Record<string, LazyFeatureChunk>
   'BaseResourceComponent::ChatTasksResource': loadConversationsResourcesChunk,
   'BaseResourceComponent::ArtifactResource': loadConversationsResourcesChunk,
   'BaseResourceComponent::ConversationFeedbackResource': loadConversationsResourcesChunk,
+  'BaseResourceComponent::FileBrowserResource': loadConversationsResourcesChunk,
 };

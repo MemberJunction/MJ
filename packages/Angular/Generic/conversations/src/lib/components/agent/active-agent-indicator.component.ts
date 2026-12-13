@@ -59,16 +59,16 @@ import { Subscription } from 'rxjs';
       align-items: center;
       gap: 8px;
       padding: 6px 12px;
-      background-color: #F4F4F4;
+      background-color: var(--mj-bg-surface-sunken);
       border-radius: 20px;
       font-size: 12px;
-      color: #6B7280;
+      color: var(--mj-text-muted);
       height: 32px;
     }
 
     .active-agents-label {
       font-weight: 500;
-      color: #6B7280;
+      color: var(--mj-text-muted);
     }
 
     .agents-wrapper {
@@ -111,31 +111,31 @@ import { Subscription } from 'rxjs';
       align-items: center;
       justify-content: center;
       font-size: 14px;
-      color: white;
+      color: var(--mj-brand-on-primary);
       position: relative;
       z-index: 1;
     }
 
     /* Status-based colors */
     .status-acknowledging .avatar-content {
-      background: linear-gradient(135deg, #3B82F6, #2563EB);
+      background: linear-gradient(135deg, var(--mj-status-info), var(--mj-brand-primary));
     }
 
     .status-working .avatar-content {
-      background: linear-gradient(135deg, #F59E0B, #D97706);
+      background: linear-gradient(135deg, var(--mj-status-warning), var(--mj-status-warning-hover));
     }
 
     .status-completing .avatar-content {
-      background: linear-gradient(135deg, #10B981, #059669);
+      background: linear-gradient(135deg, var(--mj-status-success), var(--mj-status-success-hover));
     }
 
     .status-completed .avatar-content {
-      background: linear-gradient(135deg, #6B7280, #4B5563);
+      background: var(--mj-text-muted);
       opacity: 0.6;
     }
 
     .status-error .avatar-content {
-      background: linear-gradient(135deg, #EF4444, #DC2626);
+      background: linear-gradient(135deg, var(--mj-status-error), var(--mj-status-error-hover));
     }
 
     /* Animated status indicator */
@@ -157,16 +157,16 @@ import { Subscription } from 'rxjs';
     }
 
     .status-acknowledging .pulse-ring {
-      background: #3B82F6;
+      background: var(--mj-status-info);
     }
 
     .status-working .pulse-ring {
-      background: #F59E0B;
+      background: var(--mj-status-warning);
       animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
     }
 
     .status-completing .pulse-ring {
-      background: #10B981;
+      background: var(--mj-status-success);
       animation: pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
     }
 
@@ -186,13 +186,13 @@ import { Subscription } from 'rxjs';
       position: absolute;
       bottom: -4px;
       right: -4px;
-      background: white;
-      border: 1px solid #E5E7EB;
+      background: var(--mj-bg-surface);
+      border: 1px solid var(--mj-border-default);
       border-radius: 4px;
       padding: 1px 3px;
       font-size: 9px;
       font-weight: 600;
-      color: #374151;
+      color: var(--mj-text-primary);
       z-index: 3;
       line-height: 1;
     }
@@ -201,9 +201,9 @@ import { Subscription } from 'rxjs';
       width: 32px;
       height: 32px;
       border-radius: 50%;
-      background: #E5E7EB;
+      background: var(--mj-border-default);
       border: none;
-      color: #6B7280;
+      color: var(--mj-text-muted);
       font-size: 11px;
       font-weight: 600;
       cursor: pointer;
@@ -212,7 +212,7 @@ import { Subscription } from 'rxjs';
     }
 
     .more-agents:hover {
-      background: #D1D5DB;
+      background: var(--mj-border-strong);
       transform: scale(1.05);
     }
 
@@ -221,10 +221,10 @@ import { Subscription } from 'rxjs';
       align-items: center;
       gap: 4px;
       padding: 6px 10px;
-      background: #3B82F6;
+      background: var(--mj-brand-primary);
       border: none;
       border-radius: 6px;
-      color: white;
+      color: var(--mj-brand-on-primary);
       font-size: 12px;
       cursor: pointer;
       transition: all 200ms ease;
@@ -232,9 +232,9 @@ import { Subscription } from 'rxjs';
     }
 
     .panel-toggle:hover {
-      background: #2563EB;
+      background: var(--mj-brand-primary-hover);
       transform: translateY(-1px);
-      box-shadow: 0 2px 4px rgba(59, 130, 246, 0.3);
+      box-shadow: 0 2px 4px color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
     }
 
     .agent-count {

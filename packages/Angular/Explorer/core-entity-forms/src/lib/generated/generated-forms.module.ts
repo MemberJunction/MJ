@@ -382,6 +382,7 @@ import { MJMaterializedResultFormComponent } from "./Entities/MJMaterializedResu
 import { MJMaterializedResultQueryFormComponent } from "./Entities/MJMaterializedResultQuery/mjmaterializedresultquery.form.component";
 import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.component";
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
+import { MJMeetingProviderAccountFormComponent } from "./Entities/MJMeetingProviderAccount/mjmeetingprovideraccount.form.component";
 import { MJMeetingProviderFormComponent } from "./Entities/MJMeetingProvider/mjmeetingprovider.form.component";
 import { MJMetadataOverrideFormComponent } from "./Entities/MJMetadataOverride/mjmetadataoverride.form.component";
 import { MJNotetakerNoteFormComponent } from "./Entities/MJNotetakerNote/mjnotetakernote.form.component";
@@ -889,6 +890,7 @@ declarations: [
     MJDatasetItemFormComponent,
     MJEntityAccessPolicyFormComponent,
     MJInstanceConfigurationFormComponent,
+    MJMeetingProviderAccountFormComponent,
     MJQueryParameterFormComponent,
     MJRecordArtifactFormComponent,
     MJRubricEvaluationScoreFormComponent,

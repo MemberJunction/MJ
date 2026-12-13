@@ -4,111 +4,176 @@
       <mj-loading text="Loading records..."></mj-loading>
     </div>
   } @else {
-    <div class="cards-container">
-      @for (vm of cardViewModels; track vm.trackId) {
     <div
-      class="data-card"
-      [class.selected]="vm.isSelected"
-      (click)="onCardClick(vm.record)">
+      class="cards-container"
+      [class.cards-container--magazine]="Layout === 'magazine'"
+      [class.cards-container--masonry]="Layout === 'masonry'"
+      [class.cards-container--compact]="Layout === 'compact'"
+      [attr.data-layout]="Layout">
+      @for (vm of cardViewModels; track vm.trackId) {
+        <div
+          class="data-card"
+          [class.selected]="vm.isSelected"
+          [class.multi-selected]="vm.isMultiSelected"
+          [class.data-card--compact]="Layout === 'compact'"
+          (click)="onCardClick(vm.record)">
 
-      <!-- Card Header with Avatar/Icon -->
-      <div class="card-header">
-        @switch (vm.thumbnailType) {
-          @case ('image') {
-            <div class="card-thumbnail">
+          <!-- Magazine / Masonry Cover Hero Banner when image thumbnail is present -->
+          @if (Layout !== 'compact' && vm.thumbnailType === 'image') {
+            <div class="card-cover-hero" data-testid="card-cover-hero">
               <img [src]="vm.thumbnailUrl" alt="" />
+              @if (EnableMultiSelect) {
+                <button
+                  type="button"
+                  class="card-select-check card-select-check--overlay"
+                  [class.checked]="vm.isMultiSelected"
+                  [attr.aria-label]="vm.isMultiSelected ? 'Deselect card' : 'Select card'"
+                  [attr.aria-pressed]="vm.isMultiSelected"
+                  data-testid="card-multiselect-checkbox"
+                  (click)="OnToggleMultiSelect($event, vm)">
+                  <i [class]="vm.isMultiSelected ? 'fa-solid fa-square-check' : 'fa-regular fa-square'" aria-hidden="true"></i>
+                </button>
+              }
             </div>
           }
-          @case ('icon') {
-            <div class="card-avatar" [style.background-color]="vm.color">
-              <i [class]="vm.thumbnailUrl"></i>
-            </div>
-          }
-          @default {
-            <div class="card-avatar" [style.background-color]="vm.color">
-              {{ vm.initials }}
-            </div>
-          }
-        }
 
-        <div class="card-header-content">
-          <h3 class="card-title" [innerHTML]="vm.highlightedTitle"></h3>
-          @if (effectiveTemplate?.subtitleField) {
-            @if (subtitleIsPill) {
-              <mj-pill [value]="vm.subtitleValue"></mj-pill>
-            } @else {
-              <span class="card-subtitle" [innerHTML]="vm.highlightedSubtitle"></span>
+          <!-- Card Header with Avatar/Icon -->
+          <div class="card-header">
+            @if (EnableMultiSelect && (Layout === 'compact' || vm.thumbnailType !== 'image')) {
+              <button
+                type="button"
+                class="card-select-check"
+                [class.checked]="vm.isMultiSelected"
+                [attr.aria-label]="vm.isMultiSelected ? 'Deselect card' : 'Select card'"
+                [attr.aria-pressed]="vm.isMultiSelected"
+                data-testid="card-multiselect-checkbox"
+                (click)="OnToggleMultiSelect($event, vm)">
+                <i [class]="vm.isMultiSelected ? 'fa-solid fa-square-check' : 'fa-regular fa-square'" aria-hidden="true"></i>
+              </button>
             }
-          }
-        </div>
 
-        <button class="card-open-btn" (click)="onOpenClick($event, vm.record)" title="Open Record">
-          <i class="fa-solid fa-external-link-alt"></i>
-        </button>
-      </div>
+            @switch (vm.thumbnailType) {
+              @case ('image') {
+                @if (Layout === 'compact') {
+                  <div class="card-thumbnail">
+                    <img [src]="vm.thumbnailUrl" alt="" />
+                  </div>
+                }
+              }
+              @case ('icon') {
+                <div class="card-avatar" [style.background-color]="vm.color">
+                  <i [class]="vm.thumbnailUrl"></i>
+                </div>
+              }
+              @default {
+                <div class="card-avatar" [style.background-color]="vm.color">
+                  {{ vm.initials }}
+                </div>
+              }
+            }
 
-      <!-- Card Body -->
-      <div class="card-body">
-        @if (effectiveTemplate?.descriptionField) {
-          <p class="card-description" [innerHTML]="vm.highlightedDescription"></p>
-        }
+            <div class="card-header-content">
+              <h3 class="card-title" [innerHTML]="vm.highlightedTitle"></h3>
+              @if (effectiveTemplate?.subtitleField && vm.subtitleValue) {
+                @if (subtitleIsPill) {
+                  <mj-pill [value]="vm.subtitleValue"></mj-pill>
+                } @else {
+                  <span class="card-subtitle" [innerHTML]="vm.highlightedSubtitle"></span>
+                }
+              }
+            </div>
 
-        <!-- Display Fields -->
-        @if (vm.displayFields.length > 0) {
-          <div class="card-fields">
-            @for (df of vm.displayFields; track df.field.name) {
-              <div class="field-item" [class.field-boolean]="df.field.type === 'boolean'" [class.field-text]="df.field.type === 'text'">
-                @switch (df.field.type) {
-                  @case ('boolean') {
-                    <i class="field-icon" [class.fa-solid]="true"
-                       [class.fa-check]="df.booleanValue"
-                       [class.fa-minus]="!df.booleanValue"
-                       [class.bool-true]="df.booleanValue"
-                       [class.bool-false]="!df.booleanValue"></i>
-                    <span class="field-label">{{ df.field.label }}</span>
-                  }
-                  @case ('number') {
-                    <span class="field-value">{{ df.numericValue }}</span>
-                    <span class="field-label">{{ df.field.label }}</span>
-                  }
-                  @case ('date') {
-                    <span class="field-value field-date">{{ df.dateValue }}</span>
-                    <span class="field-label">{{ df.field.label }}</span>
-                  }
-                  @default {
-                    <span class="field-label">{{ df.field.label }}</span>
-                    <span class="field-text-value" [innerHTML]="df.highlightedText"></span>
-                  }
+            @if (vm.metricValue) {
+              <div class="card-kpi-badge" data-testid="card-kpi-badge" [attr.title]="vm.metricLabel">
+                <span class="card-kpi-value">{{ vm.metricValue }}</span>
+                <span class="card-kpi-label">{{ vm.metricLabel }}</span>
+              </div>
+            }
+
+            @if (ShowQuickActions) {
+              <div class="card-quick-actions" data-testid="card-quick-actions">
+                <button
+                  type="button"
+                  class="card-action-btn"
+                  data-testid="card-copy-link-btn"
+                  (click)="OnCopyLinkClick($event, vm)"
+                  title="Copy Link">
+                  <i class="fa-solid fa-link" aria-hidden="true"></i>
+                </button>
+                <button
+                  type="button"
+                  class="card-open-btn"
+                  data-testid="card-open-btn"
+                  (click)="onOpenClick($event, vm.record)"
+                  title="Open Record">
+                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                </button>
+              </div>
+            }
+          </div>
+
+          <!-- Card Body -->
+          <div class="card-body">
+            @if (effectiveTemplate?.descriptionField && vm.highlightedDescription) {
+              <p class="card-description" [innerHTML]="vm.highlightedDescription"></p>
+            }
+
+            <!-- Display Fields -->
+            @if (vm.displayFields.length > 0) {
+              <div class="card-fields">
+                @for (df of vm.displayFields; track df.field.name) {
+                  <div class="field-item" [class.field-boolean]="df.field.type === 'boolean'" [class.field-text]="df.field.type === 'text'">
+                    @switch (df.field.type) {
+                      @case ('boolean') {
+                        <i class="field-icon" [class.fa-solid]="true"
+                           [class.fa-check]="df.booleanValue"
+                           [class.fa-minus]="!df.booleanValue"
+                           [class.bool-true]="df.booleanValue"
+                           [class.bool-false]="!df.booleanValue"></i>
+                        <span class="field-label">{{ df.field.label }}</span>
+                      }
+                      @case ('number') {
+                        <span class="field-value">{{ df.numericValue }}</span>
+                        <span class="field-label">{{ df.field.label }}</span>
+                      }
+                      @case ('date') {
+                        <span class="field-value field-date">{{ df.dateValue }}</span>
+                        <span class="field-label">{{ df.field.label }}</span>
+                      }
+                      @default {
+                        <span class="field-label">{{ df.field.label }}</span>
+                        <span class="field-text-value" [innerHTML]="df.highlightedText"></span>
+                      }
+                    }
+                  </div>
                 }
               </div>
             }
           </div>
-        }
-      </div>
 
-      <!-- Card Footer with Badge -->
-      @if (effectiveTemplate?.badgeField) {
-        <div class="card-footer">
-          <mj-pill [value]="vm.badgeValue"></mj-pill>
+          <!-- Card Footer with Badge -->
+          @if (effectiveTemplate?.badgeField) {
+            <div class="card-footer">
+              <mj-pill [value]="vm.badgeValue"></mj-pill>
+            </div>
+          }
+
+          <!-- Hidden field match indicator -->
+          @if (vm.hasHiddenFieldMatch) {
+            <div class="hidden-match-indicator" [title]="'Matched in: ' + vm.hiddenMatchFieldName">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <span>{{ vm.hiddenMatchFieldName }}</span>
+            </div>
+          }
         </div>
       }
 
-      <!-- Hidden field match indicator -->
-      @if (vm.hasHiddenFieldMatch) {
-        <div class="hidden-match-indicator" [title]="'Matched in: ' + vm.hiddenMatchFieldName">
-          <i class="fa-solid fa-magnifying-glass"></i>
-          <span>{{ vm.hiddenMatchFieldName }}</span>
-        </div>
+      @if (effectiveRecords.length === 0) {
+        <mj-empty-state
+          class="no-results"
+          Variant="no-results"
+          [Title]="entity ? 'No ' + entity.DisplayNamePlural + ' to display' : 'No records to display'" />
       }
-    </div>
-    }
-
-    @if (effectiveRecords.length === 0) {
-      <mj-empty-state
-        class="no-results"
-        Variant="no-results"
-        [Title]="entity ? 'No ' + entity.DisplayNamePlural + ' to display' : 'No records to display'" />
-    }
     </div>
   }
 </div>

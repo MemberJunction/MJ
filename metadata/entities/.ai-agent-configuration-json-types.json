@@ -19,8 +19,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agents&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-12-02T00:02:23.871Z",
-            "checksum": "74df6d86bbb9a3c2a2a7b5940a525c8116a1c5a866ebe8c2c6eb67b32531fe0f"
+            "lastModified": "2026-12-10T03:02:57.462Z",
+            "checksum": "aacb32b025dae58dc5cd32e86661c35931fa1548e24db0614f3cfe790bf0849d"
           }
         }
       ]
@@ -49,8 +49,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Categories&Name=DefaultConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-02T00:02:23.884Z",
-            "checksum": "74df6d86bbb9a3c2a2a7b5940a525c8116a1c5a866ebe8c2c6eb67b32531fe0f"
+            "lastModified": "2026-12-10T03:02:57.480Z",
+            "checksum": "aacb32b025dae58dc5cd32e86661c35931fa1548e24db0614f3cfe790bf0849d"
           }
         }
       ]
@@ -79,8 +79,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Types&Name=DefaultAgentConfiguration"
           },
           "sync": {
-            "lastModified": "2026-12-02T00:02:23.896Z",
-            "checksum": "74df6d86bbb9a3c2a2a7b5940a525c8116a1c5a866ebe8c2c6eb67b32531fe0f"
+            "lastModified": "2026-12-10T03:02:57.497Z",
+            "checksum": "aacb32b025dae58dc5cd32e86661c35931fa1548e24db0614f3cfe790bf0849d"
           }
         }
       ]

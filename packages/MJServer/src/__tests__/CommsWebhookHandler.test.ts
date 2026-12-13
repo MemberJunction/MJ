@@ -270,7 +270,7 @@ describe('CommsWebhookHandler', () => {
         );
     });
 
-    it('GET /click/:token verifies signatures produced by V2SendService.ComputeTrackingSignature', async () => {
+    it('GET /click/:token verifies signatures produced by CommunicationSendService.ComputeTrackingSignature', async () => {
         const secret = 'shared-comms-secret-32-characters';
         const token = 'track-v2-roundtrip';
         const target = 'https://memberjunction.org/guide';

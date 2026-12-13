@@ -38,6 +38,10 @@ export interface MapConfig {
     onRenderComplete?: (stats: RenderCompleteEvent) => void;
     /** Enable marker clustering in point mode. Defaults to true. */
     clusterMarkers?: boolean;
+    /** Pixel clustering radius for built-in zoom-aware point clustering. Defaults to 56. */
+    clusterPixelRadius?: number;
+    /** Max zoom level at which cluster clicks zoom in before opening the cluster popup. Defaults to 16. */
+    clusterMaxZoom?: number;
     /** Spatial clustering radius in degrees for heatmap mode. Defaults to 2.0. */
     clusterRadius?: number;
     /** Max records shown as links in popups. Defaults to 5. */
@@ -108,6 +112,8 @@ export interface MapEngine {
     render(records: Record<string, unknown>[], mode?: string): void;
     /** Switch render mode and re-render with stored records. */
     setRenderMode(mode: string): void;
+    /** Toggle point marker clustering live without resetting map zoom/center. */
+    setClusterMarkers(enabled: boolean): void;
     /** Fix tile rendering after visibility/size change. */
     invalidateSize(): void;
     /** Clean up Leaflet instance and layers. */

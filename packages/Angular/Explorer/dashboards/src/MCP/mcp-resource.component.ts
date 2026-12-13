@@ -15,7 +15,7 @@ import { RegisterClass } from '@memberjunction/global';
     standalone: false,
     selector: 'mj-mcp-resource',
     template: `
-        <mj-mcp-dashboard></mj-mcp-dashboard>
+        <mj-mcp-dashboard [ParentTabId]="getTabId()"></mj-mcp-dashboard>
     `,
     styles: [`
         :host {

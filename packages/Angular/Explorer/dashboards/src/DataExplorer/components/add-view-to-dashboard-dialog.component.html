@@ -1,0 +1,65 @@
+<mj-dialog
+  Title="Add View to Dashboard"
+  [Visible]="Visible"
+  Width="460px"
+  (Close)="OnCancel()">
+  <div class="add-to-dash-body" data-testid="add-view-to-dashboard-dialog">
+    @if (ViewEntity && Entity) {
+      <div class="add-to-dash-preview">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <span>
+          Adding <strong>{{ ViewEntity.Name }}</strong> ({{ Entity.DisplayNameOrName }})
+        </span>
+      </div>
+    }
+
+    @if (IsLoading) {
+      <div class="add-to-dash-loading">
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+        <span>Loading dashboards...</span>
+      </div>
+    } @else if (Dashboards.length === 0) {
+      <mj-empty-state
+        Size="compact"
+        Icon="fa-solid fa-gauge"
+        Title="No accessible dashboards found"
+        Message="Create or obtain access to a dashboard first." />
+    } @else {
+      <label class="add-to-dash-field">
+        <span>Target Dashboard</span>
+        <select
+          class="mj-input"
+          data-testid="add-to-dashboard-select"
+          [(ngModel)]="SelectedDashboardId">
+          @for (dash of Dashboards; track dash.ID) {
+            <option [value]="dash.ID">{{ dash.Name }}</option>
+          }
+        </select>
+      </label>
+    }
+  </div>
+
+  <mj-dialog-actions>
+    <button
+      mjButton
+      type="button"
+      Variant="outline"
+      (click)="OnCancel()">
+      Cancel
+    </button>
+    <button
+      mjButton
+      type="button"
+      Variant="primary"
+      data-testid="confirm-add-to-dashboard-btn"
+      [disabled]="IsSaving || !SelectedDashboardId || !ViewEntity || !Entity"
+      (click)="OnConfirm()">
+      @if (IsSaving) {
+        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+      } @else {
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+      }
+      <span>{{ IsSaving ? 'Adding...' : 'Add to Dashboard' }}</span>
+    </button>
+  </mj-dialog-actions>
+</mj-dialog>

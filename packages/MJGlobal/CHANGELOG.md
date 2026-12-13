@@ -1,5 +1,7 @@
 # Change Log - @memberjunction/global
 
+## 6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

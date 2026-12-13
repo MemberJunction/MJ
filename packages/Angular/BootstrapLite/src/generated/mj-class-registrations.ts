@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (610 classes)
+// @memberjunction/core-entities (611 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -460,6 +460,7 @@ import {
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -707,23 +708,23 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (5 classes)
+// @memberjunction/ng-entity-viewer (9 classes)
 import {
     CalendarViewType,
     CardsViewType,
+    ChartViewType,
     GridViewType,
+    KanbanViewType,
     MapViewType,
+    PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
-// @memberjunction/ng-file-storage (1 classes)
-import {
-    FileBrowserResource,
-} from '@memberjunction/ng-file-storage';
-
-// @memberjunction/ng-base-forms (1 classes)
+// @memberjunction/ng-base-forms (2 classes)
 import {
     FieldSuggestionCardComponent,
+    RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
 // @memberjunction/ng-artifacts (17 classes)
@@ -747,6 +748,11 @@ import {
     XlsxArtifactViewerComponent,
 } from '@memberjunction/ng-artifacts';
 
+// @memberjunction/ng-clustering (1 classes)
+import {
+    ClusterViewType,
+} from '@memberjunction/ng-clustering';
+
 // @memberjunction/ng-dashboard-viewer (10 classes)
 import {
     ArtifactConfigPanelComponent,
@@ -761,11 +767,12 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-core (11 classes)
+// @memberjunction/ng-explorer-core (12 classes)
 import {
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
     EntityRecordResource,
+    FileBrowserResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -1233,6 +1240,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMaterializedResultQueryEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
+    MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -1397,11 +1405,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
-    MJWorkActivityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
@@ -1452,11 +1460,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularGraphQLDataProvider,
     CalendarViewType,
     CardsViewType,
+    ChartViewType,
     GridViewType,
+    KanbanViewType,
     MapViewType,
+    PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
-    FileBrowserResource,
     FieldSuggestionCardComponent,
+    RichRecordInspectorDrawerComponent,
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -1474,6 +1486,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     VideoArtifactViewerComponent,
     VideoProductionViewerComponent,
     XlsxArtifactViewerComponent,
+    ClusterViewType,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
@@ -1487,6 +1500,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
     EntityRecordResource,
+    FileBrowserResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -1510,7 +1524,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 694;
+export const CLASS_REGISTRATIONS_COUNT = 701;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -1527,9 +1541,9 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ng-entity-action-ux',
     '@memberjunction/ng-shared-generic',
     '@memberjunction/ng-entity-viewer',
-    '@memberjunction/ng-file-storage',
     '@memberjunction/ng-base-forms',
     '@memberjunction/ng-artifacts',
+    '@memberjunction/ng-clustering',
     '@memberjunction/ng-dashboard-viewer',
     '@memberjunction/ng-explorer-core',
     '@memberjunction/rubrics-base',

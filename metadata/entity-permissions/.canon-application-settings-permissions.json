@@ -14,6 +14,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Application Settings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.842Z",
+      "checksum": "5827e2a3dde8b82dacd0be8a1819a5c8e8f3023660c06f624b7a3b7e298c3637"
     }
   },
   {
@@ -31,6 +35,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Application Settings&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.865Z",
+      "checksum": "be75cd3d3380d90a0eddef4d7d7a648539d3302404feed5784ded92467b9de7b"
     }
   },
   {
@@ -44,6 +52,10 @@
     },
     "primaryKey": {
       "ID": "AD4B2B4A-C9B9-4BB5-A180-F65519F05580"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.917Z",
+      "checksum": "5b865395ac39b9eb7b13c4dd3e6a022db9ca8860b6b2a0e8e5f6cadcc30cb000"
     }
   }
 ]

@@ -143,9 +143,10 @@ export class PGConnectionManager {
             min: config.MinConnections ?? 2,
             idleTimeoutMillis: config.IdleTimeoutMillis ?? 30000,
             connectionTimeoutMillis: config.ConnectionTimeoutMillis ?? 30000,
-            // Parse NUMERIC/DECIMAL and BIGINT to JS numbers (pg's default is strings) —
-            // see MJPostgresTypes. Pools passed to InitializeWithExistingPool must set
-            // this themselves; type parsers can't be retrofitted onto an existing pool.
+            // Parse NUMERIC/DECIMAL and BIGINT to JS numbers (pg's default is strings) and
+            // DATE to UTC midnight (pg's default is server-local midnight) — see
+            // MJPostgresTypes. Pools passed to InitializeWithExistingPool must set this
+            // themselves; type parsers can't be retrofitted onto an existing pool.
             types: MJPostgresTypes,
             // TCP keepalive (SO_KEEPALIVE) on every pooled socket. A long CodeGen run leaves
             // pooled connections idle for minutes at a time; without keepalive probes, a NAT

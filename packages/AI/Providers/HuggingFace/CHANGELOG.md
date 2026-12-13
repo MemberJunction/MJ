@@ -1,5 +1,22 @@
 # @memberjunction/ai-huggingface
 
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 8d1a878: Revoke `SELECT` on `vwNotetakerSessions` from `cdp_Developer` and `cdp_Integration` again. The Live Call Agent migration's regenerated view had re-granted it, though metadata gives those roles no read access to `MJ: Notetaker Sessions`. Also pin the new `notetaker-live-call-agent` integration bundle in the check-registry coverage guard, and set `supportsTextOnlyOutput: false` on `HUGGINGFACE_REALTIME_PROFILE` (upstream `huggingface/speech-to-speech` ignores session-level `output_modalities`) with matching HuggingFace realtime capability tests.
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [a116cdc]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ai-openai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

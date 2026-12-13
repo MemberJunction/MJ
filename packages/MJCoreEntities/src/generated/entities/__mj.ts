@@ -369,6 +369,7 @@ import type {
   MJMaterializedResultQueryEntityType,
   MJMaterializedResultEntityType,
   MJMeetingParticipantEntityType,
+  MJMeetingProviderAccountEntityType,
   MJMeetingProviderEntityType,
   MJMeetingEntityType,
   MJMetadataOverrideEntityType,
@@ -107164,6 +107165,252 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
 
 
 /**
+ * MJ: Meeting Provider Accounts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MeetingProviderAccount
+ * * Base View: vwMeetingProviderAccounts
+ * * @description Named meeting provider accounts (for example corporate Zoom, divisional Teams, or regional Google Meet tenants) linked to MJ: Meeting Providers, optional MJ: Credentials, and default MJStorage recording sync destinations.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Meeting Provider Accounts')
+export class MJMeetingProviderAccountEntity extends BaseEntity<MJMeetingProviderAccountEntityType> {
+    /**
+    * Loads the MJ: Meeting Provider Accounts record from the database
+    * @param ID: string - primary key value to load the MJ: Meeting Provider Accounts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMeetingProviderAccountEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MeetingProviderID
+    * * Display Name: Meeting Provider ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+    * * Description: Meeting platform registry entry (MJ: Meeting Providers) that this account belongs to.
+    */
+    get MeetingProviderID(): string {
+        return this.Get('MeetingProviderID');
+    }
+    set MeetingProviderID(value: string) {
+        this.Set('MeetingProviderID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional MJ: Credentials record supplying organization-wide API credentials for this meeting provider account.
+    */
+    get CredentialID(): string | null {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string | null) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-readable display name identifying this meeting provider account.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of this meeting provider account, its tenant scope, and intended usage.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Error
+    *   * Inactive
+    *   * Pending
+    * * Description: Operational lifecycle status of this meeting provider account (Active, Inactive, Pending, or Error).
+    */
+    get Status(): 'Active' | 'Error' | 'Inactive' | 'Pending' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Error' | 'Inactive' | 'Pending') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Indicates whether this active account is the default account for its MeetingProviderID when callers do not pass an explicit MeetingProviderAccountID.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: DefaultStorageAccountID
+    * * Display Name: Default Storage Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: File Storage Accounts (vwFileStorageAccounts.ID)
+    * * Description: Optional default MJ: File Storage Accounts record where recordings pulled through this meeting provider account are archived.
+    */
+    get DefaultStorageAccountID(): string | null {
+        return this.Get('DefaultStorageAccountID');
+    }
+    set DefaultStorageAccountID(value: string | null) {
+        this.Set('DefaultStorageAccountID', value);
+    }
+
+    /**
+    * * Field Name: DefaultBaseDirectory
+    * * Display Name: Default Base Directory
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional default base directory prefix inside DefaultStorageAccountID used when syncing recordings from this account.
+    */
+    get DefaultBaseDirectory(): string | null {
+        return this.Get('DefaultBaseDirectory');
+    }
+    set DefaultBaseDirectory(value: string | null) {
+        this.Set('DefaultBaseDirectory', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON configuration specifying account-level defaults such as media selection, directory mode, naming templates, date format, and max file size.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * * Field Name: LastVerifiedAt
+    * * Display Name: Last Verified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when connectivity and credentials for this meeting provider account were last verified.
+    */
+    get LastVerifiedAt(): Date | null {
+        return this.Get('LastVerifiedAt');
+    }
+    set LastVerifiedAt(value: Date | null) {
+        this.Set('LastVerifiedAt', value);
+    }
+
+    /**
+    * * Field Name: LastErrorMessage
+    * * Display Name: Last Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent non-secret error message recorded during verification or meeting/recording operations for this account.
+    */
+    get LastErrorMessage(): string | null {
+        return this.Get('LastErrorMessage');
+    }
+    set LastErrorMessage(value: string | null) {
+        this.Set('LastErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MeetingProvider
+    * * Display Name: Meeting Provider
+    * * SQL Data Type: nvarchar(100)
+    */
+    get MeetingProvider(): string | null {
+        return this.Get('MeetingProvider');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
+    }
+
+    /**
+    * * Field Name: DefaultStorageAccount
+    * * Display Name: Default Storage Account
+    * * SQL Data Type: nvarchar(200)
+    */
+    get DefaultStorageAccount(): string | null {
+        return this.Get('DefaultStorageAccount');
+    }
+}
+
+
+/**
  * MJ: Meeting Providers - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: MeetingProvider
@@ -144500,9 +144747,10 @@ export interface MJUserViewEntity_IAggregateConditionalStyle {
  * Persisted filter configuration for a User View.
  *
  * Stored in the `FilterState` column of the `User Views` entity. Represents a
- * composite filter tree where each node is either a leaf condition (field + operator
- * + value) or a group node (logic + nested filters). The default empty state is
- * `{ "logic": "and", "filters": [] }`.
+ * composite filter tree where each node is a leaf condition (`field` + `operator`
+ * + `value`), a nested group (`logic` + `filters`), a related-entity existence
+ * predicate (`related` + `quantifier` + `where`), or a list-membership predicate
+ * (`list` + `quantifier`). The default empty state is `{ "logic": "and", "filters": [] }`.
  *
  * The runtime class `ViewFilterInfo` in MJUserViewEntityExtended transforms `logic`
  * into a `logicOperator` enum. This interface represents the raw serialized form.
@@ -144510,16 +144758,45 @@ export interface MJUserViewEntity_IAggregateConditionalStyle {
 export interface MJUserViewEntity_IFilterState {
     /** Logic operator combining child filters */
     logic: 'and' | 'or';
-    /** Child filter nodes — either leaf conditions or nested groups */
+    /** Child filter nodes */
     filters: MJUserViewEntity_IFilterItem[];
 }
 
+/** Typed rolling-date value resolved in UTC calendar days at runtime. */
+export interface MJUserViewEntity_IRelativeDateValue {
+    /** Direction relative to the current UTC date */
+    relative: 'last' | 'next';
+    /** Positive integer number of units (1..3650 for days) */
+    amount: number;
+    /** Calendar unit */
+    unit: 'days';
+}
+
+/** Portable natural-name relationship reference for a related-entity filter node. */
+export interface MJUserViewEntity_IRelatedFilterReference {
+    /** Traversal kind: reverse 1:N / IS-A, forward N:1 / soft FK, or polymorphic EntityIDFieldName */
+    kind: 'reverse' | 'forward' | 'polymorphic';
+    /** Target entity name (required for reverse and polymorphic; optional verification for forward) */
+    relatedEntity?: string;
+    /** Foreign-key column on `relatedEntity` (reverse) */
+    joinField?: string;
+    /** Optional key column on parent entity (reverse; defaults to single PK) */
+    entityKeyField?: string;
+    /** Foreign-key or soft-FK column on current entity (forward) */
+    field?: string;
+    /** Polymorphic record-ID column on `relatedEntity` declaring `EntityIDFieldName` */
+    recordIdField?: string;
+}
+
+/** Reference to an `MJ: Lists` record for a list-membership filter node. */
+export interface MJUserViewEntity_IListFilterReference {
+    /** Target `MJ: Lists.ID` UUID */
+    listId: string;
+}
+
 /**
- * A single node in the {@link MJUserViewEntity_IFilterState} filter tree — either a leaf condition
- * or a nested composite group.
- *
- * Leaf nodes have `field`, `operator`, and `value`. Group nodes have `logic` and
- * `filters`. This recursive structure supports arbitrarily deep AND/OR expressions.
+ * A single node in the {@link MJUserViewEntity_IFilterState} filter tree — a leaf condition,
+ * nested composite group, related-entity existence predicate, or list-membership predicate.
  */
 export interface MJUserViewEntity_IFilterItem {
     /** Field name (leaf conditions) */
@@ -144527,11 +144804,19 @@ export interface MJUserViewEntity_IFilterItem {
     /** Comparison operator (leaf conditions) — e.g. 'eq', 'contains', 'isnull' */
     operator?: string;
     /** Value to compare against (leaf conditions) */
-    value?: string | number | boolean | null;
+    value?: string | number | boolean | null | MJUserViewEntity_IRelativeDateValue | Array<string | number | boolean | MJUserViewEntity_IRelativeDateValue | null>;
     /** Logic operator for nested composite groups */
     logic?: 'and' | 'or';
     /** Nested filter nodes (composite groups) */
     filters?: MJUserViewEntity_IFilterItem[];
+    /** Related-entity traversal reference (related-entity existence nodes) */
+    related?: MJUserViewEntity_IRelatedFilterReference;
+    /** Existence quantifier (`'any'` = EXISTS, `'none'` = NOT EXISTS) for related and list nodes */
+    quantifier?: 'any' | 'none';
+    /** Nested filter tree evaluated against a single related row */
+    where?: MJUserViewEntity_IFilterState;
+    /** List reference for list-membership nodes */
+    list?: MJUserViewEntity_IListFilterReference;
 }
 
 /**
@@ -147486,6 +147771,94 @@ export class MJVideoArchetypeEntity extends BaseEntity<MJVideoArchetypeEntityTyp
 
 
 /**
+ * Standard built-in tab keys supported by the unified View Properties studio
+ * (`<mj-view-config-panel>`).
+ */
+export type MJViewTypeEntity_ViewConfigStandardTabKey =
+  | 'view-type'
+  | 'type-settings'
+  | 'columns'
+  | 'filters'
+  | 'sorting'
+  | 'aggregates'
+  | 'sharing'
+  | 'properties';
+
+/**
+ * Pluggable per-tab component definition inside `MJViewTypeEntity_ViewTypeConfiguration.PropSheetTabs`.
+ * The View Properties studio resolves `DriverClass` through `MJGlobal.Instance.ClassFactory`
+ * and renders the plugin component inside its own left-rail tab.
+ */
+export interface MJViewTypeEntity_ViewConfigCustomTabDefinition {
+  /** Stable unique tab key (e.g. 'chart-styling', 'geo-layers'). */
+  Key: string;
+  /** Tab display label in the View Properties left rail. */
+  Label: string;
+  /** Optional Font Awesome icon class (e.g. 'fa-solid fa-palette'). */
+  Icon?: string;
+  /** Registered ClassFactory driver class implementing a pluggable prop-sheet tab component. */
+  DriverClass: string;
+}
+
+/**
+ * Either a built-in standard tab key or a pluggable custom tab descriptor.
+ */
+export type MJViewTypeEntity_ViewConfigTabEntry = MJViewTypeEntity_ViewConfigStandardTabKey | MJViewTypeEntity_ViewConfigCustomTabDefinition;
+
+/**
+ * Metadata-driven subtype schematic preview rule for Saved View cards (e.g., Data Explorer Overview).
+ * Matches a property inside the saved view's `DisplayState.viewTypeConfigs[viewTypeId]` bag
+ * to display a subtype badge (`Chart · Donut`) and crisp `--mj-*`-tokenized schematic SVG.
+ */
+export interface MJViewTypeEntity_ViewTypePreviewMotifRule {
+  /** Config property name in `DisplayState.viewTypeConfigs[viewTypeId]` to match (e.g. `'chartType'`, `'renderMode'`). */
+  MatchField: string;
+  /** Expected value (case-insensitive string match, e.g. `'donut'`, `'combo'`, `'cluster'`, `'heatmap'`, `'gantt'`). */
+  MatchValue: string;
+  /** Crisp subtype suffix appended to the badge (e.g. `'Donut'` -> `'Chart · Donut'`). */
+  SubtypeLabel?: string;
+  /** Compact schematic SVG markup using strictly `var(--mj-*)` CSS tokens (`viewBox="0 0 160 56"`). */
+  PreviewSvg: string;
+}
+
+/**
+ * Metadata-driven configuration stored as JSON in `MJ: View Types.Configuration`.
+ * CodeGen emits a typed `ConfigurationObject` accessor on `MJViewTypeEntity` returning
+ * `MJViewTypeEntity_ViewTypeConfiguration | null`.
+ */
+export interface MJViewTypeEntity_ViewTypeConfiguration {
+  /**
+   * - `'unified'` (default): mounts `PropertySheetDriverClass` inside the `'type-settings'` tab
+   *   alongside the standard/custom tabs declared in `PropSheetTabs`.
+   * - `'custom'`: `PropertySheetDriverClass` completely takes over the entire View Properties dialog.
+   */
+  PropertySheetMode?: 'unified' | 'custom';
+  /** Ordered list of tabs shown in the unified View Properties dialog. */
+  PropSheetTabs?: MJViewTypeEntity_ViewConfigTabEntry[];
+  /** Which tab activates by default when opening View Properties (e.g. `'columns'` or `'type-settings'`). */
+  DefaultPropSheetTab?: string;
+  /** Custom display label for the built-in `'type-settings'` tab (e.g. `'Chart Studio'`). */
+  TypeSettingsTabLabel?: string;
+  /** Custom Font Awesome icon class for the built-in `'type-settings'` tab. */
+  TypeSettingsTabIcon?: string;
+  /**
+   * Whether saving requires at least one visible GridState column
+   * (`true` for Grid; `false` for Chart, Pivot, Map, Kanban, Cards, Timeline, Calendar, Cluster, TagCloud).
+   */
+  RequiresVisibleColumns?: boolean;
+  /** Whether the ViewType supports multi-column sorting in View Properties. */
+  SupportsSorting?: boolean;
+  /** Whether the ViewType supports summary aggregates in View Properties. */
+  SupportsAggregates?: boolean;
+  /** Whether the ViewType supports interactive drill-down tabs. */
+  SupportsDrillDown?: boolean;
+  /** Default schematic SVG preview (`viewBox="0 0 160 56"`, strictly `--mj-*` CSS tokens) for Saved View cards. */
+  DefaultPreviewSvg?: string;
+  /** Ordered subtype preview rules matching saved view config properties for richer card thumbnails & subtype badges. */
+  PreviewMotifs?: MJViewTypeEntity_ViewTypePreviewMotifRule[];
+}
+
+/**
  * MJ: View Types - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: ViewType
@@ -147666,6 +148039,35 @@ export class MJViewTypeEntity extends BaseEntity<MJViewTypeEntityType> {
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJViewTypeEntity_ViewTypeConfiguration
+    * * Description: Optional JSON configuration (ViewTypeConfiguration) declaring property sheet mode (unified or custom), ordered property sheet tabs (standard keys or pluggable DriverClass tabs), default tab, type-settings label/icon, and capability flags (RequiresVisibleColumns, SupportsSorting, SupportsAggregates, SupportsDrillDown).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJViewTypeEntity_ViewTypeConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJViewTypeEntity_ViewTypeConfiguration | null {
+        return this.GetJSONFieldObject<MJViewTypeEntity_ViewTypeConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJViewTypeEntity_ViewTypeConfiguration | null) {
+        this.SetJSONFieldObject<MJViewTypeEntity_ViewTypeConfiguration>('Configuration', value);
     }
 }
 

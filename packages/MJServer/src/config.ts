@@ -229,6 +229,12 @@ const authProviderSchema = z.object({
   clientSecret: z.string().optional(),
   tenantId: z.string().optional(),
   domain: z.string().optional(),
+  /**
+   * When true, sign-in needs the token's `email_verified` claim to be true, and only its `email`
+   * claim is used to find the user. Off by default because some providers (for example Microsoft
+   * Entra ID) do not send `email_verified`. A token with `email_verified: false` is refused either way.
+   */
+  requireVerifiedEmail: z.boolean().optional(),
 }).passthrough(); // Allow additional provider-specific fields
 
 const componentRegistrySchema = z.object({
@@ -1394,8 +1400,8 @@ const configInfoSchema = z.object({
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
     /**
-     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
-     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
+     * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
      * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
      */
     strictStartupCheck: z.boolean().optional(),

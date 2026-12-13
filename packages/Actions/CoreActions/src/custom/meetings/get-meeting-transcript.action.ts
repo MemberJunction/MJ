@@ -3,19 +3,29 @@ import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass } from '@memberjunction/global';
 import {
     RetrieveMeetingTranscript,
+    SyncMeetingRecordings,
     TranscriptAuthorizationError,
+    type MeetingRecordingSyncResult,
     type PersistedTranscriptResult,
     type TranscriptMeetingRequest,
-} from './base-transcript-source';
+} from '@memberjunction/meeting-providers';
+import {
+    StorageAccountAccessDeniedError,
+    TrackedFileAccessDeniedError,
+} from '@memberjunction/storage';
+import {
+    ExtractTrustedActionCallerContext,
+    ParseMeetingRecordingStorageActionParams,
+    ReadOptionalMeetingNumberParam,
+    ReadOptionalMeetingStringParam,
+} from './meeting-recording-action-params';
 
 /**
- * Thin core Action wrapper (`Get Meeting Transcript`) delegating to {@link RetrieveMeetingTranscript}.
+ * Thin core Action wrapper (`Get Meeting Transcript`) delegating to {@link RetrieveMeetingTranscript}
+ * (and optionally {@link SyncMeetingRecordings} when `DownloadRecordings` is `'audio' | 'video' | 'both'`)
+ * in `@memberjunction/meeting-providers`.
  *
- * Accepts a meeting join URL, provider code/ID + external meeting ID, or an attached `MJ: Files` ID;
- * resolves the active `MJ: Meeting Providers` driver (`ZoomTranscriptSource`, `TeamsTranscriptSource`,
- * `GoogleMeetTranscriptSource`, or `AttachedFileTranscriptSource`); enforces per-user OAuth precedence
- * and base-class host/attendee authorization under org-wide credentials; and persists normalized
- * `MJ: Transcripts`, `MJ: Transcription Runs`, and `MJ: Transcript Segments` idempotently.
+ * When `DownloadRecordings` is omitted or `'none'`, behavior is 100% identical to transcript-only retrieval.
  */
 @RegisterClass(BaseAction, 'Get Meeting Transcript')
 export class GetMeetingTranscriptAction extends BaseAction {
@@ -28,17 +38,18 @@ export class GetMeetingTranscriptAction extends BaseAction {
             };
         }
 
-        const joinUrl = this.readOptionalStringParam(params, 'JoinUrl');
-        const meetingProviderCode = this.readOptionalStringParam(params, 'MeetingProviderCode');
-        const meetingProviderId = this.readOptionalStringParam(params, 'MeetingProviderID');
-        const externalMeetingId = this.readOptionalStringParam(params, 'ExternalMeetingID');
-        const transcriptFileId = this.readOptionalStringParam(params, 'TranscriptFileID');
-        const title = this.readOptionalStringParam(params, 'Title');
-        const organizerEmail = this.readOptionalStringParam(params, 'OrganizerEmail');
-        const hostEntityId = this.readOptionalStringParam(params, 'HostEntityID');
-        const hostRecordId = this.readOptionalStringParam(params, 'HostRecordID');
-        const languageCode = this.readOptionalStringParam(params, 'LanguageCode');
-        const maxRetryAttempts = this.readOptionalNumberParam(params, 'MaxRetryAttempts');
+        const joinUrl = ReadOptionalMeetingStringParam(params, 'JoinUrl');
+        const meetingProviderCode = ReadOptionalMeetingStringParam(params, 'MeetingProviderCode');
+        const meetingProviderId = ReadOptionalMeetingStringParam(params, 'MeetingProviderID');
+        const meetingProviderAccountId = ReadOptionalMeetingStringParam(params, 'MeetingProviderAccountID');
+        const externalMeetingId = ReadOptionalMeetingStringParam(params, 'ExternalMeetingID');
+        const transcriptFileId = ReadOptionalMeetingStringParam(params, 'TranscriptFileID');
+        const title = ReadOptionalMeetingStringParam(params, 'Title');
+        const organizerEmail = ReadOptionalMeetingStringParam(params, 'OrganizerEmail');
+        const hostEntityId = ReadOptionalMeetingStringParam(params, 'HostEntityID');
+        const hostRecordId = ReadOptionalMeetingStringParam(params, 'HostRecordID');
+        const languageCode = ReadOptionalMeetingStringParam(params, 'LanguageCode');
+        const maxRetryAttempts = ReadOptionalMeetingNumberParam(params, 'MaxRetryAttempts');
 
         if (!joinUrl && !meetingProviderCode && !meetingProviderId && !transcriptFileId) {
             return {
@@ -57,10 +68,20 @@ export class GetMeetingTranscriptAction extends BaseAction {
             };
         }
 
+        const parsedStorage = ParseMeetingRecordingStorageActionParams(params, 'DownloadRecordings', 'none');
+        if (parsedStorage.ValidationError || !parsedStorage.Options) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_PARAMS',
+                Message: parsedStorage.ValidationError ?? 'Invalid recording storage parameters.',
+            };
+        }
+
         const request: TranscriptMeetingRequest = {
             JoinUrl: joinUrl,
             MeetingProviderCode: meetingProviderCode,
             MeetingProviderID: meetingProviderId,
+            MeetingProviderAccountID: meetingProviderAccountId,
             ExternalMeetingID: externalMeetingId,
             TranscriptFileID: transcriptFileId,
             Title: title,
@@ -70,24 +91,35 @@ export class GetMeetingTranscriptAction extends BaseAction {
             LanguageCode: languageCode,
         };
 
-        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
-        const trustedAgentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
-        const trustedAppId =
-            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
-                ? ctx.ApplicationID.trim()
-                : null;
+        const { AgentId, ApplicationId } = ExtractTrustedActionCallerContext(params);
+        const retrievalOptions = {
+            Retry: maxRetryAttempts !== undefined ? { MaxAttempts: maxRetryAttempts } : undefined,
+            AgentId,
+            ApplicationId,
+            RequireExplicitBinding: true,
+            MeetingProviderAccountID: meetingProviderAccountId,
+            MetadataProvider: params.Provider,
+        };
 
         try {
-            const result = await RetrieveMeetingTranscript(request, params.ContextUser, {
-                Retry: maxRetryAttempts !== undefined ? { MaxAttempts: maxRetryAttempts } : undefined,
-                AgentId: trustedAgentId,
-                ApplicationId: trustedAppId,
-                RequireExplicitBinding: true,
-                MetadataProvider: params.Provider,
-            });
-            return this.mapResultToActionResponse(result);
+            const result = await RetrieveMeetingTranscript(request, params.ContextUser, retrievalOptions);
+
+            let syncedRecordings: MeetingRecordingSyncResult | undefined;
+            if (result.Status === 'Ready' && parsedStorage.Options.MediaSelection !== 'none') {
+                syncedRecordings = await SyncMeetingRecordings(request, params.ContextUser, {
+                    Storage: parsedStorage.Options,
+                    Retrieval: retrievalOptions,
+                    MetadataProvider: params.Provider,
+                });
+            }
+
+            return this.mapResultToActionResponse(result, syncedRecordings);
         } catch (error) {
-            if (error instanceof TranscriptAuthorizationError) {
+            if (
+                error instanceof TranscriptAuthorizationError ||
+                error instanceof StorageAccountAccessDeniedError ||
+                error instanceof TrackedFileAccessDeniedError
+            ) {
                 return {
                     Success: false,
                     ResultCode: 'NOT_AUTHORIZED',
@@ -102,7 +134,10 @@ export class GetMeetingTranscriptAction extends BaseAction {
         }
     }
 
-    private mapResultToActionResponse(result: PersistedTranscriptResult): ActionResultSimple {
+    private mapResultToActionResponse(
+        result: PersistedTranscriptResult,
+        syncedRecordings?: MeetingRecordingSyncResult
+    ): ActionResultSimple {
         const outputParams: ActionParam[] = [
             { Name: 'Status', Value: result.Status, Type: 'Output' },
             { Name: 'TranscriptID', Value: result.TranscriptID, Type: 'Output' },
@@ -118,12 +153,20 @@ export class GetMeetingTranscriptAction extends BaseAction {
             { Name: 'PlainText', Value: result.PlainText, Type: 'Output' },
         ];
 
+        if (syncedRecordings) {
+            outputParams.push(
+                { Name: 'SyncedRecordings', Value: syncedRecordings, Type: 'Output' },
+                { Name: 'SyncedRecordingCount', Value: syncedRecordings.Synced.length, Type: 'Output' },
+                { Name: 'TotalBytesUploaded', Value: syncedRecordings.TotalBytesUploaded, Type: 'Output' }
+            );
+        }
+
         switch (result.Status) {
             case 'Ready':
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: result.Message,
+                    Message: syncedRecordings ? `${result.Message} ${syncedRecordings.Message}` : result.Message,
                     Params: outputParams,
                 };
             case 'NotReady':
@@ -148,23 +191,5 @@ export class GetMeetingTranscriptAction extends BaseAction {
                     Params: outputParams,
                 };
         }
-    }
-
-    private readOptionalStringParam(params: RunActionParams, name: string): string | null {
-        const match = params.Params.find((p) => p.Name.trim().toLowerCase() === name.toLowerCase());
-        if (!match || match.Value === null || match.Value === undefined) {
-            return null;
-        }
-        const trimmed = String(match.Value).trim();
-        return trimmed.length > 0 ? trimmed : null;
-    }
-
-    private readOptionalNumberParam(params: RunActionParams, name: string): number | undefined {
-        const match = params.Params.find((p) => p.Name.trim().toLowerCase() === name.toLowerCase());
-        if (!match || match.Value === null || match.Value === undefined || match.Value === '') {
-            return undefined;
-        }
-        const num = Number(match.Value);
-        return Number.isFinite(num) ? num : undefined;
     }
 }
