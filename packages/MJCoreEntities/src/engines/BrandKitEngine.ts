@@ -155,6 +155,135 @@ function hasEntityTransactionSupport(
 }
 
 /**
+ * Independently owned read-only snapshot of a cached brand entity. Inherits directly from
+ * `Object.prototype` (not `BaseEntity`) so `valueOf()` returns the snapshot itself and ORM
+ * mutation/hydration methods (`Hydrate`, `Load`, `Save`, `Set`, `SetMany`, etc.) are absent.
+ */
+class DetachedBrandEntitySnapshot {
+    public Get(fieldName: string): unknown {
+        if (typeof fieldName !== 'string' || !fieldName) {
+            return null;
+        }
+        if (Object.prototype.hasOwnProperty.call(this, fieldName)) {
+            return cloneDetachedSnapshotValue(Reflect.get(this, fieldName));
+        }
+        const lower = fieldName.trim().toLowerCase();
+        for (const key of Object.keys(this)) {
+            if (key !== 'Fields' && !key.endsWith('Object') && key.toLowerCase() === lower) {
+                return cloneDetachedSnapshotValue(Reflect.get(this, key));
+            }
+        }
+        return null;
+    }
+
+    public GetAll(): Record<string, unknown> {
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(this)) {
+            if (key === 'Fields' || key.endsWith('Object')) {
+                continue;
+            }
+            out[key] = cloneDetachedSnapshotValue(Reflect.get(this, key));
+        }
+        return out;
+    }
+
+    public GetFieldByName(fieldName: string): unknown {
+        if (typeof fieldName !== 'string' || !fieldName) {
+            return undefined;
+        }
+        const fieldsVal: unknown = Object.prototype.hasOwnProperty.call(this, 'Fields')
+            ? Reflect.get(this, 'Fields')
+            : undefined;
+        if (!Array.isArray(fieldsVal)) {
+            return undefined;
+        }
+        const lower = fieldName.trim().toLowerCase();
+        const found = fieldsVal.find((f: unknown) => {
+            if (!f || typeof f !== 'object') {
+                return false;
+            }
+            const nameVal: unknown = Reflect.get(f, 'Name');
+            const codeNameVal: unknown = Reflect.get(f, 'CodeName');
+            return (
+                (typeof nameVal === 'string' && nameVal.toLowerCase() === lower) ||
+                (typeof codeNameVal === 'string' && codeNameVal.toLowerCase() === lower)
+            );
+        });
+        return found ? cloneDetachedFieldRecord(found) : undefined;
+    }
+
+    public toJSON(): Record<string, unknown> {
+        return this.GetAll();
+    }
+}
+
+function cloneDetachedSnapshotValue<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+    if (value === null || value === undefined || typeof value !== 'object') {
+        return value;
+    }
+    if (value instanceof Date) {
+        return new Date(value.getTime()) as T;
+    }
+    if (value instanceof RegExp) {
+        return new RegExp(value.source, value.flags) as T;
+    }
+    if (seen.has(value)) {
+        return seen.get(value) as T;
+    }
+    if (Array.isArray(value)) {
+        const copy: unknown[] = [];
+        seen.set(value, copy);
+        for (const item of value) {
+            copy.push(cloneDetachedSnapshotValue(item, seen));
+        }
+        return copy as T;
+    }
+    if (value instanceof Set) {
+        const copy = new Set<unknown>();
+        seen.set(value, copy);
+        for (const item of value) {
+            copy.add(cloneDetachedSnapshotValue(item, seen));
+        }
+        return copy as T;
+    }
+    if (value instanceof Map) {
+        const copy = new Map<unknown, unknown>();
+        seen.set(value, copy);
+        for (const [k, v] of value.entries()) {
+            copy.set(
+                cloneDetachedSnapshotValue(k, seen),
+                cloneDetachedSnapshotValue(v, seen),
+            );
+        }
+        return copy as T;
+    }
+    const proto = Object.getPrototypeOf(value) as object | null;
+    if (proto === Object.prototype || proto === null) {
+        const copy: Record<string, unknown> = {};
+        seen.set(value, copy);
+        for (const [k, v] of Object.entries(value)) {
+            copy[k] = cloneDetachedSnapshotValue(v, seen);
+        }
+        return copy as T;
+    }
+    return value;
+}
+
+function cloneDetachedFieldRecord(field: unknown): unknown {
+    if (field && typeof field === 'object') {
+        const name: unknown = Reflect.get(field, 'Name');
+        const codeName: unknown = Reflect.get(field, 'CodeName');
+        const value: unknown = Reflect.get(field, 'Value');
+        return Object.freeze({
+            Name: name,
+            CodeName: codeName,
+            Value: cloneDetachedSnapshotValue(value),
+        });
+    }
+    return cloneDetachedSnapshotValue(field);
+}
+
+/**
  * Caches `MJ: Brand Kits`, `MJ: Brand Kit Assets`, `MJ: Brands`, and `MJ: Brand Kit Versions`
  * across both browser and server tiers, providing company- and brand-aware kit lookup,
  * pin-vs-follow-latest snapshot resolution (`ResolveBrandKit`), immutable version publishing
@@ -1162,145 +1291,116 @@ export class BrandKitEngine extends BaseEngine<BrandKitEngine> {
         return JSON.parse(JSON.stringify(value)) as T;
     }
 
-    private static cloneSnapshotValue<T>(value: T, seen = new WeakMap<object, unknown>()): T {
-        if (value === null || value === undefined || typeof value !== 'object') {
-            return value;
-        }
-        if (value instanceof Date) {
-            return new Date(value.getTime()) as T;
-        }
-        if (value instanceof RegExp) {
-            return new RegExp(value.source, value.flags) as T;
-        }
-        if (seen.has(value)) {
-            return seen.get(value) as T;
-        }
-        if (Array.isArray(value)) {
-            const copy: unknown[] = [];
-            seen.set(value, copy);
-            for (const item of value) {
-                copy.push(BrandKitEngine.cloneSnapshotValue(item, seen));
-            }
-            return copy as T;
-        }
-        if (value instanceof Set) {
-            const copy = new Set<unknown>();
-            seen.set(value, copy);
-            for (const item of value) {
-                copy.add(BrandKitEngine.cloneSnapshotValue(item, seen));
-            }
-            return copy as T;
-        }
-        if (value instanceof Map) {
-            const copy = new Map<unknown, unknown>();
-            seen.set(value, copy);
-            for (const [k, v] of value.entries()) {
-                copy.set(
-                    BrandKitEngine.cloneSnapshotValue(k, seen),
-                    BrandKitEngine.cloneSnapshotValue(v, seen),
-                );
-            }
-            return copy as T;
-        }
-        const proto = Object.getPrototypeOf(value) as object | null;
-        if (proto === Object.prototype || proto === null) {
-            const copy: Record<string, unknown> = {};
-            seen.set(value, copy);
-            for (const [k, v] of Object.entries(value)) {
-                copy[k] = BrandKitEngine.cloneSnapshotValue(v, seen);
-            }
-            return copy as T;
-        }
-        return value;
-    }
-
-    private static cloneDetachedFieldSnapshot(field: unknown): unknown {
-        if (field && typeof field === 'object') {
-            const name: unknown = Reflect.get(field, 'Name');
-            const codeName: unknown = Reflect.get(field, 'CodeName');
-            const value: unknown = Reflect.get(field, 'Value');
-            return Object.freeze({
-                Name: name,
-                CodeName: codeName,
-                Value: BrandKitEngine.cloneSnapshotValue(value),
-            });
-        }
-        return BrandKitEngine.cloneSnapshotValue(field);
-    }
-
     private static detachEntitySnapshot<T extends object>(entity: T): T {
-        const snapshotObjectKeys = new Set([
+        const snapshotObjectKeys = [
             'ConfigurationObject',
             'AssetSnapshotObject',
             'StyleObject',
             'VoiceObject',
             'GenerationPolicyObject',
             'NeverInventObject',
+        ];
+        const internalEntityKeys = new Set([
+            'Fields',
+            'TransactionGroup',
+            'LatestResult',
+            'ContextCurrentUser',
+            'ProviderToUse',
+            'PrimaryKeys',
+            'EntityInfo',
+            'ParentEntity',
+            'RootEntity',
         ]);
-        const mutatingEntityMethods = new Set([
-            'Set',
-            'SetMany',
-            'Load',
-            'InnerLoad',
-            'LoadFromData',
-            'CopyFrom',
-            'NewRecord',
-            'Save',
-            'Delete',
-            'Revert',
-            'Refresh',
-            'SetDirty',
-            'SetFieldValue',
-            'LoadFromRecord',
-        ]);
-        return new Proxy(entity, {
-            get(target, prop, receiver) {
-                if (typeof prop === 'string' && snapshotObjectKeys.has(prop)) {
-                    const val: unknown = Reflect.get(target, prop, target);
-                    return BrandKitEngine.cloneSnapshotValue(val);
-                }
-                if (prop === 'GetAll' || prop === 'Get') {
-                    const fn: unknown = Reflect.get(target, prop, target);
-                    if (typeof fn === 'function') {
-                        return (...args: unknown[]) => BrandKitEngine.cloneSnapshotValue(fn.apply(target, args));
+        const fallbackEntityFieldKeys = [
+            'ID',
+            'Name',
+            'Description',
+            'Slug',
+            'ParentBrandID',
+            'CompanyID',
+            'BrandID',
+            'CurrentPublishedVersionID',
+            'IsDefault',
+            'Status',
+            'Style',
+            'Voice',
+            'GenerationPolicy',
+            'NeverInvent',
+            'Configuration',
+            'BrandKitID',
+            'VersionNumber',
+            'AssetSnapshot',
+            'ChangeSummary',
+            'PublishedAt',
+            'PublishedByUserID',
+            '__mj_CreatedAt',
+            '__mj_UpdatedAt',
+            'Brand',
+            'Company',
+            'BrandKit',
+            'PublishedByUser',
+        ];
+        const snapshot = new DetachedBrandEntitySnapshot();
+
+        const getAllFn: unknown = Reflect.get(entity, 'GetAll', entity);
+        if (typeof getAllFn === 'function') {
+            try {
+                const allData: unknown = getAllFn.call(entity);
+                if (allData && typeof allData === 'object' && !Array.isArray(allData)) {
+                    for (const [k, v] of Object.entries(allData)) {
+                        if (typeof v !== 'function') {
+                            Reflect.set(snapshot, k, cloneDetachedSnapshotValue(v));
+                        }
                     }
                 }
-                if (prop === 'Fields') {
-                    const rawFields: unknown = Reflect.get(target, prop, target);
-                    if (Array.isArray(rawFields)) {
-                        return rawFields.map((field: unknown) => BrandKitEngine.cloneDetachedFieldSnapshot(field));
+            } catch {
+                // ignore GetAll errors on malformed test doubles
+            }
+        } else {
+            for (const key of fallbackEntityFieldKeys) {
+                try {
+                    const val: unknown = Reflect.get(entity, key, entity);
+                    if (val !== undefined && typeof val !== 'function') {
+                        Reflect.set(snapshot, key, cloneDetachedSnapshotValue(val));
                     }
+                } catch {
+                    // ignore getter errors on malformed test doubles
                 }
-                if (prop === 'GetFieldByName') {
-                    const fn: unknown = Reflect.get(target, prop, target);
-                    if (typeof fn === 'function') {
-                        return (...args: unknown[]) => BrandKitEngine.cloneDetachedFieldSnapshot(fn.apply(target, args));
+            }
+        }
+
+        for (const [k, v] of Object.entries(entity)) {
+            if (k.startsWith('_') || internalEntityKeys.has(k) || typeof v === 'function') {
+                continue;
+            }
+            Reflect.set(snapshot, k, cloneDetachedSnapshotValue(v));
+        }
+
+        for (const key of snapshotObjectKeys) {
+            if (key in entity) {
+                try {
+                    const objVal: unknown = Reflect.get(entity, key, entity);
+                    if (objVal !== undefined) {
+                        Reflect.set(snapshot, key, cloneDetachedSnapshotValue(objVal));
                     }
+                } catch {
+                    // ignore malformed JSON getters when snapshotting
                 }
-                if (typeof prop === 'string' && mutatingEntityMethods.has(prop)) {
-                    return () => {
-                        throw new TypeError(`ResolvedBrandKit entity snapshots are read-only; '${prop}' is not permitted.`);
-                    };
-                }
-                const val: unknown = Reflect.get(target, prop, receiver);
-                if (typeof val === 'function') {
-                    return val.bind(target);
-                }
-                return BrandKitEngine.cloneSnapshotValue(val);
-            },
-            set() {
-                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
-            },
-            defineProperty() {
-                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
-            },
-            deleteProperty() {
-                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
-            },
-            setPrototypeOf() {
-                throw new TypeError('ResolvedBrandKit entity snapshots are read-only.');
-            },
-        });
+            }
+        }
+
+        const rawFields: unknown = Reflect.get(entity, 'Fields', entity);
+        if (Array.isArray(rawFields)) {
+            Reflect.set(
+                snapshot,
+                'Fields',
+                Object.freeze(rawFields.map((field: unknown) => cloneDetachedFieldRecord(field))),
+            );
+        }
+
+        Object.freeze(snapshot);
+        const asObject: object = snapshot;
+        return asObject as T;
     }
 
     private static toAssetSnapshotItem(asset: MJBrandKitAssetEntity): IBrandKitAssetSnapshotItem {

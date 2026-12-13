@@ -752,6 +752,44 @@ describe('BrandKitEngine', () => {
             const kit = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: ORG_KIT_ID });
             expect(kit!.GenerationPolicy).toMatchObject({ AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false });
         });
+
+        it('does not expose the cached version through valueOf', async () => {
+            const resolve = () => BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            const first = await resolve();
+            const original = first!.BrandKitVersion!.PublishedAt!.getTime();
+            const exposed = first!.BrandKitVersion!.valueOf();
+            if ('PublishedAt' in exposed && exposed.PublishedAt instanceof Date) {
+                exposed.PublishedAt.setTime(0);
+            }
+            expect((await resolve())!.BrandKitVersion!.PublishedAt!.getTime()).toBe(original);
+        });
+
+        it('does not expose cached target through valueOf, Hydrate, or own property descriptors', async () => {
+            let hydratedPayload: Record<string, unknown> | null = null;
+            const versionWithOrmMethods = makeVersion({
+                ID: VERSION_1_ID,
+                BrandKitID: ORG_KIT_ID,
+                VersionNumber: 1,
+                Status: 'Published',
+                PublishedAt: new Date('2026-01-01T00:00:00Z'),
+                ConfigurationObject: v1Config,
+                AssetSnapshotObject: v1Assets,
+                Hydrate(data: Record<string, unknown>) {
+                    hydratedPayload = data;
+                    Object.assign(this, data);
+                },
+            });
+            backing._brandKitVersions = [versionWithOrmMethods];
+
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            expect(resolved).not.toBeNull();
+            const ver = resolved!.BrandKitVersion!;
+            expect(ver.valueOf()).not.toBe(versionWithOrmMethods);
+            expect(Object.prototype.valueOf.call(ver)).not.toBe(versionWithOrmMethods);
+            expect(typeof Reflect.get(ver, 'Hydrate')).not.toBe('function');
+            expect(hydratedPayload).toBeNull();
+            expect(Object.getOwnPropertyDescriptor(ver, 'PublishedAt')?.value).not.toBe(versionWithOrmMethods.PublishedAt);
+        });
     });
 
     describe('PublishBrandKitVersion', () => {
