@@ -3103,6 +3103,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT239 - Guided Tours Server Lifecycle and Persistence",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9FB8B293-14B4-4B94-B990-78F96B623AE3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT238 - Lists and User Views Full Stack (GraphQL)",
             "Sequence": 88,
             "Status": "Active"

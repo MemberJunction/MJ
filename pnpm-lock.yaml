@@ -18005,6 +18005,12 @@ importers:
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.4
         version: link:../testing-integration
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.4
+        version: link:../../Tours/Runtime
+      '@memberjunction/tours-server':
+        specifier: 6.3.0-edge.4
+        version: link:../../Tours/Server
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.4
         version: link:../../UnitTesting

@@ -206,11 +206,11 @@ Guided Tours are **directed acyclic graphs**, not rigid linear arrays. Any tour 
 
 > [!WARNING]
 > **Critical DAG Authoring Rule (`CompileTourGraph`)**
-> `CompileTourGraph` (`packages/Tours/Runtime/src/tour-graph-compiler.ts`) automatically synthesizes a sequential edge `Steps[i] -> Steps[i + 1]` **for any step that has zero explicit outgoing `MJ: Tour Step Paths`**.
+> `CompileTourGraph` (`packages/Tours/Runtime/src/tour-graph-compiler.ts`) automatically synthesizes a sequential edge `Steps[i] -> Steps[i + 1]` **for any step that has zero explicit outgoing `MJ: Tour Step Paths`** (skipping synthesis when `Steps[i + 1]` is an explicit conditional branch target so branch leaves cannot accidentally fall through into sibling branches).
 >
 > Therefore, whenever a `Choice` step fans out to multiple branch steps (e.g., Step 4 Branch A and Step 5 Branch B) that converge onto Step 6 Summary:
 > 1. Give the `Choice` step explicit outgoing `MJ: Tour Step Paths` to **each** branch using a `CompositeFilter` JSON object (`"Condition": { "logic": "and", "filters": [{ "field": "lastChoiceKey", "operator": "eq", "value": "<optionKey>" }] }`, `"Priority": 100`, `"IsDefault": false`) plus a fallback default edge (`"Condition": null`, `"Priority": 0`, `"IsDefault": true`). Note that `MJ: Tour Step Paths.Condition` has `ExtendedType = 'JSON'`, so `MetadataSync` validates it as JSON at push time.
-> 2. **Give every non-final branch step (e.g. Step 4 Branch A) an explicit outgoing `MJ: Tour Step Paths` row pointing directly to Step 6 Summary (`Condition: null, IsDefault: true, Priority: 10`)** — otherwise Step 4 would have zero outgoing paths and fall through sequentially into Step 5 Branch B!
+> 2. **Give every non-final branch step (e.g. Step 4 Branch A) an explicit outgoing `MJ: Tour Step Paths` row pointing directly to Step 6 Summary (`Condition: null, IsDefault: true, Priority: 10`)** so every branch explicitly reconverges onto the shared summary step.
 
 ### Real Shipped DAG Examples Across MJ & OpenApps
 
@@ -311,6 +311,7 @@ When a builder clicks **Publish** in `TourStudioDashboard` (or invokes the `Tour
 1. Validates the tour pathway via `ValidateTourGraph` (rejects cycles, duplicate `StepKey`s, and dangling `FromStepID`/`ToStepID` references).
 2. Validates step `Configuration` JSON against each `TourStepType.ConfigSchema`.
 3. Computes a deterministic SHA-256 hash over the canonicalized tour + steps + paths projection. If identical to the latest `MJ: Tour Versions` row, reuses it idempotently; otherwise inserts `VersionNumber = max + 1`, sets `Tour.CurrentVersionID`, and flips `Tour.Status = 'Active'`.
+4. **First-Run Auto-Snapshot for Metadata-Synced Tours**: If a freshly synced active tour has `CurrentVersionID = NULL` and no `MJ: Tour Versions` row yet, `Tours.RecordEvents` automatically snapshots v1 via `TourPublisherService` on the first run so every `MJ: Tour Runs.TourVersionID` pins a real immutable version UUID.
 
 ### Upgrade-Safe Customer Customization (`MJ: Tour Overrides`)
 Organizations should **never** edit MJ-shipped or OpenApp-shipped rows in `MJ: Tours` directly (since the next release `Metadata_Sync` migration owns upstream rows). Instead, create rows in **`MJ: Tour Overrides`** scoped to `Global`, `Role`, or `User`:
@@ -386,7 +387,12 @@ Every shipped tour and every `Choice` DAG branch across MJ Core (36 tours / 43 b
    ```bash
    npx mj standards check --check tour-anchors
    ```
-2. **Playwright Branch Enumeration Pattern**:
+2. **Deterministic Server Integration Suite (`IT239`)**:
+   ```bash
+   MJ_INTEGRATION_TEST=1 MJ_RLS_STAMPING_CENSUS=1 pnpm mj test run "IT239 - Guided Tours Server Lifecycle and Persistence" -v
+   ```
+   Covers seeded metadata, `TourPublisherService` SHA-256 versioning, `MJTourVersionEntityServer` immutability/delete guards, `UI`-role `Tours.RecordEvents` persistence + cross-user `FORBIDDEN` isolation, synthetic `TourVersionId` auto-snapshotting, and `Tours.ClaimGuestRuns`.
+3. **Playwright Branch Enumeration Pattern**:
    - Enumerate the Cartesian product of `Options` across any `StepTypeName === 'Choice'` steps in `TourVersion.Definition`.
    - Open `User Menu` (`[data-mj-tour-anchor="core.shell.user-menu"]`) → `Tours & Learning Paths` (`[data-mj-tour-anchor="core.shell.tours-launcher"]`) → `All Apps` → click the tour row.
    - Assert `0` `.mjt-mode-card` and `0` `.mjt-sage-launch-btn` elements when `Tours.SageVoiceGuide.Enabled = false`, and assert Step 1 renders no `Back` button.
