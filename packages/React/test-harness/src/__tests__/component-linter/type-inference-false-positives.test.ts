@@ -90,6 +90,24 @@ describe('type-mismatch-operation and type-compatibility', () => {
     expect(await typeRuleViolations(code)).toEqual([]);
   });
 
+  it('does not type a const from a same-named object const in a sibling function', async () => {
+    // Shape of an injected brand helper next to component code that parses a month number.
+    const code = `function Report({ monthKey }) {
+  function skipBrand(v, dark) {
+    const m = (dark ? v.dark : v.light) || {};
+    return m;
+  }
+  function monthStart(key) {
+    const [yStr, mStr] = key.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr);
+    return new Date(y, m - 1, 1);
+  }
+  return <div>{String(monthStart(monthKey))}{skipBrand}</div>;
+}`;
+    expect(await typeRuleViolations(code)).toEqual([]);
+  });
+
   it('does not retype state from a functional updater or a reset to null', async () => {
     const code = `function Report() {
   const [page, setPage] = useState(0);
