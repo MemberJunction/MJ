@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { MJListEntity, MJListCategoryEntity } from '@memberjunction/core-entities';
 import type { ApplyResult } from '@memberjunction/lists-base';
-import { MJLruCache } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, UUIDMap } from '@memberjunction/global';
 import { BehaviorSubject, Observable } from 'rxjs';
 import {
   ListItemViewModel,
@@ -15,6 +15,35 @@ import { CreateListsClient } from '../utils/list-member-changes';
 interface CacheEntry<T> {
   data: T;
   timestamp: Date;
+}
+
+interface MembershipRow {
+  ListID: string;
+  RecordID: string;
+}
+
+/** List IDs are UUIDs. Record IDs may be composite or case-sensitive keys. */
+function groupMembership(rows: readonly MembershipRow[]): Map<string, string[]> {
+  // Use the first spelling for the public map. Fast-path repeated spellings to
+  // avoid normalizing the same list UUID for each of its thousands of members.
+  const groups = new Map<string, Set<string>>();
+  const byList = new UUIDMap<Set<string>>();
+  for (const { ListID, RecordID } of rows) {
+    let records = groups.get(ListID) ?? byList.Get(ListID);
+    if (!records) {
+      records = new Set<string>();
+      byList.Set(ListID, records);
+      groups.set(ListID, records);
+    }
+    records.add(RecordID);
+  }
+
+  // Preserve the first spelling and insertion order. Only the arrays enter the cache.
+  const membership = new Map<string, string[]>();
+  for (const [listID, records] of groups) {
+    membership.set(listID, Array.from(records));
+  }
+  return membership;
 }
 
 /**
@@ -163,7 +192,9 @@ export class ListManagementService {
       return new Map();
     }
 
-    const cacheKey = `${entityId}_${recordIds.sort().join(',')}`;
+    // A key can contain commas. Preserve record boundaries and caller selection order.
+    const sortedIds = [...recordIds].sort();
+    const cacheKey = JSON.stringify([entityId, sortedIds]);
 
     // Check cache
     const cached = this.membershipCache.Get(cacheKey);
@@ -178,25 +209,15 @@ export class ListManagementService {
 
       // Get all list details for these records — read-only lookup, so
       // 'simple' with narrow Fields (no BaseEntity instantiation overhead)
-      const recordIdFilter = recordIds.map(id => `'${id}'`).join(',');
-      const result = await rv.RunView<{ ListID: string; RecordID: string }>({
+      const recordIdFilter = sortedIds.map(EscapeSQLString).join("','");
+      const result = await rv.RunView<MembershipRow>({
         EntityName: 'MJ: List Details',
-        ExtraFilter: `RecordID IN (${recordIdFilter})`,
+        ExtraFilter: `RecordID IN ('${recordIdFilter}')`,
         Fields: ['ListID', 'RecordID'],
         ResultType: 'simple'
       });
 
-      const membership = new Map<string, string[]>();
-
-      if (result.Success && result.Results) {
-        for (const detail of result.Results) {
-          const existingRecords = membership.get(detail.ListID) || [];
-          if (!existingRecords.includes(detail.RecordID)) {
-            existingRecords.push(detail.RecordID);
-          }
-          membership.set(detail.ListID, existingRecords);
-        }
-      }
+      const membership = groupMembership(result.Success ? result.Results ?? [] : []);
 
       this.membershipCache.Set(cacheKey, {
         data: membership,
@@ -304,9 +325,9 @@ export class ListManagementService {
       });
     }
 
+    const membersByList = new UUIDMap(membership);
     for (const list of lists) {
-      const memberRecordIds = membership.get(list.ID) || [];
-      const membershipCount = memberRecordIds.length;
+      const membershipCount = membersByList.Get(list.ID)?.length ?? 0;
       const totalSelected = recordIds.length;
 
       viewModels.push({
@@ -317,7 +338,7 @@ export class ListManagementService {
         isFullMember: membershipCount === totalSelected && totalSelected > 0,
         isPartialMember: membershipCount > 0 && membershipCount < totalSelected,
         isNotMember: membershipCount === 0,
-        lastUpdated: list.Get('__mj_UpdatedAt') as Date || new Date(),
+        lastUpdated: list.__mj_UpdatedAt || new Date(),
         category: undefined, // Can be populated separately if needed
         isSelectedForAdd: false,
         isSelectedForRemove: false
