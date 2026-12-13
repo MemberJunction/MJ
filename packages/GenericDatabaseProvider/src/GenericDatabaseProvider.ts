@@ -342,7 +342,12 @@ export interface RLSEnforcementHealthReport {
 export interface RLSStartupPolicyCheckConfig {
     readonly Mode: RLSEnforcementMode;
     readonly EnableRLSSessionStamping: boolean;
-    readonly StrictStartupCheck: boolean;
+    /**
+     * The configured `rlsEnforcement.strictStartupCheck`. Omitted means "not configured": strict
+     * when session stamping is on, and lenient otherwise except for an unreadable catalog with
+     * stamping off (see {@link AssertRLSEnforcementStartupHealth}).
+     */
+    readonly StrictStartupCheck?: boolean;
     readonly BypassRoleName: string;
 }
 
@@ -357,8 +362,14 @@ export interface RLSStartupPolicyCheckConfig {
  *    When RLS is active (`Mode !== 'off'` or `EnableRLSSessionStamping === true`), refuses startup when
  *    `StrictStartupCheck === true` and logs a loud error warning when `StrictStartupCheck === false`
  *    (explicit dev opt-out).
- * 3. **General RLS misconfiguration under strict startup:**
- *    Refuses startup when `report.Status === 'misconfigured' && config.StrictStartupCheck`.
+ * 3. **Unreadable policy catalog (`report.CatalogWarning`):** refuses startup under strict checks.
+ *    With stamping off it also refuses when `StrictStartupCheck` is omitted: the login cannot see
+ *    whether policies exist, so invariant 1 cannot be proven. Only an explicit `false` downgrades
+ *    that case to a warning.
+ * 4. **General RLS misconfiguration under strict startup:**
+ *    Refuses startup when `report.Status === 'misconfigured'` under strict checks.
+ *
+ * When `StrictStartupCheck` is omitted, strict checks apply whenever session stamping is on.
  */
 export function AssertRLSEnforcementStartupHealth(
     report: RLSEnforcementHealthReport,
@@ -366,6 +377,7 @@ export function AssertRLSEnforcementStartupHealth(
     logError: (message: string) => void = LogError
 ): void {
     const stampingOff = !config.EnableRLSSessionStamping;
+    const strict = config.StrictStartupCheck ?? config.EnableRLSSessionStamping;
     const activeCount = Math.max(report.ActivePolicyCount, report.UnexpectedPolicyTables.length);
     if (stampingOff && activeCount > 0) {
         const tableDetail =
@@ -388,28 +400,49 @@ export function AssertRLSEnforcementStartupHealth(
             `or can disable security policies. Configure MJAPI to connect with a dedicated non-exempt, ` +
             `non-owner service login (never db_owner, sysadmin, or SUPERUSER), or set ` +
             `\`rlsEnforcement.strictStartupCheck: false\` explicitly in dev-only environments.`;
-        if (config.StrictStartupCheck) {
+        if (strict) {
             throw new Error(`MJAPI startup refused: ${msg}`);
         }
         logError(`[RLS Startup Check CRITICAL WARNING] ${msg}`);
     }
 
     if (report.CatalogWarning) {
-        if (config.StrictStartupCheck) {
-            throw new Error(
-                `MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}` +
-                    (report.FixHint ? ` Fix: ${report.FixHint}` : '')
-            );
-        }
-        logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
+        assertReadableRLSCatalog(report, config, strict, logError);
     }
 
-    if (report.Status === 'misconfigured' && config.StrictStartupCheck) {
+    if (report.Status === 'misconfigured' && strict) {
         throw new Error(
             `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
                 (report.FixHint ? ` Fix: ${report.FixHint}` : '')
         );
     }
+}
+
+/**
+ * Handles a policy catalog the login cannot read. With stamping off, an unreadable catalog
+ * reports zero policies whether or not any exist, so it refuses unless the operator explicitly
+ * set `strictStartupCheck: false`.
+ */
+function assertReadableRLSCatalog(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    strict: boolean,
+    logError: (message: string) => void
+): void {
+    const fix = report.FixHint ? ` Fix: ${report.FixHint}` : '';
+    if (strict) {
+        throw new Error(`MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}${fix}`);
+    }
+    const blindWithStampingOff = !config.EnableRLSSessionStamping && config.StrictStartupCheck !== false;
+    if (blindWithStampingOff) {
+        throw new Error(
+            `MJAPI startup refused: session identity stamping is off (rlsEnforcement.mode='${config.Mode}') and the login ` +
+                `cannot read the policy catalog, so MJAPI cannot confirm that no MJ RLS policies are active. ` +
+                `If any are, ordinary queries would silently return 0 rows. ${report.CatalogWarning}${fix} ` +
+                `If you are sure the database has no MJ RLS policies, set \`rlsEnforcement.strictStartupCheck: false\` explicitly.`
+        );
+    }
+    logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
 }
 
 /**
