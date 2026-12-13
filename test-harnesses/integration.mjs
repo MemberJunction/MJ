@@ -13,6 +13,7 @@ import { runDelegatedSearchAndCitationsCheck } from '../packages/IntegrationTest
 import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/checks/s1-libs-component-resolution.check.mjs';
 import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
+import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -21,6 +22,7 @@ const CHECKS = {
     's1-libs-component-resolution': runS1LibsComponentResolutionCheck,
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
+    'public-edge-security': runPublicEdgeSecurityDbCheck,
 };
 
 function parseArgs(argv) {
