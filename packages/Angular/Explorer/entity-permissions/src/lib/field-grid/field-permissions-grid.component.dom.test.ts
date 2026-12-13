@@ -142,7 +142,7 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
 
     const menu = valueRow.querySelector('.fp-cell-menu') as HTMLElement;
     expect(menu).toBeTruthy();
-    const items = [...menu.querySelectorAll('.fp-menu__item')].map((b) => b.textContent?.trim());
+    const items = Array.from(menu.querySelectorAll('.fp-menu__item')).map((b) => b.textContent?.trim());
     expect(items?.[0]).toContain('Allow');
     expect(items?.[1]).toContain('Deny');
     expect(items?.[2]).toContain('No Access');
@@ -157,7 +157,7 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
     const valueRow = queryAll(fixture, 'tbody tr').find((r) => r.textContent?.includes('ContractValue')) as HTMLElement;
     (valueRow.querySelector('.fp-cell--deny') as HTMLButtonElement).click();
     fixture.detectChanges(false);
-    const noAccess = [...valueRow.querySelectorAll('.fp-menu__item')].find((b) => b.textContent?.includes('No Access')) as HTMLButtonElement;
+    const noAccess = Array.from(valueRow.querySelectorAll('.fp-menu__item')).find((b) => b.textContent?.includes('No Access')) as HTMLButtonElement;
     noAccess.click();
     await new Promise((r) => setTimeout(r, 0));
     fixture.componentRef.changeDetectorRef.markForCheck();
@@ -171,7 +171,7 @@ describe('FieldPermissionsGridComponent (DOM)', () => {
   it('does not open the editor on any cell when read-only', async () => {
     const fixture = await render(true);
     const valueRow = queryAll(fixture, 'tbody tr').find((r) => r.textContent?.includes('ContractValue')) as HTMLElement;
-    const cells = [...valueRow.querySelectorAll('button.fp-cell')] as HTMLButtonElement[];
+    const cells = Array.from(valueRow.querySelectorAll('button.fp-cell')) as HTMLButtonElement[];
     expect(cells.length).toBeGreaterThan(0);
     expect(cells.every((c) => c.disabled)).toBe(true);
     expect(valueRow.querySelector('.fp-cell--editable')).toBeNull();

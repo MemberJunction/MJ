@@ -25,7 +25,7 @@ function rule(roleID: string, read: Access, update: Access = 'No Access', create
 }
 
 function user(roleIDs: string[]): UserInfo {
-    return new UserInfo(null, {
+    return new UserInfo(undefined, {
         ID: 'C0000000-0000-4000-8000-000000000001',
         Name: 'Taylor Reed',
         Email: 'taylor@example.com',

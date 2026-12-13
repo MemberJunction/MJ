@@ -24,7 +24,7 @@ import { UserManagementComponent } from './user-management.component';
 
 interface ToggleHost {
     toggleUserStatus(user: unknown): Promise<void>;
-    error: string | null;
+    ActionError: string | null;
     calculateStats(): void;
 }
 
