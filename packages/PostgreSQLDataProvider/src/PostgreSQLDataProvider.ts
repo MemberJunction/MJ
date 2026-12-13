@@ -88,6 +88,20 @@ import {
 const pgDialect = new PostgreSQLDialect();
 
 /**
+ * `pg_class c` / `pg_roles r` predicate for a table the current login owns (directly or through
+ * role membership) that row security actually protects: RLS enabled, or an MJ `pol_rls_*` policy
+ * attached. Only an owner of such a table can `ALTER TABLE ... DISABLE / NO FORCE ROW LEVEL
+ * SECURITY` to escape a policy; owning an unrelated table does not weaken RLS, so it is not
+ * reported as an elevated login.
+ */
+const PG_RLS_PROTECTED_OWNED_TABLE_PREDICATE = `c.relkind IN ('r', 'p')
+                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                      AND (
+                          c.relrowsecurity
+                          OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND p.polname LIKE 'pol_rls_%')
+                      )`;
+
+/**
  * Escape every regex metacharacter in `literal` so it can be interpolated into a
  * `RegExp` and match itself. PostgreSQL identifiers may legally contain `$`, `.`
  * and parentheses; injecting one raw silently changes the pattern's meaning
@@ -248,20 +262,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     FROM pg_catalog.pg_class c
                     INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-                    WHERE c.relkind IN ('r', 'p')
-                      AND n.nspname <> 'information_schema'
-                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
-                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                    WHERE ${PG_RLS_PROTECTED_OWNED_TABLE_PREDICATE}
                 ) AS owns_tables,
                 (
                     SELECT string_agg(DISTINCT n.nspname, ', ' ORDER BY n.nspname)
                     FROM pg_catalog.pg_class c
                     INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-                    WHERE c.relkind IN ('r', 'p')
-                      AND n.nspname <> 'information_schema'
-                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
-                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                    WHERE ${PG_RLS_PROTECTED_OWNED_TABLE_PREDICATE}
                 ) AS owned_schemas,
                 (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
         );
