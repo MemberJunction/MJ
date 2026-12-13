@@ -662,6 +662,74 @@ describe('BrandKitEngine', () => {
             expect(second!.Style!.Palette[0].Value).toBe('#0076B6');
         });
 
+        it('detaches publication dates from cached versions', async () => {
+            const resolve = () => BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            const first = await resolve();
+            const original = first!.BrandKitVersion!.PublishedAt!.getTime();
+            first!.BrandKitVersion!.PublishedAt!.setTime(0);
+            expect((await resolve())!.BrandKitVersion!.PublishedAt!.getTime()).toBe(original);
+        });
+
+        it('blocks ORM reload and bulk mutation methods on detached entity snapshots', async () => {
+            const versionWithMethods = makeVersion({
+                ID: VERSION_1_ID,
+                BrandKitID: ORG_KIT_ID,
+                VersionNumber: 1,
+                Status: 'Superseded',
+                Load(newId: string) {
+                    (this as Record<string, unknown>).ID = newId;
+                    return Promise.resolve(true);
+                },
+                SetMany(vals: Record<string, unknown>) {
+                    Object.assign(this, vals);
+                },
+                LoadFromData(vals: Record<string, unknown>) {
+                    Object.assign(this, vals);
+                    return Promise.resolve(true);
+                },
+                CopyFrom() {
+                    return true;
+                },
+                Save() {
+                    return Promise.resolve(true);
+                },
+                Delete() {
+                    return Promise.resolve(true);
+                },
+                NewRecord() {
+                    (this as Record<string, unknown>).ID = 'wiped';
+                },
+            });
+            backing._brandKitVersions = [versionWithMethods, ...backing._brandKitVersions.slice(1)];
+
+            const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            expect(resolved).not.toBeNull();
+            const ver = resolved!.BrandKitVersion as unknown as {
+                ID: string;
+                VersionNumber: number;
+                Load: (id: string) => Promise<boolean>;
+                SetMany: (vals: Record<string, unknown>) => void;
+                LoadFromData: (vals: Record<string, unknown>) => Promise<boolean>;
+                CopyFrom: (other: unknown) => boolean;
+                Save: () => Promise<boolean>;
+                Delete: () => Promise<boolean>;
+                NewRecord: () => void;
+            };
+
+            expect(() => ver.Load('mutated-id')).toThrow(TypeError);
+            expect(() => ver.SetMany({ VersionNumber: 999 })).toThrow(TypeError);
+            expect(() => ver.LoadFromData({ ID: 'mutated-id' })).toThrow(TypeError);
+            expect(() => ver.CopyFrom({})).toThrow(TypeError);
+            expect(() => ver.Save()).toThrow(TypeError);
+            expect(() => ver.Delete()).toThrow(TypeError);
+            expect(() => ver.NewRecord()).toThrow(TypeError);
+
+            const after = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID });
+            expect(after).not.toBeNull();
+            expect(after!.BrandKitVersion!.ID).toBe(VERSION_1_ID);
+            expect(after!.BrandKitVersion!.VersionNumber).toBe(1);
+        });
+
         it('refuses to pin an editable draft', async () => {
             backing._brandKitVersions = [makeVersion({ Status: 'Draft' })];
             expect(await BrandKitEngine.Instance.ResolveBrandKit({ brandKitVersionId: VERSION_1_ID })).toBeNull();
@@ -991,6 +1059,47 @@ describe('BrandKitEngine', () => {
             expect(res.Success).toBe(false);
             expect(res.ErrorMessage).toContain('Asset query failed');
             expect(store.versions.size).toBe(0);
+        });
+
+        it('aborts when the current publication cannot be loaded', async () => {
+            const store: MockEntityStore = { kits: new Map([[ORG_KIT_ID, makeKit({ CurrentPublishedVersionID: VERSION_1_ID })]]), versions: new Map(), assets: [], useTransactionGroup: true, tgSubmittedCount: 0, tgVariables: [] };
+            const provider = createMockPublishProvider(store);
+            provider.ProviderType = 'Database';
+            const result = await BrandKitEngine.Instance.PublishBrandKitVersion({ brandKitId: ORG_KIT_ID, provider: provider as never, publishedByUser: { ID: 'publisher' } as never });
+            expect(result.Success).toBe(false);
+            expect(store.tgSubmittedCount).toBe(0);
+        });
+
+        it('aborts when CurrentPublishedVersionID points to a Published version belonging to another kit', async () => {
+            const OTHER_KIT_ID = '99999999-9999-4999-8999-999999999999';
+            const OTHER_KIT_VERSION_ID = '88888888-8888-4888-8888-888888888877';
+            const kitRow = makeKit({ ID: ORG_KIT_ID, CurrentPublishedVersionID: OTHER_KIT_VERSION_ID });
+            const foreignVersionRow = makeVersion({
+                ID: OTHER_KIT_VERSION_ID,
+                BrandKitID: OTHER_KIT_ID,
+                VersionNumber: 4,
+                Status: 'Published',
+            });
+            const store: MockEntityStore = {
+                kits: new Map([[ORG_KIT_ID.toLowerCase(), { ...kitRow }]]),
+                versions: new Map([[OTHER_KIT_VERSION_ID.toLowerCase(), { ...foreignVersionRow }]]),
+                assets: [],
+                useTransactionGroup: true,
+                tgSubmittedCount: 0,
+                tgVariables: [],
+            };
+            const provider = createMockPublishProvider(store);
+            provider.ProviderType = 'Database';
+
+            const result = await BrandKitEngine.Instance.PublishBrandKitVersion({
+                brandKitId: ORG_KIT_ID,
+                provider: provider as never,
+                publishedByUser: { ID: 'publisher' } as never,
+            });
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain(OTHER_KIT_ID);
+            expect(store.tgSubmittedCount).toBe(0);
+            expect(store.versions.get(OTHER_KIT_VERSION_ID.toLowerCase())?.Status).toBe('Published');
         });
     });
 
