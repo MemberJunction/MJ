@@ -12,11 +12,7 @@
  */
 
 import { RegisterClass, SafeExpressionEvaluator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
-import {
-    SelectOutgoingEdges,
-    type ConditionHold,
-    type IConditionEvaluator,
-} from '@memberjunction/graph';
+import { SelectOutgoingEdges, type ConditionHold, type IConditionEvaluator } from '@memberjunction/graph';
 import {
     CollectDecisionStepKeys,
     DecisionHoldReason,
