@@ -49,10 +49,6 @@ function createBrandCoreWorldProvider(options = {}) {
                 return true;
             },
             async Save() {
-                if (typeof provider._shouldFailSave === 'function' && provider._shouldFailSave(entityName, state)) {
-                    entity.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
-                    return false;
-                }
                 if (entity.TransactionGroup) {
                     entity.TransactionGroup._ops.push(async () => {
                         const prevTg = entity.TransactionGroup;
@@ -62,6 +58,10 @@ function createBrandCoreWorldProvider(options = {}) {
                         return ok;
                     });
                     return true;
+                }
+                if (typeof provider._shouldFailSave === 'function' && provider._shouldFailSave(entityName, state)) {
+                    entity.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
+                    return false;
                 }
                 const rows = tables[entityName] ?? [];
                 if (!state.ID) state.ID = randomUUID();
@@ -353,7 +353,7 @@ describe('Brand Core Slice 1 Cross-Stack Integration', () => {
         assert.deepEqual(restrictedDenied, []);
     });
 
-    it('exercises runBrandCoreSlice1DbCheck end-to-end with ORM BrandKit columns, deterministic seeding, and real failed-publish rollback on PostgreSQL platform', async () => {
+    it('in-memory simulation: exercises runBrandCoreSlice1DbCheck with ORM BrandKit columns and transaction-submit rollback on PostgreSQL dialect', async () => {
         const { BrandKitEngine, GraphEngine } = await import('../../MJCoreEntities/dist/index.js');
         const { CommunicationEngineBase } = await import('../../Communication/base-types/dist/index.js');
         for (const engine of [BrandKitEngine.Instance, GraphEngine.Instance, CommunicationEngineBase.Instance]) {

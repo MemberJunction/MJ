@@ -270,18 +270,21 @@ async function createRealPlatformProvider() {
         const cfg = new PostgreSQLProviderConfigData(
             { Host: host, Port: port, Database: database, User: user, Password: password },
             coreSchema,
-            0,
+            30,
             undefined,
             undefined,
             false,
         );
         const provider = new PostgreSQLDataProvider();
-        await provider.Config(cfg);
+        const configured = await provider.Config(cfg);
+        assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
         return {
             platform,
             provider,
             async close() {
-                if (typeof provider.Close === 'function') {
+                if (typeof provider.Dispose === 'function') {
+                    await provider.Dispose();
+                } else if (typeof provider.Close === 'function') {
                     await provider.Close();
                 } else if (provider.Pool && typeof provider.Pool.end === 'function') {
                     await provider.Pool.end();
@@ -569,6 +572,17 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
 
         const brandsEntityInfo = provider.EntityByName('MJ: Brands');
         assert.ok(brandsEntityInfo, 'MJ: Brands entity metadata must be loaded');
+        const realBrandGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
+        realBrandGraph.NewRecord();
+        realBrandGraph.Name = `DB Direct Brand Graph ${tag}`;
+        realBrandGraph.GraphTypeID = canonTypeId;
+        realBrandGraph.LoadMode = 'Preload';
+        realBrandGraph.Status = 'Active';
+        realBrandGraph.ScopeEntityID = brandsEntityInfo.ID;
+        realBrandGraph.ScopeRecordID = brand.ID.toUpperCase();
+        assert.equal(await realBrandGraph.Save(), true, realBrandGraph.LatestResult?.CompleteMessage);
+        trackCleanup('MJ: Graphs', realBrandGraph.ID);
+
         const mixedScopeUuid = `AaBbCcDd-1111-4222-8333-${tag}0001`.slice(0, 36);
         const brandGraph = await provider.GetEntityObject('MJ: Graphs', systemUser);
         brandGraph.NewRecord();
@@ -593,6 +607,14 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
         trackCleanup('MJ: Graphs', textKeyGraph.ID);
 
         await GraphEngine.Instance.Config(true, systemUser, provider);
+        const positiveBrandControl = await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, systemUser, {
+            Provider: provider,
+        });
+        assert.ok(
+            positiveBrandControl.some((g) => g.ID.toLowerCase() === realBrandGraph.ID.toLowerCase()),
+            'Authorized positive control must retrieve graph scoped to brand.ID',
+        );
+
         const matchedMixed = await CanonGraphEngine.Instance.GetGraphsForScope(
             'MJ: Brands',
             mixedScopeUuid.toLowerCase(),
@@ -616,6 +638,8 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
             { Provider: provider },
         );
         assert.equal(missedTextWrongCase.some((g) => g.ID.toLowerCase() === textKeyGraph.ID.toLowerCase()), false);
+
+        // Negative authorization assertions exercised against the SAME seeded scopes retrieved above
         assert.deepEqual(
             await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, { Provider: provider }),
             [],
@@ -624,6 +648,24 @@ export async function runBrandCoreSlice1DbCheck(providerOverride = null) {
             await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, restrictedUser, {
                 Provider: provider,
                 User: systemUser,
+            }),
+            [],
+        );
+        assert.deepEqual(
+            await CanonGraphEngine.Instance.GetGraphsForBrand(brand.ID, restrictedUser, {
+                Provider: provider,
+            }),
+            [],
+        );
+        assert.deepEqual(
+            await CanonGraphEngine.Instance.GetGraphsForScope('MJ: Brands', mixedScopeUuid.toLowerCase(), {
+                Provider: provider,
+            }),
+            [],
+        );
+        assert.deepEqual(
+            await CanonGraphEngine.Instance.GetGraphsForScope('MJ: Brands', mixedScopeUuid.toLowerCase(), restrictedUser, {
+                Provider: provider,
             }),
             [],
         );
