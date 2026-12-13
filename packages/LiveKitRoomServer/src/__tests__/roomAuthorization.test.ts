@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { WellKnownUserSource, type UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { RoomAuthorizationService, SIP_CALL_ROOM_PREFIX } from '../room-authorization.js';
 
 const mockRunView = vi.fn();
@@ -304,6 +304,33 @@ describe('RoomAuthorizationService', () => {
 
       const coHostRes = await service.AuthorizeRoomAccess('mtg-room', user, provider);
       expect(coHostRes.Authorized).toBe(true);
+    });
+
+    it('uses WellKnownUserSource system user for room & participant lookups so RLS cannot hide a meeting into ad-hoc access', async () => {
+      const systemUser = { ID: 'system-user-id', Name: 'System', Email: 'system@example.com' } as unknown as UserInfo;
+      const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValueOnce(systemUser);
+      try {
+        const mockMeeting = {
+          ID: 'meeting-rls-1',
+          Status: 'Scheduled',
+          HostUserID: 'host-user-id',
+        };
+        mockRunViews.mockResolvedValueOnce([
+          { Success: true, Results: [mockMeeting] },
+          { Success: true, Results: [] },
+          { Success: true, Results: [] },
+          { Success: true, Results: [] },
+        ]);
+        mockRunView.mockResolvedValueOnce({ Success: true, Results: [] });
+
+        const result = await service.AuthorizeRoomAccess('mtg-rls-room', user, provider);
+        expect(result.Authorized).toBe(false);
+        expect(result.Reason).toMatch(/not a host or participant/i);
+        expect(mockRunViews).toHaveBeenCalledWith(expect.any(Array), systemUser);
+        expect(mockRunView).toHaveBeenCalledWith(expect.any(Object), systemUser);
+      } finally {
+        sysSpy.mockRestore();
+      }
     });
   });
 

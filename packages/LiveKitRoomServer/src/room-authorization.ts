@@ -1,5 +1,5 @@
 import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, Metadata, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { LiveKitAgentRoomCoordinator } from './livekit-agent-room-coordinator.js';
 
 export const DEFAULT_SIP_CALL_ROOM_PREFIX = 'call-';
@@ -165,10 +165,16 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
     const escapedRoom = EscapeSQLString(trimmedRoom);
     const escapedUserID = EscapeSQLString(user.ID);
 
+    const effectiveProvider = provider ?? Metadata.Provider;
+    const systemUser = effectiveProvider ? await WellKnownUserSource.Instance.GetSystemUser(effectiveProvider) : null;
+    const lookupUser = systemUser ?? user;
+
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
 
     try {
       // Batch initial lookups for Meetings, Interactions, Interaction Offers, and Agent Session Bridges
+      // using the privileged lookupUser so RLS filters (e.g. on MJ: Meetings) never hide an existing
+      // meeting and cause authorization to fall through to the ad-hoc room branch.
       const [meetingResult, interactionResult, offerResult, bridgeResult] = await rv.RunViews<
         MeetingLookupRow | InteractionLookupRow | OfferLookupRow | BridgeLookupRow
       >(
@@ -198,7 +204,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
             ResultType: 'simple',
           },
         ],
-        user,
+        lookupUser,
       );
 
       if (!meetingResult.Success) {
@@ -256,7 +262,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
             Fields: ['ID', 'InviteStatus', 'UserID', 'Role', 'BannedAt'],
             ResultType: 'simple',
           },
-          user,
+          lookupUser,
         );
 
         if (!participantResult.Success) {
@@ -315,7 +321,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
               Fields: ['ID', 'UserID'],
               ResultType: 'simple',
             },
-            user,
+            lookupUser,
           );
 
           if (!sessionResult.Success) {
