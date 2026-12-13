@@ -61,6 +61,10 @@ export interface VectorClusterJob {
   Epsilon?: number;
   /** DBSCAN: minimum neighbours for a core point */
   MinPoints?: number;
+  /** Optional deterministic PRNG seed for reproducible clustering and sampled silhouette */
+  Seed?: number;
+  /** Optional maximum sample size for silhouette scoring */
+  SilhouetteSampleSize?: number;
 }
 
 /** A clustering result expressed in snapshot rows rather than keys. */
@@ -71,6 +75,8 @@ export interface VectorClusterJobResult {
   Iterations?: number;
   Inertia?: number;
   SilhouetteScore?: number;
+  SilhouetteSampled?: boolean;
+  SilhouetteSampleSize?: number;
 }
 
 /**

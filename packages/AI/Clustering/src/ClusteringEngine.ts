@@ -12,7 +12,10 @@
  */
 
 import { Metadata, UserInfo, LogError, IMetadataProvider } from '@memberjunction/core';
+import { SafeJSONParse } from '@memberjunction/global';
 import {
+    ClampSilhouetteSampleSize,
+    ClusteringRunOptions,
     SimpleVectorService,
     VectorEntry,
     ClusterResult as VectorClusterResult,
@@ -26,6 +29,7 @@ import {
     ClusterMetrics,
     ClusterPoint,
     ClusterResult,
+    DefaultClusterConfig,
     IClusterVectorSource,
     ToPersistedAlgorithm,
     ToVectorMetric,
@@ -64,17 +68,20 @@ export class ClusteringEngine {
         contextUser?: UserInfo,
     ): Promise<ClusterResult> {
         const startTime = Date.now();
-        const vectors = await vectorSource.FetchVectors(config);
+        const effectiveConfig = this.resolveRunConfig(config);
+        const vectors = await vectorSource.FetchVectors(effectiveConfig);
 
         if (vectors.length === 0) {
-            return this.buildEmptyResult(config, Date.now() - startTime);
+            return this.buildEmptyResult(effectiveConfig, Date.now() - startTime);
         }
 
-        const vectorResult = await this.cluster(vectors, config);
-        const projected = config.SkipProjection ? new Map<string, number[]>() : this.project(vectors, config);
-        const result = this.buildResult(vectors, vectorResult, projected, config, startTime);
+        const vectorResult = await this.cluster(vectors, effectiveConfig);
+        const projected = effectiveConfig.SkipProjection
+            ? new Map<string, number[]>()
+            : this.project(vectors, effectiveConfig);
+        const result = this.buildResult(vectors, vectorResult, projected, effectiveConfig, startTime);
 
-        if (config.NameClusters) {
+        if (effectiveConfig.NameClusters) {
             await this.namer.NameClusters(result.Clusters, result.Points, contextUser);
         }
 
@@ -88,9 +95,10 @@ export class ClusteringEngine {
      * @param vectors Vectors to analyze.
      * @param minK Minimum K to test (default 2).
      * @param maxK Maximum K to test (default 10, capped at vector count - 1).
+     * @param seed Optional deterministic PRNG seed for reproducible elbow evaluation.
      * @returns The suggested K, or 1 when there are too few vectors.
      */
-    public SuggestK(vectors: ClusterInputVector[], minK = 2, maxK = 10): number {
+    public SuggestK(vectors: ClusterInputVector[], minK = 2, maxK = 10, seed?: number): number {
         if (vectors.length <= 2) {
             return 1;
         }
@@ -100,7 +108,8 @@ export class ClusteringEngine {
             return Math.max(1, upper);
         }
 
-        const inertias = svc.ElbowMethod(minK, upper);
+        const runOptions: ClusteringRunOptions | undefined = seed !== undefined ? { Seed: seed } : undefined;
+        const inertias = svc.ElbowMethod(minK, upper, 'euclidean', runOptions);
         return this.pickElbow(inertias, minK, upper);
     }
 
@@ -142,24 +151,155 @@ export class ClusteringEngine {
         return analysis.ID;
     }
 
+    /**
+     * Parse a persisted `MJ: Cluster Analysis.Configuration` JSON string into a
+     * normalized {@link ClusterConfig}, filling missing fields from
+     * {@link DefaultClusterConfig} so pre-seed legacy records load safely.
+     *
+     * @param configurationJson Raw JSON string from `analysis.Configuration`.
+     * @returns Normalized {@link ClusterConfig} retaining `Seed` and `SilhouetteSampleSize` when present.
+     */
+    public ParsePersistedConfig(configurationJson: string | null | undefined): ClusterConfig {
+        const defaults = DefaultClusterConfig();
+        if (!configurationJson || configurationJson.trim().length === 0) {
+            return defaults;
+        }
+        const parsed = SafeJSONParse<Partial<ClusterConfig>>(configurationJson);
+        if (!parsed || typeof parsed !== 'object') {
+            return defaults;
+        }
+        const merged: ClusterConfig = { ...defaults, ...parsed };
+        if (parsed.Seed !== undefined && Number.isFinite(parsed.Seed)) {
+            merged.Seed = parsed.Seed;
+        } else {
+            delete merged.Seed;
+        }
+        if (parsed.SilhouetteSampleSize !== undefined && Number.isFinite(parsed.SilhouetteSampleSize)) {
+            merged.SilhouetteSampleSize = ClampSilhouetteSampleSize(parsed.SilhouetteSampleSize);
+        } else {
+            delete merged.SilhouetteSampleSize;
+        }
+        return merged;
+    }
+
+    /**
+     * Parse a persisted `MJ: Cluster Analysis.Metrics` JSON string into a
+     * normalized {@link ClusterMetrics}, defaulting sampling flags cleanly for
+     * legacy records that predate sampled silhouette scoring.
+     *
+     * @param metricsJson Raw JSON string from `analysis.Metrics`.
+     * @returns Normalized {@link ClusterMetrics}.
+     */
+    public ParsePersistedMetrics(metricsJson: string | null | undefined): ClusterMetrics {
+        const parsed = metricsJson ? SafeJSONParse<Partial<ClusterMetrics>>(metricsJson) : null;
+        return {
+            SilhouetteScore: typeof parsed?.SilhouetteScore === 'number' ? parsed.SilhouetteScore : 0,
+            SilhouetteSampled: Boolean(parsed?.SilhouetteSampled ?? false),
+            ...(typeof parsed?.SilhouetteSampleSize === 'number' ? { SilhouetteSampleSize: parsed.SilhouetteSampleSize } : {}),
+            ...(typeof parsed?.Seed === 'number' && Number.isFinite(parsed.Seed) ? { Seed: parsed.Seed } : {}),
+            ClusterCount: typeof parsed?.ClusterCount === 'number' ? parsed.ClusterCount : 0,
+            ComputationTimeMs: typeof parsed?.ComputationTimeMs === 'number' ? parsed.ComputationTimeMs : 0,
+            RecordCount: typeof parsed?.RecordCount === 'number' ? parsed.RecordCount : 0,
+            OutlierCount: typeof parsed?.OutlierCount === 'number' ? parsed.OutlierCount : 0,
+        };
+    }
+
+    /**
+     * Load a saved `MJ: Cluster Analysis` record by ID and deserialize its
+     * persisted {@link ClusterConfig} (including `Seed` and `SilhouetteSampleSize`).
+     *
+     * @param analysisID ID of the `MJ: Cluster Analysis` record to load.
+     * @param contextUser User context for entity access checks.
+     * @param provider Optional per-request metadata provider.
+     * @returns The deserialized {@link ClusterConfig}, or `null` if not found / inaccessible.
+     */
+    public async LoadAnalysisConfig(
+        analysisID: string,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ClusterConfig | null> {
+        const md = provider ?? Metadata.Provider;
+        if (!md) {
+            return null;
+        }
+        const analysis = await md.GetEntityObject<MJClusterAnalysisEntity>('MJ: Cluster Analysis', contextUser);
+        const loaded = await analysis.Load(analysisID);
+        if (!loaded) {
+            return null;
+        }
+        return this.ParsePersistedConfig(analysis.Configuration);
+    }
+
+    /**
+     * Reload a saved `MJ: Cluster Analysis` record and re-execute the clustering
+     * pipeline with its persisted configuration (retaining `Seed` and `SilhouetteSampleSize`).
+     *
+     * @param analysisID ID of the saved `MJ: Cluster Analysis` record.
+     * @param vectorSource Adapter supplying the vectors to cluster.
+     * @param contextUser User context for entity access checks and optional LLM naming.
+     * @param provider Optional per-request metadata provider.
+     * @returns Fresh {@link ClusterResult}, or `null` when the analysis could not be loaded.
+     */
+    public async ReloadAndRunAnalysis(
+        analysisID: string,
+        vectorSource: IClusterVectorSource,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ClusterResult | null> {
+        const config = await this.LoadAnalysisConfig(analysisID, contextUser, provider);
+        if (!config) {
+            return null;
+        }
+        return this.RunPipeline(config, vectorSource, contextUser);
+    }
+
     // ================================================================
     // Pipeline steps
     // ================================================================
 
+    /** Resolve effective seed and clamped silhouette sample size for a run. */
+    private resolveRunConfig(config: ClusterConfig): ClusterConfig {
+        if (config.Seed !== undefined && !Number.isFinite(config.Seed)) {
+            throw new Error(`ClusterConfig.Seed must be a finite number, got ${config.Seed}`);
+        }
+        const effectiveSeed = config.Seed !== undefined
+            ? config.Seed
+            : (config.Algorithm === 'kmeans' ? this.generateUint32Seed() : undefined);
+
+        const resolved: ClusterConfig = {
+            ...config,
+            ...(effectiveSeed !== undefined ? { Seed: effectiveSeed } : {}),
+            ...(config.SilhouetteSampleSize !== undefined
+                ? { SilhouetteSampleSize: ClampSilhouetteSampleSize(config.SilhouetteSampleSize) }
+                : {}),
+        };
+        return resolved;
+    }
+
+    /** Generate a random unsigned 32-bit integer seed for unseeded K-Means runs. */
+    private generateUint32Seed(): number {
+        const uint32Range = 0x1_0000_0000;
+        return Math.floor(Math.random() * uint32Range) >>> 0;
+    }
+
     /**
      * Run KMeans or DBSCAN over the supplied vectors. Async so a server host can
-     * run it on a worker thread: clustering (and its O(n²) silhouette score) is
+     * run it on a worker thread: clustering (and its silhouette score) is
      * the heaviest CPU work a request can trigger here.
      */
     private cluster(vectors: ClusterInputVector[], config: ClusterConfig): Promise<VectorClusterResult> {
         const svc = this.loadService(vectors);
         const metric = ToVectorMetric(config.DistanceMetric);
+        const runOptions: ClusteringRunOptions | undefined =
+            config.Seed !== undefined || config.SilhouetteSampleSize !== undefined
+                ? { Seed: config.Seed, SilhouetteSampleSize: config.SilhouetteSampleSize }
+                : undefined;
 
         if (config.Algorithm === 'dbscan') {
-            return svc.DBSCANClusterAsync(config.Epsilon, config.MinPoints, metric);
+            return svc.DBSCANClusterAsync(config.Epsilon, config.MinPoints, metric, undefined, runOptions);
         }
         const k = Math.min(Math.max(1, config.K), vectors.length);
-        return svc.KMeansClusterAsync(k, 100, metric);
+        return svc.KMeansClusterAsync(k, 100, metric, 0.0001, runOptions);
     }
 
     /** Project the vectors to 2D/3D coordinates. */
@@ -168,7 +308,7 @@ export class ClusteringEngine {
         for (const v of vectors) {
             vectorMap.set(v.Key, v.Vector);
         }
-        return this.reducer.Reduce(vectorMap, config.Dimensions ?? 2);
+        return this.reducer.Reduce(vectorMap, config.Dimensions ?? 2, config.Seed);
     }
 
     /** Load vectors into a fresh SimpleVectorService instance. */
@@ -199,7 +339,7 @@ export class ClusteringEngine {
         const dimensions = config.Dimensions ?? 2;
         const points = vectors.map((v) => this.buildPoint(v, projected, keyToCluster, dimensions));
         const clusters = this.buildClusterInfos(vectorResult);
-        const metrics = this.buildMetrics(vectors, vectorResult, clusters, startTime);
+        const metrics = this.buildMetrics(vectors, vectorResult, clusters, startTime, config);
 
         return { Points: points, Clusters: clusters, Metrics: metrics, Config: config };
     }
@@ -261,14 +401,21 @@ export class ClusteringEngine {
         vectorResult: VectorClusterResult,
         clusters: ClusterInfo[],
         startTime: number,
+        config: ClusterConfig,
     ): ClusterMetrics {
-        return {
+        const metrics: ClusterMetrics = {
             SilhouetteScore: vectorResult.metadata?.silhouetteScore ?? 0,
+            SilhouetteSampled: vectorResult.metadata?.silhouetteSampled ?? false,
+            SilhouetteSampleSize: vectorResult.metadata?.silhouetteSampleSize ?? vectors.length,
             ClusterCount: clusters.length,
             ComputationTimeMs: Date.now() - startTime,
             RecordCount: vectors.length,
             OutlierCount: vectorResult.outliers?.length ?? 0,
         };
+        if (config.Seed !== undefined) {
+            metrics.Seed = config.Seed;
+        }
+        return metrics;
     }
 
     /** Build an empty result when there are no vectors to cluster. */
@@ -278,6 +425,9 @@ export class ClusteringEngine {
             Clusters: [],
             Metrics: {
                 SilhouetteScore: 0,
+                SilhouetteSampled: false,
+                SilhouetteSampleSize: 0,
+                ...(config.Seed !== undefined ? { Seed: config.Seed } : {}),
                 ClusterCount: 0,
                 ComputationTimeMs: elapsedMs,
                 RecordCount: 0,
@@ -327,16 +477,23 @@ export class ClusteringEngine {
         config: ClusterConfig,
         owner: { Name: string; UserID: string },
     ): void {
+        const persistedConfig: ClusterConfig = {
+            ...config,
+            ...(result.Config.Seed !== undefined ? { Seed: result.Config.Seed } : {}),
+            ...(result.Config.SilhouetteSampleSize !== undefined
+                ? { SilhouetteSampleSize: result.Config.SilhouetteSampleSize }
+                : {}),
+        };
         analysis.Name = owner.Name;
         analysis.UserID = owner.UserID;
-        if (config.EntityID) {
-            analysis.EntityID = config.EntityID;
+        if (persistedConfig.EntityID) {
+            analysis.EntityID = persistedConfig.EntityID;
         }
-        analysis.Algorithm = ToPersistedAlgorithm(config.Algorithm);
-        analysis.Configuration = JSON.stringify(config);
+        analysis.Algorithm = ToPersistedAlgorithm(persistedConfig.Algorithm);
+        analysis.Configuration = JSON.stringify(persistedConfig);
         analysis.Metrics = JSON.stringify(result.Metrics);
         analysis.ProjectedPoints = JSON.stringify({
-            Dimensions: config.Dimensions ?? 2,
+            Dimensions: persistedConfig.Dimensions ?? 2,
             Points: result.Points,
         } satisfies PersistedProjectedPoints);
         analysis.ViewportState = null;

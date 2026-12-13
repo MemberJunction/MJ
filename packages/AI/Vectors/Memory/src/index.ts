@@ -10,8 +10,17 @@ export {
   VectorInputEntry,
   VectorValues,
   VectorSearchResult,
-  ClusterResult
+  ClusterResult,
+  ClusterMetadata,
+  ClusteringRunOptions,
+  SilhouetteScoreResult,
+  ClampSilhouetteSampleSize,
+  DEFAULT_SILHOUETTE_SAMPLE_SIZE,
+  MIN_SILHOUETTE_SAMPLE_SIZE,
+  MAX_SILHOUETTE_SAMPLE_SIZE,
 } from './models/SimpleVectorService';
+
+export { CreateSeededRandom, RandomGenerator } from './models/SeededRandom';
 
 export * from './models/VectorKernels';
 export * from './models/VectorStore';

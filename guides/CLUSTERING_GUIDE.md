@@ -1,0 +1,131 @@
+# Vector Clustering, Deterministic Seeding, and Silhouette Evaluation Guide
+
+MemberJunction provides an isomorphic, multi-layer clustering stack spanning low-level in-memory vector algorithms in [`@memberjunction/ai-vectors-memory`](../packages/AI/Vectors/Memory/README.md) and pipeline orchestration, dimensionality reduction, and persistence in [`@memberjunction/clustering-engine`](../packages/AI/Clustering/README.md).
+
+---
+
+## 1. Architecture Overview
+
+| Layer | Package | Primary Exports | Responsibilities |
+|---|---|---|---|
+| **Vector Kernel & Clustering Primitives** | `@memberjunction/ai-vectors-memory` | `SimpleVectorService`, `CreateSeededRandom`, `ClampSilhouetteSampleSize`, `BaseVectorAccelerator` | In-memory storage, distance metrics, K-Means (K-Means++), DBSCAN, Elbow Method, sampled silhouette evaluation, worker job dispatching |
+| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
+| **Transport & UI** | `@memberjunction/graphql-dataprovider`, `@memberjunction/ng-clustering` | `GraphQLClusterClient`, `<mj-cluster-scatter>`, `<mj-cluster-config-panel>` | Client-decoupled GraphQL execution and interactive 2D/3D scatter visualization |
+
+For server-side acceleration (worker-thread pools and native backends), `@memberjunction/ai-vectors-memory-server` plugs into `BaseVectorAccelerator` and executes `SimpleVectorService.RunClusterJob(job)` using the same options and deterministic behavior.
+
+---
+
+## 2. Deterministic Seeded Execution
+
+Every stochastic step in the clustering stack accepts a finite numeric `Seed` so repeated invocations over the same vector dataset produce identical cluster assignments, centroids, projected scatter coordinates, and sampled silhouette scores.
+
+### 2.1 Seeded PRNG (`CreateSeededRandom`)
+
+`@memberjunction/ai-vectors-memory` exports `CreateSeededRandom(seed: number): RandomGenerator`, a zero-dependency 32-bit Mulberry32 generator in pure TypeScript (`[0, 1)` uniform output). Non-finite seeds (`NaN`, `Infinity`, `-Infinity`) throw immediately.
+
+```typescript
+import { CreateSeededRandom } from '@memberjunction/ai-vectors-memory';
+
+const rng = CreateSeededRandom(42);
+const sample = rng(); // Deterministic value in [0, 1)
+```
+
+### 2.2 Where `Seed` Applies
+
+1. **K-Means++ Initialization (`SimpleVectorService.KMeansCluster` / `KMeansClusterAsync`)**: When `options.Seed` is supplied via `ClusteringRunOptions`, both initial centroid selection and probabilistic distance-weighted centroid sampling draw from `CreateSeededRandom(options.Seed)` without calling `Math.random()`.
+2. **DBSCAN Visitation & Tie-Breaking (`SimpleVectorService.DBSCANCluster` / `DBSCANClusterAsync`)**: When `options.Seed` is supplied, point visitation order is shuffled via Fisher-Yates using the seeded PRNG, and equal-score neighbor ties are deterministically broken before cluster expansion. When `Seed` is omitted, insertion order is preserved.
+3. **Elbow Method (`SimpleVectorService.ElbowMethod` / `ClusteringEngine.SuggestK`)**: Passing `{ Seed }` (or `seed` to `SuggestK`) seeds each candidate `k` run so elbow selection is repeatable.
+4. **2D / 3D Dimensionality Reduction (`DimensionalityReducer.Reduce`)**: Passing `seed` configures `umap-js` with `random: CreateSeededRandom(seed)` and also seeds the PCA power-iteration fallback.
+5. **Sampled Silhouette Evaluation (`SimpleVectorService.ComputeSilhouetteScore`)**: When sampling is active (`n > SilhouetteSampleSize`), the stratified point sample is drawn with `CreateSeededRandom(options.Seed)`.
+
+### 2.3 Automatic Seed Capture in `ClusteringEngine`
+
+When `ClusteringEngine.RunPipeline(config, vectorSource, contextUser)` executes K-Means without an explicit `config.Seed`, it generates an unsigned 32-bit integer seed (`0` to `2^32 - 1`), threads it through clustering, projection, and silhouette evaluation, and records it on both `result.Config.Seed` and `result.Metrics.Seed`. Saving that analysis via `SaveAnalysis()` persists the generated seed so reloading reproduces the exact run.
+
+Supplying a non-finite `Seed` (such as `NaN` or `Infinity`) fails fast with an explicit validation error in both `ClusteringEngine.RunPipeline` and `SimpleVectorService`.
+
+---
+
+## 3. Bounded Sampled Silhouette Evaluation
+
+Exact silhouette calculation compares every point against all points in its own cluster and other clusters in `O(n²)` time, which stalls request threads on large corpora. `SimpleVectorService.ComputeSilhouetteScore` bounds pairwise work using a configurable sample cap.
+
+### 3.1 Sample Cap Constants & Clamping
+
+| Constant / Helper | Value / Behavior | Location |
+|---|---|---|
+| `DEFAULT_SILHOUETTE_SAMPLE_SIZE` | `2500` | `@memberjunction/ai-vectors-memory` |
+| `MIN_SILHOUETTE_SAMPLE_SIZE` | `2` | `@memberjunction/ai-vectors-memory` |
+| `MAX_SILHOUETTE_SAMPLE_SIZE` | `10_000` | `@memberjunction/ai-vectors-memory` |
+| `ClampSilhouetteSampleSize(sampleSize?)` | Clamps finite inputs to `[2, 10000]`; defaults to `2500` when omitted or non-finite | `@memberjunction/ai-vectors-memory` |
+
+### 3.2 Exact vs. Sampled Semantics
+
+- **Small datasets (`validPointCount <= sampleCap`)**: Computes the exact pairwise silhouette score across all valid points. Returns `Sampled: false` and `SampleSize: validPointCount` (reported as `silhouetteSampled: false` in `ClusterMetadata` and `SilhouetteSampled: false` in `ClusterMetrics`).
+- **Large datasets (`validPointCount > sampleCap`)**: Draws `sampleCap` valid points uniformly without replacement while guaranteeing at least one point per non-empty cluster whenever the cluster count does not exceed `sampleCap`. Evaluates pairwise silhouette strictly over the sampled subset in `O(sampleCap²)` time, returning `Sampled: true` and `SampleSize: sampleCap`.
+
+```typescript
+import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
+
+const service = new SimpleVectorService();
+// ... load vectors ...
+
+const clusters = service.KMeansCluster(4, 100, 'cosine', 0.0001, {
+    Seed: 42,
+    SilhouetteSampleSize: 2500,
+});
+
+console.log(clusters.metadata?.silhouetteScore);
+console.log(clusters.metadata?.silhouetteSampled);    // true when n > 2500
+console.log(clusters.metadata?.silhouetteSampleSize); // 2500 when sampled, else n
+```
+
+---
+
+## 4. Configuration, Persistence, and Reload in `ClusteringEngine`
+
+`ClusterConfig` supports optional `Seed?: number` and `SilhouetteSampleSize?: number`, while `ClusterMetrics` records `SilhouetteSampled?: boolean`, `SilhouetteSampleSize?: number`, and `Seed?: number`.
+
+### 4.1 Saving, Parsing, and Re-Running Analyses
+
+`ClusteringEngine` persists analyses to `MJ: Cluster Analysis` (`Configuration`, `Metrics`, `ProjectedPoints`) and child `MJ: Cluster Analysis Clusters` rows:
+
+- **`SaveAnalysis(result, config, owner, contextUser, provider)`**: Persists `result.Config.Seed` and clamped `result.Config.SilhouetteSampleSize` inside `Configuration`, and retains `SilhouetteSampled`, `SilhouetteSampleSize`, and `Seed` inside `Metrics`.
+- **`ParsePersistedConfig(configurationJson)`**: Merges saved JSON with `DefaultClusterConfig()`, preserving finite `Seed` and clamped `SilhouetteSampleSize` values while omitting them cleanly for pre-seed legacy records.
+- **`ParsePersistedMetrics(metricsJson)`**: Deserializes saved metrics and defaults `SilhouetteSampled` to `false` when absent on legacy records.
+- **`LoadAnalysisConfig(analysisID, contextUser, provider)`** and **`ReloadAndRunAnalysis(analysisID, vectorSource, contextUser, provider)`**: Load a saved `MJ: Cluster Analysis` record and re-execute the pipeline with the exact persisted `Seed` and `SilhouetteSampleSize`.
+
+```typescript
+import { ClusteringEngine, DefaultClusterConfig, InMemoryVectorSource } from '@memberjunction/clustering-engine';
+
+const engine = new ClusteringEngine();
+const source = new InMemoryVectorSource(vectors);
+
+const config = {
+    ...DefaultClusterConfig(),
+    Algorithm: 'kmeans' as const,
+    K: 4,
+    DistanceMetric: 'euclidean' as const,
+    Seed: 42,
+    SilhouetteSampleSize: 2500,
+};
+
+const initial = await engine.RunPipeline(config, source, contextUser);
+const analysisID = await engine.SaveAnalysis(
+    initial,
+    config,
+    { Name: 'Customer Segmentation', UserID: contextUser.ID },
+    contextUser,
+    provider,
+);
+
+// Re-runs with the persisted Seed and SilhouetteSampleSize
+const rerun = await engine.ReloadAndRunAnalysis(analysisID!, source, contextUser, provider);
+```
+
+---
+
+## 5. Worker-Thread Offloading
+
+`SimpleVectorService.KMeansClusterAsync` and `DBSCANClusterAsync` forward `Seed` and `SilhouetteSampleSize` on `VectorClusterJob` to any registered `BaseVectorAccelerator` (such as `WorkerPoolVectorAccelerator` in `@memberjunction/ai-vectors-memory-server`), and `SimpleVectorService.RunClusterJob` returns `SilhouetteSampled` and `SilhouetteSampleSize` on `VectorClusterJobResult` so offloaded worker runs produce the same results and metadata as in-process runs.

@@ -79,6 +79,10 @@ export interface ClusterConfig {
     Dimensions?: 2 | 3;
     /** When true, skips 2D/3D dimensionality reduction (useful for server-only clustering without scatter plots). */
     SkipProjection?: boolean;
+    /** Optional deterministic PRNG seed for reproducible k-means++, DBSCAN tie-breaking, projection, and sampled silhouette scoring. */
+    Seed?: number;
+    /** Optional sample size cap for silhouette evaluation (clamped to `[2, 10000]`; defaults to `2500`). */
+    SilhouetteSampleSize?: number;
 }
 
 /**
@@ -119,6 +123,12 @@ export interface ClusterInfo {
 export interface ClusterMetrics {
     /** Silhouette score ranging from -1 (poor) to 1 (excellent). */
     SilhouetteScore: number;
+    /** True when silhouette evaluation was performed on a bounded random sample because point count exceeded the sample cap. */
+    SilhouetteSampled?: boolean;
+    /** Number of points evaluated when computing the silhouette score (or sample cap applied when sampled). */
+    SilhouetteSampleSize?: number;
+    /** Seed used for deterministic clustering and sampled silhouette evaluation (when applicable). */
+    Seed?: number;
     /** Total number of clusters discovered. */
     ClusterCount: number;
     /** Wall-clock computation time in milliseconds. */

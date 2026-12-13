@@ -153,6 +153,7 @@ Each provider implements one or more capability interfaces from `@memberjunction
 | [Engine](./Engine/README.md) | `@memberjunction/aiengine` | | AI orchestration engine -- automatic execution of Entity AI Actions using configured models |
 | [Prompts](./Prompts/README.md) | `@memberjunction/ai-prompts` | | Prompt execution engine with hierarchical template composition, system placeholders, parallel runs, and output validation |
 | [Agents](./Agents/README.md) | `@memberjunction/ai-agents` | | Agent execution and management with metadata-driven agent types, sub-agent delegation, and [client tool invocation](./Agents/docs/CLIENT_TOOLS_GUIDE.md) for browser-side UI operations |
+| [Clustering](./Clustering/README.md) | `@memberjunction/clustering-engine` | | Deterministic K-Means and DBSCAN clustering, UMAP/PCA dimensionality reduction, sampled silhouette metrics, and `MJ: Cluster Analysis` persistence |
 
 ### Agent Management
 
@@ -177,7 +178,7 @@ Each provider implements one or more capability interfaces from `@memberjunction
 | [Vectors/Database](./Vectors/Database/README.md) | `@memberjunction/ai-vectordb` | | Vector database abstraction layer (index management, query operations) |
 | [Vectors/Sync](./Vectors/Sync/README.md) | `@memberjunction/ai-vector-sync` | | Synchronization between MJ entities and vector databases |
 | [Vectors/Dupe](./Vectors/Dupe/README.md) | `@memberjunction/ai-vector-dupe` | | Duplicate record detection using vector similarity |
-| [Vectors/Memory](./Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | | In-memory vector utilities |
+| [Vectors/Memory](./Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | | In-memory vector similarity search, deterministic seeded clustering (`CreateSeededRandom`), and bounded sampled silhouette evaluation |
 
 ### Recommendations
 

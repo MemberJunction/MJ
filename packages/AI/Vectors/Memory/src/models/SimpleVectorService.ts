@@ -25,9 +25,54 @@ import {
   VectorClusterJobResult,
   VectorSearchJob,
 } from './VectorAccelerator';
+import { CreateSeededRandom, RandomGenerator } from './SeededRandom';
 
 // Kept exported from this module too: callers have long imported it from here.
 export type { DistanceMetric } from './VectorKernels';
+
+/** Default point sample cap for silhouette scoring to prevent O(n^2) CPU stalls on large datasets. */
+export const DEFAULT_SILHOUETTE_SAMPLE_SIZE = 2500; // Bounds silhouette evaluation to ~6.25M pairs while preserving accuracy
+/** Minimum valid silhouette sample cap (at least two points are needed to compare clusters). */
+export const MIN_SILHOUETTE_SAMPLE_SIZE = 2; // Lower bound ensuring at least 2 points can be sampled across clusters
+/** Hard upper ceiling on silhouette sample size to prevent O(n^2) CPU exhaustion from caller overrides. */
+export const MAX_SILHOUETTE_SAMPLE_SIZE = 10_000; // Upper safety bound preventing runaway pairwise computation
+
+/**
+ * Clamps an optional silhouette sample size to `[MIN_SILHOUETTE_SAMPLE_SIZE, MAX_SILHOUETTE_SAMPLE_SIZE]`,
+ * falling back to {@link DEFAULT_SILHOUETTE_SAMPLE_SIZE} when omitted or non-finite.
+ *
+ * @param {number} [sampleSize] - Optional caller-supplied sample cap
+ * @returns {number} Safe positive integer sample cap in `[2, 10000]`
+ * @public
+ */
+export function ClampSilhouetteSampleSize(sampleSize?: number): number {
+  if (sampleSize === undefined || sampleSize === null || !Number.isFinite(sampleSize)) {
+    return DEFAULT_SILHOUETTE_SAMPLE_SIZE;
+  }
+  return Math.min(MAX_SILHOUETTE_SAMPLE_SIZE, Math.max(MIN_SILHOUETTE_SAMPLE_SIZE, Math.trunc(sampleSize)));
+}
+
+/**
+ * Options controlling determinism and silhouette sampling for clustering and evaluation calls.
+ */
+export interface ClusteringRunOptions {
+  /** Optional deterministic PRNG seed for k-means++ initialization, DBSCAN tie-breaking, and sampled silhouette. */
+  Seed?: number;
+  /** Optional maximum number of points sampled during silhouette evaluation (clamped to `[2, 10000]`, default `2500`). */
+  SilhouetteSampleSize?: number;
+}
+
+/**
+ * Detailed silhouette score output including whether pairwise evaluation was sampled.
+ */
+export interface SilhouetteScoreResult {
+  /** Silhouette coefficient in `[-1, 1]` (higher indicates better separation and cohesion). */
+  Score: number;
+  /** True when `n` exceeded the sample cap and evaluation ran on a random subset. */
+  Sampled: boolean;
+  /** Number of points evaluated (equals the sample cap when sampled, or `n` when exact). */
+  SampleSize: number;
+}
 
 /**
  * Construction options for {@link SimpleVectorService}.
@@ -81,6 +126,24 @@ interface MetricScorer {
 }
 
 /**
+ * Diagnostic and quality metadata returned with a {@link ClusterResult}.
+ */
+export interface ClusterMetadata {
+  /** Distance metric used */
+  metric: DistanceMetric;
+  /** Number of iterations until convergence */
+  iterations?: number;
+  /** Sum of squared distances to centroids (for K-means) */
+  inertia?: number;
+  /** Silhouette score (-1 to 1, higher is better) */
+  silhouetteScore?: number;
+  /** True when silhouette scoring used a sampled subset because point count exceeded the sample cap */
+  silhouetteSampled?: boolean;
+  /** Number of points evaluated when computing the silhouette score */
+  silhouetteSampleSize?: number;
+}
+
+/**
  * Result of clustering operations
  */
 export interface ClusterResult<TMetadata = Record<string, unknown>> {
@@ -91,16 +154,7 @@ export interface ClusterResult<TMetadata = Record<string, unknown>> {
   /** Array of vector keys identified as outliers (for DBSCAN) */
   outliers?: string[];
   /** Metadata about the clustering operation */
-  metadata?: {
-    /** Distance metric used */
-    metric: DistanceMetric;
-    /** Number of iterations until convergence */
-    iterations?: number;
-    /** Sum of squared distances to centroids (for K-means) */
-    inertia?: number;
-    /** Silhouette score (-1 to 1, higher is better) */
-    silhouetteScore?: number;
-  };
+  metadata?: ClusterMetadata;
 }
 
 /**
@@ -208,9 +262,13 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    */
   public static RunClusterJob(job: VectorClusterJob): VectorClusterJobResult {
     const service = SimpleVectorService.FromRowsView(job.Snapshot, job.Snapshot.Precision, job.Candidates);
+    const runOptions: ClusteringRunOptions | undefined =
+      job.Seed !== undefined || job.SilhouetteSampleSize !== undefined
+        ? { Seed: job.Seed, SilhouetteSampleSize: job.SilhouetteSampleSize }
+        : undefined;
     const result = job.Algorithm === 'kmeans'
-      ? service.KMeansCluster(job.K ?? 1, job.MaxIterations ?? 100, job.Metric, job.Tolerance ?? 0.0001)
-      : service.DBSCANCluster(job.Epsilon ?? 0.1, job.MinPoints ?? 1, job.Metric);
+      ? service.KMeansCluster(job.K ?? 1, job.MaxIterations ?? 100, job.Metric, job.Tolerance ?? 0.0001, runOptions)
+      : service.DBSCANCluster(job.Epsilon ?? 0.1, job.MinPoints ?? 1, job.Metric, undefined, runOptions);
     return SimpleVectorService.clusterResultToRows(result);
   }
 
@@ -1400,6 +1458,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @param {number} [maxIterations=100] - Maximum iterations before stopping
    * @param {DistanceMetric} [metric='euclidean'] - Distance metric to use
    * @param {number} [tolerance=0.0001] - Convergence tolerance
+   * @param {ClusteringRunOptions} [options] - Optional deterministic seed and silhouette sample cap
    * @returns {ClusterResult<TMetadata>} Clustering results with assignments and centroids
    * 
    * @example
@@ -1417,7 +1476,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     k: number,
     maxIterations: number = 100,
     metric: DistanceMetric = 'euclidean',
-    tolerance: number = 0.0001
+    tolerance: number = 0.0001,
+    options?: ClusteringRunOptions
   ): ClusterResult<TMetadata> {
     if (k <= 0 || k > this.store.Size) {
       throw new Error(`Invalid k: ${k}. Must be between 1 and ${this.store.Size}`);
@@ -1426,8 +1486,9 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     // Non-empty: the k check above rejects an empty store.
     const rows = this.store.LiveRows();
     const scorer = this.createScorer(metric);
+    const rng: RandomGenerator = options?.Seed !== undefined ? CreateSeededRandom(options.Seed) : () => Math.random();
     // Initialize centroids using K-Means++
-    const centroids = this.initializeKMeansPlusPlus(rows, k, scorer);
+    const centroids = this.initializeKMeansPlusPlus(rows, k, scorer, rng);
     let assignments: Int32Array | null = null;
     let iterations = 0;
     let converged = false;
@@ -1453,7 +1514,16 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       iterations++;
     }
 
-    return this.buildKMeansResult(rows, assignments ?? this.assignToNearestCentroid(rows, centroids, scorer), centroids, k, metric, iterations, scorer);
+    return this.buildKMeansResult(
+      rows,
+      assignments ?? this.assignToNearestCentroid(rows, centroids, scorer),
+      centroids,
+      k,
+      metric,
+      iterations,
+      scorer,
+      options
+    );
   }
 
   /** Assembles the K-Means result: members per cluster in insertion order, inertia, silhouette. */
@@ -1464,7 +1534,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     k: number,
     metric: DistanceMetric,
     iterations: number,
-    scorer: MetricScorer
+    scorer: MetricScorer,
+    options?: ClusteringRunOptions
   ): ClusterResult<TMetadata> {
     const clusters = new Map<number, string[]>();
     for (let i = 0; i < k; i++) {
@@ -1483,6 +1554,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
 
     const publicCentroids = new Map<number, number[]>();
     centroids.forEach((centroid, id) => publicCentroids.set(id, Array.from(centroid.Values)));
+    const silhouette = this.ComputeSilhouetteScore({ clusters, centroids: publicCentroids }, metric, options);
     return {
       clusters,
       centroids: publicCentroids,
@@ -1490,7 +1562,9 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
         metric,
         iterations,
         inertia,
-        silhouetteScore: this.SilhouetteScore({ clusters, centroids: publicCentroids }, metric)
+        silhouetteScore: silhouette.Score,
+        silhouetteSampled: silhouette.Sampled,
+        silhouetteSampleSize: silhouette.SampleSize,
       }
     };
   }
@@ -1501,11 +1575,16 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * 
    * @private
    */
-  private initializeKMeansPlusPlus(rows: Int32Array, k: number, scorer: MetricScorer): Map<number, Centroid> {
+  private initializeKMeansPlusPlus(
+    rows: Int32Array,
+    k: number,
+    scorer: MetricScorer,
+    rng: RandomGenerator
+  ): Map<number, Centroid> {
     const centroids = new Map<number, Centroid>();
 
     // Choose first centroid randomly
-    const firstIdx = Math.floor(Math.random() * rows.length);
+    const firstIdx = Math.floor(rng() * rows.length);
     centroids.set(0, this.centroidFromRow(rows[firstIdx]));
 
     // Choose remaining centroids
@@ -1524,7 +1603,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       for (let j = 0; j < distances.length; j++) {
         sumSquaredDist += distances[j] * distances[j];
       }
-      const threshold = Math.random() * sumSquaredDist;
+      const threshold = rng() * sumSquaredDist;
       let cumSum = 0;
 
       for (let j = 0; j < rows.length; j++) {
@@ -1533,6 +1612,9 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
           centroids.set(i, this.centroidFromRow(rows[j]));
           break;
         }
+      }
+      if (!centroids.has(i)) {
+        centroids.set(i, this.centroidFromRow(rows[rows.length - 1]));
       }
     }
 
@@ -1705,6 +1787,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @param {number} minPoints - Minimum number of points to form a dense region
    * @param {DistanceMetric} [metric='euclidean'] - Distance metric to use
    * @param {(metadata: TMetadata) => boolean} [filter] - Optional filter to pre-filter vectors by metadata before clustering
+   * @param {ClusteringRunOptions} [options] - Optional deterministic seed and silhouette sample cap
    * @returns {ClusterResult<TMetadata>} Clustering results with outliers identified
    *
    * @example
@@ -1730,7 +1813,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     epsilon: number,
     minPoints: number,
     metric: DistanceMetric = 'euclidean',
-    filter?: (metadata: TMetadata) => boolean
+    filter?: (metadata: TMetadata) => boolean,
+    options?: ClusteringRunOptions
   ): ClusterResult<TMetadata> {
     if (epsilon <= 0 || epsilon >= 1) {
       throw new Error('Epsilon must be between 0 and 1 (exclusive)');
@@ -1739,11 +1823,13 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       throw new Error('MinPoints must be positive');
     }
 
+    const rng = options?.Seed !== undefined ? CreateSeededRandom(options.Seed) : undefined;
     // Pre-filter vectors if filter provided
     const rows = filter ? this.filterRows(filter) : this.store.LiveRows();
+    const visitOrder = rng ? this.shuffleRows(rows, rng) : rows;
 
     // Build neighborhood map for efficiency (using filtered rows)
-    const neighborhoods = this.buildNeighborhoods(rows, 1 - epsilon, metric, filter);
+    const neighborhoods = this.buildNeighborhoods(rows, 1 - epsilon, metric, filter, rng);
 
     const visited = new Uint8Array(this.store.RowCount);
     const clustered = new Uint8Array(this.store.RowCount);
@@ -1752,8 +1838,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     let clusterId = 0;
 
     // DBSCAN algorithm
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
+    for (let i = 0; i < visitOrder.length; i++) {
+      const row = visitOrder[i];
       if (visited[row]) continue;
       visited[row] = 1;
       const neighbors = neighborhoods[row]!;
@@ -1772,35 +1858,80 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
 
     // Remove outliers that were later added to clusters
     const finalOutliers = outliers.filter(row => !clustered[row]).map(row => this.store.KeyAt(row) as string);
+    const silhouette = clusters.size > 0
+      ? this.ComputeSilhouetteScore({ clusters, outliers: finalOutliers }, metric, options)
+      : undefined;
 
     return {
       clusters,
       outliers: finalOutliers,
       metadata: {
         metric,
-        silhouetteScore: clusters.size > 0 ? 
-          this.SilhouetteScore({ clusters, outliers: finalOutliers }, metric) : 
-          undefined
+        silhouetteScore: silhouette?.Score,
+        ...(silhouette !== undefined ? {
+          silhouetteSampled: silhouette.Sampled,
+          silhouetteSampleSize: silhouette.SampleSize,
+        } : {}),
       }
     };
   }
 
   /**
+   * Returns a Fisher-Yates shuffled copy of `rows` using `rng`.
+   */
+  private shuffleRows(rows: Int32Array, rng: RandomGenerator): Int32Array {
+    const copy = Int32Array.from(rows);
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  /**
+   * Breaks equal-score ties in a ranked neighbor list using `rng`.
+   */
+  private shuffleTiedNeighbors(rows: Int32Array, scores: ArrayLike<number>, rng: RandomGenerator): Int32Array {
+    const copy = Int32Array.from(rows);
+    let i = 0;
+    while (i < copy.length) {
+      let end = i + 1;
+      while (end < copy.length && scores[end] === scores[i]) {
+        end++;
+      }
+      for (let k = end - 1; k > i; k--) {
+        const j = i + Math.floor(rng() * (k - i + 1));
+        const tmp = copy[k];
+        copy[k] = copy[j];
+        copy[j] = tmp;
+      }
+      i = end;
+    }
+    return copy;
+  }
+
+  /**
    * Each row's neighbours — every row in `rows` scoring at least
-   * `similarityThreshold` (itself included) — ranked highest first, ties in
-   * insertion order. Indexed by row.
+   * `similarityThreshold` (itself included) — ranked highest first, ties broken
+   * by `rng` when supplied or insertion order otherwise. Indexed by row.
    */
   private buildNeighborhoods(
     rows: Int32Array,
     similarityThreshold: number,
     metric: DistanceMetric,
-    filter: ((metadata: TMetadata) => boolean) | undefined
+    filter: ((metadata: TMetadata) => boolean) | undefined,
+    rng?: RandomGenerator
   ): Array<Int32Array | undefined> {
     const neighborhoods: Array<Int32Array | undefined> = new Array(this.store.RowCount);
     if (this.usesCustomMetric) {
       for (let i = 0; i < rows.length; i++) {
         const neighbors = this.FindNearest(this.store.ReadRow(rows[i]), rows.length, similarityThreshold, metric, filter);
-        neighborhoods[rows[i]] = Int32Array.from(neighbors, n => this.store.RowOf(n.key) as number);
+        const neighborRows = Int32Array.from(neighbors, n => this.store.RowOf(n.key) as number);
+        neighborhoods[rows[i]] = rng
+          ? this.shuffleTiedNeighbors(neighborRows, neighbors.map(n => n.score), rng)
+          : neighborRows;
       }
       return neighborhoods;
     }
@@ -1815,7 +1946,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
         TopK: null,
         Threshold: similarityThreshold,
       });
-      neighborhoods[row] = ranked.Rows;
+      neighborhoods[row] = rng ? this.shuffleTiedNeighbors(ranked.Rows, ranked.Scores, rng) : ranked.Rows;
     }
     return neighborhoods;
   }
@@ -2047,6 +2178,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * 
    * @param {ClusterResult<TMetadata>} clusterResult - The clustering result
    * @param {DistanceMetric} [metric='euclidean'] - Distance metric to use
+   * @param {ClusteringRunOptions} [options] - Optional deterministic seed and silhouette sample cap
    * @returns {number} Silhouette score (-1 to 1, higher is better)
    * 
    * @example
@@ -2063,20 +2195,71 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    */
   public SilhouetteScore(
     clusterResult: ClusterResult<TMetadata>,
-    metric: DistanceMetric = 'euclidean'
+    metric: DistanceMetric = 'euclidean',
+    options?: ClusteringRunOptions
+  ): number {
+    return this.ComputeSilhouetteScore(clusterResult, metric, options).Score;
+  }
+
+  /**
+   * Calculates the Silhouette Score along with sampling metadata. When total
+   * stored points exceed `options.SilhouetteSampleSize` (default {@link DEFAULT_SILHOUETTE_SAMPLE_SIZE}),
+   * evaluates pairwise distances on a bounded random sample in `O(sampleSize^2)` time
+   * and marks `Sampled: true`.
+   *
+   * @param {ClusterResult<TMetadata>} clusterResult - The clustering result
+   * @param {DistanceMetric} [metric='euclidean'] - Distance metric to use
+   * @param {ClusteringRunOptions} [options] - Optional seed and silhouette sample cap
+   * @returns {SilhouetteScoreResult} Silhouette score plus `Sampled` and `SampleSize` flags
+   * @public
+   * @method
+   */
+  public ComputeSilhouetteScore(
+    clusterResult: ClusterResult<TMetadata>,
+    metric: DistanceMetric = 'euclidean',
+    options?: ClusteringRunOptions
+  ): SilhouetteScoreResult {
+    const rng: RandomGenerator = options?.Seed !== undefined ? CreateSeededRandom(options.Seed) : () => Math.random();
+    const sampleCap = ClampSilhouetteSampleSize(options?.SilhouetteSampleSize);
+    const rowsByCluster = new Map<number, Int32Array>();
+    let validPointCount = 0;
+    clusterResult.clusters.forEach((members, clusterId) => {
+      const rows = this.rowsForKeys(members);
+      rowsByCluster.set(clusterId, rows);
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i] >= 0) validPointCount++;
+      }
+    });
+
+    if (validPointCount === 0) {
+      return { Score: 0, Sampled: false, SampleSize: 0 };
+    }
+
+    if (validPointCount <= sampleCap) {
+      const score = this.computeExactSilhouette(clusterResult.clusters, rowsByCluster, metric);
+      return { Score: score, Sampled: false, SampleSize: validPointCount };
+    }
+
+    const sampledRowsByCluster = this.sampleRowsByCluster(rowsByCluster, sampleCap, rng);
+    const score = this.computeSampledSilhouette(sampledRowsByCluster, metric);
+    return { Score: score, Sampled: true, SampleSize: sampleCap };
+  }
+
+  /** Computes exact pairwise silhouette score across every member of every cluster. */
+  private computeExactSilhouette(
+    clusters: Map<number, string[]>,
+    rowsByCluster: Map<number, Int32Array>,
+    metric: DistanceMetric
   ): number {
     const scores: number[] = [];
     const scorer = this.createScorer(metric);
-    const rowsByCluster = new Map<number, Int32Array>();
-    clusterResult.clusters.forEach((members, clusterId) => rowsByCluster.set(clusterId, this.rowsForKeys(members)));
 
-    clusterResult.clusters.forEach((members, clusterId) => {
+    clusters.forEach((members, clusterId) => {
       const memberRows = rowsByCluster.get(clusterId)!;
       for (let m = 0; m < members.length; m++) {
         const row = memberRows[m];
         if (row < 0) continue;
 
-        // Calculate a(i): average distance to other points in same cluster
         let a = 0;
         if (members.length > 1) {
           let sum = 0;
@@ -2086,32 +2269,126 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
             sum += memberRows[o] >= 0 ? 1 - scorer.RowVsRow(row, memberRows[o]) : 0;
             count++;
           }
-          a = sum / count;
+          a = count > 0 ? sum / count : 0;
         }
 
-        // Calculate b(i): minimum average distance to points in other clusters
-        let b = Infinity;
-        rowsByCluster.forEach((otherRows, otherClusterId) => {
-          if (otherClusterId === clusterId || otherRows.length === 0) return;
-          let sum = 0;
-          for (let o = 0; o < otherRows.length; o++) {
-            sum += otherRows[o] >= 0 ? 1 - scorer.RowVsRow(row, otherRows[o]) : 0;
-          }
-          b = Math.min(b, sum / otherRows.length);
-        });
-
-        // Calculate silhouette coefficient for this point
+        const b = this.nearestOtherClusterDistance(row, clusterId, rowsByCluster, scorer);
         if (b !== Infinity) {
-          const s = (b - a) / Math.max(a, b);
-          scores.push(s);
+          const denom = Math.max(a, b);
+          scores.push(denom === 0 ? 0 : (b - a) / denom);
         }
       }
     });
-    
-    // Return average silhouette score
-    return scores.length > 0 ? 
-      scores.reduce((sum, s) => sum + s, 0) / scores.length : 
-      0;
+
+    return scores.length > 0 ? scores.reduce((sum, s) => sum + s, 0) / scores.length : 0;
+  }
+
+  /** Computes silhouette score over a bounded sampled map of valid rows per cluster. */
+  private computeSampledSilhouette(
+    sampledRowsByCluster: Map<number, Int32Array>,
+    metric: DistanceMetric
+  ): number {
+    if (sampledRowsByCluster.size < 2) {
+      return 0;
+    }
+    const scores: number[] = [];
+    const scorer = this.createScorer(metric);
+
+    sampledRowsByCluster.forEach((memberRows, clusterId) => {
+      for (let m = 0; m < memberRows.length; m++) {
+        const row = memberRows[m];
+        let a = 0;
+        if (memberRows.length > 1) {
+          let sum = 0;
+          for (let o = 0; o < memberRows.length; o++) {
+            if (o === m) continue;
+            sum += 1 - scorer.RowVsRow(row, memberRows[o]);
+          }
+          a = sum / (memberRows.length - 1);
+        }
+
+        const b = this.nearestOtherClusterDistance(row, clusterId, sampledRowsByCluster, scorer);
+        if (b !== Infinity) {
+          const denom = Math.max(a, b);
+          scores.push(denom === 0 ? 0 : (b - a) / denom);
+        }
+      }
+    });
+
+    return scores.length > 0 ? scores.reduce((sum, s) => sum + s, 0) / scores.length : 0;
+  }
+
+  /** Computes minimum average distance from `row` to any other non-empty cluster. */
+  private nearestOtherClusterDistance(
+    row: number,
+    ownClusterId: number,
+    rowsByCluster: Map<number, Int32Array>,
+    scorer: MetricScorer
+  ): number {
+    let b = Infinity;
+    rowsByCluster.forEach((otherRows, otherClusterId) => {
+      if (otherClusterId === ownClusterId || otherRows.length === 0) return;
+      let sum = 0;
+      for (let o = 0; o < otherRows.length; o++) {
+        sum += otherRows[o] >= 0 ? 1 - scorer.RowVsRow(row, otherRows[o]) : 0;
+      }
+      b = Math.min(b, sum / otherRows.length);
+    });
+    return b;
+  }
+
+  /**
+   * Draws up to `sampleCap` valid rows uniformly without replacement (ensuring at least
+   * one point per non-empty cluster when `clusterCount <= sampleCap`).
+   */
+  private sampleRowsByCluster(
+    rowsByCluster: Map<number, Int32Array>,
+    sampleCap: number,
+    rng: RandomGenerator
+  ): Map<number, Int32Array> {
+    const validClusters: Array<{ clusterId: number; rows: number[] }> = [];
+    rowsByCluster.forEach((rows, clusterId) => {
+      const valid: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i] >= 0) valid.push(rows[i]);
+      }
+      if (valid.length > 0) validClusters.push({ clusterId, rows: valid });
+    });
+
+    const sampledLists = new Map<number, number[]>();
+    const pool: Array<{ clusterId: number; row: number }> = [];
+    let pickedCount = 0;
+
+    if (validClusters.length <= sampleCap) {
+      for (const entry of validClusters) {
+        const pickIdx = Math.floor(rng() * entry.rows.length);
+        sampledLists.set(entry.clusterId, [entry.rows[pickIdx]]);
+        pickedCount++;
+        for (let i = 0; i < entry.rows.length; i++) {
+          if (i !== pickIdx) pool.push({ clusterId: entry.clusterId, row: entry.rows[i] });
+        }
+      }
+    } else {
+      for (const entry of validClusters) {
+        for (const row of entry.rows) {
+          pool.push({ clusterId: entry.clusterId, row });
+        }
+      }
+    }
+
+    const remainingNeeded = Math.min(sampleCap - pickedCount, pool.length);
+    for (let i = 0; i < remainingNeeded; i++) {
+      const j = i + Math.floor(rng() * (pool.length - i));
+      const chosen = pool[j];
+      pool[j] = pool[i];
+      const bucket = sampledLists.get(chosen.clusterId);
+      if (bucket) bucket.push(chosen.row);
+      else sampledLists.set(chosen.clusterId, [chosen.row]);
+    }
+
+    const result = new Map<number, Int32Array>();
+    sampledLists.forEach((rows, clusterId) => result.set(clusterId, Int32Array.from(rows)));
+    return result;
   }
 
   /**
@@ -2131,6 +2408,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
    * @param {number} minK - Minimum number of clusters to test
    * @param {number} maxK - Maximum number of clusters to test
    * @param {DistanceMetric} [metric='euclidean'] - Distance metric to use
+   * @param {ClusteringRunOptions} [options] - Optional deterministic seed and silhouette sample cap
    * @returns {Map<number, number>} Map of k values to inertias
    * 
    * @example
@@ -2148,7 +2426,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
   public ElbowMethod(
     minK: number,
     maxK: number,
-    metric: DistanceMetric = 'euclidean'
+    metric: DistanceMetric = 'euclidean',
+    options?: ClusteringRunOptions
   ): Map<number, number> {
     if (minK < 1 || maxK > this.store.Size || minK > maxK) {
       throw new Error('Invalid k range');
@@ -2157,7 +2436,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     const results = new Map<number, number>();
     
     for (let k = minK; k <= maxK; k++) {
-      const clusterResult = this.KMeansCluster(k, 100, metric);
+      const clusterResult = this.KMeansCluster(k, 100, metric, 0.0001, options);
       results.set(k, clusterResult.metadata?.inertia || 0);
     }
     
@@ -2167,7 +2446,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
   /**
    * Async form of {@link KMeansCluster} with identical arguments and results.
    * On a server host with a worker-pool accelerator the whole run — including
-   * the O(n²) silhouette score — happens on a worker thread, so a large
+   * the silhouette score — happens on a worker thread, so a large
    * clustering request does not stall every other request on the process.
    *
    * @public
@@ -2177,18 +2456,22 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     k: number,
     maxIterations: number = 100,
     metric: DistanceMetric = 'euclidean',
-    tolerance: number = 0.0001
+    tolerance: number = 0.0001,
+    options?: ClusteringRunOptions
   ): Promise<ClusterResult<TMetadata>> {
     if (k <= 0 || k > this.store.Size) {
       throw new Error(`Invalid k: ${k}. Must be between 1 and ${this.store.Size}`);
     }
-    if (this.usesCustomMetric) return this.KMeansCluster(k, maxIterations, metric, tolerance);
+    if (this.usesCustomMetric) return this.KMeansCluster(k, maxIterations, metric, tolerance, options);
     const keys = this.store.Keys;
     const offloaded = await this.accelerator.ClusterAsync({
       Snapshot: this.store.Snapshot(), Candidates: null, Algorithm: 'kmeans',
       Metric: metric, K: k, MaxIterations: maxIterations, Tolerance: tolerance,
+      Seed: options?.Seed, SilhouetteSampleSize: options?.SilhouetteSampleSize,
     });
-    return offloaded ? this.clusterResultFromRows(offloaded, keys, metric) : this.KMeansCluster(k, maxIterations, metric, tolerance);
+    return offloaded
+      ? this.clusterResultFromRows(offloaded, keys, metric)
+      : this.KMeansCluster(k, maxIterations, metric, tolerance, options);
   }
 
   /**
@@ -2203,7 +2486,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     epsilon: number,
     minPoints: number,
     metric: DistanceMetric = 'euclidean',
-    filter?: (metadata: TMetadata) => boolean
+    filter?: (metadata: TMetadata) => boolean,
+    options?: ClusteringRunOptions
   ): Promise<ClusterResult<TMetadata>> {
     if (epsilon <= 0 || epsilon >= 1) {
       throw new Error('Epsilon must be between 0 and 1 (exclusive)');
@@ -2211,13 +2495,16 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     if (minPoints <= 0) {
       throw new Error('MinPoints must be positive');
     }
-    if (this.usesCustomMetric) return this.DBSCANCluster(epsilon, minPoints, metric, filter);
+    if (this.usesCustomMetric) return this.DBSCANCluster(epsilon, minPoints, metric, filter, options);
     const keys = this.store.Keys;
     const offloaded = await this.accelerator.ClusterAsync({
       Snapshot: this.store.Snapshot(), Candidates: filter ? this.filterRows(filter) : null, Algorithm: 'dbscan',
       Metric: metric, Epsilon: epsilon, MinPoints: minPoints,
+      Seed: options?.Seed, SilhouetteSampleSize: options?.SilhouetteSampleSize,
     });
-    return offloaded ? this.clusterResultFromRows(offloaded, keys, metric) : this.DBSCANCluster(epsilon, minPoints, metric, filter);
+    return offloaded
+      ? this.clusterResultFromRows(offloaded, keys, metric)
+      : this.DBSCANCluster(epsilon, minPoints, metric, filter, options);
   }
 
   /** Converts a key-based result whose keys are `String(row)` (see {@link FromRowsView}) into rows. */
@@ -2232,6 +2519,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       Iterations: result.metadata?.iterations,
       Inertia: result.metadata?.inertia,
       SilhouetteScore: result.metadata?.silhouetteScore,
+      SilhouetteSampled: result.metadata?.silhouetteSampled,
+      SilhouetteSampleSize: result.metadata?.silhouetteSampleSize,
     };
   }
 
@@ -2261,6 +2550,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     if (result.Outliers) mapped.outliers = toKeys(result.Outliers);
     if (result.Iterations !== undefined) mapped.metadata!.iterations = result.Iterations;
     if (result.Inertia !== undefined) mapped.metadata!.inertia = result.Inertia;
+    if (result.SilhouetteSampled !== undefined) mapped.metadata!.silhouetteSampled = result.SilhouetteSampled;
+    if (result.SilhouetteSampleSize !== undefined) mapped.metadata!.silhouetteSampleSize = result.SilhouetteSampleSize;
     return mapped;
   }
 

@@ -272,7 +272,7 @@ The engine is **always** present — it's the home of the logic. Everything else
 - `AutotagPipelineResolver.ts` — fire-and-forget pipeline kickoff with per-request provider capture.
 - `ComponentRegistryResolver.ts` — query delegating to a metadata engine.
 
-**Engines** — `ClusteringEngine` (`@memberjunction/clustering-engine`), `SearchEngine` (`@memberjunction/search-engine`), and the `-engine-base` browser-safe split (`tag-engine-base`, `ai-engine-base`).
+**Engines** — `ClusteringEngine` (`@memberjunction/clustering-engine`, see the [Vector Clustering Guide](CLUSTERING_GUIDE.md)), `SearchEngine` (`@memberjunction/search-engine`), and the `-engine-base` browser-safe split (`tag-engine-base`, `ai-engine-base`).
 
 ---
 
