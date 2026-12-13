@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, NO_ERRORS_SCHEMA, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,9 +6,11 @@ import { EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewRes
 import { ExportService } from '@memberjunction/ng-export-service';
 import type { ListManagementDialogConfig } from '@memberjunction/ng-list-management';
 import { RecordComparisonService } from '@memberjunction/ng-record-merge';
-import { CreateFakeProvider, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { CreateFakeProvider, RenderComponentFixture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import type { ViewingRecord } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../entity-data-grid/entity-data-grid.component';
+import { GridBulkEditDialogComponent } from '../entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
+import { GridContextMenuComponent } from '../entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { GridViewType } from '../view-types/descriptors/grid-view-type';
 import { GridViewRendererComponent } from '../view-types/renderers/grid-view-renderer.component';
 import { EntityViewerComponent } from './entity-viewer.component';
@@ -31,6 +33,31 @@ class ListDialogStub {
   @Input() config: ListManagementDialogConfig | null = null;
   @Output() cancel = new EventEmitter<void>();
 }
+
+// Keep the viewer, renderer and toolbar real. Only replace unrelated controls and the grid canvas.
+@Component({
+  standalone: true, selector: 'ag-grid-angular', template: '',
+  inputs: [
+    'theme', 'columnDefs', 'rowData', 'defaultColDef', 'rowSelection', 'getRowId', 'suppressCellFocus',
+    'rowHeight', 'headerHeight', 'rowModelType', 'cacheBlockSize', 'maxBlocksInCache', 'infiniteInitialRowCount', 'cacheOverflowSize',
+  ],
+})
+class GridCanvasStub {}
+
+@Component({ standalone: true, selector: 'mj-view-type-switcher', template: '', inputs: ['Provider', 'Entity', 'ActiveViewTypeID'] })
+class ViewSwitcherStub {}
+
+@Component({ standalone: true, selector: 'mj-recycle-bin-chip', template: '', inputs: ['Provider', 'EntityName'] })
+class RecycleChipStub {}
+
+@Component({ standalone: true, selector: 'mj-pagination', template: '', inputs: ['IsLoading', 'PageNumber', 'PageSize', 'TotalRowCount'] })
+class PaginationStub {}
+
+@Component({ standalone: true, selector: 'mj-export-dialog', template: '', inputs: ['config', 'visible'] })
+class ExportDialogStub {}
+
+@Component({ standalone: true, selector: 'mj-ev-confirm-dialog', template: '', inputs: ['IsOpen', 'Message'] })
+class ConfirmDialogStub {}
 
 function orders(composite = false, extraColumns = 0): EntityInfo {
   return new EntityInfo({
@@ -81,10 +108,14 @@ function mount(entity = orders(), source: ViewingRecord[] = rows, view?: typeof 
     },
   });
   TestBed.configureTestingModule({
-    imports: [ListDialogStub],
+    imports: [
+      ListDialogStub, GridCanvasStub, ViewSwitcherStub, RecycleChipStub, PaginationStub, ExportDialogStub, ConfirmDialogStub,
+      StubLoadingComponent, StubEmptyStateComponent, GridContextMenuComponent, GridBulkEditDialogComponent,
+    ],
     declarations: [EntityViewerComponent, GridViewRendererComponent, EntityDataGridComponent],
     providers: [{ provide: ExportService, useValue: {} }, { provide: RecordComparisonService, useValue: {} }],
-    schemas: [NO_ERRORS_SCHEMA],
+    errorOnUnknownElements: true,
+    errorOnUnknownProperties: true,
   });
   // Skip registry lookup during initial load. ngAfterViewInit mounts and wires the supplied descriptor.
   vi.spyOn(EntityViewerComponent.prototype, 'ngOnInit').mockImplementation(() => {});
