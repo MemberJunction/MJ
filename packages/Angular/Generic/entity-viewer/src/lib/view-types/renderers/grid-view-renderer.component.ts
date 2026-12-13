@@ -2085,12 +2085,13 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     const name = entity.NameField;
     const label = name && !name.IsBinaryFieldType && entity.IsFieldReadableByUser(name.Name, this.ProviderToUse?.CurrentUser)
       ? name.Name : null;
-    const recordDisplayNames = records.map((record, index) => {
+    // The built-in dialog only renders a name for single selections.
+    const recordDisplayNames = projected && records.length > 1 ? undefined : records.map((record, index) => {
       if (label && record[label] != null) return String(record[label]);
       return projected ? recordIds[index] : BuildPkString(record, entity) || 'Unknown';
     });
     const recordCount = records.length;
-    const dialogTitle = recordCount === 1 ? `Manage Lists for "${recordDisplayNames[0]}"` : `Add ${recordCount} Records to List`;
+    const dialogTitle = recordCount === 1 ? `Manage Lists for "${recordDisplayNames?.[0]}"` : `Add ${recordCount} Records to List`;
 
     this.listManagementConfig = {
       mode: 'manage',

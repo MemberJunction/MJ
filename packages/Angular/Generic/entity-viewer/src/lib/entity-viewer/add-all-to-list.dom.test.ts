@@ -151,13 +151,13 @@ describe('Add all matching rows to a list', () => {
     await vi.waitFor(() => expect(grid.IsPreparingAddToList).toBe(false));
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
-      Fields: ['OrderCode', 'LineNo', 'Title'], ResultType: 'simple', MaxRows: 100_000, StartRow: 0, BypassCache: true,
+      Fields: ['OrderCode', 'LineNo', 'Title'], ResultType: 'simple', MaxRows: 100_001, StartRow: 0, BypassCache: true,
     });
-    expect(calls[0].SkipTotalRowCount).not.toBe(true);
+    expect(calls[0].SkipTotalRowCount).toBe(true);
     expect(dialog()?.Provider).toBe(provider);
     expect(dialog()?.config).toMatchObject({
       recordIds: ['OrderCode|abC||LineNo|0', 'OrderCode|ABC||LineNo|3'],
-      recordDisplayNames: ['First', 'Second'], dialogTitle: 'Add 2 Records to List',
+      recordDisplayNames: undefined, dialogTitle: 'Add 2 Records to List',
     });
     dialog()?.cancel.emit();
     expect(dialog()).toBeUndefined();
@@ -191,7 +191,7 @@ describe('Add all matching rows to a list', () => {
       expect(full.ViewID).toBeUndefined();
       expect(full.Fields).toBeUndefined();
     }
-    expect(list).toEqual({ ...full, Fields: ['OrderCode', 'Title'], BypassCache: true });
+    expect(list).toEqual({ ...full, Fields: ['OrderCode', 'Title'], MaxRows: 100_001, SkipTotalRowCount: true, BypassCache: true });
     expect(Object.keys(exported[0])).toHaveLength(80);
     expect(responses[1]).toEqual(exported.map(({ OrderCode, Title }) => ({ OrderCode, Title })));
     expect(dialog()?.config?.recordIds).toEqual(exported.map(row => row.OrderCode));
@@ -222,10 +222,10 @@ describe('Add all matching rows to a list', () => {
   });
 
   it('keeps a null label paired with its own compact identifier', async () => {
-    const { grid, dialog } = mount(orders(), [{ ...rows[0], Title: null }, rows[1]]);
+    const { grid, dialog } = mount(orders(), [{ ...rows[0], Title: null }]);
     await grid.OnAddToListClick();
     expect(dialog()?.config).toMatchObject({
-      recordIds: ['abC', 'ABC'], recordDisplayNames: ['abC', 'Second'],
+      recordIds: ['abC'], recordDisplayNames: ['abC'],
     });
   });
 
@@ -347,7 +347,7 @@ describe('Add all matching rows to a list', () => {
       const matches = Array.from({ length: Math.min(params.MaxRows ?? 0, 100_001) }, (_, i) => ({
         OrderCode: `C${i}`, Title: `Record ${i}`,
       }));
-      return runResult(matches, 100_001);
+      return { ...runResult(matches), TotalRowCount: undefined };
     });
     Object.assign(provider, { RunView: run });
     const pending = grid.OnAddToListClick();
@@ -355,9 +355,10 @@ describe('Add all matching rows to a list', () => {
     await Promise.all([pending, grid.OnAddToListClick()]);
     expect(run).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining(`${(100_000).toLocaleString()} of ${(100_001).toLocaleString()}`), 'warning', expect.any(Number),
+      expect.stringContaining(`first ${(100_000).toLocaleString()} matching records`), 'warning', expect.any(Number),
     );
     const ids = dialog()?.config?.recordIds;
+    expect(dialog()?.config?.recordDisplayNames).toBeUndefined();
     expect(ids).toHaveLength(100_000);
     expect(ids?.[0]).toBe('C0');
     expect(ids?.[99_999]).toBe('C99999');

@@ -1551,6 +1551,13 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (rows.some(row => keys.some(key => row[key.Name] == null || row[key.Name] === ''))) {
       throw new Error('List results contain an incomplete primary key.');
     }
+    if (rows.length > cap) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `This operation is limited to the first ${cap.toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
+        'warning', 6000
+      );
+      return rows.slice(0, cap);
+    }
     this.warnIfCapped(result);
     return rows;
   };
@@ -1577,9 +1584,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       ...this.BuildViewTargetParams(entity),
       // Property and runtime-compiled views supply full Fields in the target. Override those last.
       // BypassCache reaches the server through GraphQL. Avoid caching a wide copy of this one-off read.
-      ...(fields ? { Fields: fields, BypassCache: true } : {}),
+      ...(fields ? { Fields: fields, SkipTotalRowCount: true, BypassCache: true } : {}),
       ResultType: 'simple',
-      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS,
+      // One extra row detects overflow in the same read. Exports and full-record listeners retain the exact total.
+      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS + (fields ? 1 : 0),
       StartRow: 0,
       OrderBy: this.resolveOrderBy(),
       UserSearchString: this.EffectiveConfig.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
