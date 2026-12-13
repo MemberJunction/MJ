@@ -9,7 +9,7 @@ MemberJunction provides an isomorphic, multi-layer clustering stack spanning low
 | Layer | Package | Primary Exports | Responsibilities |
 |---|---|---|---|
 | **Vector Kernel & Clustering Primitives** | `@memberjunction/ai-vectors-memory` | `SimpleVectorService`, `CreateSeededRandom`, `ClampSilhouetteSampleSize`, `BaseVectorAccelerator` | In-memory storage, distance metrics, K-Means (K-Means++), X-Means BIC splitting, DBSCAN, `SuggestK` (silhouette/xmeans/elbow), sampled silhouette evaluation, worker job dispatching |
-| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `BaseClusterAlgorithm`, `IClusterAlgorithmDriver`, `InProcessClusterDriver`, `VectorClusterResult`, `ClusterDriverCapabilities`, `ClusterDriverContext`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `ClusterStageTimingsMs`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, pluggable ClassFactory clustering drivers, auto-K selection, per-stage latency telemetry, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
+| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `BaseClusterAlgorithm`, `IClusterAlgorithmDriver`, `InProcessClusterDriver`, `VectorClusterResult`, `ClusterDriverCapabilities`, `ClusterDriverContext`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `ClusterStageTimingsMs`, `InMemoryVectorSource`, `EntityDocumentVectorSource`, `NormalizeVectorL2`, `NormalizeBatchL2`, `NormalizeCentroidsL2` | End-to-end pipeline execution, pluggable ClassFactory clustering drivers (batch and `ClusterStream`), keyset `AfterKey` vector streaming, L2/cosine normalization, auto-K selection, per-stage latency telemetry, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
 | **Transport & UI** | `@memberjunction/graphql-dataprovider`, `@memberjunction/ng-clustering` | `GraphQLClusterClient`, `<mj-cluster-scatter>`, `<mj-cluster-config-panel>` | Client-decoupled GraphQL execution and interactive 2D/3D scatter visualization |
 
 For server-side acceleration (worker-thread pools and native backends), `@memberjunction/ai-vectors-memory-server` plugs into `BaseVectorAccelerator` and executes `SimpleVectorService.RunClusterJob(job)` using the same options and deterministic behavior.
@@ -171,8 +171,8 @@ node packages/AI/Clustering/benchmarks/stage-timings.mjs
 
 | Export | Kind | Purpose |
 |---|---|---|
-| `IClusterAlgorithmDriver` | Interface | Public driver contract (`DriverKey`, `Capabilities`, `Cluster(vectors, config, context?)`) |
-| `BaseClusterAlgorithm` | Abstract class (`@RequiresSubclass()`) | Enforces `AbortSignal` cancellation, `ClusterDriverContext` bounds, and capability checks before calling `DoCluster()` |
+| `IClusterAlgorithmDriver` | Interface | Public driver contract (`DriverKey`, `Capabilities`, `Cluster(vectors, config, context?)`, optional `ClusterStream(vectorStream, config, context?)`) |
+| `BaseClusterAlgorithm` | Abstract class (`@RequiresSubclass()`) | Enforces `AbortSignal` cancellation, `ClusterDriverContext` bounds, and capability checks before calling `DoCluster()`, plus `SupportsStreaming` and `ValidateStreamCall()` for streaming drivers |
 | `ClusterDriverCapabilities` | Interface | Advertises `SupportedAlgorithms`, `SupportedMetrics`, `SupportsAutoK`, `SupportsStreaming`, `SupportsCancellation`, `SupportsDeterministicSeed`, `MaxRecommendedVectors`, and `ExecutionMode` |
 | `ClusterDriverContext` | Interface | Optional per-run `ContextUser`, `Provider`, `AbortSignal`, `TimeoutMs`, `MaxComputeBudget`, and `OnProgress` |
 | `VectorClusterResult` | Interface | Standardized driver output (`Clusters`, `Centroids`, `Outliers`, `DistancesToCentroid`, `DistanceKeys`, `Metadata`) |
@@ -236,3 +236,34 @@ const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorith
 3. **`'InProcess'` Fallback & Safety Ceiling**: Below `LargeScaleThreshold` or when no compatible large-scale driver is registered, falls back to `'InProcess'` (`InProcessClusterDriver`). When `ClusterConfig.MaxInProcessVectors` is configured and an `'in-process'` driver is selected for a corpus exceeding that ceiling, `ResolveDriver` fails fast with a descriptive capacity error.
 
 The resolved driver key is recorded on `ClusterMetrics.DriverKey` and preserved by `ParsePersistedMetrics()`.
+
+---
+
+## 9. Keyset Streaming Vector Sources & L2 / Cosine Normalization
+
+Large corpora (>5,000 records) bypass single-query `FetchVectors` ceilings via `IClusterVectorSource.StreamVectors(config, pageSize)` and streaming `BaseClusterAlgorithm.ClusterStream(vectorStream, config, context)` drivers:
+
+- **Keyset `AfterKey` Pagination (`EntityDocumentVectorSource.StreamVectors`)**: Pages `MJ: Entity Record Documents` incrementally with `ResultType: 'simple'`, `OrderBy: 'ID ASC'`, `BypassCache: true`, `SkipTotalRowCount: true`, and `AfterKey: CompositeKey.FromID(lastRow.ID)` (`DEFAULT_VECTOR_STREAM_PAGE_SIZE = 2_000`, clamped to `[1, MAX_VECTOR_STREAM_PAGE_SIZE]` where `MAX_VECTOR_STREAM_PAGE_SIZE = 5_000`). Honors optional `ClusterConfig.MaxVectors` while leaving `FetchVectors` small-n `MaxRecords` defaults intact, and stops issuing `RunView` queries immediately if the consumer exits `for await` early.
+- **L2 Unit Normalization (`VectorNormalization`)**:
+  - `NormalizeVectorL2` and `NormalizeBatchL2` convert non-zero `number[]`, `Float32Array`, and `ClusterInputVector[]` embeddings to unit L2 norm (`||v||_2 = 1`) with max-abs overflow protection and zero-vector safety (zero vectors remain zero-filled without `NaN`). Because `||u - v||_2^2 = 2 - 2 * cos(u, v)` for unit vectors, Euclidean/L2 clustering on normalized vectors matches cosine similarity rankings identically.
+  - `NormalizeCentroidsL2` re-normalizes returned centroid `Map`s or arrays back to unit norm after centroid averaging for downstream cosine scoring.
+- **Incremental Driver Execution (`BaseClusterAlgorithm.ClusterStream`)**: Drivers declaring `SupportsStreaming: true` implement `ClusterStream(vectorStream, config, context)` and invoke `ValidateStreamCall(config, context)` before consuming pages incrementally without buffering the full corpus in Node memory.
+
+```typescript
+import {
+    EntityDocumentVectorSource,
+    NormalizeBatchL2,
+    NormalizeCentroidsL2,
+    DefaultClusterConfig,
+} from '@memberjunction/clustering-engine';
+
+const source = new EntityDocumentVectorSource(contextUser, provider);
+const config = { ...DefaultClusterConfig(), EntityDocumentID: docId, DistanceMetric: 'cosine' as const };
+
+for await (const rawChunk of source.StreamVectors(config, 2_000)) {
+    const unitChunk = NormalizeBatchL2(rawChunk);
+    // Forward unitChunk to a streaming L2 driver
+}
+
+const unitCentroids = NormalizeCentroidsL2(rawCentroidsMap);
+```

@@ -15,14 +15,20 @@
  * because vectors from different embedding spaces are not co-clusterable.
  */
 
-import { RunView, UserInfo, LogError, Metadata, IMetadataProvider, EntityInfo } from '@memberjunction/core';
-import { IsValidUUID } from '@memberjunction/global';
+import { CompositeKey, RunView, RunViewParams, UserInfo, LogError, Metadata, IMetadataProvider, EntityInfo } from '@memberjunction/core';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     MJEntityRecordDocumentEntity,
     MJEntityDocumentEntity,
 } from '@memberjunction/core-entities';
 import { DecodeVectorBinary } from '@memberjunction/ai-vectors-memory';
-import { ClusterConfig, ClusterInputVector, IClusterVectorSource } from '../types';
+import { ClusterConfig, ClusterInputVector, IClusterVectorSource, VectorChunk } from '../types';
+
+/** Default keyset page size used by {@link EntityDocumentVectorSource.StreamVectors}. */
+export const DEFAULT_VECTOR_STREAM_PAGE_SIZE = 2_000; // Tuning: default RunView keyset page size balancing round-trips and chunk memory
+
+/** Maximum keyset page size permitted per `RunView` query in {@link EntityDocumentVectorSource.StreamVectors}. */
+export const MAX_VECTOR_STREAM_PAGE_SIZE = 5_000; // Tuning: upper bound per RunView keyset query to avoid oversized wire payloads
 
 /** A data provider that screens caller SQL clauses for the acting user. */
 interface ClauseScreeningProvider {
@@ -81,6 +87,99 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
         // Runtime safety net: even with the same model, refuse a mixed-length set.
         this.assertUniformDimensionality(vectors);
         return vectors;
+    }
+
+    /**
+     * Stream vectors incrementally in keyset-paginated (`AfterKey`) chunks using
+     * `RunView` with `ResultType: 'simple'`, bypassing the single-query 5,000-row
+     * ceiling of {@link FetchVectors} while keeping Node memory bounded to one page.
+     *
+     * Pages are ordered deterministically by primary key (`ID ASC`) across both SQL Server
+     * and PostgreSQL, skipping empty decoded pages and enforcing uniform vector dimensionality
+     * across chunks. Honors optional `config.MaxVectors` and terminates cleanly with zero
+     * extra queries if the caller breaks early out of `for await`.
+     *
+     * @param config Clustering configuration (entity, document(s), optional `Filter` and `MaxVectors`).
+     * @param pageSize Number of records per keyset page (defaults to {@link DEFAULT_VECTOR_STREAM_PAGE_SIZE},
+     *   clamped to `[1, MAX_VECTOR_STREAM_PAGE_SIZE]`).
+     * @returns Async generator yielding non-empty {@link VectorChunk} batches.
+     */
+    public async *StreamVectors(
+        config: ClusterConfig,
+        pageSize: number = DEFAULT_VECTOR_STREAM_PAGE_SIZE,
+    ): AsyncGenerator<VectorChunk, void, undefined> {
+        const effectivePageSize = resolveStreamPageSize(pageSize);
+        const maxVectors = resolveMaxVectorsCeiling(config.MaxVectors);
+        if (maxVectors === 0) {
+            return;
+        }
+
+        const entityDocumentIDs = await this.resolveEntityDocumentIDs(config);
+        if (entityDocumentIDs.length === 0) {
+            LogError('EntityDocumentVectorSource: could not resolve any Entity Document ID to stream vectors from.');
+            return;
+        }
+
+        if (entityDocumentIDs.length > 1) {
+            await this.assertCompatibleDocuments(entityDocumentIDs);
+        }
+
+        const trimmedFilter = config.Filter?.trim() ?? '';
+        if (trimmedFilter.length > 0) {
+            this.screenCallerFilter(trimmedFilter);
+        }
+
+        const state: { TotalYielded: number; ExpectedDimensions: number | undefined } = {
+            TotalYielded: 0,
+            ExpectedDimensions: undefined,
+        };
+        for (const docID of entityDocumentIDs) {
+            if (maxVectors !== undefined && state.TotalYielded >= maxVectors) {
+                return;
+            }
+            yield* this.streamDocumentPages(docID, trimmedFilter, effectivePageSize, maxVectors, state);
+        }
+    }
+
+    /** Stream keyset-paginated chunks for a single Entity Document ID. */
+    private async *streamDocumentPages(
+        docID: string,
+        screenedFilter: string,
+        pageSize: number,
+        maxVectors: number | undefined,
+        state: { TotalYielded: number; ExpectedDimensions: number | undefined },
+    ): AsyncGenerator<VectorChunk, void, undefined> {
+        let afterKey: CompositeKey | undefined;
+        let previousCursorId: string | undefined;
+
+        while (true) {
+            const remaining = maxVectors !== undefined ? maxVectors - state.TotalYielded : undefined;
+            if (remaining !== undefined && remaining <= 0) {
+                return;
+            }
+            const requestMaxRows = remaining !== undefined ? Math.min(pageSize, remaining) : pageSize;
+            const rawRows = await this.fetchRecordPage(docID, screenedFilter, requestMaxRows, afterKey);
+            if (rawRows.length === 0) {
+                return;
+            }
+
+            let chunk = this.toInputVectors(rawRows);
+            state.ExpectedDimensions = this.assertChunkDimensionality(chunk, state.ExpectedDimensions);
+            if (remaining !== undefined && chunk.length > remaining) {
+                chunk = chunk.slice(0, remaining);
+            }
+            if (chunk.length > 0) {
+                state.TotalYielded += chunk.length;
+                yield chunk;
+            }
+            if (rawRows.length < requestMaxRows || (maxVectors !== undefined && state.TotalYielded >= maxVectors)) {
+                return;
+            }
+
+            const lastRowId = rawRows[rawRows.length - 1].ID;
+            afterKey = advanceAfterKeyCursor(lastRowId, previousCursorId);
+            previousCursorId = lastRowId;
+        }
     }
 
     /**
@@ -218,6 +317,43 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
         return result.Results;
     }
 
+    /** Fetch a single keyset-paginated (`AfterKey`) page of record documents for streaming. */
+    private async fetchRecordPage(
+        entityDocumentID: string,
+        screenedFilter: string,
+        maxRows: number,
+        afterKey?: CompositeKey,
+    ): Promise<MJEntityRecordDocumentEntity[]> {
+        const filterParts: string[] = [
+            `EntityDocumentID = '${entityDocumentID}'`,
+            `(VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)`,
+        ];
+        if (screenedFilter.length > 0) {
+            filterParts.push(`(${screenedFilter})`);
+        }
+
+        const params: RunViewParams = {
+            EntityName: 'MJ: Entity Record Documents',
+            ExtraFilter: filterParts.join(' AND '),
+            OrderBy: 'ID ASC',
+            MaxRows: maxRows,
+            ResultType: 'simple',
+            IncludeBinaryFields: true,
+            Fields: ['ID', 'RecordID', 'EntityID', 'Entity', 'EntityDocumentID', 'VectorBinary', 'VectorJSON'],
+            BypassCache: true,
+            SkipTotalRowCount: true,
+            ...(afterKey ? { AfterKey: afterKey } : {}),
+        };
+
+        const rv = this.rv();
+        const result = await rv.RunView<MJEntityRecordDocumentEntity>(params, this.contextUser);
+        if (!result.Success) {
+            LogError(`EntityDocumentVectorSource.StreamVectors: RunView failed: ${result.ErrorMessage}`);
+            throw new Error('EntityDocumentVectorSource.StreamVectors: failed to fetch vector page');
+        }
+        return result.Results;
+    }
+
     /**
      * Throws unless the data provider's client clause screen accepts the caller's `Filter` for the
      * context user. Refuses when the provider cannot screen.
@@ -271,6 +407,24 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
         }
     }
 
+    /** Validate uniform dimensionality incrementally across streamed vector chunks. */
+    private assertChunkDimensionality(chunk: ClusterInputVector[], expectedDimensions: number | undefined): number | undefined {
+        let expected = expectedDimensions;
+        for (const item of chunk) {
+            const len = item.Vector.length;
+            if (expected === undefined) {
+                expected = len;
+            } else if (len !== expected) {
+                const sizes = [expected, len].sort((a, b) => a - b).join(', ');
+                throw new Error(
+                    `Cannot cluster vectors of differing dimensionality (found lengths: ${sizes}). ` +
+                    `All selected documents must use the same embedding model.`,
+                );
+            }
+        }
+        return expected;
+    }
+
     /**
      * Reads one record document's vector. The binary column is preferred — decoding is a copy, not a
      * parse — and is rejected whole if it holds a non-finite value; the JSON column is the fallback for
@@ -300,4 +454,31 @@ export class EntityDocumentVectorSource implements IClusterVectorSource {
             return null;
         }
     }
+}
+
+function resolveStreamPageSize(pageSize: number): number {
+    if (!Number.isFinite(pageSize) || pageSize <= 0) {
+        throw new Error(`EntityDocumentVectorSource.StreamVectors pageSize must be a positive finite number, got ${pageSize}`);
+    }
+    return Math.min(Math.max(1, Math.trunc(pageSize)), MAX_VECTOR_STREAM_PAGE_SIZE);
+}
+
+function resolveMaxVectorsCeiling(maxVectors: number | undefined): number | undefined {
+    if (maxVectors === undefined) {
+        return undefined;
+    }
+    if (!Number.isFinite(maxVectors) || maxVectors < 0) {
+        throw new Error(`ClusterConfig.MaxVectors must be a non-negative finite number, got ${maxVectors}`);
+    }
+    return Math.trunc(maxVectors);
+}
+
+function advanceAfterKeyCursor(lastRowId: string | undefined, previousCursorId: string | undefined): CompositeKey {
+    if (!lastRowId || String(lastRowId).trim().length === 0) {
+        throw new Error('EntityDocumentVectorSource.StreamVectors: received row without primary key ID; cannot advance AfterKey cursor.');
+    }
+    if (previousCursorId !== undefined && UUIDsEqual(lastRowId, previousCursorId)) {
+        throw new Error(`EntityDocumentVectorSource.StreamVectors: AfterKey cursor stalled on ID '${lastRowId}'.`);
+    }
+    return CompositeKey.FromID(lastRowId); // first-pk-ok: 'MJ: Entity Record Documents' uses single-column ID PK for keyset AfterKey cursor
 }

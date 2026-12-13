@@ -12,7 +12,7 @@
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RequiresSubclass } from '@memberjunction/global';
 import { DistanceMetric } from '@memberjunction/ai-vectors-memory';
-import { ClusterAlgorithm, ClusterConfig, ClusterDistanceMetric, ClusterInputVector } from '../types';
+import { ClusterAlgorithm, ClusterConfig, ClusterDistanceMetric, ClusterInputVector, VectorChunk } from '../types';
 
 /**
  * Diagnostic and quality metadata returned alongside a {@link VectorClusterResult}.
@@ -129,6 +129,22 @@ export interface IClusterAlgorithmDriver {
    *   optional centroid distances, and diagnostic metadata.
    */
   Cluster(vectors: readonly ClusterInputVector[], config: ClusterConfig, context?: ClusterDriverContext): Promise<VectorClusterResult>;
+
+  /**
+   * Optional incremental streaming execution hook for drivers whose
+   * {@link Capabilities}.SupportsStreaming is `true`. Consumes chunks sequentially
+   * from `vectorStream` without buffering the entire corpus in Node memory.
+   *
+   * @param vectorStream Async stream of {@link VectorChunk} batches.
+   * @param config Clustering configuration.
+   * @param context Optional execution context with cancellation, timeout/budget, and progress hooks.
+   * @returns Standardized {@link VectorClusterResult}.
+   */
+  ClusterStream?(
+    vectorStream: AsyncIterable<VectorChunk>,
+    config: ClusterConfig,
+    context?: ClusterDriverContext,
+  ): Promise<VectorClusterResult>;
 }
 
 /**
@@ -156,6 +172,30 @@ export abstract class BaseClusterAlgorithm implements IClusterAlgorithmDriver {
   /** Capabilities supported by this clustering driver. */
   public abstract get Capabilities(): ClusterDriverCapabilities;
 
+  /** Whether this driver supports incremental streaming execution without buffering the full corpus in Node memory. */
+  public get SupportsStreaming(): boolean {
+    return this.Capabilities.SupportsStreaming;
+  }
+
+  /**
+   * Optional incremental streaming entry point implemented by drivers whose
+   * {@link SupportsStreaming} capability is `true`.
+   *
+   * Streaming subclasses should call {@link ValidateStreamCall} before iterating `vectorStream`
+   * so cancellation, context budgets, capability checks, and numeric config validation are enforced
+   * identically to {@link Cluster}.
+   *
+   * @param vectorStream Async stream of {@link VectorChunk} batches.
+   * @param config Clustering configuration.
+   * @param context Optional execution context (cancellation, timeout/budget, progress).
+   * @returns Standardized {@link VectorClusterResult}.
+   */
+  public ClusterStream?(
+    vectorStream: AsyncIterable<VectorChunk>,
+    config: ClusterConfig,
+    context?: ClusterDriverContext,
+  ): Promise<VectorClusterResult>;
+
   /**
    * Validate cancellation state, execution context, and configuration against {@link Capabilities},
    * then delegate execution to {@link DoCluster}.
@@ -180,6 +220,24 @@ export abstract class BaseClusterAlgorithm implements IClusterAlgorithmDriver {
    * @param context Optional execution context.
    */
   protected abstract DoCluster(vectors: readonly ClusterInputVector[], config: ClusterConfig, context?: ClusterDriverContext): Promise<VectorClusterResult>;
+
+  /**
+   * Validate cancellation state, execution context, configuration compatibility, and
+   * {@link SupportsStreaming} before a streaming driver begins reading `vectorStream`.
+   *
+   * @param config Clustering configuration to validate.
+   * @param context Optional execution context.
+   */
+  protected ValidateStreamCall(config: ClusterConfig, context?: ClusterDriverContext): void {
+    this.ThrowIfAborted(context?.AbortSignal);
+    this.ValidateContext(context);
+    this.ValidateConfig(config);
+    if (!this.Capabilities.SupportsStreaming) {
+      throw new Error(
+        `Cluster driver '${this.DriverKey}' does not support streaming execution (SupportsStreaming=false).`,
+      );
+    }
+  }
 
   /**
    * Validate optional execution context hints such as `TimeoutMs` and `MaxComputeBudget`.

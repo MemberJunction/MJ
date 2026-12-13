@@ -9,7 +9,20 @@ export { DimensionalityReducer, ProjectionDimensions, ProjectedCoord } from './D
 export { ClusterNamer, CLUSTER_NAMING_PROMPT_NAME } from './ClusterNamer';
 export { ClusteringEngine, PersistedProjectedPoints } from './ClusteringEngine';
 export { InMemoryVectorSource } from './adapters/InMemoryVectorSource';
-export { EntityDocumentVectorSource } from './adapters/EntityDocumentVectorSource';
+export {
+  EntityDocumentVectorSource,
+  DEFAULT_VECTOR_STREAM_PAGE_SIZE,
+  MAX_VECTOR_STREAM_PAGE_SIZE,
+} from './adapters/EntityDocumentVectorSource';
+export {
+  VectorNormL2,
+  NormalizeVectorL2,
+  NormalizeBatchL2,
+  NormalizeCentroidsL2,
+  CosineSimilarity,
+  SquaredL2Distance,
+  DEFAULT_UNIT_NORM_TOLERANCE,
+} from './utils/VectorNormalization';
 export {
   BaseClusterAlgorithm,
   IClusterAlgorithmDriver,

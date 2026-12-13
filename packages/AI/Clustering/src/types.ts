@@ -56,6 +56,12 @@ export interface ClusterInputVector {
 }
 
 /**
+ * A bounded page/batch of vectors yielded by {@link IClusterVectorSource.StreamVectors}
+ * and consumed incrementally by streaming {@link BaseClusterAlgorithm} drivers.
+ */
+export type VectorChunk = ClusterInputVector[];
+
+/**
  * Full configuration for a clustering run. Self-describing snapshot that can be
  * persisted to `MJ: Cluster Analysis.Configuration` and used to re-run.
  */
@@ -98,8 +104,17 @@ export interface ClusterConfig {
     MinPoints: number;
     /** Distance metric used when comparing vectors. */
     DistanceMetric: ClusterDistanceMetric;
-    /** Maximum number of records to fetch for clustering. */
+    /**
+     * Maximum number of records to fetch in a single buffered {@link IClusterVectorSource.FetchVectors}
+     * call (defaults to `500` in {@link DefaultClusterConfig}). Ignored by {@link IClusterVectorSource.StreamVectors};
+     * use {@link MaxVectors} to bound streaming corpora.
+     */
     MaxRecords: number;
+    /**
+     * Optional total vector ceiling honored by {@link IClusterVectorSource.StreamVectors} when
+     * streaming large corpora. When omitted, streaming yields all matching vectors across keyset pages.
+     */
+    MaxVectors?: number;
     /** Optional SQL-style filter applied by the vector source. */
     Filter: string;
     /** When true, the engine runs the optional LLM cluster-naming step. */
@@ -237,6 +252,17 @@ export interface IClusterVectorSource {
      * @returns A promise resolving to the vectors to cluster.
      */
     FetchVectors(config: ClusterConfig): Promise<ClusterInputVector[]>;
+
+    /**
+     * Optional keyset-paginated async stream yielding bounded {@link VectorChunk} batches
+     * so streaming clustering drivers can process corpora exceeding the single-query
+     * `FetchVectors` ceiling without buffering every vector in memory.
+     *
+     * @param config The clustering configuration (entity, document, filter, optional `MaxVectors`).
+     * @param pageSize Optional page size per underlying fetch (implementation-bounded).
+     * @returns An `AsyncIterable` yielding non-empty {@link VectorChunk} pages in deterministic key order.
+     */
+    StreamVectors?(config: ClusterConfig, pageSize?: number): AsyncIterable<VectorChunk>;
 }
 
 /** Default vector count threshold above which {@link ClusteringEngine} auto-routes to a registered large-scale driver. */

@@ -344,6 +344,15 @@ export class ClusteringEngine {
         } else {
             delete merged.MaxInProcessVectors;
         }
+        if (
+            typeof parsed.MaxVectors === 'number' &&
+            Number.isFinite(parsed.MaxVectors) &&
+            parsed.MaxVectors >= 0
+        ) {
+            merged.MaxVectors = parsed.MaxVectors;
+        } else {
+            delete merged.MaxVectors;
+        }
         return merged;
     }
 

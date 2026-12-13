@@ -16,6 +16,7 @@ import { runClusterSeedReproducibilityCheck } from '../packages/IntegrationTests
 import { runClusterAutoKAndTimingsCheck } from '../packages/IntegrationTests/checks/cluster-auto-k-and-timings.check.mjs';
 import { runClusterDriverContractCheck } from '../packages/IntegrationTests/checks/cluster-driver-contract.check.mjs';
 import { runClusteringDriverSelectionCheck } from '../packages/IntegrationTests/checks/clustering-driver-selection.check.mjs';
+import { runStreamingVectorSourceCheck } from '../packages/IntegrationTests/checks/streaming-vector-source.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -27,6 +28,7 @@ const CHECKS = {
     'cluster-auto-k-and-timings': runClusterAutoKAndTimingsCheck,
     'cluster-driver-contract': runClusterDriverContractCheck,
     'clustering-driver-selection': runClusteringDriverSelectionCheck,
+    'streaming-vector-source': runStreamingVectorSourceCheck,
 };
 
 function parseArgs(argv) {
