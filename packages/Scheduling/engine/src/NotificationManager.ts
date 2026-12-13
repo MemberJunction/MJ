@@ -18,7 +18,7 @@
 
 import { LogError, LogStatus, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJUserNotificationEntity } from '@memberjunction/core-entities';
-import { NotificationEngine } from '@memberjunction/notifications';
+import { NotificationEngine, type NotificationScope } from '@memberjunction/notifications';
 import { NotificationContent, NotificationChannel } from '@memberjunction/scheduling-base-types';
 
 /**
@@ -30,8 +30,8 @@ export const SCHEDULED_JOB_NOTIFICATION_TYPE = 'Scheduled Job';
 
 /** Everything needed to deliver one job's completion notice. */
 export type ScheduledJobNotificationParams = {
-    /** Who hears about it — the job's NotifyUser, or its owner. */
-    RecipientUserID: string;
+    /** Who hears about it — the job's NotifyUser, or its owner. Optional when scoped channel targets apply. */
+    RecipientUserID?: string | null;
     /** Subject/body/priority, formatted by the job's own plugin via `FormatNotification`. */
     Content: NotificationContent;
     /** The channels the JOB asked for. Acts as a ceiling, never an escalation. */
@@ -40,6 +40,8 @@ export type ScheduledJobNotificationParams = {
     /** Deep-link context, so clicking the notification lands on the job that produced it. */
     ScheduledJobID?: string;
     ScheduledJobRunID?: string;
+    /** Outcome status of the job run (for example 'Completed' or 'Failed') for scoped notification matching. */
+    RunStatus?: string;
     /**
      * The provider the job ran under. Threaded rather than resolved globally so a server hosting
      * more than one connection notifies through the same one the job read its data from.
@@ -66,27 +68,37 @@ export class NotificationManager {
      */
     public static async SendScheduledJobNotification(params: ScheduledJobNotificationParams): Promise<boolean> {
         const { RecipientUserID, Content, Channels, ContextUser } = params;
-        if (!RecipientUserID || !Channels?.length) {
-            return false;
-        }
-
-        const ceiling = this.channelCeiling(Channels);
+        const hasPersonalDelivery = !!RecipientUserID && (Channels?.length ?? 0) > 0;
+        const ceiling = this.channelCeiling(Channels ?? []);
         const resourceConfiguration = this.buildResourceConfiguration(params);
+        const scope = this.buildScope(params);
 
         try {
             await NotificationEngine.Instance.Config(false, ContextUser, params.Provider);
+            const hasScopedTargets =
+                typeof NotificationEngine.Instance.HasMatchingScopedTargets === 'function' &&
+                NotificationEngine.Instance.HasMatchingScopedTargets(SCHEDULED_JOB_NOTIFICATION_TYPE, scope);
+
+            if (!hasPersonalDelivery && !hasScopedTargets) {
+                return false;
+            }
+
             const result = await NotificationEngine.Instance.SendNotification({
-                userId: RecipientUserID,
+                userId: hasPersonalDelivery ? RecipientUserID! : undefined,
                 typeNameOrId: SCHEDULED_JOB_NOTIFICATION_TYPE,
                 title: Content.Subject,
                 message: Content.Body,
+                resourceEntityName: 'MJ: Scheduled Jobs',
+                resourceRecordId: params.ScheduledJobRunID,
                 resourceConfiguration,
+                scope,
                 templateData: {
                     subject: Content.Subject,
                     body: Content.Body,
                     priority: Content.Priority,
                     scheduledJobId: params.ScheduledJobID ?? '',
                     scheduledJobRunId: params.ScheduledJobRunID ?? '',
+                    runStatus: params.RunStatus ?? '',
                     ...(Content.Metadata ?? {}),
                 },
                 allowedDeliveryChannels: ceiling,
@@ -94,15 +106,16 @@ export class NotificationManager {
 
             if (result.success) {
                 const { inApp, email, sms, messaging } = result.deliveryChannels;
-                // All-false here means the recipient opted out (or the type disables every
-                // channel). That is a decision, not a failure — no fallback.
-                return inApp || email || sms || messaging === true;
+                return inApp || email || sms || messaging === true || result.channelNotificationsSent === true;
             }
             LogStatus(
                 `[NotificationManager] NotificationEngine could not deliver "${Content.Subject}" ` +
-                `(${(result.errors ?? []).join('; ') || 'no detail'})${ceiling.inApp ? ' — writing an in-app notification directly' : ''}`
+                `(${(result.errors ?? []).join('; ') || 'no detail'})${hasPersonalDelivery && ceiling.inApp ? ' — writing an in-app notification directly' : ''}`
             );
         } catch (error) {
+            if (!hasPersonalDelivery) {
+                return false;
+            }
             const message = error instanceof Error ? error.message : String(error);
             LogStatus(
                 `[NotificationManager] NotificationEngine unavailable (${message})` +
@@ -110,9 +123,8 @@ export class NotificationManager {
             );
         }
 
-        // Only in-app has a fallback: it is a single row this class can write itself. Email and SMS
-        // need a configured communication provider, which is exactly what was unavailable above.
-        return ceiling.inApp ? this.deliverInAppDirect(params, resourceConfiguration) : false;
+        // Only in-app has a fallback: it is a single row this class can write itself.
+        return hasPersonalDelivery && ceiling.inApp ? this.deliverInAppDirect(params, resourceConfiguration) : false;
     }
 
     /**
@@ -131,6 +143,21 @@ export class NotificationManager {
             email: channels.includes('Email'),
             sms: false,
             messaging: inApp,
+        };
+    }
+
+    /** Builds the notification scope for ScopedNotificationConfig and ScopedNotificationTarget matching. */
+    private static buildScope(params: ScheduledJobNotificationParams): NotificationScope | undefined {
+        const provider = params.Provider ?? Metadata.Provider;
+        const primaryScopeEntityId = typeof provider?.EntityByName === 'function' ? provider.EntityByName('MJ: Scheduled Jobs')?.ID : undefined;
+        const secondaryScopes = params.RunStatus ? { status: params.RunStatus } : undefined;
+        if (!primaryScopeEntityId && !params.ScheduledJobID && !secondaryScopes) {
+            return undefined;
+        }
+        return {
+            primaryScopeEntityId,
+            primaryScopeRecordId: params.ScheduledJobID,
+            secondaryScopes,
         };
     }
 
@@ -162,7 +189,7 @@ export class NotificationManager {
                 params.ContextUser
             );
             notification.NewRecord();
-            notification.UserID = params.RecipientUserID;
+            notification.UserID = params.RecipientUserID!;
             notification.Title = params.Content.Subject;
             notification.Message = params.Content.Body;
             notification.Unread = true;

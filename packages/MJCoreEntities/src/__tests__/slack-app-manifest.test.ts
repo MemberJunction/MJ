@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BuildSlackAppManifest, SlackCreateAppURL, type SlackAppManifestOptions } from '../custom/MessagingBots/slack-app-manifest';
+import { BuildSlackAppManifest, SlackCreateAppURL, type SlackAppManifestOptions } from '../custom/MessagingApps/slack-app-manifest';
 
 function opts(overrides: Partial<SlackAppManifestOptions> = {}): SlackAppManifestOptions {
     return {

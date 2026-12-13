@@ -1,0 +1,94 @@
+[
+  {
+    "fields": {
+      "Name": "Get Messaging Apps Status",
+      "OperationKey": "MessagingApps.GetStatus",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns server extension status, public endpoint base URLs, live app states per messaging Communication Provider, and Teams publisher details. Needs read permission on MJ: Messaging Apps. Implemented by MessagingAppsGetStatusServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingAppsGetStatusInput",
+      "InputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingAppsGetStatusOutput",
+      "OutputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "8B2A8938-27D8-455E-9736-6991043C6B95"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Verify Messaging App Credentials",
+      "OperationKey": "MessagingApps.VerifyCredentials",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Verifies Teams or Slack app credentials server-side without exposing secrets. With AppID, empty fields use stored credentials. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsVerifyCredentialsServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingAppsVerifyCredentialsInput",
+      "InputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingAppsVerifyCredentialsOutput",
+      "OutputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "99C2EC5C-6C64-4F2F-AF2E-970A807A5F0D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Save Messaging App",
+      "OperationKey": "MessagingApps.Save",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Validates and atomically saves a MessagingApp, its MessagingAppAgent assignments, and its encrypted Credential as the caller. Implemented by MessagingAppsSaveServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingAppsSaveInput",
+      "InputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingAppsSaveOutput",
+      "OutputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "15294352-DF28-491B-8A96-1FAC4412B589"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Build Messaging App Manifest",
+      "OperationKey": "MessagingApps.BuildManifest",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Builds a Teams app package zip (incrementing its AppVersion) or a Slack app manifest JSON and creation link. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsBuildManifestServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingAppsBuildManifestInput",
+      "InputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingAppsBuildManifestOutput",
+      "OutputTypeDefinition": "@file:types/messaging-apps.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "83445DE7-0035-450D-9B6B-2AD9574CC004"
+    }
+  }
+]

@@ -22,7 +22,8 @@ export class MJUserNotificationTypeFormComponent extends BaseFormComponent {
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJUserNotifications', sectionName: 'User Notifications', isExpanded: false },
             { sectionKey: 'mJUserNotificationPreferences', sectionName: 'User Notification Preferences', isExpanded: false },
-            { sectionKey: 'mJScopedNotificationConfigs', sectionName: 'Scoped Notification Configs', isExpanded: false }
+            { sectionKey: 'mJScopedNotificationConfigs', sectionName: 'Scoped Notification Configs', isExpanded: false },
+            { sectionKey: 'mJScopedNotificationTargets', sectionName: 'Scoped Notification Targets', isExpanded: false }
         ]);
     }
 }

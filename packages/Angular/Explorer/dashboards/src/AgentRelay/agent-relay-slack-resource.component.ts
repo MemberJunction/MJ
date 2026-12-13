@@ -1,10 +1,10 @@
 import { Component, OnInit } from '@angular/core';
-import type { ResourceData } from '@memberjunction/core-entities';
+import { SLACK_PROVIDER_NAME, type ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { PLATFORM_TEXTS } from '@memberjunction/ng-messaging-bots';
+import { PLATFORM_TEXTS } from '@memberjunction/ng-messaging-apps';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
-const TEXTS = PLATFORM_TEXTS.Slack;
+const TEXTS = PLATFORM_TEXTS[SLACK_PROVIDER_NAME];
 
 /** The Slack page of the Agent Relay app: the Slack apps of MJ agents. */
 @RegisterClass(BaseResourceComponent, 'AgentRelaySlackResource')
@@ -15,7 +15,7 @@ const TEXTS = PLATFORM_TEXTS.Slack;
     <mj-page-layout>
       <mj-page-header [Title]="Texts.Title" [Icon]="Texts.Icon" [Subtitle]="Texts.HeaderLine"></mj-page-header>
       <mj-page-body>
-        <mj-messaging-bot-list [Provider]="ProviderToUse" Platform="Slack"></mj-messaging-bot-list>
+        <mj-messaging-app-list [Provider]="ProviderToUse" Platform="Slack"></mj-messaging-app-list>
       </mj-page-body>
     </mj-page-layout>
     `,

@@ -17,7 +17,7 @@ export const MAX_FULL_DESCRIPTION_LENGTH = 4000;
 export const MAX_DEVELOPER_NAME_LENGTH = 32;
 
 /** Schema v1.30 `semver` definition: MAJOR.MINOR.PATCH with no pre-release part. */
-const SEMVER_PATTERN = /^([0-9]|[1-9]+[0-9]*)\.([0-9]|[1-9]+[0-9]*)\.([0-9]|[1-9]+[0-9]*)$/;
+const SEMVER_PATTERN = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/;
 const GUID_PATTERN = /^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;

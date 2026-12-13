@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingBotEngine, SLACK_APP_ICON_SIZE } from '@memberjunction/core-entities';
+import { DEFAULT_ICON_ACCENT, IsHexColor, MessagingAppEngine, SLACK_APP_ICON_SIZE } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseSingleton, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { COLOR_ICON_SIZE, DefaultTeamsIconPaths, OUTLINE_ICON_SIZE } from './app-package.js';
@@ -117,7 +117,7 @@ export async function DefaultAgentIcons(): Promise<AgentIcons> {
 /** The icon request of an agent, with the App listing accent color, read as `contextUser`. Null when the agent is not found. */
 export async function LoadAgentIconRequest(agentID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<AgentIconRequest | null> {
     await AIEngineBase.Instance.Config(false, contextUser, provider);
-    await MessagingBotEngine.Instance.Config(false, contextUser, provider);
+    await MessagingAppEngine.Instance.Config(false, contextUser, provider);
     const agent = AIEngineBase.Instance.Agents.find((candidate) => UUIDsEqual(candidate.ID, agentID));
     if (!agent) {
         return null;
@@ -127,7 +127,7 @@ export async function LoadAgentIconRequest(agentID: string, contextUser: UserInf
         AgentName: agent.Name ?? 'Agent',
         LogoURL: agent.LogoURL ?? null,
         IconClass: agent.IconClass ?? null,
-        AccentColor: MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null,
+        AccentColor: MessagingAppEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null,
     };
 }
 
@@ -313,9 +313,25 @@ function glyphSvg(glyph: Glyph, size: number, margin: number, background: string
         + `<g fill="#FFFFFF">${glyph.Body}</g></svg></svg>`;
 }
 
+/** Removes all HTML comments in linear time without regex backtracking or incomplete re-formation. */
+function stripHtmlComments(text: string): string {
+    let result = text;
+    let open = result.indexOf('<!--');
+    while (open !== -1) {
+        const close = result.indexOf('-->', open + 4);
+        if (close === -1) {
+            result = result.slice(0, open);
+            break;
+        }
+        result = result.slice(0, open) + result.slice(close + 3);
+        open = result.indexOf('<!--');
+    }
+    return result;
+}
+
 /** The viewBox and the inner elements of a Font Awesome SVG file. */
 function parseGlyph(svg: string): Glyph {
-    const clean = svg.replace(/<!--[\s\S]*?-->/g, '');
+    const clean = stripHtmlComments(svg);
     const viewBox = /viewBox="([^"]+)"/.exec(clean)?.[1] ?? '0 0 512 512';
     const start = clean.indexOf('>', clean.indexOf('<svg')) + 1;
     const end = clean.lastIndexOf('</svg>');

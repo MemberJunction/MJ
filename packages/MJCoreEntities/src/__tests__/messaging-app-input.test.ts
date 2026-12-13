@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { CheckMessagingAppInput, type MessagingAppCheckContext, type MessagingAppInputToCheck } from '../custom/MessagingApps/messaging-app-input';
+import { SLACK_PROVIDER_NAME, TEAMS_PROVIDER_NAME } from '../custom/MessagingApps/messaging-app-rules';
+
+const TEAMS_ID = 'ab106cdc-7805-486c-a13c-35a32b5a67aa';
+const SLACK_ID = '552ff6bb-15bd-40d2-84d2-99d64ffb995b';
+
+function teamsCtx(overrides: Partial<MessagingAppCheckContext> = {}): MessagingAppCheckContext {
+    return {
+        Apps: [],
+        ProviderID: TEAMS_ID,
+        ProviderName: TEAMS_PROVIDER_NAME,
+        AgentProblem: null,
+        ...overrides,
+    };
+}
+
+function validTeamsInput(overrides: Partial<MessagingAppInputToCheck> = {}): MessagingAppInputToCheck {
+    return {
+        Name: 'Sage',
+        ExternalAppID: '11111111-2222-3333-4444-555555555555',
+        RoutingMode: 'Assigned Agents',
+        AgentIDs: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
+        WebhookPath: 'sage',
+        TenantID: 'botframework.com',
+        ClientSecret: 'secret',
+        ...overrides,
+    };
+}
+
+describe('CheckMessagingAppInput', () => {
+    it('accepts a valid new Teams Assigned Agents app', () => {
+        expect(CheckMessagingAppInput(validTeamsInput(), teamsCtx())).toEqual([]);
+    });
+
+    it('requires at least one agent for Assigned Agents mode', () => {
+        const errors = CheckMessagingAppInput(validTeamsInput({ AgentIDs: [] }), teamsCtx());
+        expect(errors.map((e) => e.Field)).toEqual(['AgentIDs']);
+    });
+
+    it('rejects duplicate Name, ExternalAppID, and WebhookPath within the same provider', () => {
+        const existing = {
+            ID: '99999999-9999-9999-9999-999999999999',
+            Name: 'Sage',
+            CommunicationProviderID: TEAMS_ID,
+            CommunicationProvider: TEAMS_PROVIDER_NAME,
+            ExternalAppID: '11111111-2222-3333-4444-555555555555',
+            WebhookPath: 'sage',
+            RoutingMode: 'Assigned Agents' as const,
+            IsDefault: false,
+            Status: 'Active' as const,
+        };
+        const errors = CheckMessagingAppInput(validTeamsInput(), teamsCtx({ Apps: [existing] }));
+        expect(errors.map((e) => e.Field)).toEqual(['Name', 'ExternalAppID', 'WebhookPath']);
+
+        // Updating the same app should not collide with itself, and secret is optional on update
+        const updateErrors = CheckMessagingAppInput(
+            validTeamsInput({ AppID: existing.ID, ClientSecret: null, TenantID: null }),
+            teamsCtx({ Apps: [existing] }),
+        );
+        expect(updateErrors).toEqual([]);
+    });
+
+    it('validates Slack tokens, SocketMode AppToken, and Slack description limits', () => {
+        const ctx: MessagingAppCheckContext = {
+            Apps: [],
+            ProviderID: SLACK_ID,
+            ProviderName: SLACK_PROVIDER_NAME,
+            AgentProblem: null,
+        };
+        const errors = CheckMessagingAppInput(
+            {
+                Name: 'MJ Slack',
+                ExternalAppID: 'A0123XYZ',
+                RoutingMode: 'All Agents',
+                BotToken: 'bad-token',
+                SigningSecret: '',
+                AppToken: 'wrong',
+                Configuration: { SocketMode: true, FullDescription: 'too short' },
+            },
+            ctx,
+        );
+        expect(errors.map((e) => e.Field)).toEqual(['BotToken', 'SigningSecret', 'AppToken', 'Configuration.FullDescription']);
+    });
+});

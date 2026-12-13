@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (612 classes)
+// @memberjunction/core-entities (614 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -651,8 +651,9 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
-    MJMessagingBotEntity,
-    MJMessagingBotEntityExtended,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -733,6 +734,7 @@ import {
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -2371,8 +2373,9 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
-    MJMessagingBotEntity,
-    MJMessagingBotEntityExtended,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2453,6 +2456,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -2479,12 +2483,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagScopeEntity,
     MJTagSuggestionEntity,
     MJTagSynonymEntity,
-    MJTaggedItemEntity,
-    MJTaskDependencyEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTaggedItemEntity,
+    MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
     MJTemplateCategoryEntity,
@@ -2683,12 +2687,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteGetAnalyticsAction,
     HootSuiteGetScheduledPostsAction,
     HootSuiteGetSocialProfilesAction,
-    HootSuiteSearchPostsAction,
-    HootSuiteUpdateScheduledPostAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HootSuiteSearchPostsAction,
+    HootSuiteUpdateScheduledPostAction,
     InstagramCreatePostAction,
     InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
@@ -2887,12 +2891,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AntigravityCloudAdapter,
     ClaudeCodeCliAdapter,
     ClaudeCodeCloudAdapter,
-    CodexAdapter,
-    CodexCloudAdapter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    CodexAdapter,
+    CodexCloudAdapter,
     GeminiCliAdapter,
     HarnessAgentBase,
     HarnessAgentType,
@@ -3091,12 +3095,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
     MetadataOverridePostMigrationTask,
-    NotetakerArtifactPermissionDelegate,
-    QueryRefreshExtractionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    NotetakerArtifactPermissionDelegate,
+    QueryRefreshExtractionServerOperation,
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
@@ -3295,12 +3299,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -3428,7 +3432,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1509;
+export const CLASS_REGISTRATIONS_COUNT = 1511;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

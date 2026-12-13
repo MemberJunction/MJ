@@ -1,9 +1,9 @@
 import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { LogError, Metadata } from '@memberjunction/core';
 import {
+  MessagingAppEngine,
   MJUserNotificationTypeEntity,
   MJUserNotificationPreferenceEntity,
-  NotificationsListChatAppsOperation,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
@@ -177,17 +177,22 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
     }
   }
 
-  /** Asks the server which chat apps send notifications. Returns an empty list when the server cannot tell. */
+  /** Reads active messaging provider names from MessagingAppEngine. Returns an empty list on error. */
   private async loadChatAppNames(): Promise<string[]> {
     try {
-      const result = await new NotificationsListChatAppsOperation().Execute({}, { provider: this.ProviderToUse });
-      if (!result.Success) {
-        LogError(`Could not list the notification chat apps: ${result.ErrorMessage ?? 'unknown error'}`);
-        return [];
+      await MessagingAppEngine.Instance.Config(false, undefined, this.ProviderToUse);
+      const names = new Set<string>();
+      for (const app of MessagingAppEngine.Instance.Apps) {
+        if (app.Status === 'Active') {
+          const providerName = app.CommunicationProvider ?? MessagingAppEngine.Instance.ProviderByID(app.CommunicationProviderID)?.Name;
+          if (providerName) {
+            names.add(providerName);
+          }
+        }
       }
-      return result.Output?.PlatformNames ?? [];
+      return [...names];
     } catch (error: unknown) {
-      LogError(`Could not list the notification chat apps: ${error instanceof Error ? error.message : String(error)}`);
+      LogError(`Could not load messaging apps: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   }

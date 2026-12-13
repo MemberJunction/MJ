@@ -1,29 +1,41 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Runs one entry for each active chat app record and keeps them up to date.
+ * @description Runs one entry for each active MessagingApp record and keeps them up to date.
  */
 
 import { LogError, type EngineDataChangeEvent } from '@memberjunction/core';
-import { MJCredentialEntity, type MJMessagingBotEntity } from '@memberjunction/core-entities';
+import { MJCredentialEntity, type MJMessagingAppEntity } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { Observable, Subscription } from 'rxjs';
 
-/** The `MJ: Messaging Bots` fields that the runtime uses. */
-export type MessagingAppRecord = Pick<MJMessagingBotEntity, 'ID' | 'Name' | 'AgentID' | 'AppID' | 'CredentialID' | 'Path' | 'Status' | 'AppSettingsObject'>;
+/** The `MJ: Messaging Apps` fields used by the adapter runtime. */
+export type MessagingAppRecord = Pick<
+    MJMessagingAppEntity,
+    | 'ID'
+    | 'Name'
+    | 'CommunicationProviderID'
+    | 'ExternalAppID'
+    | 'CredentialID'
+    | 'WebhookPath'
+    | 'RoutingMode'
+    | 'IsDefault'
+    | 'Status'
+    | 'ConfigurationObject'
+>;
 
 export type MessagingAppState = 'Running' | 'Disabled' | 'Failed';
 
-/** State of one app, for the extension health check. */
+/** State of one messaging app, for the extension health check and status operation. */
 export interface MessagingAppStatus {
-    BotID: string;
+    AppID: string;
     Name: string;
-    Path: string | null;
+    WebhookPath: string | null;
     State: MessagingAppState;
     Reason?: string;
 }
 
 /** A change that can make apps start, stop or rebuild. */
-export type MessagingAppChange = { Kind: 'bots' } | { Kind: 'credential'; CredentialID: string } | { Kind: 'credentials' };
+export type MessagingAppChange = { Kind: 'apps' } | { Kind: 'credential'; CredentialID: string } | { Kind: 'credentials' };
 
 /** One credential changed, or (after a reload) all of them may have. */
 export function ToCredentialChange(event: EngineDataChangeEvent): MessagingAppChange {
@@ -33,11 +45,15 @@ export function ToCredentialChange(event: EngineDataChangeEvent): MessagingAppCh
         : { Kind: 'credentials' };
 }
 
-/** Where a host gets app records and their changes. */
+/** Where a host gets app records, agent assignments, and their changes. */
 export interface MessagingAppRecordSource {
-    /** All app records of the platform, active and disabled. */
-    LoadBots(): MessagingAppRecord[];
-    /** Emits after app records or credentials change, in this server or another one. */
+    /** All app records for this Communication Provider, active and disabled. */
+    LoadApps(): MessagingAppRecord[];
+    /** Assigned agent IDs for an app, default agent first. */
+    AgentIDsForApp(appID: string): string[];
+    /** Agent display name for an agent ID, or null when not found. */
+    AgentName(agentID: string): string | null;
+    /** Emits after app records, agent assignments, or credentials change. */
     readonly Changes$: Observable<MessagingAppChange>;
 }
 
@@ -45,8 +61,8 @@ export interface MessagingAppRecordSource {
 type ForcedApps = UUIDSet | 'all' | null;
 
 /**
- * The map of running apps of one platform, keyed by record ID and found by path. Builds every
- * active app at start, then rebuilds an app when its record or credential changes. Updates run one at a time.
+ * The map of running apps for one Communication Provider, keyed by record ID and found by webhook path.
+ * Builds every active app at start, then rebuilds an app when its record, assignments, or credential changes.
  */
 export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppRecord }> {
     private readonly entries = new UUIDMap<TEntry>();
@@ -56,13 +72,9 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
     private queue: Promise<void> = Promise.resolve();
     private subscription: Subscription | null = null;
 
-    /**
-     * @param records Where the app records and changes come from.
-     * @param platformLabel The platform name in log lines, for example `Teams`.
-     */
     constructor(private readonly records: MessagingAppRecordSource, private readonly platformLabel: string) {}
 
-    /** Builds the active apps and starts to follow changes. */
+    /** Builds the active apps and starts following changes. */
     public async Start(): Promise<void> {
         await this.enqueue(null);
         this.subscription ??= this.records.Changes$.subscribe((change) => {
@@ -76,26 +88,31 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
         this.subscription = null;
     }
 
-    /** Runs one update now, after the queued ones. Builds each app record that changed since its last build. */
+    /** Runs one update now, after queued updates. Rebuilds each app whose snapshot changed. */
     public Refresh(): Promise<void> {
         return this.enqueue(null);
     }
 
-    /** Resolves when all queued updates are done. */
+    /** Resolves when all queued updates have completed. */
     public WhenIdle(): Promise<void> {
         return this.queue;
     }
 
-    /** The running app for a path. Null finds the main app. Case is ignored. */
+    /** Running app for a webhook path (case-insensitive). Null finds the default/main app. */
     public Find(path: string | null): TEntry | undefined {
         if (path === null) {
             return this.mainEntry ?? undefined;
         }
         const wanted = path.toLowerCase();
-        return this.Apps.find((entry) => entry.Record.Path?.toLowerCase() === wanted);
+        return this.Apps.find((entry) => entry.Record.WebhookPath?.toLowerCase() === wanted);
     }
 
-    /** The running main app (no agent), or null. */
+    /** Running app for a MessagingApp record ID. */
+    public FindByAppID(appID: string): TEntry | undefined {
+        return this.entries.Get(appID);
+    }
+
+    /** The running default app (or first All Agents app), or null. */
     public get MainApp(): TEntry | null {
         return this.mainEntry;
     }
@@ -105,18 +122,18 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
         return [...this.entries.Values()];
     }
 
-    /** The state of each app record. Subclasses show it as `Status`. */
+    /** The state of each app record. */
     protected AppStatuses(): MessagingAppStatus[] {
-        return this.records.LoadBots().map((record) => this.statusOf(record));
+        return this.records.LoadApps().map((record) => this.statusOf(record));
     }
 
-    /** Builds the entry of one active record. Throws when the app cannot start. */
+    /** Builds the entry for one active record. Throws when the app cannot start. */
     protected abstract BuildEntry(record: MessagingAppRecord): Promise<TEntry>;
 
     /** The record fields that make an app rebuild when they change. */
     protected abstract Snapshot(record: MessagingAppRecord): string;
 
-    /** Called with the new main app after it starts, changes or stops (null). */
+    /** Called with the new default/main app after it starts, changes, or stops (null). */
     protected OnMainChanged(entry: TEntry | null): void {
         void entry;
     }
@@ -126,12 +143,12 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
         void entry;
     }
 
-    /** Shows the app as Failed with `reason` until it is rebuilt or {@link ClearFailed} is called. */
-    protected MarkFailed(botID: string, reason: string): void {
-        this.failures.Set(botID, reason);
+    /** Marks the app as Failed with `reason` until rebuilt or {@link ClearFailed} is called. */
+    protected MarkFailed(appID: string, reason: string): void {
+        this.failures.Set(appID, reason);
     }
 
-    /** Forgets every app, snapshot and failure without disposing the entries, and clears the main app. */
+    /** Clears all entries, snapshots, failures, and main app reference. */
     protected ClearApps(): void {
         this.entries.Clear();
         this.snapshots.Clear();
@@ -139,15 +156,15 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
         this.mainEntry = null;
     }
 
-    /** Removes the Failed reason of a running app. */
-    protected ClearFailed(botID: string): void {
-        if (this.entries.Has(botID)) {
-            this.failures.Delete(botID);
+    /** Clears the Failed reason of a running app. */
+    protected ClearFailed(appID: string): void {
+        if (this.entries.Has(appID)) {
+            this.failures.Delete(appID);
         }
     }
 
     private statusOf(record: MessagingAppRecord): MessagingAppStatus {
-        const base = { BotID: record.ID, Name: record.Name, Path: record.Path };
+        const base = { AppID: record.ID, Name: record.Name, WebhookPath: record.WebhookPath };
         if (record.Status !== 'Active') {
             return { ...base, State: 'Disabled' };
         }
@@ -166,18 +183,18 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
     }
 
     private forcedApps(change: MessagingAppChange): ForcedApps {
-        if (change.Kind === 'bots') {
+        if (change.Kind === 'apps') {
             return null;
         }
         if (change.Kind === 'credentials') {
             return 'all';
         }
-        const apps = this.records.LoadBots().filter((record) => UUIDsEqual(record.CredentialID, change.CredentialID));
+        const apps = this.records.LoadApps().filter((record) => UUIDsEqual(record.CredentialID, change.CredentialID));
         return new UUIDSet(apps.map((record) => record.ID));
     }
 
     private async sync(forced: ForcedApps): Promise<void> {
-        const active = this.records.LoadBots().filter((record) => record.Status === 'Active');
+        const active = this.records.LoadApps().filter((record) => record.Status === 'Active');
         this.removeInactive(active);
         for (const record of active) {
             const isForced = forced === 'all' || (forced?.Has(record.ID) ?? false);
@@ -227,7 +244,7 @@ export abstract class MessagingAppHost<TEntry extends { Record: MessagingAppReco
     }
 
     private updateMainApp(active: MessagingAppRecord[]): void {
-        const mainRecord = active.find((record) => !record.AgentID);
+        const mainRecord = active.find((record) => record.IsDefault) ?? active.find((record) => record.RoutingMode === 'All Agents');
         const next = (mainRecord ? this.entries.Get(mainRecord.ID) : null) ?? null;
         if (next !== this.mainEntry) {
             this.mainEntry = next;

@@ -21,7 +21,7 @@ vi.mock('@slack/web-api', () => ({
 import { SlackAdapter } from '../slack/SlackAdapter.js';
 import { SlackAppHost, SLACK_SIGNATURE_FAILURE, type SlackSlashReply } from '../slack/SlackAppHost.js';
 import type { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
-import { FakeSlackAppSources, FakeSocketClient, SLACK_MAIN_ID, SLACK_SAGE_ID, SlackMainRecord, SlackSageRecord } from './fakes/slack-app-fakes.js';
+import { FakeMessagingAppSource, FakeSocketClient, SLACK_MAIN_ID, SLACK_SAGE_ID, SlackMainRecord, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
 const baseSettings: MessagingAdapterSettings = { DefaultAgentName: 'Default Agent', ContextUserEmail: 'bot@company.com', BotToken: '', SlashCommands: { '/x': 'X' } };
 
@@ -54,8 +54,8 @@ describe('SlackAppHost', () => {
         server = null;
     });
 
-    async function startHost(sources: FakeSlackAppSources, extra: Partial<ConstructorParameters<typeof SlackAppHost>[0]> = {}): Promise<SlackAppHost> {
-        const host = new SlackAppHost({ BaseSettings: baseSettings, Sources: sources, ...extra });
+    async function startHost(source: FakeMessagingAppSource, extra: Partial<ConstructorParameters<typeof SlackAppHost>[0]> = {}): Promise<SlackAppHost> {
+        const host = new SlackAppHost({ BaseSettings: baseSettings, Source: source, ...extra });
         await host.Start();
         const app = express();
         app.use('/webhook/slack', host.CreateRouter());
@@ -71,7 +71,7 @@ describe('SlackAppHost', () => {
     }
 
     it('routes a path to its own app and checks that app\'s signing secret', async () => {
-        const host = await startHost(new FakeSlackAppSources().WithMainAndSage());
+        const host = await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
 
         const ok = await post('/apps/sage', EVENT_BODY, sign('sage-secret', EVENT_BODY));
         expect(ok.status).toBe(200);
@@ -88,14 +88,14 @@ describe('SlackAppHost', () => {
     });
 
     it('checks the signature of interaction requests', async () => {
-        await startHost(new FakeSlackAppSources().WithMainAndSage());
+        await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
         const body = 'payload=%7B%7D';
         const res = await post('/apps/sage/interact', body, sign('main-secret', body), 'application/x-www-form-urlencoded');
         expect(res.status).toBe(401);
     });
 
     it('a bad signature marks the app Failed with the reason; a good one clears it', async () => {
-        const host = await startHost(new FakeSlackAppSources().WithMainAndSage());
+        const host = await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
 
         await post('/apps/sage', EVENT_BODY, sign('wrong', EVENT_BODY));
         expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Failed', Reason: SLACK_SIGNATURE_FAILURE });
@@ -107,7 +107,7 @@ describe('SlackAppHost', () => {
     });
 
     it('a request without well-formed Slack headers gets 401 and does not mark the app Failed', async () => {
-        const host = await startHost(new FakeSlackAppSources().WithMainAndSage());
+        const host = await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
 
         const none = await post('/apps/sage', EVENT_BODY);
         expect(none.status).toBe(401);
@@ -120,7 +120,7 @@ describe('SlackAppHost', () => {
     });
 
     it('answers url_verification for a path with no app, and 404 for other requests', async () => {
-        await startHost(new FakeSlackAppSources().WithMainAndSage());
+        await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
 
         const challenge = await post('/apps/new-app', JSON.stringify({ type: 'url_verification', challenge: 'c-1' }));
         expect(challenge.status).toBe(200);
@@ -133,28 +133,28 @@ describe('SlackAppHost', () => {
     });
 
     it('a record change rebuilds only that app; Off removes it', async () => {
-        const sources = new FakeSlackAppSources().WithMainAndSage();
+        const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
         const host = await startHost(sources);
         const mainBefore = host.Find(null);
         const sageBefore = host.Find('sage');
 
         sources.Records[1] = SlackSageRecord({ Name: 'Sage 2' });
-        sources.Changes.next({ Kind: 'bots' });
+        sources.Changes.next({ Kind: 'apps' });
         await host.WhenIdle();
         expect(host.Find(null)).toBe(mainBefore);
         expect(host.Find('sage')).not.toBe(sageBefore);
 
         sources.Records[1] = SlackSageRecord({ Status: 'Disabled' });
-        sources.Changes.next({ Kind: 'bots' });
+        sources.Changes.next({ Kind: 'apps' });
         await host.WhenIdle();
         expect(host.Find('sage')).toBeUndefined();
         expect(host.Status.find((app) => app.Name === 'Sage')?.State).toBe('Disabled');
     });
 
     it('a Socket Mode app connects a SocketModeClient and has no route', async () => {
-        const sources = new FakeSlackAppSources().WithMainAndSage();
-        sources.Records[1] = SlackSageRecord({ AppSettingsObject: { SocketMode: true } });
-        sources.Logins.Set(SLACK_SAGE_ID, { BotToken: 'xoxb-sage', SigningSecret: 'sage-secret', AppToken: 'xapp-sage' });
+        const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+        sources.Records[1] = SlackSageRecord({ ConfigurationObject: { SocketMode: true } });
+        sources.Credentials.Set(SLACK_SAGE_ID, { botToken: 'xoxb-sage', signingSecret: 'sage-secret', appToken: 'xapp-sage' });
         const clients: FakeSocketClient[] = [];
         const factory = vi.fn((appToken: string) => {
             void appToken;
@@ -178,7 +178,7 @@ describe('SlackAppHost', () => {
         expect(res.status).toBe(404);
 
         sources.Records[1] = SlackSageRecord({ Status: 'Disabled' });
-        sources.Changes.next({ Kind: 'bots' });
+        sources.Changes.next({ Kind: 'apps' });
         await host.WhenIdle();
         expect(clients[0].disconnect).toHaveBeenCalled();
     });
@@ -187,7 +187,7 @@ describe('SlackAppHost', () => {
         const onSlash = vi.fn(async (_entry: unknown, _fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => {
             await reply({ response_type: 'ephemeral', text: 'ok' });
         });
-        const host = await startHost(new FakeSlackAppSources().WithMainAndSage(), { OnSlashCommand: onSlash });
+        const host = await startHost(new FakeMessagingAppSource().WithSlackMainAndSage(), { OnSlashCommand: onSlash });
 
         const settings = host.Find("sage")!.Settings;
         expect(settings.LockToDefaultAgent).toBe(true);
@@ -208,9 +208,9 @@ describe('SlackAppHost', () => {
     });
 
     it('a Socket Mode All agents app sends slash commands to the slash handler and acks with its reply', async () => {
-        const sources = new FakeSlackAppSources().WithMainAndSage();
-        sources.Records[0] = SlackMainRecord({ AppSettingsObject: { SocketMode: true } });
-        sources.Logins.Set(SLACK_MAIN_ID, { BotToken: 'xoxb-main', SigningSecret: 'main-secret', AppToken: 'xapp-main' });
+        const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+        sources.Records[0] = SlackMainRecord({ ConfigurationObject: { SocketMode: true } });
+        sources.Credentials.Set(SLACK_MAIN_ID, { botToken: 'xoxb-main', signingSecret: 'main-secret', appToken: 'xapp-main' });
         const client = new FakeSocketClient();
         const onSlash = vi.fn(async (_entry: unknown, _fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => {
             await reply({ response_type: 'ephemeral', text: 'Working' });
@@ -223,15 +223,15 @@ describe('SlackAppHost', () => {
 
         expect(onSlash).toHaveBeenCalledTimes(1);
         expect(onSlash.mock.calls[0][0]).toBe(host.Find(null));
-        expect(onSlash.mock.calls[0][1]).toEqual({ command: '/x', text: 'hi', user_id: 'U1', channel_id: 'C1' });
+        expect({ ...onSlash.mock.calls[0][1] }).toEqual({ command: '/x', text: 'hi', user_id: 'U1', channel_id: 'C1' });
         expect(ack).toHaveBeenCalledTimes(1);
         expect(ack).toHaveBeenCalledWith({ response_type: 'ephemeral', text: 'Working' });
     });
 
     it('Shutdown waits for updates, disconnects the clients and removes the apps', async () => {
-        const sources = new FakeSlackAppSources().WithMainAndSage();
-        sources.Records[1] = SlackSageRecord({ AppSettingsObject: { SocketMode: true } });
-        sources.Logins.Set(SLACK_SAGE_ID, { BotToken: 'xoxb-sage', SigningSecret: 'sage-secret', AppToken: 'xapp-sage' });
+        const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+        sources.Records[1] = SlackSageRecord({ ConfigurationObject: { SocketMode: true } });
+        sources.Credentials.Set(SLACK_SAGE_ID, { botToken: 'xoxb-sage', signingSecret: 'sage-secret', appToken: 'xapp-sage' });
         const client = new FakeSocketClient();
         const host = await startHost(sources, { CreateSocketClient: () => client });
 
@@ -244,12 +244,12 @@ describe('SlackAppHost', () => {
     });
 
     it('starts the other apps when one login fails, and reports the failure', async () => {
-        const sources = new FakeSlackAppSources().WithMainAndSage();
-        sources.Logins.Set(SLACK_SAGE_ID, new Error('The credential has no botToken'));
+        const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+        sources.Credentials.Set(SLACK_SAGE_ID, new Error('The credential has no botToken'));
         const host = await startHost(sources);
 
         expect(host.Find(null)).toBeDefined();
         expect(host.Find('sage')).toBeUndefined();
-        expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ BotID: SLACK_SAGE_ID, Path: 'sage', State: 'Failed', Reason: expect.stringContaining('botToken') });
+        expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ AppID: SLACK_SAGE_ID, WebhookPath: 'sage', State: 'Failed', Reason: expect.stringContaining('botToken') });
     });
 });

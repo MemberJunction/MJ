@@ -97,28 +97,38 @@ vi.mock('../slack/slack-interactivity.js', () => ({
     get handleSlackInteraction() { return this.HandleSlackInteraction; }
 }));
 
+vi.mock('@memberjunction/notifications', () => ({
+    NotificationEngine: {
+        Instance: {
+            RegisterMessagingSender: vi.fn(),
+            UnregisterMessagingSender: vi.fn(),
+        },
+    },
+}));
+
 // ─── Import after mocks ─────────────────────────────────────────────────────
 
 import { SlackMessagingExtension } from '../slack/SlackMessagingExtension.js';
-import { ProcessSlackEvent, type SlackAppEntry, type SlackAppHost, type SlackAppSources, type SlackSlashReply } from '../slack/SlackAppHost.js';
+import { ProcessSlackEvent, type SlackAppEntry, type SlackAppHost, type SlackSlashReply } from '../slack/SlackAppHost.js';
+import type { MessagingAppSource } from '../base/messaging-app-source.js';
 import { ServerExtensionConfig, ServerExtensionInitContext } from '@memberjunction/server-extensions-core';
 import type { FetchFunction } from '@memberjunction/core-entities';
 import type { UserInfo } from '@memberjunction/core';
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { FakeSlackAppSources, SLACK_SAGE_ID, SlackSageRecord } from './fakes/slack-app-fakes.js';
+import { FakeMessagingAppSource, SLACK_SAGE_ID, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
 /** The extension with in-memory app records and a fake Slack Web API. */
 class TestSlackExtension extends SlackMessagingExtension {
-    constructor(private readonly sources: FakeSlackAppSources, fetchFn?: FetchFunction) {
+    constructor(private readonly sources: FakeMessagingAppSource, fetchFn?: FetchFunction) {
         super();
         if (fetchFn) {
             this.SlackFetch = fetchFn;
         }
     }
 
-    protected override async CreateSlackAppSources(_contextUser: UserInfo): Promise<SlackAppSources> {
+    protected override async CreateSlackAppSource(_contextUser: UserInfo): Promise<MessagingAppSource> {
         return this.sources;
     }
 
@@ -186,7 +196,7 @@ describe('SlackMessagingExtension', () => {
     describe('Initialize', () => {
         it('registers the All agents routes, the agent app routes and the icon route', async () => {
             const app = createMockApp();
-            const result = await new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage()).Initialize(app, createConfig());
+            const result = await new TestSlackExtension(new FakeMessagingAppSource().WithSlackMainAndSage()).Initialize(app, createConfig());
 
             expect(result.Success).toBe(true);
             expect(result.RegisteredRoutes).toEqual([
@@ -204,7 +214,7 @@ describe('SlackMessagingExtension', () => {
         it('starts when there are no Slack apps, and both routes return 404', async () => {
             vi.stubEnv('SLACK_BOT_TOKEN', '');
             vi.stubEnv('SLACK_SIGNING_SECRET', '');
-            const extension = new TestSlackExtension(new FakeSlackAppSources());
+            const extension = new TestSlackExtension(new FakeMessagingAppSource());
             const url = await listen(extension);
 
             const main = await fetch(url, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
@@ -218,7 +228,7 @@ describe('SlackMessagingExtension', () => {
         it('the mounted routes answer 404 after Shutdown', async () => {
             const { VerifySlackSignature } = await import('../slack/slack-routes.js');
             vi.mocked(VerifySlackSignature).mockReturnValue(true);
-            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const extension = new TestSlackExtension(new FakeMessagingAppSource().WithSlackMainAndSage());
             const url = await listen(extension);
             const send = (path: string) => fetch(url + path, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
             expect((await send('')).status).toBe(200);
@@ -232,14 +242,14 @@ describe('SlackMessagingExtension', () => {
         it('does not skip when BotToken and SigningSecret are missing', async () => {
             vi.stubEnv('SLACK_BOT_TOKEN', '');
             vi.stubEnv('SLACK_SIGNING_SECRET', '');
-            const result = await new TestSlackExtension(new FakeSlackAppSources()).Initialize(createMockApp(), createConfig());
+            const result = await new TestSlackExtension(new FakeMessagingAppSource()).Initialize(createMockApp(), createConfig());
 
             expect(result.Success).toBe(true);
             expect(result.Skipped).toBeUndefined();
         });
 
         it('skips (not fails) when ContextUserEmail is the placeholder default', async () => {
-            const result = await new TestSlackExtension(new FakeSlackAppSources()).Initialize(createMockApp(), createConfig({ ContextUserEmail: 'your-service-account@company.com' }));
+            const result = await new TestSlackExtension(new FakeMessagingAppSource()).Initialize(createMockApp(), createConfig({ ContextUserEmail: 'your-service-account@company.com' }));
 
             expect(result.Success).toBe(false);
             expect(result.Skipped).toBe(true);
@@ -247,11 +257,11 @@ describe('SlackMessagingExtension', () => {
         });
 
         it('imports the All agents app from the settings once and runs it', async () => {
-            const sources = new FakeSlackAppSources();
-            sources.SaveImportedMainApp.mockImplementationOnce(async (imported) => {
-                sources.WithMainAndSage();
+            const sources = new FakeMessagingAppSource();
+            sources.SaveImportedDefaultApp.mockImplementationOnce(async (imported) => {
+                sources.WithSlackMainAndSage();
                 sources.Records = [sources.Records[0]];
-                expect(imported).toEqual({ AppID: 'A0IMPORT', BotToken: 'xoxb-env', SigningSecret: 'env-signing', AppToken: null, SocketMode: false });
+                expect(imported).toEqual({ ExternalAppID: 'A0IMPORT', Login: { botToken: 'xoxb-env', signingSecret: 'env-signing' }, Configuration: null });
             });
             const fetchFn: FetchFunction = vi.fn(async (url: string) => ({
                 json: async () => (url.includes('auth.test') ? { ok: true, bot_id: 'B1', team: 'T' } : { ok: true, bot: { app_id: 'A0IMPORT' } }),
@@ -260,7 +270,7 @@ describe('SlackMessagingExtension', () => {
 
             await extension.Initialize(createMockApp(), createConfig({ BotToken: 'xoxb-env', SigningSecret: 'env-signing' }));
 
-            expect(sources.SaveImportedMainApp).toHaveBeenCalledTimes(1);
+            expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
             expect(extension.Host.MainApp).not.toBeNull();
         });
     });
@@ -270,7 +280,7 @@ describe('SlackMessagingExtension', () => {
             const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
             const app = createMockApp();
             const config = createConfig();
-            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const extension = new TestSlackExtension(new FakeMessagingAppSource().WithSlackMainAndSage());
             await extension.Initialize(app, config);
 
             await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'https://mj.example.org'));
@@ -285,7 +295,7 @@ describe('SlackMessagingExtension', () => {
             const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
             const app = createMockApp();
             const config = createConfig();
-            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const extension = new TestSlackExtension(new FakeMessagingAppSource().WithSlackMainAndSage());
             await extension.Initialize(app, config);
 
             await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'http://localhost:4001'));
@@ -296,10 +306,10 @@ describe('SlackMessagingExtension', () => {
     });
 
     describe('Socket Mode apps', () => {
-        function socketSources(): FakeSlackAppSources {
-            const sources = new FakeSlackAppSources().WithMainAndSage();
-            sources.Records[1] = SlackSageRecord({ AppSettingsObject: { SocketMode: true } });
-            sources.Logins.Set(SLACK_SAGE_ID, { BotToken: 'xoxb-sage', SigningSecret: 'sage-secret', AppToken: 'xapp-sage' });
+        function socketSources(): FakeMessagingAppSource {
+            const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+            sources.Records[1] = SlackSageRecord({ ConfigurationObject: { SocketMode: true } });
+            sources.Credentials.Set(SLACK_SAGE_ID, { botToken: 'xoxb-sage', signingSecret: 'sage-secret', appToken: 'xapp-sage' });
             return sources;
         }
 
@@ -340,7 +350,7 @@ describe('SlackMessagingExtension', () => {
 
     describe('slash command replies', () => {
         async function mainApp(settings: Record<string, unknown> = {}): Promise<{ extension: TestSlackExtension; entry: SlackAppEntry }> {
-            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const extension = new TestSlackExtension(new FakeMessagingAppSource().WithSlackMainAndSage());
             await extension.Initialize(createMockApp(), createConfig(settings));
             return { extension, entry: extension.Host.MainApp! };
         }
@@ -414,8 +424,8 @@ describe('SlackMessagingExtension', () => {
 
     describe('HealthCheck', () => {
         it('reports states and the slash command map in the health details', async () => {
-            const sources = new FakeSlackAppSources().WithMainAndSage();
-            sources.Records.push(SlackSageRecord({ ID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', Path: 'off', Status: 'Disabled' }));
+            const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+            sources.Records.push(SlackSageRecord({ ID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', WebhookPath: 'off', Status: 'Disabled' }));
             const extension = new TestSlackExtension(sources);
             await extension.Initialize(createMockApp(), createConfig({ SlashCommands: { '/audit': 'Audit Agent' } }));
 
@@ -424,10 +434,10 @@ describe('SlackMessagingExtension', () => {
             expect(health.Healthy).toBe(true);
             expect(health.Name).toBe('SlackMessagingExtension');
             expect(health.Details).toEqual({
-                bots: [
-                    { BotID: sources.Records[0].ID, Name: 'MJ', Path: null, State: 'Running' },
-                    { BotID: SLACK_SAGE_ID, Name: 'Sage', Path: 'sage', State: 'Running' },
-                    { BotID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', Path: 'off', State: 'Disabled' },
+                apps: [
+                    { AppID: sources.Records[0].ID, Name: 'MJ', WebhookPath: null, State: 'Running' },
+                    { AppID: SLACK_SAGE_ID, Name: 'Sage', WebhookPath: 'sage', State: 'Running' },
+                    { AppID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', WebhookPath: 'off', State: 'Disabled' },
                 ],
                 SlashCommands: [
                     { Command: '/default', AgentName: 'Default Agent' },
@@ -440,13 +450,13 @@ describe('SlackMessagingExtension', () => {
             const health = await new SlackMessagingExtension().HealthCheck();
 
             expect(health.Healthy).toBe(false);
-            expect(health.Details).toEqual({ bots: [], SlashCommands: [] });
+            expect(health.Details).toEqual({ apps: [], SlashCommands: [] });
         });
     });
 
     describe('RefreshApps', () => {
         it('builds an app added after start', async () => {
-            const sources = new FakeSlackAppSources().WithMainAndSage();
+            const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
             sources.Records = [sources.Records[0]];
             const extension = new TestSlackExtension(sources);
             await extension.Initialize(createMockApp(), createConfig());

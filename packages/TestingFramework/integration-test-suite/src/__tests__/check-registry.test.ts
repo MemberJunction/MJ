@@ -173,7 +173,7 @@ import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.check
 import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
-import { MessagingBotsChecks } from '../checks/messaging-bots.checks';
+import { MessagingAppsChecks } from '../checks/messaging-apps.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -412,7 +412,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT194)
-        ['messaging-bots', MessagingBotsChecks, 6], // MB1-MB5 MessagingBots Save field checks, Save → BuildAppPackage → Delete with the credential, UI-role refusal, one bot per agent, Integration-role round trip; MB-Slack Save → Delete for a Slack app (IT195)
+        ['messaging-apps', MessagingAppsChecks, 6], // MA1-MA5 MessagingApps Save field checks, Save -> BuildManifest -> Delete with cascade/credential cleanup, UI-role refusal, duplicate ExternalAppID refusal, Integration-role round trip; MA-Slack Save -> BuildManifest -> Delete (IT195)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -599,7 +599,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
-        'messaging-bots': 6,
+        'messaging-apps': 6,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -1098,12 +1098,12 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'livekit-room.LKR1',
         'messaging-adapters.MA5',
         'messaging-adapters.MA6',
-        'messaging-bots.MB-Slack',
-        'messaging-bots.MB1',
-        'messaging-bots.MB2',
-        'messaging-bots.MB3',
-        'messaging-bots.MB4',
-        'messaging-bots.MB5',
+        'messaging-apps.MA-Slack',
+        'messaging-apps.MA1',
+        'messaging-apps.MA2',
+        'messaging-apps.MA3',
+        'messaging-apps.MA4',
+        'messaging-apps.MA5',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',

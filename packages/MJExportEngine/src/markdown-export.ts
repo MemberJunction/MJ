@@ -4,15 +4,13 @@
  */
 import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
 
-/** A line that holds only an HTML comment, such as `<!-- mj-block-id: blk-1 -->`. */
-const HTML_COMMENT_LINE = /^\s*<!--.*-->\s*$/;
-
 /** The mark that opens or closes a fenced code block. */
 const CODE_FENCE = /^\s*(```|~~~)/;
 
 /** True for a line that holds only an HTML comment, such as a block ID or a lock mark. Markdown does not show these. */
 export function IsHtmlCommentLine(line: string): boolean {
-    return HTML_COMMENT_LINE.test(line);
+    const trimmed = line.trim();
+    return trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->');
 }
 
 /**

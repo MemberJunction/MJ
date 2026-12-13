@@ -48,6 +48,14 @@ export function AgentIconURL(baseURL: string, agent: AgentIconAgent, accentColor
     return `${baseURL}/${agent.ID}.png?v=${AgentIconCacheKey(AgentIconRequestFor(agent, accentColor))}`;
 }
 
+function trimTrailingSlashes(value: string): string {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 47) {
+        end--;
+    }
+    return value.slice(0, end);
+}
+
 /**
  * The public URL of the icon route, or null when MJAPI's public URL does not use https (Slack needs https).
  * `rootPath` is the mounted path, which already holds `apiRootPath`; `publicUrl` also holds it.
@@ -56,9 +64,9 @@ export function AgentIconBaseURL(publicUrl: string | undefined, apiRootPath: str
     if (!publicUrl?.startsWith('https://')) {
         return null;
     }
-    const prefix = (apiRootPath ?? '').replace(/\/+$/, '');
+    const prefix = trimTrailingSlashes(apiRootPath ?? '');
     const relative = prefix && rootPath.startsWith(prefix) ? rootPath.slice(prefix.length) : rootPath;
-    return `${publicUrl.replace(/\/+$/, '')}${relative}${AGENT_ICON_ROUTE_SEGMENT}`;
+    return `${trimTrailingSlashes(publicUrl)}${relative}${AGENT_ICON_ROUTE_SEGMENT}`;
 }
 
 /** Serves the 192×192 color icon of an active agent, else 404. A degraded icon gets a short max-age. */

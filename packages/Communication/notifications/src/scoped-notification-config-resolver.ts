@@ -214,6 +214,78 @@ export interface ChannelLevels {
 }
 
 /**
+ * One row of `MJ: Scoped Notification Targets`, as the target matcher reads it.
+ */
+export interface ScopedNotificationTargetRow {
+  ID: string;
+  NotificationTypeID: string;
+  PrimaryScopeEntityID: string | null;
+  PrimaryScopeRecordID: string | null;
+  SecondaryScopes: string | null;
+  MessagingAppID: string;
+  ExternalTargetID: string;
+  DisplayName?: string | null;
+  Status: string;
+}
+
+/**
+ * Matches channel notification destinations for a notification type and scope.
+ * Record-specific targets override global targets (highest primary-scope specificity wins);
+ * all matching targets at that winning specificity level are returned.
+ */
+export function MatchScopedNotificationTargets(
+  targets: readonly ScopedNotificationTargetRow[],
+  notificationTypeId: string,
+  scope: NotificationScope | undefined,
+): ScopedNotificationTargetRow[] {
+  const candidates = targets
+    .filter((t) => UUIDsEqual(t.NotificationTypeID, notificationTypeId) && RESOLVABLE_STATUSES.has(t.Status))
+    .filter((t) => isTargetInScope(t, scope));
+  if (candidates.length === 0) {
+    return [];
+  }
+  const hasRecordSpecific = candidates.some((t) => !!t.PrimaryScopeRecordID);
+  return hasRecordSpecific ? candidates.filter((t) => !!t.PrimaryScopeRecordID) : candidates;
+}
+
+function isTargetInScope(target: ScopedNotificationTargetRow, scope: NotificationScope | undefined): boolean {
+  if (target.PrimaryScopeRecordID) {
+    if (!scope?.primaryScopeRecordId) {
+      return false;
+    }
+    if (target.PrimaryScopeRecordID.toLowerCase() !== scope.primaryScopeRecordId.toLowerCase()) {
+      return false;
+    }
+    if (target.PrimaryScopeEntityID && scope.primaryScopeEntityId && !UUIDsEqual(target.PrimaryScopeEntityID, scope.primaryScopeEntityId)) {
+      return false;
+    }
+  } else if (target.PrimaryScopeEntityID) {
+    if (!scope?.primaryScopeEntityId || !UUIDsEqual(target.PrimaryScopeEntityID, scope.primaryScopeEntityId)) {
+      return false;
+    }
+  }
+  const rowScopes = ParseSecondaryScopes(target.SecondaryScopes);
+  if (rowScopes === null) {
+    return false;
+  }
+  for (const key of Object.keys(rowScopes)) {
+    const sent = scope?.secondaryScopes?.[key];
+    if (sent === undefined) {
+      return false;
+    }
+    const expected = rowScopes[key];
+    if (Array.isArray(expected)) {
+      if (!expected.some((item) => String(item).toLowerCase() === String(sent).toLowerCase())) {
+        return false;
+      }
+    } else if (String(sent).toLowerCase() !== String(expected).toLowerCase()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * The channel's effective value, most specific wins: the recipient's preference, then the scoped configs, then the
  * type's default. A locked Deny from the scoped level caps the recipient's preference: it may not turn the channel on.
  */

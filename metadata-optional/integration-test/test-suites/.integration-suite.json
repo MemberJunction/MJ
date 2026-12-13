@@ -3059,7 +3059,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT195 - Messaging Bots Save, Package and Delete",
+            "TestID": "@lookup:MJ: Tests.Name=IT195 - Messaging Apps Save, Manifest and Delete",
             "Sequence": 49,
             "Status": "Active"
           },

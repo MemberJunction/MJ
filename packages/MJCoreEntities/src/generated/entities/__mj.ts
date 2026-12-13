@@ -371,7 +371,8 @@ import type {
   MJMeetingParticipantEntityType,
   MJMeetingProviderEntityType,
   MJMeetingEntityType,
-  MJMessagingBotEntityType,
+  MJMessagingAppAgentEntityType,
+  MJMessagingAppEntityType,
   MJMetadataOverrideEntityType,
   MJNotetakerNoteEntityType,
   MJNotetakerRecordingShardEntityType,
@@ -449,6 +450,7 @@ import type {
   MJScheduledJobEntityType,
   MJSchemaInfoEntityType,
   MJScopedNotificationConfigEntityType,
+  MJScopedNotificationTargetEntityType,
   MJScopedPromptConfigEntityType,
   MJScopedPromptPartEntityType,
   MJSearchExecutionLogEntityType,
@@ -107779,51 +107781,27 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
 }
 
 
-/** App fields of one Teams or Slack messaging bot. Empty fields use defaults from the agent and the publisher details. */
-export interface MJMessagingBotEntity_IMessagingBotAppSettings {
-    /** Short app name. Teams: at most 30 characters. Slack: the app name, at most 35 characters. Default: the agent name, or "MemberJunction" for the main bot. */
-    ShortName?: string | null;
-    /** Full app name, at most 100 characters. Teams only. */
-    FullName?: string | null;
-    /** Short description. Teams: at most 80 characters. Slack: at most 140 characters. */
-    ShortDescription?: string | null;
-    /** Full description. Teams: at most 4000 characters. Slack: the long description, empty or 175 to 4000 characters. */
-    FullDescription?: string | null;
-    /** Where people can use the app. Teams only. Default: personal and team. */
-    Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
-    /** Asks Teams for permission to read files that people attach. Teams only. Default: false. */
-    RequestFileUploadPermission?: boolean | null;
-    /**
-     * Puts Excel, CSV or JSON buttons on answers that have an artifact, in 1:1 chats and channels.
-     * The file is made with the MJ permissions of the person who selects a button, and goes to their
-     * 1:1 chat with the bot. Default: false.
-     */
-    SendArtifactFiles?: boolean | null;
-    /** True for a Slack app that connects with Socket Mode instead of a Request URL. Slack only. Default: false. */
-    SocketMode?: boolean | null;
-}
-
 /**
- * MJ: Messaging Bots - strongly typed entity sub-class
+ * MJ: Messaging App Agents - strongly typed entity sub-class
  * * Schema: __mj
- * * Base Table: MessagingBot
- * * Base View: vwMessagingBots
- * * @description A Teams or Slack app that MJAPI runs. A row with no AgentID is the platform's main bot, which serves every agent the user can run and sends notification DMs and scheduled-job alerts. A row with an AgentID is an agent bot that serves that agent only.
+ * * Base Table: MessagingAppAgent
+ * * Base View: vwMessagingAppAgents
+ * * @description Maps a MessagingApp to the AI agent or agents it serves when RoutingMode is Assigned Agents.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
  * @public
  */
-@RegisterClass(BaseEntity, 'MJ: Messaging Bots')
-export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
+@RegisterClass(BaseEntity, 'MJ: Messaging App Agents')
+export class MJMessagingAppAgentEntity extends BaseEntity<MJMessagingAppAgentEntityType> {
     /**
-    * Loads the MJ: Messaging Bots record from the database
-    * @param ID: string - primary key value to load the MJ: Messaging Bots record.
+    * Loads the MJ: Messaging App Agents record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging App Agents record.
     * @param EntityRelationshipsToLoad - (optional) the relationships to load
     * @returns {Promise<boolean>} - true if successful, false otherwise
     * @public
     * @async
-    * @memberof MJMessagingBotEntity
+    * @memberof MJMessagingAppAgentEntity
     * @method
     * @override
     */
@@ -107847,34 +107825,17 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     }
 
     /**
-    * * Field Name: Platform
-    * * Display Name: Platform
-    * * SQL Data Type: nvarchar(20)
-    * * Default Value: Teams
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Slack
-    *   * Teams
-    * * Description: Chat platform of the bot: Teams or Slack.
+    * * Field Name: MessagingAppID
+    * * Display Name: Messaging App
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+    * * Description: The messaging app to which the agent is assigned.
     */
-    get Platform(): 'Slack' | 'Teams' {
-        return this.Get('Platform');
+    get MessagingAppID(): string {
+        return this.Get('MessagingAppID');
     }
-    set Platform(value: 'Slack' | 'Teams') {
-        this.Set('Platform', value);
-    }
-
-    /**
-    * * Field Name: Name
-    * * Display Name: Name
-    * * SQL Data Type: nvarchar(255)
-    * * Description: Name of the bot shown in MJ, for example MJ Bot or Sage.
-    */
-    get Name(): string {
-        return this.Get('Name');
-    }
-    set Name(value: string) {
-        this.Set('Name', value);
+    set MessagingAppID(value: string) {
+        this.Set('MessagingAppID', value);
     }
 
     /**
@@ -107882,114 +107843,27 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     * * Display Name: Agent
     * * SQL Data Type: uniqueidentifier
     * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
-    * * Description: Agent that the bot serves. Null for the main bot.
+    * * Description: The AI agent served by the messaging app.
     */
-    get AgentID(): string | null {
+    get AgentID(): string {
         return this.Get('AgentID');
     }
-    set AgentID(value: string | null) {
+    set AgentID(value: string) {
         this.Set('AgentID', value);
     }
 
     /**
-    * * Field Name: AppID
-    * * Display Name: App ID
-    * * SQL Data Type: nvarchar(100)
-    * * Description: Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Marks the default agent when a messaging app serves more than one assigned agent.
     */
-    get AppID(): string {
-        return this.Get('AppID');
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
     }
-    set AppID(value: string) {
-        this.Set('AppID', value);
-    }
-
-    /**
-    * * Field Name: CredentialID
-    * * Display Name: Credential
-    * * SQL Data Type: uniqueidentifier
-    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
-    * * Description: Credential that holds the app's login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.
-    */
-    get CredentialID(): string {
-        return this.Get('CredentialID');
-    }
-    set CredentialID(value: string) {
-        this.Set('CredentialID', value);
-    }
-
-    /**
-    * * Field Name: Path
-    * * Display Name: Path
-    * * SQL Data Type: nvarchar(100)
-    * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.
-    */
-    get Path(): string | null {
-        return this.Get('Path');
-    }
-    set Path(value: string | null) {
-        this.Set('Path', value);
-    }
-
-    /**
-    * * Field Name: Status
-    * * Display Name: Status
-    * * SQL Data Type: nvarchar(20)
-    * * Default Value: Active
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Active
-    *   * Disabled
-    * * Description: Active bots run in MJAPI. Disabled bots do not, and their endpoint returns 404.
-    */
-    get Status(): 'Active' | 'Disabled' {
-        return this.Get('Status');
-    }
-    set Status(value: 'Active' | 'Disabled') {
-        this.Set('Status', value);
-    }
-
-    /**
-    * * Field Name: AppVersion
-    * * Display Name: App Version
-    * * SQL Data Type: nvarchar(20)
-    * * Default Value: 1.0.0
-    * * Description: Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.
-    */
-    get AppVersion(): string {
-        return this.Get('AppVersion');
-    }
-    set AppVersion(value: string) {
-        this.Set('AppVersion', value);
-    }
-
-    /**
-    * * Field Name: AppSettings
-    * * Display Name: App Settings
-    * * SQL Data Type: nvarchar(MAX)
-    * * JSON Type: MJMessagingBotEntity_IMessagingBotAppSettings
-    * * Description: JSON (IMessagingBotAppSettings): Teams app names, descriptions, color icon, scopes and file upload permission. Empty fields use defaults from the agent and the publisher details.
-    */
-    get AppSettings(): string | null {
-        return this.Get('AppSettings');
-    }
-    set AppSettings(value: string | null) {
-        this.Set('AppSettings', value);
-    }
-
-    /**
-    * Typed accessor for AppSettings — a live view of the parsed JSON as MJMessagingBotEntity_IMessagingBotAppSettings.
-    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
-    * underlying AppSettings field, so it becomes dirty and Save() persists them. If the raw value changes by
-    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
-    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
-    * ToPlainJSON() from @memberjunction/core.
-    */
-    get AppSettingsObject(): MJMessagingBotEntity_IMessagingBotAppSettings | null {
-        return this.GetJSONFieldObject<MJMessagingBotEntity_IMessagingBotAppSettings>('AppSettings');
-    }
-    set AppSettingsObject(value: MJMessagingBotEntity_IMessagingBotAppSettings | null) {
-        this.SetJSONFieldObject<MJMessagingBotEntity_IMessagingBotAppSettings>('AppSettings', value);
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
     }
 
     /**
@@ -108013,6 +107887,15 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     }
 
     /**
+    * * Field Name: MessagingApp
+    * * Display Name: Messaging App Name
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MessagingApp(): string | null {
+        return this.Get('MessagingApp');
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -108020,10 +107903,287 @@ export class MJMessagingBotEntity extends BaseEntity<MJMessagingBotEntityType> {
     get Agent(): string | null {
         return this.Get('Agent');
     }
+}
+
+
+/** Provider-specific manifest and runtime configuration of a MessagingApp. */
+export interface MJMessagingAppEntity_IMessagingAppConfiguration {
+    /** Teams only: semantic version of the last built Teams app package (for example "1.0.0"). */
+    AppVersion?: string | null;
+    /** Short app name. Teams: at most 30 characters. Slack: app name, at most 35 characters. */
+    ShortName?: string | null;
+    /** Full app name, at most 100 characters. Teams only. */
+    FullName?: string | null;
+    /** Short description. Teams: at most 80 characters. Slack: at most 140 characters. */
+    ShortDescription?: string | null;
+    /** Full description. Teams: at most 4000 characters. Slack: empty or 175 to 4000 characters. */
+    FullDescription?: string | null;
+    /** Where people can use the app. Teams only. Default: personal and team. */
+    Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+    /** Requests permission to read files that users attach. Teams only. Default: false. */
+    RequestFileUploadPermission?: boolean | null;
+    /** Shows Excel, CSV, or JSON export buttons on replies with artifacts. Default: false. */
+    SendArtifactFiles?: boolean | null;
+    /** Slack only: connects with Socket Mode instead of a public Request URL. Default: false. */
+    SocketMode?: boolean | null;
+}
+
+/**
+ * MJ: Messaging Apps - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MessagingApp
+ * * Base View: vwMessagingApps
+ * * @description Registered external chat platform app (such as a Microsoft Teams app or Slack app) hosted by MJAPI.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Messaging Apps')
+export class MJMessagingAppEntity extends BaseEntity<MJMessagingAppEntityType> {
+    /**
+    * Loads the MJ: Messaging Apps record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging Apps record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMessagingAppEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Messaging Apps - Delete method override to wrap in transaction since CascadeDeletes is true.
+    * Wrapping in a transaction ensures that all cascade delete operations are handled atomically.
+    * @public
+    * @method
+    * @override
+    * @memberof MJMessagingAppEntity
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    */
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (Metadata.Provider.ProviderType === ProviderType.Database) { // global-provider-ok: codegen runs offline against a single provider
+            // For database providers, use the transaction methods directly
+            const provider = Metadata.Provider as DatabaseProviderBase; // global-provider-ok: codegen runs offline against a single provider
+            
+            try {
+                await provider.BeginTransaction();
+                const result = await super.Delete(options);
+                
+                if (result) {
+                    await provider.CommitTransaction();
+                    return true;
+                } else {
+                    await provider.RollbackTransaction();
+                    return false;
+                }
+            } catch (error) {
+                await provider.RollbackTransaction();
+                throw error;
+            }
+        } else {
+            // For network providers, cascading deletes are handled server-side
+            return super.Delete(options);
+        }
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Display name of the messaging app in MJ, for example MJ Teams or Sage.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: CommunicationProviderID
+    * * Display Name: Communication Provider
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+    * * Description: Communication provider of this app (such as Microsoft Teams or Slack), filtered to providers supporting the Messaging base message type.
+    */
+    get CommunicationProviderID(): string {
+        return this.Get('CommunicationProviderID');
+    }
+    set CommunicationProviderID(value: string) {
+        this.Set('CommunicationProviderID', value);
+    }
+
+    /**
+    * * Field Name: ExternalAppID
+    * * Display Name: External App ID
+    * * SQL Data Type: nvarchar(100)
+    * * Description: External platform app identifier: Microsoft Azure App ID (GUID) for Teams, or Slack App ID (A...) for Slack. Unique per provider.
+    */
+    get ExternalAppID(): string {
+        return this.Get('ExternalAppID');
+    }
+    set ExternalAppID(value: string) {
+        this.Set('ExternalAppID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Encrypted credential holding this app's authentication secrets. No secrets are stored directly on MessagingApp.
+    */
+    get CredentialID(): string {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: WebhookPath
+    * * Display Name: Webhook Path
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional webhook URL path slug, for example sage in /webhook/teams/sage. Null uses the provider root path. Unique per provider when set.
+    */
+    get WebhookPath(): string | null {
+        return this.Get('WebhookPath');
+    }
+    set WebhookPath(value: string | null) {
+        this.Set('WebhookPath', value);
+    }
+
+    /**
+    * * Field Name: RoutingMode
+    * * Display Name: Routing Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: All Agents
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All Agents
+    *   * Assigned Agents
+    * * Description: Whether this app routes to All Agents the sender can access or only to Assigned Agents listed in MessagingAppAgent.
+    */
+    get RoutingMode(): 'All Agents' | 'Assigned Agents' {
+        return this.Get('RoutingMode');
+    }
+    set RoutingMode(value: 'All Agents' | 'Assigned Agents') {
+        this.Set('RoutingMode', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Marks at most one default app per provider for proactive user notification direct messages and default platform actions.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    * * Description: Active apps run in MJAPI. Disabled apps do not run and their webhook endpoints return 404.
+    */
+    get Status(): 'Active' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJMessagingAppEntity_IMessagingAppConfiguration
+    * * Description: JSON (IMessagingAppConfiguration): provider-specific manifest and runtime settings such as Teams app version, display text, scopes, file export switch, or Slack Socket Mode.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJMessagingAppEntity_IMessagingAppConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJMessagingAppEntity_IMessagingAppConfiguration | null {
+        return this.GetJSONFieldObject<MJMessagingAppEntity_IMessagingAppConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJMessagingAppEntity_IMessagingAppConfiguration | null) {
+        this.SetJSONFieldObject<MJMessagingAppEntity_IMessagingAppConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CommunicationProvider
+    * * Display Name: Communication Provider
+    * * SQL Data Type: nvarchar(255)
+    */
+    get CommunicationProvider(): string | null {
+        return this.Get('CommunicationProvider');
+    }
 
     /**
     * * Field Name: Credential
-    * * Display Name: Credential Name
+    * * Display Name: Credential
     * * SQL Data Type: nvarchar(200)
     */
     get Credential(): string | null {
@@ -128010,19 +128170,6 @@ export class MJScheduledJobEntity extends BaseEntity<MJScheduledJobEntityType> {
     }
 
     /**
-    * * Field Name: AlertChannel
-    * * Display Name: Alert Channel
-    * * SQL Data Type: nvarchar(255)
-    * * Description: Chat channel that gets the failed and timed-out runs of this job. The value names the chat app, then the channel, for example teams:19:abc@thread.tacv2. When empty, the chat app uses its default alert channel.
-    */
-    get AlertChannel(): string | null {
-        return this.Get('AlertChannel');
-    }
-    set AlertChannel(value: string | null) {
-        this.Set('AlertChannel', value);
-    }
-
-    /**
     * * Field Name: JobType
     * * Display Name: Job Type
     * * SQL Data Type: nvarchar(100)
@@ -128498,7 +128645,7 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     * * Possible Values 
     *   * Allow
     *   * Deny
-    * * Description: The Messaging channel (a chat app direct message, such as Microsoft Teams): Allow, Deny, or NULL to leave it to the next row.
+    * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.
     */
     get Messaging(): 'Allow' | 'Deny' | null {
         return this.Get('Messaging');
@@ -128523,6 +128670,211 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     */
     get PrimaryScopeEntity(): string | null {
         return this.Get('PrimaryScopeEntity');
+    }
+}
+
+
+/**
+ * MJ: Scoped Notification Targets - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ScopedNotificationTarget
+ * * Base View: vwScopedNotificationTargets
+ * * @description Routes a notification type or scoped entity record to an external chat channel via a registered MessagingApp.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scoped Notification Targets')
+export class MJScopedNotificationTargetEntity extends BaseEntity<MJScopedNotificationTargetEntityType> {
+    /**
+    * Loads the MJ: Scoped Notification Targets record from the database
+    * @param ID: string - primary key value to load the MJ: Scoped Notification Targets record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJScopedNotificationTargetEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: NotificationTypeID
+    * * Display Name: Notification Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
+    * * Description: The user notification type that triggers delivery to this target.
+    */
+    get NotificationTypeID(): string {
+        return this.Get('NotificationTypeID');
+    }
+    set NotificationTypeID(value: string) {
+        this.Set('NotificationTypeID', value);
+    }
+
+    /**
+    * * Field Name: PrimaryScopeEntityID
+    * * Display Name: Primary Scope Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Optional entity scope (for example MJ: Scheduled Jobs). Null applies to all notifications of this type.
+    */
+    get PrimaryScopeEntityID(): string | null {
+        return this.Get('PrimaryScopeEntityID');
+    }
+    set PrimaryScopeEntityID(value: string | null) {
+        this.Set('PrimaryScopeEntityID', value);
+    }
+
+    /**
+    * * Field Name: PrimaryScopeRecordID
+    * * Display Name: Primary Scope Record ID
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional record identifier within PrimaryScopeEntityID (for example a specific ScheduledJob ID).
+    */
+    get PrimaryScopeRecordID(): string | null {
+        return this.Get('PrimaryScopeRecordID');
+    }
+    set PrimaryScopeRecordID(value: string | null) {
+        this.Set('PrimaryScopeRecordID', value);
+    }
+
+    /**
+    * * Field Name: SecondaryScopes
+    * * Display Name: Secondary Scopes
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON map of secondary scope dimensions to match (for example {"status":["Failed","Timeout"]}).
+    */
+    get SecondaryScopes(): string | null {
+        return this.Get('SecondaryScopes');
+    }
+    set SecondaryScopes(value: string | null) {
+        this.Set('SecondaryScopes', value);
+    }
+
+    /**
+    * * Field Name: MessagingAppID
+    * * Display Name: Messaging App ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+    * * Description: The MessagingApp that delivers notifications to this external target.
+    */
+    get MessagingAppID(): string {
+        return this.Get('MessagingAppID');
+    }
+    set MessagingAppID(value: string) {
+        this.Set('MessagingAppID', value);
+    }
+
+    /**
+    * * Field Name: ExternalTargetID
+    * * Display Name: External Target ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Platform channel or conversation identifier (for example a Teams channel ID or Slack channel ID).
+    */
+    get ExternalTargetID(): string {
+        return this.Get('ExternalTargetID');
+    }
+    set ExternalTargetID(value: string) {
+        this.Set('ExternalTargetID', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional human-readable label for this channel target, such as #ops-alerts.
+    */
+    get DisplayName(): string | null {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string | null) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Provisional
+    * * Description: Lifecycle state of this target: Active, Provisional, or Archived.
+    */
+    get Status(): 'Active' | 'Archived' | 'Provisional' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived' | 'Provisional') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: NotificationType
+    * * Display Name: Notification Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get NotificationType(): string | null {
+        return this.Get('NotificationType');
+    }
+
+    /**
+    * * Field Name: PrimaryScopeEntity
+    * * Display Name: Primary Scope Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PrimaryScopeEntity(): string | null {
+        return this.Get('PrimaryScopeEntity');
+    }
+
+    /**
+    * * Field Name: MessagingApp
+    * * Display Name: Messaging App
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MessagingApp(): string | null {
+        return this.Get('MessagingApp');
     }
 }
 
@@ -142094,7 +142446,7 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     * * Field Name: MessagingEnabled
     * * Display Name: Messaging Enabled
     * * SQL Data Type: bit
-    * * Description: User preference for chat app direct messages (Messaging channel, such as Microsoft Teams) (NULL = use default)
+    * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).
     */
     get MessagingEnabled(): boolean | null {
         return this.Get('MessagingEnabled');
@@ -142347,7 +142699,7 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     * * Display Name: Default Messaging
     * * SQL Data Type: bit
     * * Default Value: 0
-    * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams) are enabled by default for this type
+    * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.
     */
     get DefaultMessaging(): boolean {
         return this.Get('DefaultMessaging');

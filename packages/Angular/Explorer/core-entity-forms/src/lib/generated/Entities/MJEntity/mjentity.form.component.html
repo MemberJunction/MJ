@@ -3730,6 +3730,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Scoped Notification Targets Section -->
+    <mj-collapsible-panel
+        SectionKey="mJScopedNotificationTargets"
+        SectionName="Scoped Notification Targets"
+        Icon="fa-solid fa-bullhorn"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJScopedNotificationTargets')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scoped Notification Targets','PrimaryScopeEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scoped Notification Targets','PrimaryScopeEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJScopedNotificationTargets')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJScopedNotificationTargets', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

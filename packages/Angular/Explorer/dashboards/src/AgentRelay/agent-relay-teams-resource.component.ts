@@ -1,10 +1,10 @@
 import { Component, OnInit } from '@angular/core';
-import type { ResourceData } from '@memberjunction/core-entities';
+import { TEAMS_PROVIDER_NAME, type ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { PLATFORM_TEXTS } from '@memberjunction/ng-messaging-bots';
+import { PLATFORM_TEXTS } from '@memberjunction/ng-messaging-apps';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
-const TEXTS = PLATFORM_TEXTS.Teams;
+const TEXTS = PLATFORM_TEXTS[TEAMS_PROVIDER_NAME];
 
 /** The Microsoft Teams page of the Agent Relay app: the Teams apps of MJ agents. */
 @RegisterClass(BaseResourceComponent, 'AgentRelayTeamsResource')
@@ -15,7 +15,7 @@ const TEXTS = PLATFORM_TEXTS.Teams;
     <mj-page-layout>
       <mj-page-header [Title]="Texts.Title" [Icon]="Texts.Icon" [Subtitle]="Texts.HeaderLine"></mj-page-header>
       <mj-page-body>
-        <mj-messaging-bot-list [Provider]="ProviderToUse" Platform="Teams"></mj-messaging-bot-list>
+        <mj-messaging-app-list [Provider]="ProviderToUse" Platform="Microsoft Teams"></mj-messaging-app-list>
       </mj-page-body>
     </mj-page-layout>
     `,

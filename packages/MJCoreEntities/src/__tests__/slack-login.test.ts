@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ReadSlackAppLogin, type FetchFunction } from '../custom/MessagingBots/slack-login';
+import { ReadSlackAppLogin, type FetchFunction } from '../custom/MessagingApps/slack-login';
 
 function fakeFetch(responses: Record<string, unknown>): FetchFunction & { mock: { calls: unknown[][] } } {
     return vi.fn(async (url: string) => {

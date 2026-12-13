@@ -1,66 +1,66 @@
 import { describe, expect, it } from 'vitest';
 import {
-    FindRecordBot,
+    FindRecordApp,
     MissingFlagsForFlagsOnlyMode,
-    NO_MAIN_BOT_MESSAGE,
+    NO_MAIN_APP_MESSAGE,
     OverridesFromFlags,
-    ReadTeamsBotSettings,
+    ReadTeamsAppSettings,
 } from '../lib/teams-manifest.js';
 
-const BOT_ID = '11111111-2222-3333-4444-555555555555';
-
+const APP_CLIENT_ID = '11111111-2222-3333-4444-555555555555';
 const AGENT_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
 
-describe('ReadTeamsBotSettings', () => {
+describe('ReadTeamsAppSettings', () => {
     it('reads the Teams extension settings from serverExtensions', () => {
         const config = {
             serverExtensions: [
                 { DriverClass: 'SlackMessagingExtension', Settings: { AllowedAgentIDs: ['slack-only'] } },
-                { DriverClass: 'TeamsMessagingExtension', Settings: { MicrosoftAppId: BOT_ID, AllowedAgentIDs: [AGENT_ID] } },
+                { DriverClass: 'TeamsMessagingExtension', Settings: { MicrosoftAppId: APP_CLIENT_ID, AllowedAgentIDs: [AGENT_ID] } },
             ],
         };
-        expect(ReadTeamsBotSettings(config)).toEqual({ MicrosoftAppId: BOT_ID, AllowedAgentIDs: [AGENT_ID] });
+        expect(ReadTeamsAppSettings(config)).toEqual({ MicrosoftAppId: APP_CLIENT_ID, AllowedAgentIDs: [AGENT_ID] });
     });
 
     it('gives empty settings when there is no config, no Teams entry or no Settings', () => {
-        expect(ReadTeamsBotSettings(undefined)).toEqual({});
-        expect(ReadTeamsBotSettings({ serverExtensions: [{ DriverClass: 'Other' }] })).toEqual({});
-        expect(ReadTeamsBotSettings({ serverExtensions: [{ DriverClass: 'TeamsMessagingExtension' }] })).toEqual({});
+        expect(ReadTeamsAppSettings(undefined)).toEqual({});
+        expect(ReadTeamsAppSettings({ serverExtensions: [{ DriverClass: 'Other' }] })).toEqual({});
+        expect(ReadTeamsAppSettings({ serverExtensions: [{ DriverClass: 'TeamsMessagingExtension' }] })).toEqual({});
     });
 
     it('ignores an empty app id and keeps an empty allow-list', () => {
         const config = { serverExtensions: [{ DriverClass: 'TeamsMessagingExtension', Settings: { MicrosoftAppId: '', AllowedAgentIDs: [] } }] };
-        expect(ReadTeamsBotSettings(config)).toEqual({ AllowedAgentIDs: [] });
+        expect(ReadTeamsAppSettings(config)).toEqual({ AllowedAgentIDs: [] });
     });
 
     it('fails when AllowedAgentIDs is not a list of strings', () => {
         const config = { serverExtensions: [{ DriverClass: 'TeamsMessagingExtension', Settings: { AllowedAgentIDs: 'x' } }] };
-        expect(() => ReadTeamsBotSettings(config)).toThrow(/AllowedAgentIDs/);
+        expect(() => ReadTeamsAppSettings(config)).toThrow(/AllowedAgentIDs/);
     });
 });
 
 const MAIN_ID = 'B0000000-0000-0000-0000-000000000001';
-const SAGE_BOT_ID = 'B0000000-0000-0000-0000-000000000002';
+const SAGE_APP_ID = 'B0000000-0000-0000-0000-000000000002';
 const SAGE_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
-const bots = [
-    { ID: MAIN_ID, Platform: 'Teams', AgentID: null },
-    { ID: SAGE_BOT_ID, Platform: 'Teams', AgentID: SAGE_ID },
+const apps = [
+    { ID: MAIN_ID, CommunicationProvider: 'Microsoft Teams', RoutingMode: 'All Agents' as const, IsDefault: true },
+    { ID: SAGE_APP_ID, CommunicationProvider: 'Microsoft Teams', RoutingMode: 'Assigned Agents' as const, IsDefault: false },
 ];
+const appAgents = [{ MessagingAppID: SAGE_APP_ID, AgentID: SAGE_ID }];
 const agents = [{ ID: SAGE_ID, Name: 'Sage' }, { ID: 'AAAAAAAA-0000-0000-0000-000000000002', Name: 'Query Builder' }];
 
-describe('FindRecordBot', () => {
-    it('finds the main bot without --agent', () => {
-        expect(FindRecordBot(bots, undefined, agents)).toBe(MAIN_ID);
+describe('FindRecordApp', () => {
+    it('finds the All Agents app without --agent', () => {
+        expect(FindRecordApp(apps, appAgents, undefined, agents)).toBe(MAIN_ID);
     });
-    it('finds the agent bot with --agent, without case', () => {
-        expect(FindRecordBot(bots, ' sage ', agents)).toBe(SAGE_BOT_ID);
+    it('finds the Assigned Agents app with --agent, without case', () => {
+        expect(FindRecordApp(apps, appAgents, ' sage ', agents)).toBe(SAGE_APP_ID);
     });
-    it('stops with the no main bot message', () => {
-        expect(() => FindRecordBot([bots[1]], undefined, agents)).toThrow(NO_MAIN_BOT_MESSAGE);
+    it('stops with the no main app message', () => {
+        expect(() => FindRecordApp([apps[1]], appAgents, undefined, agents)).toThrow(NO_MAIN_APP_MESSAGE);
     });
-    it('stops when the agent is unknown or has no bot', () => {
-        expect(() => FindRecordBot(bots, 'Nobody', agents)).toThrow('No agent is named "Nobody".');
-        expect(() => FindRecordBot(bots, 'Query Builder', agents)).toThrow(/has no Teams bot/);
+    it('stops when the agent is unknown or has no app', () => {
+        expect(() => FindRecordApp(apps, appAgents, 'Nobody', agents)).toThrow('No agent is named "Nobody".');
+        expect(() => FindRecordApp(apps, appAgents, 'Query Builder', agents)).toThrow(/has no Teams app/);
     });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IsHexColor, ParseFontAwesomeClass } from '../custom/MessagingBots/agent-icon-rules';
+import { IsHexColor, ParseFontAwesomeClass } from '../custom/MessagingApps/agent-icon-rules';
 
 describe('ParseFontAwesomeClass', () => {
     it('reads the style and the name', () => {

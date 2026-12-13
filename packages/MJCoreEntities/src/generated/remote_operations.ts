@@ -590,17 +590,17 @@ export interface GraphFindPathOutput {
     EndpointUnavailable?: boolean;
 }
 
-/** The platform of an app. */
-export type MessagingBotsPlatform = 'Teams' | 'Slack';
+/** Supported messaging platform names (matching CommunicationProvider.Name). */
+export type MessagingAppsPlatform = 'Microsoft Teams' | 'Slack';
 
-/** A problem with one input field of `MessagingBots.Save`. App settings fields are named `AppSettings.<Field>`. */
-export interface MessagingBotsFieldError {
+/** A validation problem on one input field of `MessagingApps.Save`. */
+export interface MessagingAppsFieldError {
   Field: string;
   Message: string;
 }
 
-/** The Teams publisher details of this MJ instance. */
-export interface MessagingBotsPublisherDetails {
+/** Organization-wide Teams publisher details. */
+export interface MessagingAppsPublisherDetails {
   PublisherName: string;
   WebsiteURL: string;
   PrivacyURL: string;
@@ -609,177 +609,132 @@ export interface MessagingBotsPublisherDetails {
   AccentColor?: string | null;
 }
 
-/** The live state of one app in the server that answers. */
-export interface MessagingBotsBotState {
-  /** Null for the main bot. */
-  Path: string | null;
+/** Live runtime state of one messaging app on this server. */
+export interface MessagingAppsAppState {
+  AppID: string;
+  WebhookPath: string | null;
   State: 'Running' | 'Disabled' | 'Failed';
-  /** Why the bot is not running. */
   Reason?: string | null;
 }
 
-/** Teams app fields of a bot. Empty fields use the defaults from the agent and the publisher details. */
-export interface MessagingBotsAppSettings {
+/** Provider-specific configuration of a MessagingApp. */
+export interface MessagingAppsConfiguration {
+  AppVersion?: string | null;
   ShortName?: string | null;
   FullName?: string | null;
   ShortDescription?: string | null;
   FullDescription?: string | null;
   Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
   RequestFileUploadPermission?: boolean | null;
-  /** Puts file buttons on answers that have an artifact. The file goes to the 1:1 chat of the person who selects a button. */
   SendArtifactFiles?: boolean | null;
-  /** Slack only: the app connects with Socket Mode and needs no public request URL. */
   SocketMode?: boolean | null;
 }
 
-/** The state of one platform in the server that answers. */
-export interface MessagingBotsPlatformInfo {
-  Platform: MessagingBotsPlatform;
-  /** True when this server runs the extension of the platform. */
+/** Runtime status of one messaging provider on this server. */
+export interface MessagingAppsProviderInfo {
+  ProviderID: string;
+  ProviderName: string;
   Enabled: boolean;
-  /** Public URL of the All agents app endpoint. Agent apps add their path. Null when the platform is off. */
   EndpointBaseURL: string | null;
-  /** The live state of each app. Empty when the platform is off or its state cannot be read. */
-  States: MessagingBotsBotState[];
+  States: MessagingAppsAppState[];
 }
 
-/** Input of `MessagingBots.GetSetupInfo`. The operation takes no values. */
-export interface MessagingBotsGetSetupInfoInput {}
+/** Input of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusInput {}
 
-/** Output of `MessagingBots.GetSetupInfo`. */
-export interface MessagingBotsGetSetupInfoOutput {
-  /** One entry for each platform: Teams, then Slack. */
-  Platforms: MessagingBotsPlatformInfo[];
-  PublisherDetails: MessagingBotsPublisherDetails | null;
-  /** The required publisher fields that are empty. */
+/** Output of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusOutput {
+  Providers: MessagingAppsProviderInfo[];
+  PublisherDetails: MessagingAppsPublisherDetails | null;
   MissingPublisherFields: string[];
 }
 
-/** Input of `MessagingBots.CheckLogin`. With `BotID`, empty values use the app's stored values. */
-export interface MessagingBotsCheckLoginInput {
-  /** Empty means Teams. */
-  Platform?: MessagingBotsPlatform | null;
-  BotID?: string | null;
+/** Input of `MessagingApps.VerifyCredentials`. With `AppID`, omitted fields use stored credentials. */
+export interface MessagingAppsVerifyCredentialsInput {
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
   AppID?: string | null;
-  /** Teams only. */
+  ExternalAppID?: string | null;
   TenantID?: string | null;
-  /** Teams only. */
   ClientSecret?: string | null;
-  /** Slack only: the Bot User OAuth Token. */
   BotToken?: string | null;
 }
 
-/** Output of `MessagingBots.CheckLogin`. */
-export interface MessagingBotsCheckLoginOutput {
+/** Output of `MessagingApps.VerifyCredentials`. */
+export interface MessagingAppsVerifyCredentialsOutput {
   Success: boolean;
-  /** Microsoft's or Slack's error text when the login fails. Never holds a secret or a token. */
   Message: string;
 }
 
-/** Input of `MessagingBots.Save`. */
-export interface MessagingBotsSaveInput {
-  /** Empty means Teams. */
-  Platform?: MessagingBotsPlatform | null;
-  /** Empty for a new app. */
-  BotID?: string | null;
-  /** Empty for the main bot. An existing bot cannot change its agent. */
-  AgentID?: string | null;
+/** Input of `MessagingApps.Save`. */
+export interface MessagingAppsSaveInput {
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
   Name: string;
-  AppID: string;
-  /** A tenant GUID, or botframework.com for a multi-tenant bot. Empty on an update keeps the stored tenant. */
+  ExternalAppID: string;
+  RoutingMode?: 'All Agents' | 'Assigned Agents' | null;
+  /** Agent IDs served when RoutingMode is Assigned Agents (first or DefaultAgentID is marked IsDefault). */
+  AgentIDs?: string[] | null;
+  DefaultAgentID?: string | null;
+  IsDefault?: boolean | null;
+  Status?: 'Active' | 'Disabled' | null;
+  WebhookPath?: string | null;
+  /** Teams: tenant GUID or botframework.com. Empty on update keeps stored value. */
   TenantID?: string | null;
-  /** Teams only. Empty on an update keeps the stored secret. */
+  /** Teams: client secret. Empty on update keeps stored value. */
   ClientSecret?: string | null;
-  /** Slack only: the Bot User OAuth Token (`xoxb-`). Empty on an update keeps the stored token. */
+  /** Slack: bot token (xoxb-). Empty on update keeps stored value. */
   BotToken?: string | null;
-  /** Slack only. Empty on an update keeps the stored secret. */
+  /** Slack: signing secret. Empty on update keeps stored value. */
   SigningSecret?: string | null;
-  /** Slack only: the app-level token (`xapp-`). Needed with Socket Mode. Empty on an update keeps the stored token. */
+  /** Slack: app-level token (xapp-) for Socket Mode. Empty on update keeps stored value. */
   AppToken?: string | null;
-  /** Slack only: the path from `GetSlackManifest` for a new agent app. Ignored on an update. */
-  Path?: string | null;
-  AppSettings?: MessagingBotsAppSettings | null;
+  Configuration?: MessagingAppsConfiguration | null;
 }
 
-/** Output of `MessagingBots.Save`. */
-export interface MessagingBotsSaveOutput {
-  /** False when a check failed. Then `Errors` names each field and nothing was saved. */
+/** Output of `MessagingApps.Save`. */
+export interface MessagingAppsSaveOutput {
   Success: boolean;
-  Errors: MessagingBotsFieldError[];
-  BotID: string | null;
-  Path: string | null;
-  /** Teams: the messaging endpoint to paste in the Azure Bot, or null when Teams is off. Slack: the request URL, or null with Socket Mode. */
+  Errors: MessagingAppsFieldError[];
+  AppID: string | null;
+  WebhookPath: string | null;
   EndpointURL: string | null;
 }
 
-/** Input of `MessagingBots.BuildAppPackage`. */
-export interface MessagingBotsBuildAppPackageInput {
-  BotID: string;
-}
-
-/** Output of `MessagingBots.BuildAppPackage`. */
-export interface MessagingBotsBuildAppPackageOutput {
-  FileName: string;
-  ZipBase64: string;
-  /** The version saved on the bot. */
-  AppVersion: string;
-}
-
-/** Input of `MessagingBots.Delete`. */
-export interface MessagingBotsDeleteInput {
-  BotID: string;
-}
-
-/** Output of `MessagingBots.Delete`. */
-export interface MessagingBotsDeleteOutput {
-  /** False when the bot was not found. */
-  Deleted: boolean;
-}
-
-/** Input of `MessagingBots.GetSlackManifest`. */
-export interface MessagingBotsGetSlackManifestInput {
-  /** The existing app, which keeps its path. Empty for a new app. */
-  BotID?: string | null;
-  /** Empty for the All agents app. */
-  AgentID?: string | null;
-  Name: string;
-  ShortDescription: string;
+/** Input of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestInput {
+  /** Existing app ID. Required for Teams packages; optional for Slack new-app manifest previews. */
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  AgentIDs?: string[] | null;
+  Name?: string | null;
+  ShortDescription?: string | null;
   FullDescription?: string | null;
   SendArtifactFiles?: boolean | null;
   SocketMode?: boolean | null;
 }
 
-/** Output of `MessagingBots.GetSlackManifest`. */
-export interface MessagingBotsGetSlackManifestOutput {
-  /** The path of the agent app, to pass to `Save` for a new app. Null for the All agents app. */
-  Path: string | null;
-  ManifestJSON: string;
-  /** The Slack page that makes a new app from the manifest. */
-  CreateAppURL: string;
-}
-
-/** Input of `MessagingBots.GetIcon`. */
-export interface MessagingBotsGetIconInput {
-  /** Empty gives the MJ icon. */
-  AgentID?: string | null;
-  /** 192 (default, Teams) or 512 (Slack). Other values give 192. */
-  Size?: number | null;
-}
-
-/** Output of `MessagingBots.GetIcon`: the color icon that Teams and Slack get. */
-export interface MessagingBotsGetIconOutput {
-  PngBase64: string;
-  /** Where the icon comes from: the agent's logo, its Font Awesome icon, or the MJ icon. */
-  Source: 'Logo' | 'FontAwesome' | 'MJ';
-}
-
-/** Input of `Notifications.ListChatApps`. The operation takes no values. */
-export interface NotificationsListChatAppsInput {}
-
-/** Output of `Notifications.ListChatApps`. */
-export interface NotificationsListChatAppsOutput {
-  /** Names of the chat apps that send notifications on the Messaging channel, for example `Teams`. Empty when none is set up. */
-  PlatformNames: string[];
+/** Output of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestOutput {
+  ProviderName: string;
+  /** Teams: zip file name. */
+  FileName?: string | null;
+  /** Teams: base64-encoded app package zip. */
+  ZipBase64?: string | null;
+  /** Teams: incremented package version saved on the app. */
+  AppVersion?: string | null;
+  /** Slack: manifest JSON string. */
+  ManifestJSON?: string | null;
+  /** Slack: prefilled Slack app creation URL. */
+  CreateAppURL?: string | null;
+  /** Slack: reserved webhook path for the new app. */
+  WebhookPath?: string | null;
+  /** Slack: public request URL (null in Socket Mode). */
+  RequestURL?: string | null;
+  /** Slack: public agent icon URL if available. */
+  IconURL?: string | null;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -3014,131 +2969,67 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
 }
 
 // ============================================================
-// MessagingBots.BuildAppPackage — Build Messaging Bot App Package
+// MessagingApps.BuildManifest — Build Messaging App Manifest
 // ============================================================
 /**
- * Build Messaging Bot App Package
- * Builds the Teams app package zip of a Teams app, raises its app version and saves it. Refuses a Slack app. Needs update permission on MJ: Messaging Bots. Implemented by MessagingBotsBuildAppPackageServerOperation in @memberjunction/server.
+ * Build Messaging App Manifest
+ * Builds a Teams app package zip (incrementing its AppVersion) or a Slack app manifest JSON and creation link. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsBuildManifestServerOperation in @memberjunction/server.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.BuildAppPackage'. This generated base provides the typed contract only (client-safe).
+ * under 'MessagingApps.BuildManifest'. This generated base provides the typed contract only (client-safe).
  */
-export class MessagingBotsBuildAppPackageOperation extends BaseRemotableOperation<MessagingBotsBuildAppPackageInput, MessagingBotsBuildAppPackageOutput> {
-    public readonly OperationKey = "MessagingBots.BuildAppPackage";
+export class MessagingAppsBuildManifestOperation extends BaseRemotableOperation<MessagingAppsBuildManifestInput, MessagingAppsBuildManifestOutput> {
+    public readonly OperationKey = "MessagingApps.BuildManifest";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_7c407f9e94956cbe";
+    public readonly ContractFingerprint = "ro_fp_958cfc9ea3c86c52";
 }
 
 // ============================================================
-// MessagingBots.CheckLogin — Check Messaging Bot Login
+// MessagingApps.GetStatus — Get Messaging Apps Status
 // ============================================================
 /**
- * Check Messaging Bot Login
- * Checks an app login. Teams: asks Microsoft for a Bot Framework token with the App ID, tenant and client secret. Slack: reads the App ID of the bot token with auth.test and bots.info. With a bot ID, empty values use the app's stored values. Never returns a secret or a token. Needs create or update permission on MJ: Messaging Bots. Implemented by MessagingBotsCheckLoginServerOperation in @memberjunction/server.
+ * Get Messaging Apps Status
+ * Returns server extension status, public endpoint base URLs, live app states per messaging Communication Provider, and Teams publisher details. Needs read permission on MJ: Messaging Apps. Implemented by MessagingAppsGetStatusServerOperation in @memberjunction/server.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.CheckLogin'. This generated base provides the typed contract only (client-safe).
+ * under 'MessagingApps.GetStatus'. This generated base provides the typed contract only (client-safe).
  */
-export class MessagingBotsCheckLoginOperation extends BaseRemotableOperation<MessagingBotsCheckLoginInput, MessagingBotsCheckLoginOutput> {
-    public readonly OperationKey = "MessagingBots.CheckLogin";
+export class MessagingAppsGetStatusOperation extends BaseRemotableOperation<MessagingAppsGetStatusInput, MessagingAppsGetStatusOutput> {
+    public readonly OperationKey = "MessagingApps.GetStatus";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_3072e9dc6b2f21db";
+    public readonly ContractFingerprint = "ro_fp_8427bd25e798559d";
 }
 
 // ============================================================
-// MessagingBots.Delete — Delete Messaging Bot
+// MessagingApps.Save — Save Messaging App
 // ============================================================
 /**
- * Delete Messaging Bot
- * Deletes an app and its credential in one transaction, as the caller. Needs delete permission on MJ: Messaging Bots. Implemented by MessagingBotsDeleteServerOperation in @memberjunction/server.
+ * Save Messaging App
+ * Validates and atomically saves a MessagingApp, its MessagingAppAgent assignments, and its encrypted Credential as the caller. Implemented by MessagingAppsSaveServerOperation in @memberjunction/server.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.Delete'. This generated base provides the typed contract only (client-safe).
+ * under 'MessagingApps.Save'. This generated base provides the typed contract only (client-safe).
  */
-export class MessagingBotsDeleteOperation extends BaseRemotableOperation<MessagingBotsDeleteInput, MessagingBotsDeleteOutput> {
-    public readonly OperationKey = "MessagingBots.Delete";
+export class MessagingAppsSaveOperation extends BaseRemotableOperation<MessagingAppsSaveInput, MessagingAppsSaveOutput> {
+    public readonly OperationKey = "MessagingApps.Save";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_5887ca9295c38aeb";
+    public readonly ContractFingerprint = "ro_fp_d662e144c8af2aa7";
 }
 
 // ============================================================
-// MessagingBots.GetIcon — Get Messaging Bot Icon
+// MessagingApps.VerifyCredentials — Verify Messaging App Credentials
 // ============================================================
 /**
- * Get Messaging Bot Icon
- * Returns the color icon that Teams (192x192) or Slack (512x512) gets for an agent, and its source (Logo, FontAwesome or MJ). An empty AgentID gives the MJ icon. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetIconServerOperation in @memberjunction/server.
+ * Verify Messaging App Credentials
+ * Verifies Teams or Slack app credentials server-side without exposing secrets. With AppID, empty fields use stored credentials. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsVerifyCredentialsServerOperation in @memberjunction/server.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.GetIcon'. This generated base provides the typed contract only (client-safe).
+ * under 'MessagingApps.VerifyCredentials'. This generated base provides the typed contract only (client-safe).
  */
-export class MessagingBotsGetIconOperation extends BaseRemotableOperation<MessagingBotsGetIconInput, MessagingBotsGetIconOutput> {
-    public readonly OperationKey = "MessagingBots.GetIcon";
+export class MessagingAppsVerifyCredentialsOperation extends BaseRemotableOperation<MessagingAppsVerifyCredentialsInput, MessagingAppsVerifyCredentialsOutput> {
+    public readonly OperationKey = "MessagingApps.VerifyCredentials";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_73ee74ee907e0816";
-}
-
-// ============================================================
-// MessagingBots.GetSetupInfo — Get Messaging Bot Setup Info
-// ============================================================
-/**
- * Get Messaging Bot Setup Info
- * Returns, for Teams and for Slack, whether this server runs the extension, the public URL of the All agents app endpoint and the live state of each app, and the App listing. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetSetupInfoServerOperation in @memberjunction/server.
- * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.GetSetupInfo'. This generated base provides the typed contract only (client-safe).
- */
-export class MessagingBotsGetSetupInfoOperation extends BaseRemotableOperation<MessagingBotsGetSetupInfoInput, MessagingBotsGetSetupInfoOutput> {
-    public readonly OperationKey = "MessagingBots.GetSetupInfo";
-    public readonly ExecutionMode = 'Sync' as const;
-    public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_c2466e187f848cd8";
-}
-
-// ============================================================
-// MessagingBots.GetSlackManifest — Get Slack App Manifest
-// ============================================================
-/**
- * Get Slack App Manifest
- * Builds the Slack app manifest of an app and the Slack link that makes a new app from it. A new agent app gets a free path. Needs create permission for a new app, else update permission, on MJ: Messaging Bots. Implemented by MessagingBotsGetSlackManifestServerOperation in @memberjunction/server.
- * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.GetSlackManifest'. This generated base provides the typed contract only (client-safe).
- */
-export class MessagingBotsGetSlackManifestOperation extends BaseRemotableOperation<MessagingBotsGetSlackManifestInput, MessagingBotsGetSlackManifestOutput> {
-    public readonly OperationKey = "MessagingBots.GetSlackManifest";
-    public readonly ExecutionMode = 'Sync' as const;
-    public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_0d50aa5cb29cc7f8";
-}
-
-// ============================================================
-// MessagingBots.Save — Save Messaging Bot
-// ============================================================
-/**
- * Save Messaging Bot
- * Checks the values of a Teams or Slack app, sets the path of a new agent app, and saves the app and its credential in one transaction, as the caller. Returns a message for each field that fails a check. Implemented by MessagingBotsSaveServerOperation in @memberjunction/server.
- * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'MessagingBots.Save'. This generated base provides the typed contract only (client-safe).
- */
-export class MessagingBotsSaveOperation extends BaseRemotableOperation<MessagingBotsSaveInput, MessagingBotsSaveOutput> {
-    public readonly OperationKey = "MessagingBots.Save";
-    public readonly ExecutionMode = 'Sync' as const;
-    public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_7d054a384180ad62";
-}
-
-// ============================================================
-// Notifications.ListChatApps — List Notification Chat Apps
-// ============================================================
-/**
- * List Notification Chat Apps
- * Returns the names of the chat apps, such as Teams, that send notifications on the Messaging channel in this server. The notification settings page shows the Chat Apps option only when the list is not empty. Implemented by NotificationsListChatAppsServerOperation in @memberjunction/server.
- * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
- * under 'Notifications.ListChatApps'. This generated base provides the typed contract only (client-safe).
- */
-export class NotificationsListChatAppsOperation extends BaseRemotableOperation<NotificationsListChatAppsInput, NotificationsListChatAppsOutput> {
-    public readonly OperationKey = "Notifications.ListChatApps";
-    public readonly ExecutionMode = 'Sync' as const;
-    public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_41dcf7ed4a6a056f";
+    public readonly ContractFingerprint = "ro_fp_be465f2ef15ae944";
 }
 
 // ============================================================

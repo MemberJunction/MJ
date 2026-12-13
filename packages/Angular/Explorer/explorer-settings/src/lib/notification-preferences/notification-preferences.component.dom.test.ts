@@ -3,7 +3,7 @@ import { Component, Input } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { renderComponentFixture, queryAll, createFakeProvider, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { SharedService } from '@memberjunction/ng-shared';
-import { NotificationsListChatAppsOperation, UserInfoEngine } from '@memberjunction/core-entities';
+import { MessagingAppEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { NotificationPreferencesComponent } from './notification-preferences.component';
 
@@ -47,11 +47,20 @@ function stubUserInfoEngine(): void {
   Object.defineProperty(UserInfoEngine.Instance, 'NotificationPreferences', { get: () => [], configurable: true });
 }
 
-/** Makes the server report these chat apps, or fail when `platformNames` is null. */
+/** Makes MessagingAppEngine report these active provider names, or reject when `platformNames` is null. */
 function stubChatApps(platformNames: string[] | null) {
-  return vi.spyOn(NotificationsListChatAppsOperation.prototype, 'Execute').mockResolvedValue(
-    platformNames ? { Success: true, Output: { PlatformNames: platformNames } } : { Success: false, ErrorMessage: 'Server unavailable' },
-  );
+  const configSpy = vi.spyOn(MessagingAppEngine.Instance, 'Config');
+  if (platformNames === null) {
+    configSpy.mockRejectedValue(new Error('Server unavailable'));
+    Object.defineProperty(MessagingAppEngine.Instance, 'Apps', { get: () => [], configurable: true });
+    return configSpy;
+  }
+  configSpy.mockResolvedValue(undefined);
+  Object.defineProperty(MessagingAppEngine.Instance, 'Apps', {
+    get: () => platformNames.map((name, i) => ({ ID: `app-${i}`, Status: 'Active', CommunicationProvider: name, CommunicationProviderID: `p-${i}` })),
+    configurable: true,
+  });
+  return configSpy;
 }
 
 async function render(provider: IMetadataProvider) {
@@ -74,15 +83,16 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     vi.restoreAllMocks();
     delete (UserInfoEngine.Instance as unknown as Record<string, unknown>)['NotificationTypes'];
     delete (UserInfoEngine.Instance as unknown as Record<string, unknown>)['NotificationPreferences'];
+    delete (MessagingAppEngine.Instance as unknown as Record<string, unknown>)['Apps'];
   });
 
   it('shows a Chat Apps channel next to In-App, Email and SMS when the server has a chat app', async () => {
-    const execute = stubChatApps(['Teams']);
+    const config = stubChatApps(['Microsoft Teams']);
     const provider = providerThatSaves(newPreference());
     const fixture = await render(provider);
     const channels = queryAll(fixture, '.channel-checkbox span').map((e) => e.textContent?.trim());
     expect(channels).toEqual(['In-App', 'Email', 'SMS', 'Chat Apps']);
-    expect(execute).toHaveBeenCalledWith({}, expect.objectContaining({ provider }));
+    expect(config).toHaveBeenCalledWith(false, undefined, provider);
   });
 
   it('hides the Chat Apps channel when the server has no chat app', async () => {

@@ -13,9 +13,9 @@ import { LogError, RunView, UserRoleInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     CONVERSATIONS_FORK_AUTHORIZATION,
+    MessagingAppEngine,
     MJThemeEntity,
     MJUserNotificationPreferenceEntity,
-    NotificationsListChatAppsOperation,
     UserInfoEngine
 } from '@memberjunction/core-entities';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
@@ -1243,17 +1243,13 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
         }
     }
 
-    /** Asks the server whether it sends notifications with a chat app. Leaves Chat Apps hidden when it cannot tell. */
+    /** Checks whether at least one active MessagingApp is configured. Leaves Chat Apps hidden on error. */
     private async loadChatAppsAvailable(): Promise<void> {
         try {
-            const result = await new NotificationsListChatAppsOperation().Execute({}, { provider: this.ProviderToUse });
-            if (!result.Success) {
-                LogError(`Could not list the notification chat apps: ${result.ErrorMessage ?? 'unknown error'}`);
-                return;
-            }
-            this.ChatAppsAvailable = (result.Output?.PlatformNames ?? []).length > 0;
+            await MessagingAppEngine.Instance.Config(false, undefined, this.ProviderToUse);
+            this.ChatAppsAvailable = MessagingAppEngine.Instance.HasActiveMessagingApp;
         } catch (error: unknown) {
-            LogError(`Could not list the notification chat apps: ${error instanceof Error ? error.message : String(error)}`);
+            LogError(`Could not load messaging apps: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
             this.cdr.markForCheck();
         }

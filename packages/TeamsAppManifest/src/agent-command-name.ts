@@ -8,5 +8,10 @@
  * to one hyphen. "Query Builder" gives "query-builder". Empty for a name with no letter or digit.
  */
 export function AgentCommandName(agentName: string): string {
-    return agentName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const dashed = agentName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    let start = 0;
+    let end = dashed.length;
+    while (start < end && dashed.charCodeAt(start) === 45) start++;
+    while (end > start && dashed.charCodeAt(end - 1) === 45) end--;
+    return dashed.slice(start, end);
 }

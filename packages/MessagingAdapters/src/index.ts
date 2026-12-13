@@ -80,9 +80,9 @@ export { SlackMessagingExtension } from './slack/SlackMessagingExtension.js';
 export { SlackAdapter } from './slack/SlackAdapter.js';
 export type { SlackAdapterOptions } from './slack/SlackAdapter.js';
 export * from './slack/SlackAppHost.js';
-export * from './slack/slack-app-sources.js';
-export * from './slack/slack-app-import.js';
 export * from './base/messaging-app-host.js';
+export * from './base/messaging-app-source.js';
+export * from './base/MessagingNotificationSender.js';
 export { MarkdownToBlocks, markdownToBlocks } from './slack/slack-formatter.js';
 export { VerifySlackSignature, verifySlackSignature } from './slack/slack-routes.js';
 export {
@@ -122,8 +122,6 @@ export type { BuildRichResponseOptions } from './slack/slack-block-builder.js';
 export { TeamsMessagingExtension } from './teams/TeamsMessagingExtension.js';
 export { TeamsAdapter } from './teams/TeamsAdapter.js';
 export type { TeamsAdapterOptions, TeamsBotAdapter, TeamsChannelThread } from './teams/TeamsAdapter.js';
-export { TeamsJobAlerts } from './teams/TeamsJobAlerts.js';
-export { TeamsNotificationSender } from './teams/TeamsNotificationSender.js';
 export { UserSettingsConversationReferenceStore } from './teams/TeamsConversationReferenceStore.js';
 export type { TeamsConversationReferenceStore } from './teams/TeamsConversationReferenceStore.js';
 export { MarkdownToAdaptiveCard, markdownToAdaptiveCard } from './teams/teams-formatter.js';
@@ -147,10 +145,8 @@ export {
 } from './teams/teams-card-builder.js';
 export type { BuildRichCardOptions } from './teams/teams-card-builder.js';
 export { BuildDataTableMarkdown as BuildTeamsDataTableMarkdown } from './teams/teams-data-table.js';
-export * from './teams/teams-bot-settings.js';
-export * from './teams/TeamsBotHost.js';
-export * from './teams/teams-bot-import.js';
-export * from './teams/teams-bot-sources.js';
+export * from './teams/teams-app-settings.js';
+export * from './teams/TeamsAppHost.js';
 
 // Email utility mailbox adapter
 export {

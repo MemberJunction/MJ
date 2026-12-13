@@ -106,7 +106,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     const orig = await importOriginal<typeof import('@memberjunction/core-entities')>();
     return {
         ...orig,
-        MessagingBotEngine: {
+        MessagingAppEngine: {
             Instance: {
                 Config: botEngineMocks.Config,
                 get TeamsPublisherDetails() { return botEngineMocks.publisherDetails.value; },

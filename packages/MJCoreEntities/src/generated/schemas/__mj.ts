@@ -37423,73 +37423,32 @@ export const MJMeetingSchema = z.object({
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
 
 /**
- * zod schema definition for the entity MJ: Messaging Bots
+ * zod schema definition for the entity MJ: Messaging App Agents
  */
-export const MJMessagingBotSchema = z.object({
+export const MJMessagingAppAgentSchema = z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
         * * SQL Data Type: uniqueidentifier
         * * Default Value: newsequentialid()`),
-    Platform: z.union([z.literal('Slack'), z.literal('Teams')]).describe(`
-        * * Field Name: Platform
-        * * Display Name: Platform
-        * * SQL Data Type: nvarchar(20)
-        * * Default Value: Teams
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Slack
-    *   * Teams
-        * * Description: Chat platform of the bot: Teams or Slack.`),
-    Name: z.string().describe(`
-        * * Field Name: Name
-        * * Display Name: Name
-        * * SQL Data Type: nvarchar(255)
-        * * Description: Name of the bot shown in MJ, for example MJ Bot or Sage.`),
-    AgentID: z.string().nullable().describe(`
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The messaging app to which the agent is assigned.`),
+    AgentID: z.string().describe(`
         * * Field Name: AgentID
         * * Display Name: Agent
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
-        * * Description: Agent that the bot serves. Null for the main bot.`),
-    AppID: z.string().describe(`
-        * * Field Name: AppID
-        * * Display Name: App ID
-        * * SQL Data Type: nvarchar(100)
-        * * Description: Teams: the Microsoft App ID of the Azure Bot (a GUID), which is also the Teams app ID. Slack: the Slack App ID (A and then letters and digits).`),
-    CredentialID: z.string().describe(`
-        * * Field Name: CredentialID
-        * * Display Name: Credential
-        * * SQL Data Type: uniqueidentifier
-        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
-        * * Description: Credential that holds the app's login. Teams: a Teams App credential with the tenant ID, client ID and client secret. Slack: a Slack App credential with the bot token, signing secret and optional app-level token. The bot row holds no secret.`),
-    Path: z.string().nullable().describe(`
-        * * Field Name: Path
-        * * Display Name: Path
-        * * SQL Data Type: nvarchar(100)
-        * * Description: Last part of the agent bot's messaging endpoint, for example sage in /webhook/teams/sage or /webhook/slack/sage. Lowercase letters, digits and hyphens. Unique for each platform. Null for the main bot.`),
-    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
-        * * Field Name: Status
-        * * Display Name: Status
-        * * SQL Data Type: nvarchar(20)
-        * * Default Value: Active
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Active
-    *   * Disabled
-        * * Description: Active bots run in MJAPI. Disabled bots do not, and their endpoint returns 404.`),
-    AppVersion: z.string().describe(`
-        * * Field Name: AppVersion
-        * * Display Name: App Version
-        * * SQL Data Type: nvarchar(20)
-        * * Default Value: 1.0.0
-        * * Description: Teams only: version of the last Teams app package built for the bot. Each package build raises the patch number. Slack apps keep the default.`),
-    AppSettings: z.any().nullable().describe(`
-        * * Field Name: AppSettings
-        * * Display Name: App Settings
-        * * SQL Data Type: nvarchar(MAX)
-        * * JSON Type: MJMessagingBotEntity_IMessagingBotAppSettings
-        * * Description: JSON (IMessagingBotAppSettings): Teams app names, descriptions, color icon, scopes and file upload permission. Empty fields use defaults from the agent and the publisher details.`),
+        * * Description: The AI agent served by the messaging app.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks the default agent when a messaging app serves more than one assigned agent.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -37500,17 +37459,107 @@ export const MJMessagingBotSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App Name
+        * * SQL Data Type: nvarchar(255)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
         * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJMessagingAppAgentEntityType = z.infer<typeof MJMessagingAppAgentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Messaging Apps
+ */
+export const MJMessagingAppSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the messaging app in MJ, for example MJ Teams or Sage.`),
+    CommunicationProviderID: z.string().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+        * * Description: Communication provider of this app (such as Microsoft Teams or Slack), filtered to providers supporting the Messaging base message type.`),
+    ExternalAppID: z.string().describe(`
+        * * Field Name: ExternalAppID
+        * * Display Name: External App ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: External platform app identifier: Microsoft Azure App ID (GUID) for Teams, or Slack App ID (A...) for Slack. Unique per provider.`),
+    CredentialID: z.string().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Encrypted credential holding this app's authentication secrets. No secrets are stored directly on MessagingApp.`),
+    WebhookPath: z.string().nullable().describe(`
+        * * Field Name: WebhookPath
+        * * Display Name: Webhook Path
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional webhook URL path slug, for example sage in /webhook/teams/sage. Null uses the provider root path. Unique per provider when set.`),
+    RoutingMode: z.union([z.literal('All Agents'), z.literal('Assigned Agents')]).describe(`
+        * * Field Name: RoutingMode
+        * * Display Name: Routing Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: All Agents
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All Agents
+    *   * Assigned Agents
+        * * Description: Whether this app routes to All Agents the sender can access or only to Assigned Agents listed in MessagingAppAgent.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks at most one default app per provider for proactive user notification direct messages and default platform actions.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Active apps run in MJAPI. Disabled apps do not run and their webhook endpoints return 404.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJMessagingAppEntity_IMessagingAppConfiguration
+        * * Description: JSON (IMessagingAppConfiguration): provider-specific manifest and runtime settings such as Teams app version, display text, scopes, file export switch, or Slack Socket Mode.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider
+        * * SQL Data Type: nvarchar(255)`),
     Credential: z.string().nullable().describe(`
         * * Field Name: Credential
-        * * Display Name: Credential Name
+        * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
 });
 
-export type MJMessagingBotEntityType = z.infer<typeof MJMessagingBotSchema>;
+export type MJMessagingAppEntityType = z.infer<typeof MJMessagingAppSchema>;
 
 /**
  * zod schema definition for the entity MJ: Metadata Overrides
@@ -44742,11 +44791,6 @@ export const MJScheduledJobSchema = z.object({
     *   * RunOnce
     *   * Skip
         * * Description: What this job does about fire times that passed while the scheduler was not running (a deploy, a crash, a sleeping machine). RunOnce (the default) performs a single catch-up run and then resumes the normal schedule — correct for digests, syncs and anything where only the latest state matters, and identical to the behavior every job had before this column existed. RunAll replays each missed occurrence, one per poll tick so a long outage drains gradually rather than dispatching at once — correct for per-period work such as billing or metric snapshots, where skipping a period loses data nothing else recreates. Skip performs no catch-up at all and simply advances to the next future occurrence — correct for work whose value expires, such as a cache warm. A run is only treated as missed when a LATER occurrence has also come due, so a job that merely became due seconds ago is never misclassified; this is evaluated cron-relatively rather than against a fixed grace window, which would misjudge both a per-minute job after a short pause and a monthly job that is a week late.`),
-    AlertChannel: z.string().nullable().describe(`
-        * * Field Name: AlertChannel
-        * * Display Name: Alert Channel
-        * * SQL Data Type: nvarchar(255)
-        * * Description: Chat channel that gets the failed and timed-out runs of this job. The value names the chat app, then the channel, for example teams:19:abc@thread.tacv2. When empty, the chat app uses its default alert channel.`),
     JobType: z.string().nullable().describe(`
         * * Field Name: JobType
         * * Display Name: Job Type
@@ -44928,7 +44972,7 @@ export const MJScopedNotificationConfigSchema = z.object({
     * * Possible Values 
     *   * Allow
     *   * Deny
-        * * Description: The Messaging channel (a chat app direct message, such as Microsoft Teams): Allow, Deny, or NULL to leave it to the next row.`),
+        * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.`),
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
@@ -44940,6 +44984,90 @@ export const MJScopedNotificationConfigSchema = z.object({
 });
 
 export type MJScopedNotificationConfigEntityType = z.infer<typeof MJScopedNotificationConfigSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scoped Notification Targets
+ */
+export const MJScopedNotificationTargetSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotificationTypeID: z.string().describe(`
+        * * Field Name: NotificationTypeID
+        * * Display Name: Notification Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
+        * * Description: The user notification type that triggers delivery to this target.`),
+    PrimaryScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntityID
+        * * Display Name: Primary Scope Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity scope (for example MJ: Scheduled Jobs). Null applies to all notifications of this type.`),
+    PrimaryScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeRecordID
+        * * Display Name: Primary Scope Record ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional record identifier within PrimaryScopeEntityID (for example a specific ScheduledJob ID).`),
+    SecondaryScopes: z.string().nullable().describe(`
+        * * Field Name: SecondaryScopes
+        * * Display Name: Secondary Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON map of secondary scope dimensions to match (for example {"status":["Failed","Timeout"]}).`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that delivers notifications to this external target.`),
+    ExternalTargetID: z.string().describe(`
+        * * Field Name: ExternalTargetID
+        * * Display Name: External Target ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform channel or conversation identifier (for example a Teams channel ID or Slack channel ID).`),
+    DisplayName: z.string().nullable().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional human-readable label for this channel target, such as #ops-alerts.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Provisional')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Provisional
+        * * Description: Lifecycle state of this target: Active, Provisional, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotificationType: z.string().nullable().describe(`
+        * * Field Name: NotificationType
+        * * Display Name: Notification Type
+        * * SQL Data Type: nvarchar(100)`),
+    PrimaryScopeEntity: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntity
+        * * Display Name: Primary Scope Entity
+        * * SQL Data Type: nvarchar(255)`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+});
+
+export type MJScopedNotificationTargetEntityType = z.infer<typeof MJScopedNotificationTargetSchema>;
 
 /**
  * zod schema definition for the entity MJ: Scoped Prompt Configs
@@ -49848,7 +49976,7 @@ export const MJUserNotificationPreferenceSchema = z.object({
         * * Field Name: MessagingEnabled
         * * Display Name: Messaging Enabled
         * * SQL Data Type: bit
-        * * Description: User preference for chat app direct messages (Messaging channel, such as Microsoft Teams) (NULL = use default)`),
+        * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -49945,7 +50073,7 @@ export const MJUserNotificationTypeSchema = z.object({
         * * Display Name: Default Messaging
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams) are enabled by default for this type`),
+        * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name

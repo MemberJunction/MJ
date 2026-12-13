@@ -1726,25 +1726,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Messaging Bots Section -->
+    <!-- Messaging App Agents Section -->
     <mj-collapsible-panel
-        SectionKey="mJMessagingBots"
-        SectionName="Messaging Bots"
+        SectionKey="mJMessagingAppAgents"
+        SectionName="Messaging App Agents"
         Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJMessagingBots')"
+        [BadgeCount]="GetSectionRowCount('mJMessagingAppAgents')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Messaging Bots','AgentID')"
-                [NewRecordValues]="NewRecordValues('MJ: Messaging Bots','AgentID')"
-                [AllowLoad]="IsSectionExpanded('mJMessagingBots')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Messaging App Agents','AgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Messaging App Agents','AgentID')"
+                [AllowLoad]="IsSectionExpanded('mJMessagingAppAgents')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJMessagingBots', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJMessagingAppAgents', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

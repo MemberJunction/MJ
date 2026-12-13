@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MissingPublisherFields, ParseTeamsPublisherDetails } from '../custom/MessagingBots/teams-publisher-details';
+import { MissingPublisherFields, ParseTeamsPublisherDetails } from '../custom/MessagingApps/teams-publisher-details';
 
 const FULL = { PublisherName: 'Example Org', WebsiteURL: 'https://example.org', PrivacyURL: 'https://example.org/privacy', TermsURL: 'https://example.org/terms' };
 

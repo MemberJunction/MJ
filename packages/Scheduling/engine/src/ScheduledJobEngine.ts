@@ -1660,20 +1660,16 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         const shouldNotify = (result.Success && job.NotifyOnSuccess) ||
             (!result.Success && job.NotifyOnFailure);
 
-        if (!shouldNotify) {
-            return;
-        }
-
         const recipientUserId = job.NotifyUserID || job.OwnerUserID;
-        if (!recipientUserId) {
-            return;
+        const channels: NotificationChannel[] = [];
+        if (shouldNotify) {
+            if (job.NotifyViaEmail) channels.push('Email');
+            if (job.NotifyViaInApp) channels.push('InApp');
         }
 
-        const channels: NotificationChannel[] = [];
-        if (job.NotifyViaEmail) channels.push('Email');
-        if (job.NotifyViaInApp) channels.push('InApp');
-
-        if (channels.length === 0) {
+        // Even when personal notification toggles are off, invoke NotificationManager on failure
+        // (or whenever NotifyOnSuccess/NotifyOnFailure is set) so matching ScopedNotificationTargets fire.
+        if (!shouldNotify && result.Success) {
             return;
         }
 
@@ -1681,12 +1677,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             const content = plugin.FormatNotification(context, result);
 
             await NotificationManager.SendScheduledJobNotification({
-                RecipientUserID: recipientUserId,
+                RecipientUserID: shouldNotify ? recipientUserId : undefined,
                 Content: content,
                 Channels: channels,
                 ContextUser: context.ContextUser,
                 ScheduledJobID: job.ID,
                 ScheduledJobRunID: context.Run?.ID,
+                RunStatus: result.Success ? 'Completed' : 'Failed',
                 // The provider this job ran under, not the process default — a server hosting more
                 // than one connection must notify through the same one it read the job from.
                 Provider: this.Base.ProviderToUse,

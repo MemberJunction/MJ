@@ -1,0 +1,74 @@
+[
+  {
+    "fields": {
+      "Name": "Microsoft Teams",
+      "Description": "Microsoft Teams chat messaging provider for MJ Messaging Apps and notifications.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging",
+            "Name": "Microsoft Teams Messaging",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0477873C-46C8-4206-848C-1879A98862A4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "AB106CDC-7805-486C-A13C-35A32B5A67AA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Slack",
+      "Description": "Slack chat messaging provider for MJ Messaging Apps and notifications.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging",
+            "Name": "Slack Messaging",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "12BB316B-3F49-43A9-B5EE-D4D7E466EB32"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "552FF6BB-15BD-40D2-84D2-99D64FFB995B"
+    }
+  }
+]

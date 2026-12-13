@@ -1,6 +1,7 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Runs one Slack adapter for each Slack app record, with its own routes, signing secret and Socket Mode client.
+ * @description Runs one Slack adapter for each active Slack MessagingApp record, with its own routes,
+ * signing secret, and optional Socket Mode client.
  */
 
 import express, { Router, type Request, type RequestHandler, type Response } from 'express';
@@ -8,7 +9,8 @@ import { WebClient } from '@slack/web-api';
 import { SocketModeClient } from '@slack/socket-mode';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { SanitizeForLog } from '@memberjunction/global';
-import { MessagingAppHost, type MessagingAppRecord, type MessagingAppRecordSource, type MessagingAppStatus } from '../base/messaging-app-host.js';
+import { MessagingAppHost, type MessagingAppRecord, type MessagingAppStatus } from '../base/messaging-app-host.js';
+import type { MessagingAppSource } from '../base/messaging-app-source.js';
 import type { MessagingAdapterSettings, RequestWithRawBody } from '../base/types.js';
 import { SlackAdapter } from './SlackAdapter.js';
 import { IsWellFormedSlackRequest, VerifySlackSignature } from './slack-routes.js';
@@ -25,27 +27,26 @@ export interface SlackLogin {
     AppToken: string | null;
 }
 
-/** The All agents app that the import saves from the extension settings. */
-export interface ImportedSlackApp extends SlackLogin {
-    AppID: string;
-    SocketMode: boolean;
-}
-
-/** Where the host gets Slack app records, logins and agent names. */
-export interface SlackAppSources extends MessagingAppRecordSource {
-    /** The app's login from its credential. Throws when it is missing or cannot be read. */
-    ReadLogin(app: MessagingAppRecord): Promise<SlackLogin>;
-    /** The agent's name, or null when it was not found. */
-    AgentName(agentID: string): string | null;
-    /** Saves the All agents app record and its credential. */
-    SaveImportedMainApp(app: ImportedSlackApp): Promise<void>;
+/** Reads a Slack login from `Slack App` credential values. */
+export function ReadSlackLogin(values: Record<string, string>): SlackLogin {
+    if (Object.keys(values).length === 0) {
+        throw new Error('The credential was not found');
+    }
+    const missing = (['botToken', 'signingSecret'] as const).filter((key) => !values[key]?.trim());
+    if (missing.length > 0) {
+        throw new Error(`The credential has no ${missing.join(', ')}`);
+    }
+    return {
+        BotToken: values.botToken.trim(),
+        SigningSecret: values.signingSecret.trim(),
+        AppToken: values.appToken?.trim() || null,
+    };
 }
 
 /** The arguments of a Socket Mode event listener. */
 export interface SlackSocketEventArgs {
     event?: Record<string, unknown>;
     body?: Record<string, unknown>;
-    /** Acknowledges the envelope. A slash command can send its reply as the response. */
     ack: (response?: Record<string, unknown>) => Promise<void>;
 }
 
@@ -55,55 +56,44 @@ export interface SlackSlashReply {
     text: string;
 }
 
-/** Sends the reply to a slash command: the HTTP response, or the Socket Mode ack. */
 export type SlackSlashReplyFunction = (reply: SlackSlashReply) => Promise<void>;
 
-/** The part of `SocketModeClient` that the host uses. */
 export interface SlackSocketClient {
     on(event: string, listener: (args: SlackSocketEventArgs) => Promise<void>): unknown;
     start(): Promise<unknown>;
     disconnect(): Promise<void>;
 }
 
-/** One running Slack app. A changed app gets a new entry. */
+/** One running Slack MessagingApp. A changed app gets a new entry. */
 export interface SlackAppEntry {
     Record: MessagingAppRecord;
     Adapter: SlackAdapter;
-    /** The adapter settings, with the bot token. */
     Settings: MessagingAdapterSettings;
     SigningSecret: string;
-    /** The Web API client for interactivity (modals). */
     InteractClient: WebClient;
-    /** The Socket Mode client, or null for an app that uses the routes. */
     SocketClient: SlackSocketClient | null;
 }
 
 export interface SlackAppHostOptions {
-    /** The Slack extension settings from mj.config.cjs. */
     BaseSettings: MessagingAdapterSettings;
-    Sources: SlackAppSources;
-    /** Makes a Socket Mode client for an app-level token. Default: `new SocketModeClient({ appToken })`. */
+    Source: MessagingAppSource;
     CreateSocketClient?: (appToken: string) => SlackSocketClient;
-    /** Called with the new All agents app after it starts, changes or stops (null). */
     OnMainAppChanged?: (entry: SlackAppEntry | null) => void;
-    /**
-     * Handles a slash command of the All agents app, from the slash route (after the signature check) or
-     * from Socket Mode. `fields` are the Slack slash command fields. Without it, the slash route answers 404.
-     */
     OnSlashCommand?: (entry: SlackAppEntry, fields: Record<string, string>, reply: SlackSlashReplyFunction) => Promise<void>;
 }
 
-/** The value of a request field as one short line for a log message. */
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function logValue(value: unknown): string {
     return SanitizeForLog(String(value));
 }
 
-/** The string fields of a slash command body. */
+/** Extracts string fields from a slash command body into a null-prototype map, blocking prototype pollution keys. */
 function slashFields(body: unknown): Record<string, string> {
-    const fields: Record<string, string> = {};
+    const fields = Object.create(null) as Record<string, string>;
     if (body && typeof body === 'object') {
         for (const [key, value] of Object.entries(body)) {
-            if (typeof value === 'string') {
+            if (!FORBIDDEN_KEYS.has(key) && typeof value === 'string') {
                 fields[key] = value;
             }
         }
@@ -111,23 +101,18 @@ function slashFields(body: unknown): Record<string, string> {
     return fields;
 }
 
-/** Keeps the raw body for the signature check. */
 function keepRawBody(req: Request, _res: Response, buf: Buffer): void {
     (req as RequestWithRawBody).rawBody = buf.toString('utf-8');
 }
 
 /**
- * The `SlackAdapter` settings of one app. They hold the bot token, and no signing secret or app token.
- * - All apps: `SendArtifactFiles` comes from the record only.
- * - All agents app (no agent): the extension settings.
- * - Agent app: locked to its agent (`LockToDefaultAgent`), with no `AllowedAgentIDs`, no slash
- *   commands, delegation on, and no job alert channel.
- * @throws Error when the agent of an agent app was not found.
+ * Builds `SlackAdapter` settings for one MessagingApp record. Secrets are never placed on the returned object.
  */
 export function BuildSlackAppSettings(
     base: MessagingAdapterSettings,
     app: MessagingAppRecord,
-    agentName: string | null,
+    assignedAgentIDs: readonly string[],
+    defaultAgentName: string | null,
     login: SlackLogin,
 ): MessagingAdapterSettings {
     const common: MessagingAdapterSettings = {
@@ -135,32 +120,54 @@ export function BuildSlackAppSettings(
         BotToken: login.BotToken,
         SigningSecret: undefined,
         AppToken: undefined,
-        SendArtifactFiles: app.AppSettingsObject?.SendArtifactFiles === true,
+        SendArtifactFiles: app.ConfigurationObject?.SendArtifactFiles === true,
     };
-    if (!app.AgentID) {
+    if (app.RoutingMode === 'All Agents') {
         return common;
     }
-    if (!agentName) {
-        throw new Error(`The agent ${app.AgentID} of app "${app.Name}" was not found`);
+    if (assignedAgentIDs.length === 0 || !defaultAgentName) {
+        throw new Error(`Assigned Agents Slack app "${app.Name}" has no valid assigned agent.`);
+    }
+    if (assignedAgentIDs.length === 1) {
+        return {
+            ...common,
+            DefaultAgentName: defaultAgentName,
+            LockToDefaultAgent: true,
+            AllowedAgentIDs: undefined,
+            SlashCommands: undefined,
+            DisableDelegation: false,
+            JobAlertChannelID: undefined,
+        };
     }
     return {
         ...common,
-        DefaultAgentName: agentName,
-        LockToDefaultAgent: true,
-        AllowedAgentIDs: undefined,
+        DefaultAgentName: defaultAgentName,
+        LockToDefaultAgent: false,
+        AllowedAgentIDs: [...assignedAgentIDs],
         SlashCommands: undefined,
         DisableDelegation: false,
         JobAlertChannelID: undefined,
     };
 }
 
-/** The record fields that make a Slack app rebuild when they change. */
-export function SlackAppSnapshot(app: MessagingAppRecord): string {
-    const settings = app.AppSettingsObject;
-    return JSON.stringify([app.Name, app.AgentID, app.AppID, app.CredentialID, app.Path, app.Status, settings?.SendArtifactFiles === true, settings?.SocketMode === true]);
+/** Fields whose change triggers rebuilding a Slack MessagingApp entry. */
+export function SlackAppSnapshot(app: MessagingAppRecord, assignedAgentIDs: readonly string[] = []): string {
+    const config = app.ConfigurationObject;
+    return JSON.stringify([
+        app.Name,
+        app.ExternalAppID,
+        app.CredentialID,
+        app.WebhookPath,
+        app.RoutingMode,
+        app.IsDefault,
+        app.Status,
+        config?.SendArtifactFiles === true,
+        config?.SocketMode === true,
+        assignedAgentIDs,
+    ]);
 }
 
-/** Sends one Slack message or mention event to the adapter. Skips other events, bot messages and edits. */
+/** Sends one Slack message or mention event to the adapter. Skips other events, bot messages, and edits. */
 export async function ProcessSlackEvent(adapter: SlackAdapter, event: Record<string, unknown> | undefined): Promise<void> {
     if (!event) {
         LogStatus('Slack webhook: no event in payload');
@@ -183,7 +190,6 @@ export async function ProcessSlackEvent(adapter: SlackAdapter, event: Record<str
     }
 }
 
-/** Sends one interaction payload (a JSON string) to the app. */
 async function processInteraction(entry: Pick<SlackAppEntry, 'Adapter' | 'InteractClient'>, payload: string): Promise<void> {
     try {
         await HandleSlackInteraction(payload, entry.InteractClient, entry.Adapter);
@@ -193,20 +199,17 @@ async function processInteraction(entry: Pick<SlackAppEntry, 'Adapter' | 'Intera
 }
 
 /**
- * The map of running Slack apps, keyed by record ID and found by path. Each app checks its own
- * requests with its own signing secret. An app with `AppSettings.SocketMode` connects its own Socket Mode client.
+ * Map of running Slack MessagingApps, keyed by record ID and resolved by webhook path.
  */
 export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
     constructor(private readonly options: SlackAppHostOptions) {
-        super(options.Sources, 'Slack');
+        super(options.Source, 'Slack');
     }
 
-    /** The state of each app record. */
     public get Status(): MessagingAppStatus[] {
         return this.AppStatuses();
     }
 
-    /** Shows the running app of `path` as Failed, because its requests fail the signature check. */
     public ReportSignatureFailure(path: string | null): void {
         const entry = this.Find(path);
         if (entry) {
@@ -214,7 +217,6 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         }
     }
 
-    /** Stops following changes, waits for the running update, disconnects the Socket Mode clients and removes the apps. */
     public async Shutdown(): Promise<void> {
         this.Stop();
         await this.WhenIdle();
@@ -222,10 +224,6 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         this.ClearApps();
     }
 
-    /**
-     * The routes, for mounting at the extension RootPath: `POST /`, `/interact` and `/slash` for the
-     * All agents app, and `POST /apps/:path` and `/apps/:path/interact` for agent apps.
-     */
     public CreateRouter(limiter: RequestHandler[] = []): Router {
         const router = Router();
         if (limiter.length > 0) {
@@ -242,13 +240,21 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
     }
 
     protected async BuildEntry(record: MessagingAppRecord): Promise<SlackAppEntry> {
-        const login = await this.options.Sources.ReadLogin(record);
-        const agentName = record.AgentID ? this.options.Sources.AgentName(record.AgentID) : null;
-        const settings = BuildSlackAppSettings(this.options.BaseSettings, record, agentName, login);
-        const adapter = new SlackAdapter(settings, { SendsAgentIdentity: !record.AgentID });
+        const values = await this.options.Source.ReadCredentialValues(record);
+        const login = ReadSlackLogin(values);
+        const assignedIDs = record.RoutingMode === 'Assigned Agents' ? this.options.Source.AgentIDsForApp(record.ID) : [];
+        const defaultAgentName = assignedIDs.length > 0 ? this.options.Source.AgentName(assignedIDs[0]) : null;
+        const settings = BuildSlackAppSettings(this.options.BaseSettings, record, assignedIDs, defaultAgentName, login);
+        const adapter = new SlackAdapter(settings, { SendsAgentIdentity: record.RoutingMode === 'All Agents' || assignedIDs.length > 1 });
         await adapter.Initialize();
-        const parts = { Record: record, Adapter: adapter, Settings: settings, SigningSecret: login.SigningSecret, InteractClient: new WebClient(login.BotToken) };
-        if (record.AppSettingsObject?.SocketMode !== true) {
+        const parts = {
+            Record: record,
+            Adapter: adapter,
+            Settings: settings,
+            SigningSecret: login.SigningSecret,
+            InteractClient: new WebClient(login.BotToken),
+        };
+        if (record.ConfigurationObject?.SocketMode !== true) {
             return { ...parts, SocketClient: null };
         }
         if (!login.AppToken) {
@@ -258,7 +264,8 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
     }
 
     protected Snapshot(record: MessagingAppRecord): string {
-        return SlackAppSnapshot(record);
+        const assignedIDs = record.RoutingMode === 'Assigned Agents' ? this.options.Source.AgentIDsForApp(record.ID) : [];
+        return SlackAppSnapshot(record, assignedIDs);
     }
 
     protected override OnMainChanged(entry: SlackAppEntry | null): void {
@@ -269,7 +276,6 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         entry.SocketClient?.disconnect().catch((error: unknown) => LogError(`Slack: could not disconnect app "${entry.Record.Name}"`, undefined, error));
     }
 
-    /** Connects a Socket Mode client that sends the app's events and interactions to its adapter. */
     private async connectSocket(entry: Pick<SlackAppEntry, 'Record' | 'Adapter' | 'InteractClient'>, appToken: string): Promise<SlackSocketClient> {
         const client = this.options.CreateSocketClient?.(appToken) ?? new SocketModeClient({ appToken });
         const onEvent = async ({ event, ack }: SlackSocketEventArgs) => {
@@ -278,13 +284,12 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         };
         client.on('message', onEvent);
         client.on('app_mention', onEvent);
-        // Slack sends every block action and view submission in an `interactive` envelope.
         client.on('interactive', async ({ body, ack }: SlackSocketEventArgs) => {
             await ack();
             const payload = body?.['payload'];
             await processInteraction(entry, typeof payload === 'string' ? payload : JSON.stringify(payload ?? body ?? {}));
         });
-        if (!entry.Record.AgentID) {
+        if (entry.Record.RoutingMode === 'All Agents') {
             client.on('slash_commands', (args: SlackSocketEventArgs) => this.handleSocketSlash(entry, args));
         }
         await client.start();
@@ -292,20 +297,15 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         return client;
     }
 
-    /** The running app of a path that uses the routes (not Socket Mode). */
     private findRoutedApp(path: string | null): SlackAppEntry | undefined {
         const entry = this.Find(path);
         return entry && !entry.SocketClient ? entry : undefined;
     }
 
-    /**
-     * True when the request passes the app's signature check. Else answers 401. The app shows as Failed
-     * only when a well-formed, current Slack request fails the check.
-     */
     private checkSignature(entry: SlackAppEntry, req: Request, res: Response): boolean {
         if (!VerifySlackSignature(req, entry.SigningSecret)) {
             if (IsWellFormedSlackRequest(req)) {
-                this.ReportSignatureFailure(entry.Record.Path);
+                this.ReportSignatureFailure(entry.Record.WebhookPath);
             }
             res.status(401).send('Invalid signature');
             return false;
@@ -367,7 +367,6 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
         }
     }
 
-    /** Sends a Socket Mode slash command to the slash handler. The reply goes in the ack; with no reply, an empty ack. */
     private async handleSocketSlash(entry: Pick<SlackAppEntry, 'Record'>, { body, ack }: SlackSocketEventArgs): Promise<void> {
         const running = this.Find(null);
         if (!running || running.Record !== entry.Record || !this.options.OnSlashCommand) {

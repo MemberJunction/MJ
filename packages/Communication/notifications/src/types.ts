@@ -28,7 +28,7 @@ export interface DeliveryChannels {
   messaging?: boolean;
 }
 
-/** A notification as a chat app sends it in a direct message. */
+/** A notification delivered to a messaging app (direct message or channel post). */
 export interface MessagingNotification {
   /** Short notification title. */
   Title: string;
@@ -36,23 +36,42 @@ export interface MessagingNotification {
   Message: string;
   /** Name of the notification type, for example 'Agent Completion'. */
   TypeName: string;
+  /** Optional source entity name, for example 'MJ: Scheduled Jobs'. */
+  ResourceEntityName?: string;
+  /** Optional source record ID for linking replies or threads. */
+  ResourceRecordID?: string;
+  /** Optional structured navigation context. */
+  ResourceConfiguration?: Record<string, unknown>;
+}
+
+/** A channel or group chat destination matched from `MJ: Scoped Notification Targets`. */
+export interface ChannelNotificationTarget {
+  ID: string;
+  MessagingAppID: string;
+  ExternalTargetID: string;
+  DisplayName?: string | null;
 }
 
 /**
- * A chat app that sends notifications on the Messaging channel, as a direct message from its bot.
+ * A messaging integration that sends notifications as user direct messages and/or channel posts.
  * Register one with `NotificationEngine.Instance.RegisterMessagingSender`.
  */
 export interface NotificationMessagingSender {
-  /** Name of the chat app, for example 'Teams'. The engine keeps one sender for each name. */
+  /** Name of the messaging platform, for example 'Microsoft Teams' or 'Slack'. */
   readonly PlatformName: string;
 
   /**
    * Sends the notification to the user as a direct message.
    *
-   * @returns `true` when the chat app accepted the message; `false` when it could not send it,
-   * for example because the user never started a chat with the bot.
+   * @returns `true` when accepted; `false` when it could not be sent (for example, no saved DM reference).
    */
   SendNotification(user: UserInfo, notification: MessagingNotification): Promise<boolean>;
+
+  /** Returns true when this sender owns the given MessagingAppID. */
+  CanSendForApp?(messagingAppID: string): boolean;
+
+  /** Sends the notification to a channel or group chat destination. */
+  SendChannelNotification?(target: ChannelNotificationTarget, notification: MessagingNotification): Promise<boolean>;
 }
 
 /**
@@ -60,9 +79,9 @@ export interface NotificationMessagingSender {
  */
 export interface SendNotificationParams {
   /**
-   * User ID to send notification to
+   * User ID to send personal notifications to. Optional when delivering solely to scoped channel targets.
    */
-  userId: string;
+  userId?: string;
 
   /**
    * Notification type name (e.g., 'Agent Completion') or UUID
@@ -78,6 +97,11 @@ export interface SendNotificationParams {
    * Full notification message (used for in-app display)
    */
   message: string;
+
+  /**
+   * Optional resource entity name for linking channel alert threads back to a record.
+   */
+  resourceEntityName?: string;
 
   /**
    * Optional resource type ID for linking notification to a specific resource
@@ -156,9 +180,14 @@ export interface NotificationResult {
   smsSent?: boolean;
 
   /**
-   * Whether the notification was given to at least one registered chat app to send as a direct message
+   * Whether the notification was given to at least one registered messaging sender (DM or channel target)
    */
   messagingSent?: boolean;
+
+  /**
+   * Whether the notification was dispatched to at least one matching `MJ: Scoped Notification Targets` destination
+   */
+  channelNotificationsSent?: boolean;
 
   /**
    * Actual delivery channels used (after resolving preferences)

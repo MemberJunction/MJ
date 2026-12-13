@@ -356,6 +356,6 @@ export * from './checks/work-surfaces-security.checks';
 export * from './checks/notetaker-security.checks';
 export * from './checks/inbound-comms-log-security.checks';
 export * from './checks/messaging-adapters.checks';
-export * from './checks/messaging-bots.checks';
+export * from './checks/messaging-apps.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

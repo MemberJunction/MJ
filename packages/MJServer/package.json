@@ -56,9 +56,9 @@
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
     },
-    "./messaging-bot-operations": {
-      "types": "./dist/operations/MessagingBotOperations.d.ts",
-      "default": "./dist/operations/MessagingBotOperations.js"
+    "./messaging-app-operations": {
+      "types": "./dist/operations/MessagingAppOperations.d.ts",
+      "default": "./dist/operations/MessagingAppOperations.js"
     }
   },
   "scripts": {

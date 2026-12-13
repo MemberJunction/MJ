@@ -15,11 +15,16 @@ import type { SendNotificationParams } from '@memberjunction/notifications';
 
 const sendNotification = vi.fn();
 const config = vi.fn();
+const hasMatchingScopedTargets = vi.fn();
 
 vi.mock('@memberjunction/notifications', () => ({
     NotificationEngine: {
         get Instance() {
-            return { Config: config, SendNotification: sendNotification };
+            return {
+                Config: config,
+                SendNotification: sendNotification,
+                HasMatchingScopedTargets: hasMatchingScopedTargets,
+            };
         },
     },
 }));
@@ -68,6 +73,7 @@ describe('NotificationManager.SendScheduledJobNotification', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -98,6 +104,7 @@ describe('the job\'s channel toggles are a ceiling, never an escalation', () => 
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -214,6 +221,7 @@ describe('it never throws — job completion runs after this', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -237,5 +245,48 @@ describe('it never throws — job completion runs after this', () => {
     it('does nothing for a job with no channels enabled', async () => {
         expect(await NotificationManager.SendScheduledJobNotification(params({ Channels: [] }))).toBe(false);
         expect(sendNotification).not.toHaveBeenCalled();
+    });
+});
+
+describe('scoped channel targets for scheduled jobs', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
+        sendNotification.mockResolvedValue(delivered());
+    });
+
+    it('passes the Scheduled Job scope and RunStatus to NotificationEngine', async () => {
+        const provider = {
+            EntityByName: vi.fn((name: string) => (name === 'MJ: Scheduled Jobs' ? { ID: 'entity-jobs-id' } : undefined)),
+        } as unknown as IMetadataProvider;
+
+        await NotificationManager.SendScheduledJobNotification(params({ Provider: provider, RunStatus: 'Failed' }));
+
+        expect(sentParams().resourceEntityName).toBe('MJ: Scheduled Jobs');
+        expect(sentParams().resourceRecordId).toBe('run-1');
+        expect(sentParams().scope).toEqual({
+            primaryScopeEntityId: 'entity-jobs-id',
+            primaryScopeRecordId: 'job-1',
+            secondaryScopes: { status: 'Failed' },
+        });
+    });
+
+    it('delivers to matching scoped channel targets even when no recipient user or user channels are configured', async () => {
+        hasMatchingScopedTargets.mockReturnValue(true);
+        sendNotification.mockResolvedValue({
+            success: true,
+            deliveryChannels: { inApp: false, email: false, sms: false, messaging: false },
+            channelNotificationsSent: true,
+            messagingSent: true,
+        });
+
+        const ok = await NotificationManager.SendScheduledJobNotification(
+            params({ RecipientUserID: '', Channels: [], RunStatus: 'Failed' }),
+        );
+
+        expect(ok).toBe(true);
+        expect(sendNotification).toHaveBeenCalledTimes(1);
+        expect(sentParams().userId).toBeUndefined();
     });
 });

@@ -186,7 +186,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * In a channel thread the bot started, returns the bot's first message, so the agent knows what
      * the thread is about. The thread is an `MJ: Conversations` record owned by the service account
      * (`ContextUserEmail`), with `ExternalID` set to the Teams thread ID and the first message in
-     * `Description`. `TeamsJobAlerts` saves these records.
+     * `Description`.
      */
     protected override async LoadThreadContext(message: IncomingMessage): Promise<ChatMessage[]> {
         const serviceAccount = UserCache.Instance.UserByEmail(this.settings.ContextUserEmail);

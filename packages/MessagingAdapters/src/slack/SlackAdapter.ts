@@ -14,7 +14,7 @@
 import { WebClient, type KnownBlock } from '@slack/web-api';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { LogError, LogStatus, LogWarning } from '@memberjunction/core';
-import { MessagingBotEngine } from '@memberjunction/core-entities';
+import { MessagingAppEngine } from '@memberjunction/core-entities';
 import { SanitizeForLog } from '@memberjunction/global';
 import { BaseMessagingAdapter, type UploadableFile } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, AgentIdentity } from '../base/types.js';
@@ -511,6 +511,21 @@ export class SlackAdapter extends BaseMessagingAdapter {
         return this.buildSlackIdentityParamsFromIdentity(this.buildAgentIdentity(agent));
     }
 
+    /** Posts a formatted notification message to a Slack channel. */
+    public async SendChannelMessage(channelId: string, markdown: string): Promise<boolean> {
+        try {
+            await this.client.chat.postMessage({
+                channel: channelId,
+                text: markdown,
+                blocks: MarkdownToBlocks(markdown) as unknown as KnownBlock[],
+            });
+            return true;
+        } catch (error) {
+            LogError(`Slack: failed to post message to channel ${channelId}`, undefined, error);
+            return false;
+        }
+    }
+
     /**
      * Sends agent icons from MJAPI's icon route (`baseURL`), or the agent's https logo when null.
      * Loads the publisher details for the icon color.
@@ -518,7 +533,7 @@ export class SlackAdapter extends BaseMessagingAdapter {
     public async UseAgentIconRoute(baseURL: string | null): Promise<void> {
         if (baseURL) {
             try {
-                await MessagingBotEngine.Instance.Config(false, this.fallbackContextUser ?? undefined);
+                await MessagingAppEngine.Instance.Config(false, this.fallbackContextUser ?? undefined);
             } catch (error) {
                 LogWarning(`Slack: agent icons use the default color, because the Teams publisher details could not load: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -529,7 +544,7 @@ export class SlackAdapter extends BaseMessagingAdapter {
     /** The publisher accent color, or null. */
     public IconAccentColor(): string | null {
         try {
-            return MessagingBotEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null;
+            return MessagingAppEngine.Instance.TeamsPublisherDetails?.AccentColor ?? null;
         } catch {
             return null;
         }

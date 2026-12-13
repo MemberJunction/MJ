@@ -5006,9 +5006,9 @@ importers:
       '@memberjunction/ng-markdown':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/markdown
-      '@memberjunction/ng-messaging-bots':
+      '@memberjunction/ng-messaging-apps':
         specifier: 6.3.0-edge.3
-        version: link:../../Generic/messaging-bots
+        version: link:../../Generic/messaging-apps
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/notifications
@@ -5295,9 +5295,9 @@ importers:
       '@memberjunction/ng-media-player':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/media-player
-      '@memberjunction/ng-messaging-bots':
+      '@memberjunction/ng-messaging-apps':
         specifier: 6.3.0-edge.3
-        version: link:../../Generic/messaging-bots
+        version: link:../../Generic/messaging-apps
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/notifications
@@ -9202,7 +9202,7 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
-  packages/Angular/Generic/messaging-bots:
+  packages/Angular/Generic/messaging-apps:
     dependencies:
       '@angular/common':
         specifier: ^21.2.22

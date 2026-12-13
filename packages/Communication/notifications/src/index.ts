@@ -33,7 +33,14 @@
  */
 
 export { NotificationEngine } from './NotificationEngine';
-export { SendNotificationParams, NotificationResult, DeliveryChannels, MessagingNotification, NotificationMessagingSender } from './types';
+export {
+    SendNotificationParams,
+    NotificationResult,
+    DeliveryChannels,
+    MessagingNotification,
+    ChannelNotificationTarget,
+    NotificationMessagingSender,
+} from './types';
 export {
     RegisterResourceSharedNotificationHandler,
     CreateResourceSharedHandler, createResourceSharedHandler
