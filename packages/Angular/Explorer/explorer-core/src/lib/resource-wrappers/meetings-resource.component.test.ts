@@ -63,6 +63,7 @@ describe('MeetingsResource', () => {
     DialInCode: '123456',
     DialInPhoneNumber: '+15551234567',
     RecordingPolicy: 'Allowed',
+    ChatPolicy: 'Everyone',
     Participants: [],
     CreatedAt: '2026-10-04T00:00:00.000Z',
     UpdatedAt: '2026-10-04T00:00:00.000Z',
