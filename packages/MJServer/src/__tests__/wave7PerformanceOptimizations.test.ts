@@ -119,6 +119,20 @@ describe('Wave 7 Server Performance Optimizations', () => {
     });
   });
 
+  it('reads each present cell once and preserves sparse fields and explicit falsy values', () => {
+    let reads = 0;
+    const result = SerializeRowsColumnar([
+      { get Label() { reads++; return ''; }, Amount: 0, Enabled: false, DeletedAt: null },
+      { Amount: undefined, Enabled: true },
+    ], null, undefined);
+    expect(reads).toBe(1);
+    expect(result.Columns).toEqual(['Label', 'Amount', 'Enabled', 'DeletedAt']);
+    expect(JSON.parse(result.RowsJSON)).toEqual([
+      ['', 0, false, null],
+      [COLUMNAR_OMITTED_SENTINEL, COLUMNAR_OMITTED_SENTINEL, true, COLUMNAR_OMITTED_SENTINEL],
+    ]);
+  });
+
   describe('2B. Brotli Compression + Weak ETag / 304 + Precompressed Buffer Cache', () => {
     it('negotiates Brotli over gzip, computes matching weak ETags, and caches precompressed buffers', () => {
       expect(NegotiateContentEncoding('gzip, deflate, br')).toBe('br');

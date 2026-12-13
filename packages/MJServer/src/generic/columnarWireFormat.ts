@@ -85,11 +85,10 @@ export function SerializeRowsColumnar(
         const tuple = new Array<unknown>(colCount);
         for (let c = 0; c < colCount; c++) {
             const col = columns[c];
-            if (!rowForJson || !(col in rowForJson) || rowForJson[col] === undefined) {
-                tuple[c] = COLUMNAR_OMITTED_SENTINEL;
-            } else {
-                tuple[c] = rowForJson[col];
-            }
+            // Read each present cell once. A missing or undefined field is omitted,
+            // while null, false, zero and the empty string are real values.
+            const value = rowForJson && col in rowForJson ? rowForJson[col] : undefined;
+            tuple[c] = value === undefined ? COLUMNAR_OMITTED_SENTINEL : value;
         }
         tuples[i] = tuple;
     }
