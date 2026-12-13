@@ -38,6 +38,7 @@ import type {
   MJCommunicationRunEntity,
   MJCommunicationSenderEntity,
   MJCommunicationSenderPermissionEntity,
+  MJCommunicationSenderTypeEntity,
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
@@ -433,6 +434,7 @@ export class CommunicationSendService {
     contextUser: UserInfo,
   ): Promise<EvaluateEligibilityResult> {
     const metadataProvider = this.getMetadataProvider();
+    const capturedSenderTypes = this.captureSenderTypesForProvider(metadataProvider);
     const sender = await this.resolveSender(params.Envelope.SenderID, contextUser, metadataProvider);
     if (!sender) {
       return {
@@ -446,7 +448,12 @@ export class CommunicationSendService {
     }
 
     const senderChain = await this.loadSenderAncestry(sender, contextUser, metadataProvider);
-    const senderTemplateContext = await this.resolveSenderTemplateContext(senderChain, contextUser, metadataProvider);
+    const senderTemplateContext = await this.resolveSenderTemplateContext(
+      senderChain,
+      contextUser,
+      metadataProvider,
+      capturedSenderTypes,
+    );
     const preference = params.Envelope.PreferenceID
       ? await this.loadPreference(params.Envelope.PreferenceID, contextUser, metadataProvider)
       : undefined;
@@ -1545,11 +1552,54 @@ export class CommunicationSendService {
    * Resolves the merged template context for `senderID` (walking parent senders, linked
    * `BrandKitID` snapshots, `TemplateContext` JSON, and sender-type driver extensions).
    */
+  private captureSenderTypesForProvider(
+    provider: IMetadataProvider | undefined,
+  ): ReadonlyArray<MJCommunicationSenderTypeEntity> | undefined {
+    if (provider && CommunicationEngineBase.Instance.ProviderToUse === provider) {
+      return [...CommunicationEngineBase.Instance.SenderTypes];
+    }
+    return undefined;
+  }
+
+  private async resolveSenderTypeForProvider(
+    senderTypeId: string,
+    capturedSenderTypes: ReadonlyArray<MJCommunicationSenderTypeEntity> | undefined,
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+  ): Promise<MJCommunicationSenderTypeEntity | undefined> {
+    if (capturedSenderTypes !== undefined) {
+      return capturedSenderTypes.find((st) => UUIDsEqual(st.ID, senderTypeId));
+    }
+    if (!provider || !hasRunViewCapability(provider) || !canCallerReadEntity(provider, 'MJ: Communication Sender Types', contextUser)) {
+      return undefined;
+    }
+    try {
+      const res = await RunView.FromMetadataProvider(provider).RunView<MJCommunicationSenderTypeEntity>(
+        {
+          EntityName: 'MJ: Communication Sender Types',
+          ExtraFilter: `ID='${EscapeSQLString(senderTypeId)}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        contextUser,
+      );
+      if (res.Success && res.Results.length > 0) {
+        return res.Results[0];
+      }
+    } catch (err) {
+      LogError(
+        `CommunicationSendService: failed loading MJ: Communication Sender Types '${senderTypeId}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return undefined;
+  }
+
   public async ResolveSenderTemplateContext(
     senderID: string | undefined,
     contextUser: UserInfo,
   ): Promise<Record<string, unknown>> {
     const provider = this.getMetadataProvider();
+    const capturedSenderTypes = this.captureSenderTypesForProvider(provider);
     const sender = await this.resolveSender(senderID, contextUser, provider);
     if (!sender) {
       return {};
@@ -1558,13 +1608,14 @@ export class CommunicationSendService {
     if (chain.length === 0) {
       return {};
     }
-    return this.resolveSenderTemplateContext(chain, contextUser, provider);
+    return this.resolveSenderTemplateContext(chain, contextUser, provider, capturedSenderTypes);
   }
 
   private async resolveSenderTemplateContext(
     chain: MJCommunicationSenderEntity[],
     contextUser: UserInfo,
     providerOverride?: IMetadataProvider,
+    capturedSenderTypes?: ReadonlyArray<MJCommunicationSenderTypeEntity>,
   ): Promise<Record<string, unknown>> {
     const provider = providerOverride ?? this.getMetadataProvider();
     const caches = this.getProviderCaches(provider);
@@ -1677,6 +1728,14 @@ export class CommunicationSendService {
             if (resolved.Brand?.ID) {
               trackedBrandIds.Add(resolved.Brand.ID);
             }
+            if (visible && canCallerReadEntity(provider, 'MJ: Brand Kit Assets', contextUser) && Array.isArray(visible.AssetSnapshot)) {
+              trackedAssetIdsByKit.push({
+                brandKitId: resolved.BrandKit.ID,
+                assetIds: visible.AssetSnapshot
+                  .map((item) => item.AssetID)
+                  .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+              });
+            }
             const projected = visible ? projectResolvedBrandKitForUser(visible, provider, contextUser) : null;
             if (projected) {
               mergeBrandKitIntoSenderContext(merged, projected);
@@ -1710,12 +1769,16 @@ export class CommunicationSendService {
       () => chain[0].CommunicationSenderTypeID,
     );
     const senderType = senderTypeId
-      ? CommunicationEngineBase.Instance.SenderTypes.find((st) => UUIDsEqual(st.ID, senderTypeId))
+      ? await this.resolveSenderTypeForProvider(senderTypeId, capturedSenderTypes, provider, contextUser)
       : undefined;
-    if (senderType?.DriverClass) {
+    const senderTypesEntity = typeof provider?.EntityByName === 'function' ? provider.EntityByName('MJ: Communication Sender Types') : undefined;
+    const driverClass = senderType
+      ? readReadableScalarField(senderTypesEntity, senderType, 'DriverClass', contextUser, () => senderType.DriverClass)
+      : undefined;
+    if (driverClass) {
       const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationSender>(
         BaseCommunicationSender,
-        senderType.DriverClass,
+        driverClass,
       );
       if (driver) {
         const extra = await driver.ResolveTemplateContext(chain[0], chain.slice(1), contextUser);
@@ -1995,9 +2058,15 @@ export class CommunicationSendService {
         const parsedAssets = parseJsonArray<IBrandKitAssetSnapshotItem>(projectedVersion['AssetSnapshot']);
         if (parsedAssets) {
           const visibleAssetIds = await loadVisibleBrandKitAssetIds(kitId, provider, contextUser);
-          if (visibleAssetIds !== null) {
-            trackedAssetsForKit = { brandKitId: kitId, assetIds: Array.from(visibleAssetIds) };
-          }
+          trackedAssetsForKit = {
+            brandKitId: kitId,
+            assetIds:
+              visibleAssetIds !== null
+                ? Array.from(visibleAssetIds)
+                : parsedAssets
+                    .map((item) => item.AssetID)
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+          };
           const filteredAssets =
             visibleAssetIds !== null
               ? parsedAssets.filter((item) => item.AssetID && visibleAssetIds.Has(item.AssetID))
@@ -2082,9 +2151,7 @@ export class CommunicationSendService {
             return aName.localeCompare(bName);
           });
           const visibleAssets = await filterVisibleRecords(provider, 'MJ: Brand Kit Assets', sortedAssets, (a) => a.ID, contextUser, true);
-          if (doesRowVisibilityApply(provider, 'MJ: Brand Kit Assets', contextUser)) {
-            trackedAssetsForKit = { brandKitId: kitId, assetIds: visibleAssets.map((a) => a.ID) };
-          }
+          trackedAssetsForKit = { brandKitId: kitId, assetIds: visibleAssets.map((a) => a.ID) };
           projectedAssets = visibleAssets.map((asset) => projectLiveAssetForUser(asset, provider, assetsEntity, contextUser));
         }
       } catch (err) {
@@ -3985,14 +4052,15 @@ function buildSingleEntityFieldSecurityTag(
   if (!canRead) {
     return `${entityName}:deny`;
   }
+  const rlsTag = doesRowVisibilityApply(provider, entityName, contextUser) ? 'rls' : 'exempt';
   if (!entity.FieldLevelSecurityApplies) {
-    return `${entityName}:R`;
+    return `${entityName}:R:${rlsTag}`;
   }
   const denied = Array.from(entity.GetDeniedReadFields(contextUser))
     .map((f) => f.trim().toLowerCase())
     .sort()
     .join(',');
-  return `${entityName}:R:${denied}`;
+  return `${entityName}:R:${rlsTag}:${denied}`;
 }
 
 function buildBrandKitContextFieldSecurityTag(
