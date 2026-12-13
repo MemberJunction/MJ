@@ -1,5 +1,6 @@
 import { Component, TemplateRef, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import type { TourDefinition, TourSessionEventArgs, TourSessionView } from '@memberjunction/tours-runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TourVoiceBarContext } from '../presenters/tour-voice-dock.component';
@@ -195,6 +196,49 @@ describe('MJTourHostComponent', () => {
     await fixture.componentInstance.Host.Stop('user');
     expect(signalSpy).toHaveBeenCalled();
     unsub();
+    fixture.destroy();
+  });
+
+  it('attaches director matching GuideMode, returns structured Highlight result from bridge, and completes current tour before NextTour', async () => {
+    const fixture = TestBed.createComponent(HostWrapperTestComponent);
+    const secondTour: TourDefinition = {
+      TourKey: 'core.second-tour',
+      Name: 'Second Tour',
+      Status: 'Active',
+      PresenterClass: 'Embedded',
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Spotlight', Title: 'Second Tour Step 1' }],
+    };
+    const firstTour = makeInlineTour();
+    fixture.componentInstance.Definitions = [firstTour, secondTour];
+    fixture.detectChanges();
+
+    const started = await fixture.componentInstance.Host.Start('core.host-test', { GuideMode: 'Voice' });
+    expect(started).toBe(true);
+    expect(fixture.componentInstance.Host.ActiveSession?.GuideMode).toBe('Voice');
+    expect(fixture.componentInstance.Host.ActiveDirectorToken).toBeTruthy();
+
+    // Switching guide mode updates director & token cleanly
+    const prevToken = fixture.componentInstance.Host.ActiveDirectorToken;
+    const nextToken = fixture.componentInstance.Host.SetGuideMode('Visual');
+    expect(nextToken).toBeTruthy();
+    expect(nextToken).not.toBe(prevToken);
+    expect(fixture.componentInstance.Host.ActiveSession?.GuideMode).toBe('Visual');
+
+    // Bridge Highlight returns { Success: false } when anchor is not visible (never undefined)
+    const store = GetGlobalObjectStore();
+    const bridge = store['___MJ_TOUR_REALTIME_BRIDGE'] as
+      | { Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }> }
+      | undefined;
+    expect(bridge).toBeDefined();
+    const missingRes = await bridge!.Highlight('nonexistent.anchor');
+    expect(missingRes.Success).toBe(false);
+
+    // Chaining into next tour completes the first tour rather than dismissing it
+    const firstSession = fixture.componentInstance.Host.ActiveSession!;
+    await firstSession.CompleteCurrentStepAndFinish();
+    expect(firstSession.Status).toBe('Completed');
+
+    await fixture.componentInstance.Host.Stop('done');
     fixture.destroy();
   });
 });

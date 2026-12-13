@@ -181,10 +181,17 @@ export function CompileTourGraph(tour: TourDefinition): CompiledTourGraph {
     const explicitPaths = tour.Paths ?? [];
     const outgoingCountByOrigin = new Map<string, number>();
     const incomingCountByDest = new Map<string, number>();
+    const conditionalDestKeys = new Set<string>();
 
     for (const path of explicitPaths) {
         outgoingCountByOrigin.set(path.FromStepKey, (outgoingCountByOrigin.get(path.FromStepKey) ?? 0) + 1);
         incomingCountByDest.set(path.ToStepKey, (incomingCountByDest.get(path.ToStepKey) ?? 0) + 1);
+        const hasCondition =
+            path.Condition != null &&
+            (typeof path.Condition !== 'string' || path.Condition.trim().length > 0);
+        if (hasCondition) {
+            conditionalDestKeys.add(path.ToStepKey);
+        }
     }
 
     const edges: GraphEdge[] = [];
@@ -218,11 +225,16 @@ export function CompileTourGraph(tour: TourDefinition): CompiledTourGraph {
         pathByEdgeId.set(edgeId, path);
     });
 
-    // Synthesize sequential edges for linear steps with no explicit outgoing paths
+    // Synthesize sequential edges for linear steps with no explicit outgoing paths.
+    // Never synthesize a fallthrough edge INTO a step that is an explicit conditional branch target,
+    // or a terminal leaf of branch A would silently leak into the start of branch B.
     for (let i = 0; i < orderedSteps.length - 1; i++) {
         const current = orderedSteps[i];
         const next = orderedSteps[i + 1];
-        if ((outgoingCountByOrigin.get(current.StepKey) ?? 0) === 0) {
+        if (
+            (outgoingCountByOrigin.get(current.StepKey) ?? 0) === 0 &&
+            !conditionalDestKeys.has(next.StepKey)
+        ) {
             const edgeId = `seq:${current.StepKey}->${next.StepKey}`;
             edges.push({
                 id: edgeId,

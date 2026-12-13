@@ -110,7 +110,10 @@ export class SpotlightStepRenderer extends BaseTourStepRenderer<ISpotlightStepCo
   }
 
   private get isLastStep(): boolean {
-    return this.Step ? this.Step.StepIndex >= this.Step.TotalSteps - 1 : false;
+    if (!this.Step) {
+      return false;
+    }
+    return this.Step.IsLastStep ?? this.Step.StepIndex >= this.Step.TotalSteps - 1;
   }
 
   public OnNext(): void {

@@ -24,7 +24,7 @@ export interface ResolvedDomAnchor {
 }
 
 /** Default timeout waiting for lazy-mounted view/form anchors before falling back to OnMissing behavior. */
-const DEFAULT_WAIT_MS = 5000;
+const DEFAULT_WAIT_MS = 1200;
 
 /**
  * Resolves tour anchor descriptors in the live browser DOM across all 13 strategies:

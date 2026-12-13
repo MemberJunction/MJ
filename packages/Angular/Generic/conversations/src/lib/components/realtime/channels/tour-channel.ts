@@ -30,6 +30,9 @@ import { distinctUntilChanged } from 'rxjs/operators';
 /** Global store key where `@memberjunction/ng-tours` mounts the active tour voice bridge. */
 export const TOUR_REALTIME_BRIDGE_STORE_KEY = '___MJ_TOUR_REALTIME_BRIDGE';
 
+/** Global store key holding late-binding listener callbacks notified when the tour bridge registers/unregisters. */
+export const TOUR_REALTIME_BRIDGE_LISTENERS_KEY = '___MJ_TOUR_REALTIME_BRIDGE_LISTENERS';
+
 /** Read-only snapshot of the active tour step exposed as the `activeStep` noun. */
 export interface TourChannelActiveStepState {
   TourKey: string;
@@ -97,6 +100,31 @@ export function RegisterTourRealtimeBridge(bridge: TourRealtimeBridge | null): v
   } else {
     store[TOUR_REALTIME_BRIDGE_STORE_KEY] = bridge;
   }
+  const listeners = store[TOUR_REALTIME_BRIDGE_LISTENERS_KEY];
+  if (listeners instanceof Set) {
+    for (const fn of listeners) {
+      if (typeof fn === 'function') {
+        (fn as (b: TourRealtimeBridge | null) => void)(bridge);
+      }
+    }
+  }
+}
+
+function subscribeBridgeRegistration(listener: (bridge: TourRealtimeBridge | null) => void): () => void {
+  const store = GetGlobalObjectStore();
+  if (!store) {
+    return () => undefined;
+  }
+  let listeners = store[TOUR_REALTIME_BRIDGE_LISTENERS_KEY];
+  if (!(listeners instanceof Set)) {
+    listeners = new Set<(b: TourRealtimeBridge | null) => void>();
+    store[TOUR_REALTIME_BRIDGE_LISTENERS_KEY] = listeners;
+  }
+  const set = listeners as Set<(b: TourRealtimeBridge | null) => void>;
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+  };
 }
 
 function readTourRealtimeBridge(): TourRealtimeBridge | null {
@@ -277,7 +305,11 @@ type AppContextSnapshotWithTour = AppContextSnapshot & {
 export class TourChannel extends BaseRealtimeChannelClient<object> {
   private appContextSub: Subscription | null = null;
   private unsubscribeBridge: (() => void) | null = null;
+  private unregisterBridgeListener: (() => void) | null = null;
   private fallbackActiveTour: AppContextActiveTourSnapshot | null = null;
+  private lastNarratedStepKey: string | null = null;
+  private pendingCompletedStepTitle: string | null = null;
+  private suppressNextStepEnteredPrompt = false;
 
   /** Matches the seeded `MJ: AI Agent Channels` row's `Name`. */
   public get ChannelName(): string {
@@ -360,13 +392,20 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return { Success: false, ErrorCode: 'invalid_params', Error: 'goToStep requires stepKey.' };
       }
       if (bridge) {
-        const res = await bridge.GoToStep(stepKey);
-        if (res.Success) {
-          const changeId = this.RecordChange({ Author: 'agent' });
-          this.EmitChannelEvent('step_entered', { stepKey }, changeId);
-          return { Success: true, Result: { movedToStepKey: stepKey } };
-        }
-        return { Success: false, ErrorCode: 'invalid_step_transition', Error: res.ErrorMessage ?? 'Could not move to step.' };
+        return this.runAgentNavigationVerb(
+          () => bridge.GoToStep(stepKey),
+          () => {
+            const changeId = this.RecordChange({ Author: 'agent' });
+            this.EmitChannelEvent('step_entered', { stepKey }, changeId);
+            const nextStep = bridge.GetActiveStep();
+            return {
+              movedToStepKey: stepKey,
+              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
+            };
+          },
+          'invalid_step_transition',
+          'Could not move to step.',
+        );
       }
       return this.forwardToClientTool('TourGoToStep', { StepKey: stepKey });
     }
@@ -388,36 +427,57 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return { Success: false, ErrorCode: 'invalid_params', Error: 'selectChoice requires choiceKey.' };
       }
       if (bridge?.SelectChoice) {
-        const res = await bridge.SelectChoice(choiceKey);
-        if (res.Success) {
-          this.RecordChange({ Author: 'agent' });
-          return { Success: true, Result: { selectedChoiceKey: choiceKey } };
-        }
-        return { Success: false, ErrorCode: 'select_choice_failed', Error: res.ErrorMessage ?? 'Could not select choice.' };
+        return this.runAgentNavigationVerb(
+          () => bridge.SelectChoice!(choiceKey),
+          () => {
+            this.RecordChange({ Author: 'agent' });
+            const nextStep = bridge.GetActiveStep();
+            return {
+              selectedChoiceKey: choiceKey,
+              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
+            };
+          },
+          'select_choice_failed',
+          'Could not select choice.',
+        );
       }
       return this.forwardToClientTool('TourSelectChoice', { ChoiceKey: choiceKey });
     }
 
     if (normalized === 'advancestep') {
       if (bridge?.AdvanceStep) {
-        const res = await bridge.AdvanceStep();
-        if (res.Success) {
-          this.RecordChange({ Author: 'agent' });
-          return { Success: true, Result: { advanced: true } };
-        }
-        return { Success: false, ErrorCode: 'advance_failed', Error: res.ErrorMessage ?? 'Could not advance step.' };
+        return this.runAgentNavigationVerb(
+          () => bridge.AdvanceStep!(),
+          () => {
+            this.RecordChange({ Author: 'agent' });
+            const nextStep = bridge.GetActiveStep();
+            return {
+              advanced: true,
+              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
+            };
+          },
+          'advance_failed',
+          'Could not advance step.',
+        );
       }
       return this.forwardToClientTool('TourAdvanceStep', {});
     }
 
     if (normalized === 'goback') {
       if (bridge?.GoBack) {
-        const res = await bridge.GoBack();
-        if (res.Success) {
-          this.RecordChange({ Author: 'agent' });
-          return { Success: true, Result: { movedBack: true } };
-        }
-        return { Success: false, ErrorCode: 'go_back_failed', Error: res.ErrorMessage ?? 'Could not go back.' };
+        return this.runAgentNavigationVerb(
+          () => bridge.GoBack!(),
+          () => {
+            this.RecordChange({ Author: 'agent' });
+            const nextStep = bridge.GetActiveStep();
+            return {
+              movedBack: true,
+              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
+            };
+          },
+          'go_back_failed',
+          'Could not go back.',
+        );
       }
       return this.forwardToClientTool('TourGoBack', {});
     }
@@ -465,22 +525,19 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
   }
 
   protected override OnInitialize(): void {
-    const bridge = readTourRealtimeBridge();
-    if (bridge) {
-      this.unsubscribeBridge = bridge.SubscribeEvents((event) => this.handleBridgeEvent(event));
-      const currentStep = bridge.GetActiveStep();
-      if (currentStep) {
-        this.RecordChange({ Author: 'system' });
-        if (this.Context?.RequestSpokenResponse) {
-          const prompt =
-            currentStep.VoiceScript ??
-            (currentStep.GuideNotes
-              ? `Guide the user on step "${currentStep.StepTitle}": ${currentStep.GuideNotes}`
-              : `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in one or two short sentences, then invite the user to proceed or ask a question.`);
-          this.Context.RequestSpokenResponse(prompt);
-        }
-      }
+    const existingBridge = readTourRealtimeBridge();
+    if (existingBridge) {
+      this.bindBridge(existingBridge, true);
     }
+
+    this.unregisterBridgeListener = subscribeBridgeRegistration((nextBridge) => {
+      if (nextBridge) {
+        this.bindBridge(nextBridge, true);
+      } else {
+        this.unsubscribeBridge?.();
+        this.unsubscribeBridge = null;
+      }
+    });
 
     const stream = this.Context?.AppContext$;
     if (stream) {
@@ -495,7 +552,10 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         .subscribe((snapshot: AppContextSnapshot | null) => {
           const withTour = snapshot as AppContextSnapshotWithTour | null;
           this.fallbackActiveTour = withTour?.ActiveTour ?? null;
-          if (!readTourRealtimeBridge()) {
+          const liveBridge = readTourRealtimeBridge();
+          if (liveBridge && !this.unsubscribeBridge) {
+            this.bindBridge(liveBridge, false);
+          } else if (!liveBridge) {
             this.RecordChange({ Author: 'system' });
           }
         });
@@ -503,11 +563,57 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
   }
 
   public override Dispose(): void {
+    this.unregisterBridgeListener?.();
+    this.unregisterBridgeListener = null;
     this.unsubscribeBridge?.();
     this.unsubscribeBridge = null;
     this.appContextSub?.unsubscribe();
     this.appContextSub = null;
+    this.lastNarratedStepKey = null;
+    this.pendingCompletedStepTitle = null;
+    this.suppressNextStepEnteredPrompt = false;
     super.Dispose();
+  }
+
+  private bindBridge(bridge: TourRealtimeBridge, narrateCurrent: boolean): void {
+    this.unsubscribeBridge?.();
+    this.unsubscribeBridge = bridge.SubscribeEvents((event) => this.handleBridgeEvent(event));
+    const currentStep = bridge.GetActiveStep();
+    if (!currentStep) {
+      return;
+    }
+    this.RecordChange({ Author: 'system' });
+    if (
+      narrateCurrent &&
+      this.Context?.RequestSpokenResponse &&
+      currentStep.StepKey !== this.lastNarratedStepKey
+    ) {
+      this.lastNarratedStepKey = currentStep.StepKey;
+      const prompt =
+        currentStep.VoiceScript ??
+        (currentStep.GuideNotes
+          ? `Guide the user on step "${currentStep.StepTitle}": ${currentStep.GuideNotes}`
+          : `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in one or two short sentences, then invite the user to proceed or ask a question.`);
+      this.Context.RequestSpokenResponse(prompt);
+    }
+  }
+
+  private async runAgentNavigationVerb(
+    invoke: () => Promise<{ Success: boolean; ErrorMessage?: string }>,
+    buildResult: () => JSONObject,
+    errorCode: string,
+    defaultError: string,
+  ): Promise<RealtimeChannelVerbResult> {
+    this.suppressNextStepEnteredPrompt = true;
+    try {
+      const res = await invoke();
+      if (res.Success) {
+        return { Success: true, Result: buildResult() };
+      }
+      return { Success: false, ErrorCode: errorCode, Error: res.ErrorMessage ?? defaultError };
+    } finally {
+      this.suppressNextStepEnteredPrompt = false;
+    }
   }
 
   private handleBridgeEvent(event: TourChannelBridgeEvent): void {
@@ -522,20 +628,54 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       changeId,
     );
 
-    if (event.Kind === 'step_entered' && this.Context?.RequestSpokenResponse) {
-      const prompt =
-        event.VoiceScript ??
-        (event.GuideNotes
-          ? `Guide the user on step "${event.StepTitle ?? event.StepKey ?? 'this step'}": ${event.GuideNotes}`
-          : event.StepBody
-            ? `In 1–2 concise conversational sentences, guide the user through "${event.StepTitle ?? 'this step'}" (${event.StepBody}), without reading word-for-word.`
-            : `Briefly introduce step "${event.StepTitle ?? event.StepKey ?? 'this step'}" in one short sentence.`);
-      this.Context.RequestSpokenResponse(prompt);
-    } else if (event.Kind === 'step_completed' && this.Context?.RequestSpokenResponse) {
-      const stepLabel = event.StepTitle ?? event.StepKey ?? 'this step';
-      this.Context.RequestSpokenResponse(
-        `The user completed ${stepLabel}. Briefly acknowledge and guide the next step if one is active.`,
-      );
+    if (event.Kind === 'step_completed') {
+      // Do not fire a separate RequestSpokenResponse here: step_entered arrives immediately
+      // afterward for the next step, and firing both collides in the live voice session.
+      this.pendingCompletedStepTitle = event.StepTitle ?? event.StepKey ?? null;
+      return;
+    }
+
+    if (event.Kind === 'tour_ended') {
+      this.lastNarratedStepKey = null;
+      this.pendingCompletedStepTitle = null;
+      this.suppressNextStepEnteredPrompt = false;
+      if (event.Outcome === 'Completed' && this.Context?.RequestSpokenResponse) {
+        this.Context.RequestSpokenResponse(
+          'The user completed the guided tour. Offer a brief, warm one-sentence wrap-up and invite any follow-up questions.',
+        );
+      }
+      return;
+    }
+
+    if (event.Kind === 'step_entered') {
+      const completedTitle = this.pendingCompletedStepTitle;
+      this.pendingCompletedStepTitle = null;
+
+      if (this.suppressNextStepEnteredPrompt) {
+        this.suppressNextStepEnteredPrompt = false;
+        this.lastNarratedStepKey = event.StepKey ?? null;
+        return;
+      }
+
+      if (event.StepKey && event.StepKey === this.lastNarratedStepKey) {
+        return;
+      }
+      this.lastNarratedStepKey = event.StepKey ?? null;
+
+      if (this.Context?.RequestSpokenResponse) {
+        const ackPrefix = completedTitle ? `Briefly acknowledge that the user finished "${completedTitle}", then ` : '';
+        const basePrompt =
+          event.VoiceScript ??
+          (event.GuideNotes
+            ? `guide the user on step "${event.StepTitle ?? event.StepKey ?? 'this step'}": ${event.GuideNotes}`
+            : event.StepBody
+              ? `in 1–2 concise conversational sentences, guide the user through "${event.StepTitle ?? 'this step'}" (${event.StepBody}), without reading word-for-word.`
+              : `briefly introduce step "${event.StepTitle ?? event.StepKey ?? 'this step'}" in one short sentence.`);
+        const prompt = ackPrefix
+          ? `${ackPrefix}${basePrompt}`
+          : basePrompt.charAt(0).toUpperCase() + basePrompt.slice(1);
+        this.Context.RequestSpokenResponse(prompt);
+      }
     }
   }
 

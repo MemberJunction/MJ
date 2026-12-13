@@ -165,21 +165,19 @@ export class TourProgressRailComponent {
 
   public get Segments(): TourProgressSegmentItem[] {
     const count = Math.max(1, this.Session?.StepCount ?? 1);
-    const activeIdx = this.Session?.StepIndex ?? 0;
-    const completed = this.Session?.CompletedStepKeys ?? [];
+    const activeIdx = Math.max(0, this.Session?.StepIndex ?? 0);
     const path = this.Session?.PathTaken ?? [];
     const out: TourProgressSegmentItem[] = [];
 
     for (let i = 0; i < count; i++) {
-      const candidateKey = path[i] ?? completed[i] ?? null;
-      const isCompletedKey = Boolean(candidateKey && completed.includes(candidateKey));
       if (i === activeIdx) {
         out.push({ Index: i, State: 'active', TargetStepKey: null });
-      } else if (isCompletedKey || i < activeIdx) {
+      } else if (i < activeIdx) {
+        const targetKey = path[i] ?? null;
         out.push({
           Index: i,
           State: 'done',
-          TargetStepKey: candidateKey && (isCompletedKey || i < activeIdx) ? candidateKey : null,
+          TargetStepKey: targetKey,
         });
       } else {
         out.push({ Index: i, State: 'upcoming', TargetStepKey: null });

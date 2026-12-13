@@ -351,6 +351,16 @@ export class OverlayTourPresenterComponent
     this.refreshPointerHighlight();
     this.focusManager.Attach({
       OnDismiss: () => this.DismissRequested.emit({ StepKey: step.StepKey }),
+      OnBack: () => {
+        if (this.Session?.CanGoBack) {
+          this.BackRequested.emit({ StepKey: step.StepKey });
+        }
+      },
+      OnNext: () => {
+        if (this.canAdvanceWithArrowKey(step)) {
+          this.NextRequested.emit({ StepKey: step.StepKey });
+        }
+      },
       IsModal: () => this.isModalStep(step),
       GetDialogElement: () => this.floatingDialogRef?.nativeElement ?? null,
       GetAnchorElement: () => this.AnchorElement,
@@ -387,7 +397,14 @@ export class OverlayTourPresenterComponent
     const liveEl = this.liveRegionRef?.nativeElement ?? null;
 
     if (this.isModalStep(step)) {
-      this.inertManager.Apply([overlayEl, liveEl, this.AnchorElement, ...this.ExtraAnchorElements]);
+      const realtimeOverlays = this.findActiveRealtimeOverlayElements();
+      this.inertManager.Apply([
+        overlayEl,
+        liveEl,
+        this.AnchorElement,
+        ...this.ExtraAnchorElements,
+        ...realtimeOverlays,
+      ]);
     } else {
       this.inertManager.Restore();
     }
@@ -500,6 +517,32 @@ export class OverlayTourPresenterComponent
       this.activeRendererRef = null;
     }
     this.stepHost?.clear();
+  }
+
+  private canAdvanceWithArrowKey(step: TourStepView): boolean {
+    if (!this.Session?.CanAdvance) {
+      return false;
+    }
+    if (step.StepType === 'Choice') {
+      return false;
+    }
+    if (step.StepType === 'Action') {
+      const cfg = step.Configuration as { AllowManualSkip?: boolean } | undefined;
+      return Boolean(cfg?.AllowManualSkip || step.IsOptional);
+    }
+    return true;
+  }
+
+  private findActiveRealtimeOverlayElements(): HTMLElement[] {
+    if (typeof document === 'undefined') {
+      return [];
+    }
+    const nodes = document.querySelectorAll<HTMLElement>('mj-realtime-session-overlay');
+    const out: HTMLElement[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+      out.push(nodes[i]);
+    }
+    return out;
   }
 
   private teardownStep(): void {

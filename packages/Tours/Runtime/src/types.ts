@@ -200,6 +200,40 @@ export interface ITourCompletion {
     TimeoutMs?: number;
 }
 
+/**
+ * Normalizes either a canonical `ITourCompletion` (`{ Match, Checks }`) or a single-check
+ * shorthand (`{ Type: 'NextButton', ... }`) into a canonical `ITourCompletion`, returning `null`
+ * for non-completion values (such as a `CompositeFilterDescriptor` in `SkipWhen`).
+ */
+export function NormalizeTourCompletion(
+    raw: ITourCompletion | TourCompletionCheckSpec | CompositeFilterDescriptor | null | undefined,
+): ITourCompletion | null {
+    if (!raw) {
+        return null;
+    }
+    if ('Checks' in raw && Array.isArray(raw.Checks)) {
+        const checks = raw.Checks.filter(
+            (c: TourCompletionCheckSpec): c is TourCompletionCheckSpec =>
+                Boolean(c && typeof c.Type === 'string' && c.Type.trim().length > 0),
+        );
+        if (checks.length === 0) {
+            return null;
+        }
+        return {
+            Checks: checks,
+            Match: 'Match' in raw && raw.Match === 'Any' ? 'Any' : 'All',
+            TimeoutMs: 'TimeoutMs' in raw && typeof raw.TimeoutMs === 'number' ? raw.TimeoutMs : undefined,
+        };
+    }
+    if ('Type' in raw && typeof raw.Type === 'string' && raw.Type.trim().length > 0) {
+        return {
+            Checks: [raw],
+            Match: 'All',
+        };
+    }
+    return null;
+}
+
 /** Outcome-based tour goal specification (data facts, not step completion). */
 export interface ITourGoal {
     Type: 'EntityEvent' | 'ServerPredicate' | 'Signal' | 'Navigation' | 'Custom';
@@ -443,8 +477,8 @@ export interface TourStepDefinition<TConfig extends object = ITourStepConfigurat
     Placement?: TourStepPlacement;
     Mode?: TourStepMode;
     Prepare?: ITourStepPrepare | null;
-    Completion?: ITourCompletion | null;
-    SkipWhen?: ITourCompletion | CompositeFilterDescriptor | null;
+    Completion?: ITourCompletion | TourCompletionCheckSpec | null;
+    SkipWhen?: ITourCompletion | TourCompletionCheckSpec | CompositeFilterDescriptor | null;
     OnMissing?: TourOnMissingPolicy;
     IsOptional?: boolean;
     GuideNotes?: string;
@@ -701,6 +735,8 @@ export interface TourStepView<TConfig extends object = ITourStepConfiguration> {
     Sequence: number;
     StepIndex: number;
     TotalSteps: number;
+    /** `true` when this step has no outgoing edges in the tour graph (accurate on branching DAGs). */
+    IsLastStep?: boolean;
     StepType: TourStepTypeKey;
     DriverClass?: string | null;
     RendererClass?: string | null;

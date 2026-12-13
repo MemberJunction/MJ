@@ -205,7 +205,10 @@ export class ModalStepRenderer extends BaseTourStepRenderer<IModalStepConfig> im
     if (this.IsWelcomeHero) {
       return 'Start Tour';
     }
-    return this.Step && this.Step.StepIndex >= this.Step.TotalSteps - 1 ? 'Done' : 'Get started';
+    const isLast = this.Step
+      ? (this.Step.IsLastStep ?? this.Step.StepIndex >= this.Step.TotalSteps - 1)
+      : false;
+    return isLast ? 'Done' : 'Get started';
   }
 
   public get SecondaryLabel(): string {
@@ -232,10 +235,11 @@ export class ModalStepRenderer extends BaseTourStepRenderer<IModalStepConfig> im
   }
 
   public OnPrimary(): void {
-    if (this.ShowModeSelector) {
-      this.VoiceGuideToggled.emit(this.selectedMode() === 'voice');
-    }
+    const enableVoice = this.ShowModeSelector ? this.selectedMode() === 'voice' : null;
     this.NextRequested.emit({ StepKey: this.Step.StepKey });
+    if (enableVoice !== null) {
+      this.VoiceGuideToggled.emit(enableVoice);
+    }
   }
 
   public OnStartNextTour(): void {

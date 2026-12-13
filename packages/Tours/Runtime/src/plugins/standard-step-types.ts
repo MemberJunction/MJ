@@ -6,21 +6,22 @@
 
 import { RegisterClass } from '@memberjunction/global';
 import type { TourCapabilityRequirement } from '../host-contracts';
-import type {
-    IActionStepConfig,
-    IAskAgentStepConfig,
-    IBannerStepConfig,
-    IBeaconStepConfig,
-    IChoiceStepConfig,
-    IEmbeddedComponentStepConfig,
-    IMediaStepConfig,
-    IModalStepConfig,
-    ISpotlightStepConfig,
-    ITourAnchor,
-    ITourCompletion,
-    TourHealthCheck,
-    TourValidationIssue,
-    TourValidationResult,
+import {
+    NormalizeTourCompletion,
+    type IActionStepConfig,
+    type IAskAgentStepConfig,
+    type IBannerStepConfig,
+    type IBeaconStepConfig,
+    type IChoiceStepConfig,
+    type IEmbeddedComponentStepConfig,
+    type IMediaStepConfig,
+    type IModalStepConfig,
+    type ISpotlightStepConfig,
+    type ITourAnchor,
+    type ITourCompletion,
+    type TourHealthCheck,
+    type TourValidationIssue,
+    type TourValidationResult,
 } from '../types';
 import { BaseTourStepType } from './base-step-type';
 import type { TourStepAgentBrief, TourStepContext } from './plugin-types';
@@ -95,7 +96,7 @@ export class ActionStepType extends BaseTourStepType<IActionStepConfig> {
 
     public override DescribeForAgent(ctx: TourStepContext<IActionStepConfig>): TourStepAgentBrief {
         const base = super.DescribeForAgent(ctx);
-        const completion = ctx.Step.Completion ?? this.GetDefaultCompletion(ctx);
+        const completion = NormalizeTourCompletion(ctx.Step.Completion) ?? this.GetDefaultCompletion(ctx);
         const actionChecks = completion.Checks.filter((c) => INTERACTIVE_ACTION_CHECKS.has(c.Type));
         return {
             ...base,

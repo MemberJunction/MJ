@@ -181,7 +181,10 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     ID: 'app-home',
     Name: 'Home',
   });
-  const config$ = new BehaviorSubject<{ tabs: []; activeTabId: string | null } | null>({
+  const config$ = new BehaviorSubject<{
+    tabs: Array<{ id: string; applicationId: string; configuration?: Record<string, unknown> }>;
+    activeTabId: string | null;
+  } | null>({
     tabs: [],
     activeTabId: null,
   });
@@ -548,6 +551,35 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     });
     expect(groups[1].Tours[0]).toMatchObject({ Completed: false, InProgress: false });
     expect(groups[3].Tours[0]).toMatchObject({ Completed: false, InProgress: true });
+
+    host.ngOnDestroy();
+  });
+
+  it('Navigate short-circuits immediately without calling SwitchToApp when already on target app and DriverClass', async () => {
+    const host = new ExplorerTourHost();
+    config$.next({
+      tabs: [
+        {
+          id: 'tab-home',
+          applicationId: 'app-home',
+          configuration: { driverClass: 'HomeDashboard' },
+        },
+      ],
+      activeTabId: 'tab-home',
+    });
+
+    const okSame = await host.Navigate({ ApplicationID: 'app-home', DriverClass: 'HomeDashboard' });
+    expect(okSame).toBe(true);
+    expect(mocks.switchToApp).not.toHaveBeenCalled();
+
+    // Changing DriverClass or passing QueryParams must still invoke SwitchToApp
+    const okQuery = await host.Navigate({
+      ApplicationID: 'app-home',
+      DriverClass: 'HomeDashboard',
+      QueryParams: { filter: 'active' },
+    });
+    expect(okQuery).toBe(true);
+    expect(mocks.switchToApp).toHaveBeenCalledTimes(1);
 
     host.ngOnDestroy();
   });

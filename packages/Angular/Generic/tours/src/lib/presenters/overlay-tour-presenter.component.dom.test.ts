@@ -180,4 +180,43 @@ describe('OverlayTourPresenterComponent', () => {
     AnchorRegistry.Instance.UnregisterAnchor('core.export', pointerTarget);
     fixture.destroy();
   });
+
+  it('supports ArrowLeft/ArrowRight keyboard navigation while ignoring editable inputs and keeps mj-realtime-session-overlay active (non-inert)', async () => {
+    const sibling = document.createElement('div');
+    const realtimeOverlay = document.createElement('mj-realtime-session-overlay');
+    const target = document.createElement('button');
+    const input = document.createElement('input');
+    setElementRect(target, { left: 200, top: 180, width: 120, height: 40 });
+    document.body.append(sibling, realtimeOverlay, target, input);
+
+    const step = makeStep('Spotlight', 'bottom');
+    const fixture = TestBed.createComponent(OverlayTourPresenterComponent);
+    fixture.componentRef.setInput('Session', makeSession(step));
+    fixture.componentRef.setInput('AnchorElement', target);
+    fixture.detectChanges();
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay
+    expect(sibling.inert).toBe(true);
+    expect(Boolean(realtimeOverlay.inert)).toBe(false);
+
+    const nextSpy = vi.fn();
+    const backSpy = vi.fn();
+    fixture.componentInstance.NextRequested.subscribe(nextSpy);
+    fixture.componentInstance.BackRequested.subscribe(backSpy);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(nextSpy).toHaveBeenCalledWith({ StepKey: 'step-spotlight' });
+    expect(backSpy).toHaveBeenCalledWith({ StepKey: 'step-spotlight' });
+
+    // Arrow keys inside an editable input must NOT navigate the tour
+    nextSpy.mockClear();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(nextSpy).not.toHaveBeenCalled();
+
+    fixture.destroy();
+  });
 });

@@ -54,8 +54,12 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
             (StepSelected)="StepSelected.emit($event)"
           />
           <span class="mjt-kbd-row" aria-hidden="true">
-            <kbd class="mjt-kbd">&larr;</kbd>
-            <kbd class="mjt-kbd">&rarr;</kbd>
+            @if (Session.CanGoBack) {
+              <kbd class="mjt-kbd">&larr;</kbd>
+            }
+            @if (AllowManualSkip) {
+              <kbd class="mjt-kbd">&rarr;</kbd>
+            }
             <kbd class="mjt-kbd">Esc</kbd>
           </span>
         </div>

@@ -18,6 +18,8 @@ const FOCUSABLE_SELECTOR = [
 
 export interface TourFocusManagerCallbacks {
   OnDismiss: () => void;
+  OnNext?: () => void;
+  OnBack?: () => void;
   IsModal: () => boolean;
   GetDialogElement: () => HTMLElement | null;
   GetAnchorElement: () => HTMLElement | null;
@@ -94,6 +96,26 @@ export class TourFocusManager {
       return;
     }
 
+    if (
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !isEditableKeyboardTarget(event.target)
+    ) {
+      if (event.key === 'ArrowLeft' && callbacks.OnBack) {
+        event.preventDefault();
+        callbacks.OnBack();
+        return;
+      }
+      if (event.key === 'ArrowRight' && callbacks.OnNext) {
+        event.preventDefault();
+        callbacks.OnNext();
+        return;
+      }
+    }
+
     // F6 toggles focus between a non-modal popover and the anchored target element
     if (event.key === 'F6' && !callbacks.IsModal()) {
       const dialog = callbacks.GetDialogElement();
@@ -163,4 +185,15 @@ function findFocusableInOrSelf(el: HTMLElement): HTMLElement {
     el.setAttribute('tabindex', '-1');
   }
   return el;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  return target.isContentEditable || target.getAttribute('contenteditable') === 'true';
 }

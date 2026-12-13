@@ -795,14 +795,15 @@ export class TourEngine
         for (const [clientId, optRun] of this._optimisticRuns.entries()) {
             const serverId = this._serverRunIdsByClientId.get(clientId);
             const targetKey = NormalizeUUID(serverId ?? optRun.RunID);
-            if (!runsById.has(targetKey)) {
-                runsById.set(targetKey, {
-                    ...optRun,
-                    RunID: serverId ?? optRun.RunID,
-                    PathTaken: [...optRun.PathTaken],
-                    Steps: [...optRun.Steps],
-                });
-            }
+            const persisted = runsById.get(targetKey);
+            runsById.set(targetKey, {
+                ...(persisted ?? {}),
+                ...optRun,
+                RunID: serverId ?? optRun.RunID,
+                TourID: optRun.TourID ?? persisted?.TourID,
+                PathTaken: optRun.PathTaken.length > 0 ? [...optRun.PathTaken] : [...(persisted?.PathTaken ?? [])],
+                Steps: optRun.Steps.length > 0 ? [...optRun.Steps] : [...(persisted?.Steps ?? [])],
+            });
         }
 
         return Array.from(runsById.values());
@@ -1655,27 +1656,33 @@ export class TourEngine
         const key = NormalizeUUID(event.RunID);
         let existing = this._optimisticRuns.get(key);
         if (!existing) {
-            if (event.EventType !== 'RunStarted') {
+            const tour = this.Tours.find((t) => t.TourKey === event.TourKey);
+            const persisted = this.UserRuns.find((r) => UUIDsEqual(r.ID, event.RunID));
+            if (event.EventType !== 'RunStarted' && !persisted) {
                 return;
             }
-            const tour = this.Tours.find((t) => t.TourKey === event.TourKey);
             existing = {
                 RunID: event.RunID,
                 TourKey: event.TourKey,
-                TourID: tour?.ID,
-                TourVersionID: event.TourVersionID,
-                UserID: this.ProviderToUse?.CurrentUser?.ID ?? null,
-                Status: 'In Progress',
-                GuideMode: event.GuideMode ?? 'Visual',
-                DirectorType: event.DirectorType ?? 'Visual',
-                CurrentStepKey: event.StepKey ?? null,
+                TourID: tour?.ID ?? persisted?.TourID,
+                TourVersionID: event.TourVersionID || persisted?.TourVersionID || '',
+                UserID: this.ProviderToUse?.CurrentUser?.ID ?? persisted?.UserID ?? null,
+                Status: (persisted?.Status as TourRunStatus | undefined) ?? 'In Progress',
+                GuideMode: event.GuideMode ?? (persisted?.GuideMode as TourSessionGuideMode | undefined) ?? 'Visual',
+                DirectorType: event.DirectorType ?? persisted?.DirectorType ?? 'Visual',
+                CurrentStepKey: event.StepKey ?? persisted?.CurrentStepKey ?? null,
                 PathTaken: event.StepKey ? [event.StepKey] : [],
                 LaunchSource: event.LaunchSource ?? 'Launcher',
-                StartedAt: event.Timestamp,
+                StartedAt: persisted?.StartedAt ? new Date(persisted.StartedAt).toISOString() : event.Timestamp,
+                CompletedAt: persisted?.CompletedAt ? new Date(persisted.CompletedAt).toISOString() : null,
+                GoalMetAt: persisted?.GoalMetAt ? new Date(persisted.GoalMetAt).toISOString() : null,
+                SnoozedUntil: persisted?.SnoozedUntil ? new Date(persisted.SnoozedUntil).toISOString() : null,
                 Steps: [],
             };
             this._optimisticRuns.set(key, existing);
-            return;
+            if (event.EventType === 'RunStarted') {
+                return;
+            }
         }
 
         switch (event.EventType) {

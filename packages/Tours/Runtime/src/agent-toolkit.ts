@@ -734,57 +734,19 @@ export class TourAgentToolkit {
         if (!session || !session.CurrentStepKey) {
             return { Success: false, Error: 'No active tour step to prepare.' };
         }
-        const step = session.Tour.Steps.find((s) => s.StepKey === session.CurrentStepKey);
-        if (!step) {
-            return { Success: false, Error: 'Active step definition not found.' };
-        }
-        if (params['ConsentGranted'] === true) {
-            session.GrantPrepareNavConsent();
-        }
-        if (
-            session.Tour.LaunchPolicy?.RequireConsentForPrepareNav &&
-            !session.PrepareNavConsentGranted &&
-            step.Prepare
-        ) {
+        const consentGranted = params['ConsentGranted'] === true;
+        const result = await session.PrepareCurrentStep(consentGranted);
+        if (!result.Success) {
             return {
                 Success: false,
-                RequiresConsent: true,
-                Error: 'Navigation consent is required once per tour before running Prepare navigation.',
+                ...(result.RequiresConsent ? { RequiresConsent: true } : {}),
+                Error: result.ErrorMessage ?? 'Failed to prepare current step.',
             };
         }
-        const stepTypeKey = step.DriverClass || step.StepType;
-        const res = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourStepType>(
-            BaseTourStepType,
-            stepTypeKey,
-        );
-        if (!res.Resolved || !res.Instance) {
-            return { Success: false, Error: `Unknown step type '${stepTypeKey}'.` };
-        }
-        const prep = await res.Instance.Prepare({
-            Session: {
-                RunID: session.RunID,
-                Tour: session.Tour,
-                GuideMode: session.GuideMode,
-                DirectorType: session.DirectorType,
-                Host: this._host,
-                Location: this._host.GetCurrentLocation?.() ?? {},
-                Principal: this._host.Principal,
-                ConditionContext: {},
-                CompletedStepKeys: session.CompletedStepKeys,
-                CurrentStepKey: session.CurrentStepKey,
-                AnchorBridge: this._anchorBridge,
-                ServerPredicateEvaluator: this._serverPredicateEvaluator,
-            },
-            Step: step,
-            Config: step.Configuration ?? {},
-            StepIndex: session.SessionView.StepIndex,
-            TotalSteps: session.SessionView.StepCount,
-        });
         return {
-            Success: prep.Success,
-            Navigated: prep.Navigated,
-            Announcement: prep.Announcement ?? null,
-            Error: prep.ErrorMessage ?? null,
+            Success: true,
+            CurrentStepKey: session.CurrentStepKey,
+            AnchorResolved: session.SessionView.CurrentStep?.AnchorResolved ?? true,
         };
     }
 

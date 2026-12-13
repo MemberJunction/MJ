@@ -513,6 +513,10 @@ class InMemoryTourMockProvider extends ProviderBase implements IMetadataProvider
         }
         if (entity === 'MJ: Tour Runs') {
             let matched = [...this.Runs];
+            const idMatch = /\bID='([^']+)'/.exec(filter);
+            if (idMatch) {
+                matched = matched.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase());
+            }
             if (filter.includes('UserID IS NULL')) {
                 matched = matched.filter((r) => r.UserID == null);
             }
@@ -1105,6 +1109,108 @@ describe('ToursRecordEventsServerOperation — guest JWT claim enforcement & anc
         expect(res.Success).toBe(true);
         expect(res.Output?.AutoPausedTourKeys).toContain('core.broken');
         expect(provider.Triggers[0].Status).toBe('Paused');
+    });
+
+    it('records authenticated user runs with authoritative UserID and blocks cross-user run updates', async () => {
+        const tourId = '13131313-1313-4131-8131-131313131313';
+        const versionId = '24242424-2424-4242-8242-242424242424';
+        const runId = '35353535-3535-4353-8353-353535353535';
+        const tour = new MJTourEntity(TOUR_INFO, provider);
+        tour.SetMany({ ID: tourId, TourKey: 'core.progress', CurrentVersionID: versionId, Status: 'Active' }, true);
+        provider.Tours.push(tour);
+
+        const userA = makeUser({ ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+        const userB = makeUser({ ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+
+        const startRes = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: runId,
+                        TourKey: 'core.progress',
+                        EventType: 'RunStarted',
+                        CurrentStepKey: 's1',
+                        Timestamp: new Date().toISOString(),
+                    },
+                    {
+                        RunClientId: runId,
+                        TourKey: 'core.progress',
+                        EventType: 'RunCompleted',
+                        CurrentStepKey: 's1',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user: userA, emitProgress: () => undefined },
+        );
+        expect(startRes.Success).toBe(true);
+        expect(startRes.Output?.ProcessedCount).toBe(2);
+        expect(provider.Runs).toHaveLength(1);
+        expect(provider.Runs[0].UserID).toBe(userA.ID);
+        expect(provider.Runs[0].Status).toBe('Completed');
+
+        const hijackRes = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: runId,
+                        TourKey: 'core.progress',
+                        EventType: 'RunDismissed',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user: userB, emitProgress: () => undefined },
+        );
+        expect(hijackRes.Success).toBe(false);
+        expect(hijackRes.ResultCode).toBe('FORBIDDEN');
+    });
+
+    it('rejects synthetic non-UUID TourVersionId labels and auto-snapshots v1 for freshly synced tours', async () => {
+        const tourId = '14141414-1414-4141-8141-141414141414';
+        const runId = '25252525-2525-4252-8252-252525252525';
+        const tour = new MJTourEntity(TOUR_INFO, provider);
+        tour.SetMany(
+            {
+                ID: tourId,
+                TourKey: 'ai.models-routing',
+                Name: 'AI Models',
+                CurrentVersionID: null,
+                Status: 'Active',
+                DefaultGuideMode: 'Visual',
+                AllowAgentActions: false,
+                Priority: 100,
+                RunInAuthenticatedHosts: true,
+            },
+            true,
+        );
+        provider.Tours.push(tour);
+
+        const user = makeUser({ ID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+        const res = await op.ExecuteServer(
+            {
+                Events: [
+                    {
+                        RunClientId: runId,
+                        TourKey: 'ai.models-routing',
+                        TourVersionId: 'ai.models-routing@v1',
+                        EventType: 'RunStarted',
+                        CurrentStepKey: 'welcome',
+                        Timestamp: new Date().toISOString(),
+                    },
+                ],
+            },
+            { provider, user, emitProgress: () => undefined },
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.Output?.ProcessedCount).toBe(1);
+        expect(provider.Versions).toHaveLength(1);
+        expect(provider.Runs).toHaveLength(1);
+        expect(provider.Runs[0].TourVersionID).toBe(provider.Versions[0].ID);
+        expect(provider.Runs[0].TourVersionID).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        );
     });
 });
 

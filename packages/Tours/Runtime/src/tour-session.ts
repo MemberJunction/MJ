@@ -11,7 +11,7 @@
  * @module @memberjunction/tours-runtime
  */
 
-import { MJGlobal, uuidv4 } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual, uuidv4 } from '@memberjunction/global';
 import { SelectOutgoingEdges } from '@memberjunction/graph';
 import { BehaviorSubject, Subject, type Observable } from 'rxjs';
 import {
@@ -59,26 +59,28 @@ import {
     TourGraphConditionEvaluator,
     type CompiledTourGraph,
 } from './tour-graph-compiler';
-import type {
-    ITourAnchor,
-    ITourCompletion,
-    ITourStepConfiguration,
-    TourAnchorResolution,
-    TourDefinition,
-    TourLaunchSource,
-    TourPendingDemonstrationConfirmation,
-    TourPointerHighlight,
-    TourRunEvent,
-    TourRunOutcome,
-    TourRunRecord,
-    TourRunStatus,
-    TourRunStepRecord,
-    TourSessionGuideMode,
-    TourSessionView,
-    TourStepDefinition,
-    TourStepOutcome,
-    TourStepRef,
-    TourStepView,
+import {
+    NormalizeTourCompletion,
+    type ITourAnchor,
+    type ITourCompletion,
+    type ITourStepConfiguration,
+    type TourAnchorResolution,
+    type TourCompletionCheckSpec,
+    type TourDefinition,
+    type TourLaunchSource,
+    type TourPendingDemonstrationConfirmation,
+    type TourPointerHighlight,
+    type TourRunEvent,
+    type TourRunOutcome,
+    type TourRunRecord,
+    type TourRunStatus,
+    type TourRunStepRecord,
+    type TourSessionGuideMode,
+    type TourSessionView,
+    type TourStepDefinition,
+    type TourStepOutcome,
+    type TourStepRef,
+    type TourStepView,
 } from './types';
 
 /** Default auto-clear duration (ms) for secondary Sage pointer highlights so transient UI rings fade without disturbing the primary spotlight. */
@@ -181,6 +183,8 @@ export class TourSession {
     private _choices: Record<string, string> = {};
     private _lastError?: string;
     private _activeStepAbort: AbortController | null = null;
+    private _isTransitioning = false;
+    private readonly _stepEntryLocations = new Map<string, TourLocation>();
     private _prepareNavConsentGranted = false;
     private _pointerHighlight: TourPointerHighlight | null = null;
     private _pointerHighlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -517,25 +521,106 @@ export class TourSession {
         return this.endSession('Completed', 'RunCompleted');
     }
 
+    /**
+     * Completes the currently active step (recording `StepCompleted`) and marks the
+     * session `'Completed'` cleanly (used when chaining into `NextTourKey` from a summary step).
+     */
+    public async CompleteCurrentStepAndFinish(): Promise<boolean> {
+        return this.runTransition(async () => {
+            if (this._status !== 'In Progress') {
+                return false;
+            }
+            this.abortActiveStepWait();
+            if (this._currentStepKey) {
+                const step = this._compiled.StepByKey.get(this._currentStepKey);
+                if (step) {
+                    await this.finishCurrentStep(step, {
+                        Outcome: 'Completed',
+                        AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
+                    });
+                }
+            }
+            return this.Complete();
+        }, false);
+    }
+
+    /**
+     * Runs the current step's `Prepare` navigation/make-visible hook, re-resolves its
+     * primary anchor, and republishes `SessionView$`. Used by both `TourChannel` and `TourAgentToolkit`.
+     */
+    public async PrepareCurrentStep(
+        consentGranted?: boolean,
+    ): Promise<{ Success: boolean; RequiresConsent?: boolean; ErrorMessage?: string }> {
+        if (this._status !== 'In Progress' || !this._currentStepKey) {
+            return { Success: false, ErrorMessage: 'No active tour step to prepare.' };
+        }
+        const step = this._compiled.StepByKey.get(this._currentStepKey);
+        if (!step) {
+            return { Success: false, ErrorMessage: 'Active step definition not found.' };
+        }
+        if (consentGranted === true) {
+            this.GrantPrepareNavConsent();
+        }
+        if (
+            this._tour.LaunchPolicy?.RequireConsentForPrepareNav &&
+            !this._prepareNavConsentGranted &&
+            step.Prepare
+        ) {
+            return {
+                Success: false,
+                RequiresConsent: true,
+                ErrorMessage: 'Navigation consent is required once per tour before running Prepare navigation.',
+            };
+        }
+
+        const stepType = this.resolveStepType(step);
+        const stepCtx = this.buildStepContext(step);
+        const prepareResult = await stepType.Prepare(stepCtx);
+        if (!prepareResult.Success) {
+            this._lastError = prepareResult.ErrorMessage;
+            this.publishView();
+            return {
+                Success: false,
+                ErrorMessage: prepareResult.ErrorMessage ?? 'Failed to prepare current step.',
+            };
+        }
+
+        const targets = stepType.GetTargets(stepCtx);
+        const primaryTarget = targets[0] ?? null;
+        const anchorInfo: TourResolvedAnchorInfo = primaryTarget
+            ? await this.resolveAnchorWithFallbacks(primaryTarget)
+            : { Found: true, Resolution: 'Registered' };
+
+        const loc = this._host.GetCurrentLocation?.();
+        if (loc) {
+            this._stepEntryLocations.set(step.StepKey, { ...loc });
+        }
+
+        this._lastError = undefined;
+        this._currentStepView = this.buildStepView(
+            step,
+            anchorInfo,
+            true,
+            prepareResult.Announcement,
+        );
+        this.publishView();
+        return { Success: true };
+    }
+
     // ========================================================================
     // User & Signal Interactions (non-cursor-hijacking)
     // ========================================================================
 
     /** Called by UI renderer when user clicks Next/Continue/Skip. */
     public RequestNext(): void {
-        const stepBefore = this._currentStepKey;
-        this._nextRequestedSubject.next();
-        if (this._status === 'In Progress' && !this._isPaused && stepBefore !== null) {
-            queueMicrotask(() => {
-                if (
-                    this._status === 'In Progress' &&
-                    !this._isPaused &&
-                    this._currentStepKey === stepBefore
-                ) {
-                    void this.Next();
-                }
-            });
+        if (this._status !== 'In Progress' || this._isPaused || this._currentStepKey === null || this._isTransitioning) {
+            return;
         }
+        if (this._nextRequestedSubject.observed) {
+            this._nextRequestedSubject.next();
+            return;
+        }
+        void this.Next();
     }
 
     /** Called by an agent via `AgentConfirmed` completion check. */
@@ -597,36 +682,41 @@ export class TourSession {
 
     /** Convenience method to advance the current step (completing it and moving along outgoing edges). */
     public async Next(): Promise<boolean> {
-        if (this._status !== 'In Progress' || !this._currentStepKey) {
-            return false;
-        }
-        const step = this._compiled.StepByKey.get(this._currentStepKey);
-        if (!step) {
-            return false;
-        }
-        this.abortActiveStepWait();
-        const outcome: TourStepOutcome = {
-            Outcome: 'Completed',
-            AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
-        };
-        await this.finishCurrentStep(step, outcome);
-        await this.moveToNextFrom(step, outcome);
-        return true;
+        return this.runTransition(async () => {
+            if (this._status !== 'In Progress' || !this._currentStepKey) {
+                return false;
+            }
+            const step = this._compiled.StepByKey.get(this._currentStepKey);
+            if (!step) {
+                return false;
+            }
+            this.abortActiveStepWait();
+            const outcome: TourStepOutcome = {
+                Outcome: 'Completed',
+                AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
+            };
+            await this.finishCurrentStep(step, outcome);
+            await this.moveToNextFrom(step, outcome);
+            return true;
+        }, false);
     }
 
     /** Convenience method to step back to the previous step in `PathTaken`. */
     public async Back(): Promise<boolean> {
-        if (this._status !== 'In Progress' || this._pathTaken.length < 2) {
-            return false;
-        }
-        this.abortActiveStepWait();
-        this._pathTaken.pop();
-        const prevKey = this._pathTaken[this._pathTaken.length - 1];
-        if (!prevKey) {
-            return false;
-        }
-        await this.enterStep(prevKey, false);
-        return true;
+        return this.runTransition(async () => {
+            if (this._status !== 'In Progress' || this._pathTaken.length < 2) {
+                return false;
+            }
+            this.abortActiveStepWait();
+            const removedKey = this._pathTaken.pop();
+            const prevKey = this._pathTaken[this._pathTaken.length - 1];
+            if (!prevKey) {
+                return false;
+            }
+            this.clearChoiceStateForBacktrack(removedKey ? [removedKey, prevKey] : [prevKey]);
+            await this.enterStep(prevKey, false, true);
+            return true;
+        }, false);
     }
 
     /**
@@ -793,30 +883,32 @@ export class TourSession {
         overrideOutcome?: Partial<TourStepOutcome>,
     ): Promise<boolean> {
         this.assertDirectorToken(directorToken, 'Advance');
-        if (this._status !== 'In Progress' || !this._currentStepKey) {
-            return false;
-        }
+        return this.runTransition(async () => {
+            if (this._status !== 'In Progress' || !this._currentStepKey) {
+                return false;
+            }
 
-        const step = this._compiled.StepByKey.get(this._currentStepKey);
-        if (!step) {
-            return false;
-        }
+            const step = this._compiled.StepByKey.get(this._currentStepKey);
+            if (!step) {
+                return false;
+            }
 
-        this.abortActiveStepWait();
+            this.abortActiveStepWait();
 
-        const outcome: TourStepOutcome = {
-            Outcome: overrideOutcome?.Outcome ?? 'Completed',
-            AnchorResolution:
-                overrideOutcome?.AnchorResolution ??
-                this._currentStepView?.AnchorResolution ??
-                'Registered',
-            ChoiceKey: overrideOutcome?.ChoiceKey,
-            Data: overrideOutcome?.Data,
-        };
+            const outcome: TourStepOutcome = {
+                Outcome: overrideOutcome?.Outcome ?? 'Completed',
+                AnchorResolution:
+                    overrideOutcome?.AnchorResolution ??
+                    this._currentStepView?.AnchorResolution ??
+                    'Registered',
+                ChoiceKey: overrideOutcome?.ChoiceKey,
+                Data: overrideOutcome?.Data,
+            };
 
-        await this.finishCurrentStep(step, outcome);
-        await this.moveToNextFrom(step, outcome);
-        return true;
+            await this.finishCurrentStep(step, outcome);
+            await this.moveToNextFrom(step, outcome);
+            return true;
+        }, false);
     }
 
     /**
@@ -848,35 +940,37 @@ export class TourSession {
             );
         }
 
-        this.abortActiveStepWait();
-        if (currentKey) {
-            const currentStep = this._compiled.StepByKey.get(currentKey);
-            if (currentStep && isAuthoredOutgoing) {
-                await this.finishCurrentStep(currentStep, {
-                    Outcome: 'Completed',
-                    AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
-                });
-            }
-        }
+        return this.runTransition(async () => {
+            this.abortActiveStepWait();
+            const existingPathIdx = this._pathTaken.lastIndexOf(targetStepKey);
+            const isBackwardJump = !isAuthoredOutgoing && existingPathIdx >= 0;
 
-        await this.enterStep(targetStepKey);
-        return true;
+            if (isBackwardJump) {
+                const removedKeys = this._pathTaken.splice(existingPathIdx + 1);
+                this.clearChoiceStateForBacktrack([...removedKeys, targetStepKey]);
+                await this.enterStep(targetStepKey, false, true);
+                return true;
+            }
+
+            if (currentKey) {
+                const currentStep = this._compiled.StepByKey.get(currentKey);
+                if (currentStep && isAuthoredOutgoing) {
+                    await this.finishCurrentStep(currentStep, {
+                        Outcome: 'Completed',
+                        AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
+                    });
+                }
+            }
+
+            await this.enterStep(targetStepKey, true, false);
+            return true;
+        }, false);
     }
 
     /** Goes back to the previous step in `PathTaken`. Director-only. */
     public async GoBack(directorToken: string): Promise<boolean> {
         this.assertDirectorToken(directorToken, 'GoBack');
-        if (this._status !== 'In Progress' || this._pathTaken.length < 2) {
-            return false;
-        }
-        this.abortActiveStepWait();
-        this._pathTaken.pop();
-        const prevKey = this._pathTaken[this._pathTaken.length - 1];
-        if (!prevKey) {
-            return false;
-        }
-        await this.enterStep(prevKey, false);
-        return true;
+        return this.Back();
     }
 
     /** Records a user/director choice selection on a `Choice` step and advances along the matching branch. */
@@ -884,29 +978,31 @@ export class TourSession {
         if (directorToken !== undefined) {
             this.assertDirectorToken(directorToken, 'SelectChoice');
         }
-        if (!this._currentStepKey) {
-            return false;
-        }
-        this._choices[this._currentStepKey] = choiceKey;
-        this._conditionContext = {
-            ...this._conditionContext,
-            lastChoiceKey: choiceKey,
-            choices: { ...this._choices },
-        };
-        const step = this._compiled.StepByKey.get(this._currentStepKey);
-        if (!step || this._status !== 'In Progress') {
-            return false;
-        }
-        this.abortActiveStepWait();
-        const outcome: TourStepOutcome = {
-            Outcome: 'Completed',
-            AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
-            ChoiceKey: choiceKey,
-            Data: { ChoiceKey: choiceKey },
-        };
-        await this.finishCurrentStep(step, outcome);
-        await this.moveToNextFrom(step, outcome);
-        return true;
+        return this.runTransition(async () => {
+            if (!this._currentStepKey) {
+                return false;
+            }
+            this._choices[this._currentStepKey] = choiceKey;
+            this._conditionContext = {
+                ...this._conditionContext,
+                lastChoiceKey: choiceKey,
+                choices: { ...this._choices },
+            };
+            const step = this._compiled.StepByKey.get(this._currentStepKey);
+            if (!step || this._status !== 'In Progress') {
+                return false;
+            }
+            this.abortActiveStepWait();
+            const outcome: TourStepOutcome = {
+                Outcome: 'Completed',
+                AnchorResolution: this._currentStepView?.AnchorResolution ?? 'Registered',
+                ChoiceKey: choiceKey,
+                Data: { ChoiceKey: choiceKey },
+            };
+            await this.finishCurrentStep(step, outcome);
+            await this.moveToNextFrom(step, outcome);
+            return true;
+        }, false);
     }
 
     /** Marks the current step as `'Already Known'` and advances. Director-only. */
@@ -1037,7 +1133,7 @@ export class TourSession {
     // Internal Step Lifecycle (§8)
     // ========================================================================
 
-    private async enterStep(stepKey: string, appendToPath = true): Promise<void> {
+    private async enterStep(stepKey: string, appendToPath = true, isBack = false): Promise<void> {
         this.clearPointerHighlightTimer();
         this._pointerHighlight = null;
         this._pendingDemonstrationConfirmation = null;
@@ -1071,10 +1167,18 @@ export class TourSession {
             return;
         }
 
-        // 1. Prepare (navigation / make-visible)
+        // 1. Restore captured location on Back when target step has no Prepare navigation, then run Prepare
+        if (isBack) {
+            await this.restoreStepLocationIfNeeded(step);
+        }
         const prepareResult = await stepType.Prepare(stepCtx);
         if (!prepareResult.Success) {
             this._lastError = prepareResult.ErrorMessage;
+        }
+
+        const settledLocation = this._host.GetCurrentLocation?.();
+        if (settledLocation) {
+            this._stepEntryLocations.set(step.StepKey, { ...settledLocation });
         }
 
         // 2. Resolve anchor
@@ -1175,19 +1279,24 @@ export class TourSession {
         step: TourStepDefinition,
         _stepType: BaseTourStepType,
         _stepCtx: TourStepContext,
-        completionSpec: ITourCompletion,
+        completionSpec: ITourCompletion | TourCompletionCheckSpec,
         anchorResolution: TourAnchorResolution,
     ): void {
         this.abortActiveStepWait();
         const controller = new AbortController();
         this._activeStepAbort = controller;
 
+        const normalizedSpec = NormalizeTourCompletion(completionSpec);
+        if (!normalizedSpec) {
+            return;
+        }
+
         const compositeCheck =
-            completionSpec.Checks.length === 1
-                ? completionSpec.Checks[0]
+            normalizedSpec.Checks.length === 1
+                ? normalizedSpec.Checks[0]
                 : {
-                      Type: completionSpec.Match === 'Any' ? ('Any' as const) : ('All' as const),
-                      Checks: completionSpec.Checks,
+                      Type: normalizedSpec.Match === 'Any' ? ('Any' as const) : ('All' as const),
+                      Checks: normalizedSpec.Checks,
                   };
 
         const checkPlugin = this.resolveCompletionCheck(compositeCheck.Type);
@@ -1215,17 +1324,27 @@ export class TourSession {
             if (controller.signal.aborted || !result.Satisfied) {
                 return;
             }
-            if (this._currentStepKey !== step.StepKey || this._status !== 'In Progress' || this._isPaused) {
+            if (
+                this._isTransitioning ||
+                this._currentStepKey !== step.StepKey ||
+                this._status !== 'In Progress' ||
+                this._isPaused
+            ) {
                 return;
             }
 
-            const outcome: TourStepOutcome = {
-                Outcome: 'Completed',
-                AnchorResolution: anchorResolution,
-                Data: result.Data,
-            };
-            await this.finishCurrentStep(step, outcome);
-            await this.moveToNextFrom(step, outcome);
+            await this.runTransition(async () => {
+                if (controller.signal.aborted || this._currentStepKey !== step.StepKey || this._status !== 'In Progress' || this._isPaused) {
+                    return;
+                }
+                const outcome: TourStepOutcome = {
+                    Outcome: 'Completed',
+                    AnchorResolution: anchorResolution,
+                    Data: result.Data,
+                };
+                await this.finishCurrentStep(step, outcome);
+                await this.moveToNextFrom(step, outcome);
+            }, undefined);
         });
     }
 
@@ -1407,8 +1526,9 @@ export class TourSession {
         if (!step.SkipWhen) {
             return false;
         }
-        if ('Checks' in step.SkipWhen) {
-            const completion: ITourCompletion = step.SkipWhen;
+        const normalizedSkipCompletion = NormalizeTourCompletion(step.SkipWhen);
+        if (normalizedSkipCompletion) {
+            const completion = normalizedSkipCompletion;
             const checkCtxBase: Omit<TourCompletionContext, 'Check'> = {
                 RunID: this._runId,
                 Tour: this._tour,
@@ -1432,6 +1552,9 @@ export class TourSession {
             return completion.Match === 'Any' ? results.some(Boolean) : results.every(Boolean);
         }
 
+        if ('Checks' in step.SkipWhen || 'Type' in step.SkipWhen) {
+            return false;
+        }
         const evalRes = EvaluateTourCondition(step.SkipWhen, this._conditionContext);
         return evalRes.Success && evalRes.Value;
     }
@@ -1571,8 +1694,7 @@ export class TourSession {
         waitingForCompletion: boolean,
         statusMessage?: string,
     ): TourStepView {
-        const ordered = [...this._tour.Steps].sort((a, b) => a.Sequence - b.Sequence);
-        const idx = Math.max(0, ordered.findIndex((s) => s.StepKey === step.StepKey));
+        const progress = this.computePathProgress(step.StepKey);
         const copy = ResolveLocalizedStepCopy(step, this._locale);
         const interpolatedAnchor = step.Anchor
             ? InterpolateAnchorTemplate(step.Anchor, this._conditionContext)
@@ -1581,8 +1703,9 @@ export class TourSession {
         return {
             StepKey: step.StepKey,
             Sequence: step.Sequence,
-            StepIndex: idx,
-            TotalSteps: ordered.length,
+            StepIndex: progress.StepIndex,
+            TotalSteps: progress.TotalSteps,
+            IsLastStep: progress.IsLastStep,
             StepType: step.StepType,
             DriverClass: step.DriverClass ?? null,
             RendererClass: step.RendererClass ?? null,
@@ -1603,10 +1726,7 @@ export class TourSession {
     }
 
     private buildSessionView(): TourSessionView {
-        const ordered = [...this._tour.Steps].sort((a, b) => a.Sequence - b.Sequence);
-        const idx = this._currentStepKey
-            ? Math.max(0, ordered.findIndex((s) => s.StepKey === this._currentStepKey))
-            : -1;
+        const progress = this.computePathProgress(this._currentStepKey);
         const localizedTour = ResolveLocalizedTourCopy(this._tour, this._locale);
 
         return {
@@ -1621,16 +1741,133 @@ export class TourSession {
             CurrentStep: this._currentStepView,
             CompletedStepKeys: [...this._completedStepKeys],
             PathTaken: [...this._pathTaken],
-            CanGoBack: this._pathTaken.length > 1 && idx > 0 && this._status === 'In Progress',
+            CanGoBack: this._pathTaken.length > 1 && this._status === 'In Progress',
             CanAdvance: this._status === 'In Progress' && !this._isPaused && this._currentStepKey !== null,
-            StepIndex: idx,
-            StepCount: ordered.length,
+            StepIndex: progress.StepIndex,
+            StepCount: progress.TotalSteps,
             IsPaused: this._isPaused,
             GoalMet: this._goalMet,
             LastError: this._lastError,
             PointerHighlight: this._pointerHighlight,
             PendingDemonstrationConfirmation: this._pendingDemonstrationConfirmation,
         };
+    }
+
+    private async runTransition<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+        if (this._isTransitioning) {
+            return fallback;
+        }
+        this._isTransitioning = true;
+        try {
+            return await fn();
+        } finally {
+            this._isTransitioning = false;
+        }
+    }
+
+    private clearChoiceStateForBacktrack(stepKeys: ReadonlyArray<string>): void {
+        let changed = false;
+        for (const key of stepKeys) {
+            if (key in this._choices) {
+                delete this._choices[key];
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        let latestChoice: string | undefined;
+        for (let i = this._pathTaken.length - 1; i >= 0; i--) {
+            const k = this._pathTaken[i];
+            if (k in this._choices) {
+                latestChoice = this._choices[k];
+                break;
+            }
+        }
+        this._conditionContext = {
+            ...this._conditionContext,
+            lastChoiceKey: latestChoice,
+            choices: { ...this._choices },
+        };
+    }
+
+    private async restoreStepLocationIfNeeded(step: TourStepDefinition): Promise<void> {
+        if (step.Prepare || !this._host.Navigate) {
+            return;
+        }
+        const savedLoc = this._stepEntryLocations.get(step.StepKey);
+        if (!savedLoc) {
+            return;
+        }
+        const currentLoc = this._host.GetCurrentLocation?.();
+        if (currentLoc && locationsMatch(currentLoc, savedLoc)) {
+            return;
+        }
+        if (
+            savedLoc.ApplicationID ||
+            savedLoc.ApplicationName ||
+            savedLoc.NavItemKey ||
+            savedLoc.DriverClass ||
+            savedLoc.EntityName ||
+            savedLoc.Url
+        ) {
+            await this._host.Navigate({
+                ApplicationID: savedLoc.ApplicationID,
+                ApplicationName: savedLoc.ApplicationName,
+                NavItemKey: savedLoc.NavItemKey,
+                DriverClass: savedLoc.DriverClass,
+                EntityName: savedLoc.EntityName,
+                RecordId: savedLoc.RecordId,
+                Url: savedLoc.Url,
+            });
+        }
+    }
+
+    private computePathProgress(stepKey: string | null): { StepIndex: number; TotalSteps: number; IsLastStep: boolean } {
+        const ordered = [...this._tour.Steps].sort((a, b) => a.Sequence - b.Sequence);
+        if (!stepKey) {
+            return { StepIndex: -1, TotalSteps: ordered.length, IsLastStep: false };
+        }
+
+        const outgoing = this._compiled.Repository.GetOutgoingEdges(stepKey);
+        const isLastStep = outgoing.length === 0;
+        const isBranchingTour = this._tour.Steps.some(
+            (s) => s.StepType === 'Choice' || this._compiled.Repository.GetOutgoingEdges(s.StepKey).length > 1,
+        );
+
+        if (!isBranchingTour) {
+            const idx = Math.max(0, ordered.findIndex((s) => s.StepKey === stepKey));
+            return { StepIndex: idx, TotalSteps: ordered.length, IsLastStep: isLastStep };
+        }
+
+        const pathIdx = this._pathTaken.lastIndexOf(stepKey);
+        const stepIndex = pathIdx >= 0 ? pathIdx : 0;
+        const remaining = this.computeRemainingStepsToTerminal(stepKey, new Set<string>());
+        return {
+            StepIndex: stepIndex,
+            TotalSteps: Math.max(stepIndex + 1, stepIndex + 1 + remaining),
+            IsLastStep: isLastStep,
+        };
+    }
+
+    private computeRemainingStepsToTerminal(stepKey: string, visited: Set<string>): number {
+        if (visited.has(stepKey)) {
+            return 0;
+        }
+        const outgoing = this._compiled.Repository.GetOutgoingEdges(stepKey);
+        if (outgoing.length === 0) {
+            return 0;
+        }
+        visited.add(stepKey);
+        let best = Infinity;
+        for (const edge of outgoing) {
+            const d = 1 + this.computeRemainingStepsToTerminal(edge.destinationNodeId, visited);
+            if (d < best) {
+                best = d;
+            }
+        }
+        visited.delete(stepKey);
+        return Number.isFinite(best) ? best : 0;
     }
 
     private publishView(): void {
@@ -1657,7 +1894,9 @@ export class TourSession {
             Timestamp: new Date().toISOString(),
             ...fields,
         };
-        await this._progressStore.RecordEvents([event]);
+        // Invoke synchronously so in-memory/optimistic stores (MemoryProgressStore, TourEngine)
+        // record the event immediately, without blocking UI step transitions on remote network I/O.
+        void Promise.resolve(this._progressStore.RecordEvents([event])).catch(() => undefined);
     }
 
     private resolveStepType(step: TourStepDefinition): BaseTourStepType {
@@ -1733,6 +1972,29 @@ function resolveDefaultGuideMode(tour: TourDefinition): TourSessionGuideMode {
         return mode;
     }
     return 'Visual';
+}
+
+function locationsMatch(a: TourLocation, b: TourLocation): boolean {
+    if (a.ApplicationID || b.ApplicationID) {
+        if (!a.ApplicationID || !b.ApplicationID || !UUIDsEqual(a.ApplicationID, b.ApplicationID)) {
+            return false;
+        }
+    } else if ((a.ApplicationName ?? '').toLowerCase() !== (b.ApplicationName ?? '').toLowerCase()) {
+        return false;
+    }
+    if ((a.NavItemKey ?? '') !== (b.NavItemKey ?? '')) {
+        return false;
+    }
+    if ((a.DriverClass ?? '') !== (b.DriverClass ?? '')) {
+        return false;
+    }
+    if ((a.EntityName ?? '') !== (b.EntityName ?? '')) {
+        return false;
+    }
+    if ((a.RecordId ?? '') !== (b.RecordId ?? '')) {
+        return false;
+    }
+    return true;
 }
 
 function toStepRef(step: TourStepDefinition): TourStepRef {

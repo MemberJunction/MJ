@@ -135,6 +135,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(spoken.length).toBe(1);
     expect(spoken[0]).toContain('Click the application switcher in the top left.');
 
+    // step_completed alone does NOT fire a colliding spoken prompt; it folds into the subsequent step_entered
     listeners.forEach((l) =>
       l({
         Kind: 'step_completed',
@@ -143,8 +144,41 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
         StepTitle: 'Switch between applications',
       }),
     );
+    expect(spoken.length).toBe(1);
+
+    listeners.forEach((l) =>
+      l({
+        Kind: 'step_entered',
+        TourKey: 'core.welcome',
+        StepKey: 'omnibar',
+        StepTitle: 'Open Command Palette',
+        GuideNotes: 'Show Ctrl+K shortcut.',
+      }),
+    );
     expect(spoken.length).toBe(2);
     expect(spoken[1]).toContain('Switch between applications');
+    expect(spoken[1]).toContain('Open Command Palette');
+
+    // Duplicate step_entered for the same StepKey is deduplicated
+    listeners.forEach((l) =>
+      l({
+        Kind: 'step_entered',
+        TourKey: 'core.welcome',
+        StepKey: 'omnibar',
+        StepTitle: 'Open Command Palette',
+      }),
+    );
+    expect(spoken.length).toBe(2);
+
+    // tour_ended with Completed fires one brief wrap-up prompt
+    listeners.forEach((l) =>
+      l({
+        Kind: 'tour_ended',
+        TourKey: 'core.welcome',
+        Outcome: 'Completed',
+      }),
+    );
+    expect(spoken.length).toBe(3);
 
     channel.Dispose();
   });
@@ -176,7 +210,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
 
     const okChoice = await channel.ApplyVerb('selectChoice', { choiceKey: 'explore-dashboards' }, 'agent');
     expect(okChoice.Success).toBe(true);
-    expect(okChoice.Result).toEqual({ selectedChoiceKey: 'explore-dashboards' });
+    expect(okChoice.Result).toMatchObject({ selectedChoiceKey: 'explore-dashboards' });
 
     const missingChoice = await channel.ApplyVerb('selectChoice', {}, 'agent');
     expect(missingChoice.Success).toBe(false);
@@ -188,11 +222,11 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
 
     const advanced = await channel.ApplyVerb('advanceStep', {}, 'agent');
     expect(advanced.Success).toBe(true);
-    expect(advanced.Result).toEqual({ advanced: true });
+    expect(advanced.Result).toMatchObject({ advanced: true });
 
     const wentBack = await channel.ApplyVerb('goBack', {}, 'agent');
     expect(wentBack.Success).toBe(true);
-    expect(wentBack.Result).toEqual({ movedBack: true });
+    expect(wentBack.Result).toMatchObject({ movedBack: true });
 
     const needsConfirm = await channel.ApplyVerb('demonstrateStep', {}, 'agent');
     expect(needsConfirm.Success).toBe(false);
@@ -232,6 +266,68 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
       { name: 'TourGoBack', params: {} },
       { name: 'TourDemonstrateStep', params: { ConfirmedMutation: true } },
     ]);
+
+    channel.Dispose();
+  });
+
+  it('binds automatically when TourRealtimeBridge registers after TourChannel initializes (late binding) and suppresses re-prompting on agent-initiated advanceStep', async () => {
+    RegisterTourRealtimeBridge(null);
+    const spoken: string[] = [];
+    const channel = new TourChannel();
+    channel.Initialize(createChannelContext(spoken));
+    expect(spoken).toHaveLength(0);
+
+    let lateListeners: Array<(evt: TourChannelBridgeEvent) => void> = [];
+    const lateBridge: TourRealtimeBridge = {
+      GetActiveStep: () => ({
+        TourKey: 'core.late',
+        TourName: 'Late Mount Tour',
+        StepKey: 'step-1',
+        StepTitle: 'Late Step 1',
+        StepIndex: 0,
+        StepCount: 2,
+        Mode: 'Guide',
+        DirectorType: 'Voice',
+      }),
+      GetVisibleAnchors: () => [],
+      Highlight: async () => ({ Success: true }),
+      GoToStep: async () => ({ Success: true }),
+      PrepareStep: async () => ({ Success: true }),
+      AdvanceStep: async () => {
+        lateListeners.forEach((l) =>
+          l({
+            Kind: 'step_completed',
+            TourKey: 'core.late',
+            StepKey: 'step-1',
+            StepTitle: 'Late Step 1',
+          }),
+        );
+        lateListeners.forEach((l) =>
+          l({
+            Kind: 'step_entered',
+            TourKey: 'core.late',
+            StepKey: 'step-2',
+            StepTitle: 'Late Step 2',
+          }),
+        );
+        return { Success: true };
+      },
+      SubscribeEvents: (listener) => {
+        lateListeners.push(listener);
+        return () => {
+          lateListeners = lateListeners.filter((l) => l !== listener);
+        };
+      },
+    };
+
+    RegisterTourRealtimeBridge(lateBridge);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('Late Step 1');
+
+    // Agent-initiated advanceStep suppresses duplicate RequestSpokenResponse for the synchronous step_entered
+    const advRes = await channel.ApplyVerb('advanceStep', {}, 'agent');
+    expect(advRes.Success).toBe(true);
+    expect(spoken).toHaveLength(1);
 
     channel.Dispose();
   });

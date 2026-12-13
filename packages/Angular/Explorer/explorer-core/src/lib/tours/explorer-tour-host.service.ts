@@ -18,7 +18,7 @@ import {
   TourEngine,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { GroupByUUID, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, IndexByUUID, MJEventType, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ApplicationManager, BaseApplication, NavItem, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { NavigationService, ResourceLoadedEvent } from '@memberjunction/ng-shared';
@@ -402,6 +402,19 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
           navItem = await navService.FindNavItem(targetApp.ID, lookupKey);
         }
 
+        const hasQueryParams = Boolean(intent.QueryParams && Object.keys(intent.QueryParams).length > 0);
+        const alreadyOnApp = UUIDsEqual(this.currentLocationSnapshot.ApplicationID, targetApp.ID);
+        const alreadyOnDriver =
+          !intent.DriverClass || this.currentLocationSnapshot.DriverClass === intent.DriverClass;
+        const alreadyOnNavItem =
+          !intent.NavItemKey ||
+          this.currentLocationSnapshot.NavItemKey === intent.NavItemKey ||
+          (Boolean(navItem?.DriverClass) && this.currentLocationSnapshot.DriverClass === navItem?.DriverClass);
+
+        if (alreadyOnApp && alreadyOnDriver && alreadyOnNavItem && !hasQueryParams && !intent.RecordId) {
+          return true;
+        }
+
         const waitForLoad = this.awaitResourceLoaded(
           (evt) =>
             UUIDsEqual(evt.AppId, targetApp?.ID) &&
@@ -495,6 +508,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       if (this.isRealtimeActive) {
         await this.realtimeSession.EndRealtimeSession('explicit');
       }
+      this.syncActiveSessionGuideMode('Visual');
       return true;
     }
     if (!this.IsVoiceGuideAvailable) {
@@ -502,6 +516,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     }
     if (this.isRealtimeActive) {
       this.realtimeSession.SetMinimized(true);
+      this.syncActiveSessionGuideMode('Voice');
       return true;
     }
 
@@ -543,6 +558,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         },
       );
       this.realtimeSession.SetMinimized(true);
+      this.syncActiveSessionGuideMode('Voice');
       return true;
     } catch (error) {
       LogError(`ExplorerTourHost.RequestVoiceGuide failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -657,9 +673,26 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       return;
     }
     if (this.toolkit) {
-      this.toolkit.SetActiveSession(session);
+      this.toolkit.SetActiveSession(session, this.tourHostComponent?.ActiveDirectorToken ?? undefined);
     } else {
       this.handleSessionChanged(session);
+    }
+  }
+
+  private syncActiveSessionGuideMode(mode: TourSessionGuideMode): void {
+    if (this.tourHostComponent?.ActiveSession) {
+      const token = this.tourHostComponent.SetGuideMode(mode);
+      if (this.toolkit) {
+        this.toolkit.SetActiveSession(this.tourHostComponent.ActiveSession, token ?? undefined);
+      }
+      return;
+    }
+    const active = this.activeSessionSubject.getValue();
+    if (active) {
+      const token = active.AttachDirector(mode);
+      if (this.toolkit) {
+        this.toolkit.SetActiveSession(active, token);
+      }
     }
   }
 
@@ -824,13 +857,14 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         GuideMode: preferredMode,
         LaunchSource: options.LaunchSource ?? 'Launcher',
         StartAtStepKey: options.StartAtStepKey,
+        EntityEvents$: this.entityEventsSubject.asObservable(),
       });
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {
         this.simulatedRolesOverride = null;
         return null;
       }
-      toolkit.SetActiveSession(session);
+      toolkit.SetActiveSession(session, this.tourHostComponent.ActiveDirectorToken ?? undefined);
       this.handleSessionChanged(session);
       this.syncRealtimeSessionOnTourStart(preferredMode);
       return session;
@@ -1006,65 +1040,46 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   }
 
   /**
-   * Loads active learning paths and computes per-user completion progress using
-   * `RunView.FromMetadataProvider(this.providerToUse)` and `TourEngine` runs.
+   * Computes per-user learning path completion progress from `TourEngine`'s cached
+   * learning paths, active tours, and merged persisted + optimistic user runs.
    */
   public async GetLearningPathSummaries(): Promise<ExplorerLearningPathSummary[]> {
     const md = this.providerToUse;
     if (!md) {
       return [];
     }
-    const rv = RunView.FromMetadataProvider(md);
-    const userId = md.CurrentUser?.ID;
+    const engine = this.tourEngine;
+    await engine.Config(false, md.CurrentUser, md).catch(() => undefined);
 
-    const [pathsResult, pathToursResult, toursResult, runsResult] = await rv.RunViews([
-      {
-        EntityName: 'MJ: Tour Learning Paths',
-        ExtraFilter: `Status = 'Active'`,
-        OrderBy: 'Name ASC',
-        ResultType: 'entity_object',
-      },
-      {
-        EntityName: 'MJ: Tour Learning Path Tour Links',
-        OrderBy: 'Sequence ASC',
-        ResultType: 'entity_object',
-      },
-      {
-        EntityName: 'MJ: Tours',
-        ExtraFilter: `Status = 'Active'`,
-        ResultType: 'entity_object',
-      },
-      userId
-        ? {
-            EntityName: 'MJ: Tour Runs',
-            ExtraFilter: `UserID = '${userId}'`,
-            ResultType: 'entity_object',
-          }
-        : {
-            EntityName: 'MJ: Tour Runs',
-            ExtraFilter: '1 = 0',
-            ResultType: 'entity_object',
-          },
-    ]);
+    const paths = engine.LearningPaths
+      .filter((lp) => lp.Status === 'Active')
+      .sort((a, b) => a.Name.localeCompare(b.Name));
+    const pathTours = engine.LearningPathTours;
+    const tours = engine.Tours.filter((t) => t.Status === 'Active');
+    const runs = await engine.GetRuns();
 
-    const paths = (pathsResult?.Results ?? []) as MJTourLearningPathEntity[];
-    const pathTours = (pathToursResult?.Results ?? []) as MJTourLearningPathTourLinkEntity[];
-    const tours = (toursResult?.Results ?? []) as MJTourEntity[];
-    const runs = (runsResult?.Results ?? []) as MJTourRunEntity[];
+    const tourById = IndexByUUID(tours, (t) => t.ID);
+    const completedTourIds = new UUIDSet();
+    const inProgressTourIds = new UUIDSet();
+    const completedTourKeys = new Set<string>();
+    const inProgressTourKeys = new Set<string>();
 
-    const tourById = new Map<string, MJTourEntity>();
-    for (const t of tours) {
-      tourById.set(t.ID.toLowerCase(), t);
-    }
-
-    const completedTourIds = new Set<string>();
-    const inProgressTourIds = new Set<string>();
     for (const r of runs) {
-      const tid = r.TourID.toLowerCase();
+      const normalizedKey = r.TourKey?.trim().toLowerCase();
       if (r.Status === 'Completed') {
-        completedTourIds.add(tid);
+        if (r.TourID) {
+          completedTourIds.Add(r.TourID);
+        }
+        if (normalizedKey) {
+          completedTourKeys.add(normalizedKey);
+        }
       } else if (r.Status === 'In Progress') {
-        inProgressTourIds.add(tid);
+        if (r.TourID) {
+          inProgressTourIds.Add(r.TourID);
+        }
+        if (normalizedKey) {
+          inProgressTourKeys.add(normalizedKey);
+        }
       }
     }
 
@@ -1079,11 +1094,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
       const resolvedTours: ExplorerLearningPathSummary['Tours'] = [];
       for (const m of members) {
-        const tourEntity = tourById.get(m.TourID.toLowerCase());
+        const tourEntity = tourById.Get(m.TourID);
         if (!tourEntity) {
           continue;
         }
-        const tid = tourEntity.ID.toLowerCase();
+        const tourKeyLower = tourEntity.TourKey.trim().toLowerCase();
+        const isCompleted = completedTourIds.Has(tourEntity.ID) || completedTourKeys.has(tourKeyLower);
+        const isInProgress = !isCompleted && (inProgressTourIds.Has(tourEntity.ID) || inProgressTourKeys.has(tourKeyLower));
         resolvedTours.push({
           TourKey: tourEntity.TourKey,
           Name: tourEntity.Name,
@@ -1091,8 +1108,8 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
           EstimatedMinutes: tourEntity.EstimatedMinutes ?? undefined,
           Sequence: m.Sequence,
           IsRequired: m.IsRequired,
-          Completed: completedTourIds.has(tid),
-          InProgress: inProgressTourIds.has(tid) && !completedTourIds.has(tid),
+          Completed: isCompleted,
+          InProgress: isInProgress,
         });
       }
 

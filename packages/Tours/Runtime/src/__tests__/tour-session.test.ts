@@ -616,4 +616,254 @@ describe('TourSession', () => {
         expect(hostConfirmedOk).toEqual({ Success: true });
         expect(session2.Status).toBe('Completed');
     });
+
+    it('serializes RequestNext() under slow RecordEvents without double-advancing or duplicate StepCompleted', async () => {
+        const host = new MockTourHost();
+        const eventsLogged: string[] = [];
+        const slowStore = new MemoryProgressStore({
+            OnRecordEvents: async (events) => {
+                for (const evt of events) {
+                    eventsLogged.push(`${evt.EventType}:${evt.StepKey ?? ''}`);
+                }
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            },
+        });
+
+        const threeStepTour: TourDefinition = {
+            TourKey: 'core.three-step',
+            Name: 'Three Step Tour',
+            Status: 'Active',
+            Steps: [
+                { StepKey: 'step-1', Sequence: 10, StepType: 'Spotlight', Title: 'Step 1' },
+                { StepKey: 'step-2', Sequence: 20, StepType: 'Spotlight', Title: 'Step 2' },
+                { StepKey: 'step-3', Sequence: 30, StepType: 'Spotlight', Title: 'Step 3' },
+            ],
+        };
+
+        const session = new TourSession({ Tour: threeStepTour, Host: host, ProgressStore: slowStore });
+        session.AttachDirector('Visual');
+        await session.Start();
+        expect(session.CurrentStepKey).toBe('step-1');
+
+        // Rapid double-click on Next while slowStore.RecordEvents is in flight
+        session.RequestNext();
+        session.RequestNext();
+        await new Promise((resolve) => setTimeout(resolve, 90));
+
+        // Must land on step-2 (not skip to step-3) and log StepCompleted:step-1 exactly once
+        expect(session.CurrentStepKey).toBe('step-2');
+        expect(eventsLogged.filter((e) => e === 'StepCompleted:step-1')).toHaveLength(1);
+    });
+
+    it('restores captured location on Back() after cross-screen Prepare when target step has no Prepare', async () => {
+        let currentApp = 'Home';
+        const navigatedApps: string[] = [];
+        const host = new MockTourHost();
+        host.GetCurrentLocation = () => ({ ApplicationName: currentApp });
+        host.Navigate = async (intent) => {
+            if (intent.ApplicationName) {
+                currentApp = intent.ApplicationName;
+                navigatedApps.push(intent.ApplicationName);
+            }
+            return true;
+        };
+
+        const store = new MemoryProgressStore();
+        const tour: TourDefinition = {
+            TourKey: 'core.cross-screen',
+            Name: 'Cross Screen Tour',
+            Status: 'Active',
+            Steps: [
+                { StepKey: 'home-step', Sequence: 10, StepType: 'Spotlight', Title: 'On Home' },
+                {
+                    StepKey: 'ai-step',
+                    Sequence: 20,
+                    StepType: 'Spotlight',
+                    Title: 'On AI',
+                    Prepare: { ApplicationName: 'AI' },
+                },
+            ],
+        };
+
+        const session = new TourSession({ Tour: tour, Host: host, ProgressStore: store });
+        session.AttachDirector('Visual');
+        await session.Start();
+        expect(currentApp).toBe('Home');
+
+        await session.Next();
+        expect(session.CurrentStepKey).toBe('ai-step');
+        expect(currentApp).toBe('AI');
+
+        const wentBack = await session.Back();
+        expect(wentBack).toBe(true);
+        expect(session.CurrentStepKey).toBe('home-step');
+        expect(currentApp).toBe('Home');
+        expect(navigatedApps).toEqual(['AI', 'Home']);
+    });
+
+    it('truncates PathTaken on backward GoToStep, clears stale choice state on Back, and computes DAG active-path totals + IsLastStep', async () => {
+        const host = new MockTourHost();
+        const store = new MemoryProgressStore();
+        const dagTour: TourDefinition = {
+            TourKey: 'core.dag-branching',
+            Name: 'DAG Branching Tour',
+            Status: 'Active',
+            Steps: [
+                { StepKey: 'welcome', Sequence: 10, StepType: 'Modal', Title: 'Welcome' },
+                { StepKey: 'pick', Sequence: 20, StepType: 'Choice', Title: 'Pick a branch' },
+                { StepKey: 'branch-a-1', Sequence: 30, StepType: 'Spotlight', Title: 'A1' },
+                { StepKey: 'branch-a-end', Sequence: 40, StepType: 'Spotlight', Title: 'A End' },
+                { StepKey: 'branch-b-1', Sequence: 50, StepType: 'Spotlight', Title: 'B1' },
+                { StepKey: 'branch-b-2', Sequence: 60, StepType: 'Spotlight', Title: 'B2' },
+                { StepKey: 'branch-b-end', Sequence: 70, StepType: 'Spotlight', Title: 'B End' },
+            ],
+            Paths: [
+                { FromStepKey: 'welcome', ToStepKey: 'pick', Priority: 100 },
+                { FromStepKey: 'pick', ToStepKey: 'branch-a-1', Condition: 'a', Priority: 100 },
+                { FromStepKey: 'branch-a-1', ToStepKey: 'branch-a-end', Priority: 100 },
+                { FromStepKey: 'pick', ToStepKey: 'branch-b-1', Condition: 'b', Priority: 100 },
+                { FromStepKey: 'branch-b-1', ToStepKey: 'branch-b-2', Priority: 100 },
+                { FromStepKey: 'branch-b-2', ToStepKey: 'branch-b-end', Priority: 100 },
+            ],
+        };
+
+        const session = new TourSession({ Tour: dagTour, Host: host, ProgressStore: store });
+        const token = session.AttachDirector('Visual');
+        await session.Start();
+
+        await session.Next();
+        expect(session.CurrentStepKey).toBe('pick');
+
+        // Pick branch A (4 steps total on this path, NOT 7)
+        await session.SelectChoice('a', token);
+        expect(session.CurrentStepKey).toBe('branch-a-1');
+        expect(session.SessionView.StepIndex).toBe(2);
+        expect(session.SessionView.StepCount).toBe(4);
+        expect(session.SessionView.CurrentStep?.IsLastStep).toBe(false);
+
+        await session.Next();
+        expect(session.CurrentStepKey).toBe('branch-a-end');
+        expect(session.SessionView.StepIndex).toBe(3);
+        expect(session.SessionView.StepCount).toBe(4);
+        expect(session.SessionView.CurrentStep?.IsLastStep).toBe(true);
+
+        // Jump backward via progress rail GoToStep('welcome') -> must truncate PathTaken to ['welcome']
+        await session.GoToStep(token, 'welcome');
+        expect(session.PathTaken).toEqual(['welcome']);
+        expect(session.SessionView.CanGoBack).toBe(false);
+
+        // Advance to pick, select B, back out to pick, verify stale choice is cleared and picking A works
+        await session.Next();
+        await session.SelectChoice('b', token);
+        expect(session.CurrentStepKey).toBe('branch-b-1');
+
+        await session.Back();
+        expect(session.CurrentStepKey).toBe('pick');
+        await session.SelectChoice('a', token);
+        expect(session.CurrentStepKey).toBe('branch-a-1');
+    });
+
+    it('PrepareCurrentStep runs Prepare navigation and CompleteCurrentStepAndFinish marks tour Completed', async () => {
+        const navigatedTo: string[] = [];
+        const host = new MockTourHost();
+        host.Navigate = async (intent) => {
+            if (intent.ApplicationName) {
+                navigatedTo.push(intent.ApplicationName);
+            }
+            return true;
+        };
+        const bridge = new MockAnchorBridge();
+        const store = new MemoryProgressStore();
+
+        const tour: TourDefinition = {
+            TourKey: 'core.prepare-and-finish',
+            Name: 'Prepare & Finish',
+            Status: 'Active',
+            Steps: [
+                {
+                    StepKey: 'summary',
+                    Sequence: 10,
+                    StepType: 'Modal',
+                    Title: 'Summary',
+                    Prepare: { ApplicationName: 'Home' },
+                },
+            ],
+        };
+
+        const session = new TourSession({ Tour: tour, Host: host, ProgressStore: store, AnchorBridge: bridge });
+        session.AttachDirector('Visual');
+        await session.Start();
+        expect(navigatedTo).toEqual(['Home']);
+
+        const prepRes = await session.PrepareCurrentStep(true);
+        expect(prepRes.Success).toBe(true);
+        expect(navigatedTo).toEqual(['Home', 'Home']);
+
+        const finished = await session.CompleteCurrentStepAndFinish();
+        expect(finished).toBe(true);
+        expect(session.Status).toBe('Completed');
+        expect(session.CompletedStepKeys).toContain('summary');
+    });
+
+    it('normalizes single-check Completion shorthand and does not block transitions on slow progress-store persistence', async () => {
+        const host = new MockTourHost();
+        const recordedTypes: string[] = [];
+        let releaseSlowSave!: () => void;
+        const slowSaveGate = new Promise<void>((resolve) => {
+            releaseSlowSave = resolve;
+        });
+
+        const slowStore = new MemoryProgressStore({
+            OnRecordEvents: async (events) => {
+                recordedTypes.push(...events.map((e) => e.EventType));
+                await slowSaveGate;
+            },
+        });
+
+        // Simulate metadata JSON shape `{ Type: 'NextButton' }` without a `Checks` wrapper
+        const shorthandCompletion = { Type: 'NextButton' as const };
+        const tour: TourDefinition = {
+            TourKey: 'core.shorthand-fast',
+            Name: 'Shorthand & Fast',
+            Status: 'Active',
+            Steps: [
+                {
+                    StepKey: 's1',
+                    Sequence: 10,
+                    StepType: 'Modal',
+                    Title: 'Step 1',
+                    Completion: shorthandCompletion,
+                },
+                {
+                    StepKey: 's2',
+                    Sequence: 20,
+                    StepType: 'Modal',
+                    Title: 'Step 2',
+                    Completion: shorthandCompletion,
+                },
+            ],
+            Paths: [],
+        };
+
+        const session = new TourSession({ Tour: tour, Host: host, ProgressStore: slowStore });
+        session.AttachDirector('Visual');
+
+        // Start, advance via RequestNext (exercises NextButtonCompletionCheck), and finish while slowSaveGate is still pending
+        await session.Start();
+        expect(session.CurrentStepKey).toBe('s1');
+
+        session.RequestNext();
+        await Promise.resolve();
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(session.CurrentStepKey).toBe('s2');
+
+        session.RequestNext();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(session.Status).toBe('Completed');
+        expect(recordedTypes).toContain('RunStarted');
+        expect(recordedTypes).toContain('RunCompleted');
+
+        releaseSlowSave();
+    });
 });

@@ -59,6 +59,7 @@ export const TOURS_CLAIM_GUEST_RUNS_KEY = 'Tours.ClaimGuestRuns';
 export const TOURS_PUBLISH_TOUR_KEY = 'Tours.PublishTour';
 
 const TOUR_SURFACE_RESOURCE_TYPE = 'Tour Surface';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ANCHOR_MISS_MIN_SAMPLES = 5;
 const ANCHOR_MISS_FAILURE_RATIO = 0.5;
 const ANCHOR_MISS_SAMPLE_WINDOW = 20;
@@ -231,7 +232,11 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             );
         }
 
-        const dataUser = guestClaims.IsGuest ? getSystemOrFallbackUser(user) : user;
+        // MJ: Tour Runs, Tour Run Steps, and Tour Triggers are intentionally read-only for the UI role
+        // so clients cannot forge arbitrary progress via raw GraphQL mutations. Authorize(),
+        // assertRunOwnership(), and authoritative UserID/VisitorKey stamping enforce ownership before
+        // persisting through the service/system user (matching Tours.ClaimGuestRuns).
+        const dataUser = getSystemOrFallbackUser(user);
         const rv = RunView.FromMetadataProvider(provider);
         const runIdsByClientId: Record<string, string> = {};
         const tourCache = new Map<string, MJTourEntity>();
@@ -261,7 +266,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             }
 
             const clientUuid =
-                ev.RunClientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ev.RunClientId.trim())
+                ev.RunClientId && UUID_PATTERN.test(ev.RunClientId.trim())
                     ? ev.RunClientId.trim()
                     : undefined;
             const existingRunId =
@@ -271,8 +276,20 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
 
             let run = existingRunId ? runCache.get(existingRunId.toLowerCase()) : undefined;
             if (!run && existingRunId) {
-                const loaded = await provider.GetEntityObject<MJTourRunEntity>('MJ: Tour Runs', dataUser);
-                if (await loaded.Load(existingRunId)) {
+                const existingRes = await rv.RunView<MJTourRunEntity>(
+                    {
+                        EntityName: 'MJ: Tour Runs',
+                        ExtraFilter: `ID='${EscapeSQLString(existingRunId)}'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    dataUser,
+                );
+                const loaded = existingRes.Success ? existingRes.Results[0] : undefined;
+                if (loaded) {
+                    if (!loaded.ContextCurrentUser) {
+                        loaded.ContextCurrentUser = dataUser;
+                    }
                     this.assertRunOwnership(loaded, user, guestClaims);
                     run = loaded;
                     runCache.set(loaded.ID.toLowerCase(), loaded);
@@ -280,7 +297,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             }
 
             if (!run) {
-                const versionId = await this.resolveVersionId(tour, ev.TourVersionId, rv, dataUser);
+                const versionId = await this.resolveVersionId(tour, ev.TourVersionId, rv, provider, dataUser);
                 if (!versionId) {
                     continue;
                 }
@@ -532,13 +549,16 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         tour: MJTourEntity,
         requestedVersionId: string | undefined,
         rv: RunView,
+        provider: IMetadataProvider,
         dataUser: UserInfo,
     ): Promise<string | null> {
-        if (requestedVersionId?.trim()) {
-            return requestedVersionId.trim();
+        const trimmedRequested = requestedVersionId?.trim();
+        if (trimmedRequested && UUID_PATTERN.test(trimmedRequested)) {
+            return trimmedRequested;
         }
-        if (tour.CurrentVersionID) {
-            return tour.CurrentVersionID;
+        const currentVersion = tour.CurrentVersionID?.trim();
+        if (currentVersion && UUID_PATTERN.test(currentVersion)) {
+            return currentVersion;
         }
         const res = await rv.RunView<{ ID: string }>(
             {
@@ -551,7 +571,26 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             },
             dataUser,
         );
-        return res.Success && res.Results.length > 0 ? res.Results[0].ID : null;
+        if (res.Success && res.Results.length > 0 && UUID_PATTERN.test(res.Results[0].ID)) {
+            return res.Results[0].ID;
+        }
+
+        // Metadata-synced tours may have CurrentVersionID = NULL and no MJ: Tour Versions row yet;
+        // auto-snapshot v1 on first run so TourRun.TourVersionID always receives a valid immutable UUID.
+        if (!tour.ContextCurrentUser) {
+            tour.ContextCurrentUser = dataUser;
+        }
+        const snap = await TourPublisherService.Instance.SnapshotIfChanged(tour, dataUser, provider, {
+            ChangeSummary: 'Initial version auto-snapshotted on first tour run',
+            ValidateGraph: false,
+        });
+        if (snap.Success && snap.TourVersionId && UUID_PATTERN.test(snap.TourVersionId)) {
+            return snap.TourVersionId;
+        }
+        LogError(
+            `[Tours.RecordEvents] Could not resolve or auto-snapshot TourVersionID for '${tour.TourKey}': ${snap.ErrorMessage ?? 'unknown error'}`,
+        );
+        return null;
     }
 
     private async evaluateAndPauseBrokenTourTriggers(

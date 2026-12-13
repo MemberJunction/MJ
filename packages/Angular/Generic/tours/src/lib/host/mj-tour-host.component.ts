@@ -18,6 +18,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { TourEngine } from '@memberjunction/core-entities';
 import { GetGlobalObjectStore, MJGlobal } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
@@ -33,6 +34,7 @@ import {
   type ITourServerPredicateEvaluator,
   type TourAnchorResolution,
   type TourDefinition,
+  type TourEntityEventPayload,
   type TourLaunchSource,
   type TourNavigationIntent,
   type TourSessionEventArgs,
@@ -40,7 +42,7 @@ import {
   type TourSessionView,
   type TourStepView,
 } from '@memberjunction/tours-runtime';
-import { Subscription } from 'rxjs';
+import { type Observable, Subscription } from 'rxjs';
 import { AnchorRegistry } from '../anchors/anchor-registry';
 import { DomTourAnchorBridge } from '../anchors/dom-tour-anchor-bridge';
 import { TourGlobalStylesComponent } from '../overlay/tour-global-styles.component';
@@ -54,13 +56,13 @@ import {
   MJ_TOUR_PREDICATE_EVALUATOR,
   MJ_TOUR_PROGRESS_STORE,
 } from './tour-host-tokens';
-import { ProviderTourEngine } from './provider-tour-source';
 import { SurfaceProgressStore, SurfaceTourSource } from './surface-client';
 import { WebTourHost } from './web-tour-host';
 
 EnsureStandardTourPresentersRegistered();
 
 const TOUR_REALTIME_BRIDGE_KEY = '___MJ_TOUR_REALTIME_BRIDGE';
+const TOUR_REALTIME_BRIDGE_LISTENERS_KEY = '___MJ_TOUR_REALTIME_BRIDGE_LISTENERS';
 
 /**
  * Non-modal proactive tour offer descriptor rendered by `<mj-tour-host>` when no tour is active.
@@ -205,10 +207,28 @@ export class MJTourHostComponent
   private resolvedExtraAnchorEls: HTMLElement[] = [];
   private availableTourKeys: ReadonlySet<string> | null = null;
   private pendingPresenterMount = false;
+  private viewSeq = 0;
   private readonly eventListeners = new Map<string, Set<(args: TourSessionEventArgs) => void>>();
 
   public get ActiveSession(): TourSession | null {
     return this.activeSession;
+  }
+
+  public get ActiveDirectorToken(): string | null {
+    return this.activeDirectorToken;
+  }
+
+  /** Switches the active session's director/guide mode (`Visual`, `Chat`, or `Voice`) and returns the new director token. */
+  public SetGuideMode(mode: TourSessionGuideMode): string | null {
+    if (!this.activeSession) {
+      return null;
+    }
+    const token =
+      mode === 'Visual'
+        ? this.activeSession.AttachDirector(new VisualTourDirector())
+        : this.activeSession.AttachDirector(mode);
+    this.activeDirectorToken = token;
+    return token;
   }
 
   public ngOnInit(): void {
@@ -255,6 +275,7 @@ export class MJTourHostComponent
     const store = GetGlobalObjectStore();
     if (store) {
       delete store[TOUR_REALTIME_BRIDGE_KEY];
+      this.notifyRealtimeBridgeListeners(store, null);
     }
   }
 
@@ -267,6 +288,7 @@ export class MJTourHostComponent
       GuideMode?: TourSessionGuideMode;
       LaunchSource?: TourLaunchSource;
       StartAtStepKey?: string;
+      EntityEvents$?: Observable<TourEntityEventPayload>;
     },
   ): Promise<boolean> {
     const host = this.resolveHost();
@@ -288,20 +310,24 @@ export class MJTourHostComponent
 
     await this.Stop();
 
+    const guideMode: TourSessionGuideMode = options?.GuideMode ?? 'Visual';
     const session = new TourSession({
       Tour: definition,
       Host: host,
       ProgressStore: store,
       AnchorBridge: this.anchorBridge ?? undefined,
       ServerPredicateEvaluator: predicates ?? undefined,
-      GuideMode: options?.GuideMode ?? 'Visual',
+      GuideMode: guideMode,
       LaunchSource: options?.LaunchSource ?? 'Launcher',
       Locale: this.Locale ?? undefined,
       InitialStepKey: options?.StartAtStepKey,
+      EntityEvents$: options?.EntityEvents$,
     });
 
-    const director = new VisualTourDirector();
-    const token = session.AttachDirector(director);
+    const token =
+      guideMode === 'Visual'
+        ? session.AttachDirector(new VisualTourDirector())
+        : session.AttachDirector(guideMode);
 
     this.activeSession = session;
     this.activeDirectorToken = token;
@@ -356,6 +382,7 @@ export class MJTourHostComponent
   }
 
   private async onSessionViewChanged(view: TourSessionView): Promise<void> {
+    const seq = ++this.viewSeq;
     this.currentView.set(view);
     this.SessionChanged.emit(view);
 
@@ -370,7 +397,13 @@ export class MJTourHostComponent
 
     if (view.CurrentStep) {
       await EnsureStepRendererLoaded(ResolveTourStepRendererKey(view.CurrentStep));
+      if (seq !== this.viewSeq) {
+        return;
+      }
       await this.resolveStepElements(view.CurrentStep);
+      if (seq !== this.viewSeq) {
+        return;
+      }
     }
 
     const wantedPresenter = view.PresenterClass || 'Overlay';
@@ -386,7 +419,7 @@ export class MJTourHostComponent
   }
 
   private async resolveStepElements(step: TourStepView): Promise<void> {
-    if (!this.anchorBridge || !step.Anchor) {
+    if (!this.anchorBridge || !step.Anchor || !step.AnchorResolved) {
       this.resolvedAnchorEl = null;
       this.resolvedExtraAnchorEls = [];
       return;
@@ -466,7 +499,7 @@ export class MJTourHostComponent
     );
     this.presenterSubs.add(
       ref.instance.NextTourRequested.subscribe((nextTourKey) => {
-        void this.Start(nextTourKey);
+        void this.completeCurrentAndStartNext(nextTourKey);
       }),
     );
     this.presenterSubs.add(
@@ -537,6 +570,15 @@ export class MJTourHostComponent
     this.presenterHost?.clear();
   }
 
+  private async completeCurrentAndStartNext(nextTourKey: string): Promise<void> {
+    if (this.activeSession) {
+      const current = this.activeSession;
+      await current.CompleteCurrentStepAndFinish();
+      this.teardownSession();
+    }
+    await this.Start(nextTourKey);
+  }
+
   private teardownSession(): void {
     this.sessionSubs.unsubscribe();
     this.sessionSubs = new Subscription();
@@ -596,10 +638,10 @@ export class MJTourHostComponent
       };
     }
 
-    const engine = ProviderTourEngine.GetProviderInstance(
+    const engine = TourEngine.GetProviderInstance<TourEngine>(
       this.ProviderToUse,
-      ProviderTourEngine,
-    ) as ProviderTourEngine;
+      TourEngine,
+    ) as TourEngine;
     await engine.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
 
     return {
@@ -645,8 +687,18 @@ export class MJTourHostComponent
       },
       GetVisibleAnchors: () => AnchorRegistry.Instance.GetVisibleAnchors(),
       Highlight: async (anchorKey: string, caption?: string, durationMs?: number) => {
+        const visibleAnchors = AnchorRegistry.Instance.GetVisibleAnchors();
+        const isVisible = visibleAnchors.some((a) => a.AnchorKey === anchorKey && a.IsVisible);
+        const element = AnchorRegistry.Instance.GetElement(anchorKey);
+        if (!isVisible && (!element || !element.isConnected)) {
+          return {
+            Success: false,
+            ErrorMessage: `Anchor '${anchorKey}' is not currently visible on screen.`,
+          };
+        }
         if (this.activeSession) {
-          return this.activeSession.SetPointerHighlight(anchorKey, caption, durationMs);
+          this.activeSession.SetPointerHighlight(anchorKey, caption, durationMs);
+          return { Success: true };
         }
         if (!this.anchorBridge) {
           return { Success: false, ErrorMessage: 'Anchor bridge not ready.' };
@@ -665,10 +717,10 @@ export class MJTourHostComponent
         }
       },
       PrepareStep: async (consentGranted?: boolean) => {
-        if (consentGranted && this.activeSession) {
-          this.activeSession.GrantPrepareNavConsent();
+        if (!this.activeSession) {
+          return { Success: false, ErrorMessage: 'No active tour session.' };
         }
-        return { Success: Boolean(this.activeSession) };
+        return this.activeSession.PrepareCurrentStep(consentGranted);
       },
       SelectChoice: async (choiceKey: string) => {
         if (!this.activeSession) {
@@ -734,5 +786,17 @@ export class MJTourHostComponent
           }
         }),
     };
+    this.notifyRealtimeBridgeListeners(store, store[TOUR_REALTIME_BRIDGE_KEY]);
+  }
+
+  private notifyRealtimeBridgeListeners(store: Record<string, unknown>, bridge: unknown): void {
+    const listeners = store[TOUR_REALTIME_BRIDGE_LISTENERS_KEY];
+    if (listeners instanceof Set) {
+      for (const fn of listeners) {
+        if (typeof fn === 'function') {
+          (fn as (b: unknown) => void)(bridge);
+        }
+      }
+    }
   }
 }

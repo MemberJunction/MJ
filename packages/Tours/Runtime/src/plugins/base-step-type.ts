@@ -5,14 +5,15 @@
 
 import { RequiresSubclass } from '@memberjunction/global';
 import type { TourCapabilityRequirement, TourNavigationIntent } from '../host-contracts';
-import type {
-    ITourAnchor,
-    ITourCompletion,
-    ITourStepConfiguration,
-    TourHealthCheck,
-    TourStepOutcome,
-    TourValidationIssue,
-    TourValidationResult,
+import {
+    NormalizeTourCompletion,
+    type ITourAnchor,
+    type ITourCompletion,
+    type ITourStepConfiguration,
+    type TourHealthCheck,
+    type TourStepOutcome,
+    type TourValidationIssue,
+    type TourValidationResult,
 } from '../types';
 import type {
     TourPrepareResult,
@@ -109,7 +110,7 @@ export abstract class BaseTourStepType<
 
     /** What an agent director is told about this step, and any step-specific tools it may call. */
     public DescribeForAgent(ctx: TourStepContext<TConfig>): TourStepAgentBrief {
-        const completion = ctx.Step.Completion ?? this.GetDefaultCompletion(ctx);
+        const completion = NormalizeTourCompletion(ctx.Step.Completion) ?? this.GetDefaultCompletion(ctx);
         return {
             StepKey: ctx.Step.StepKey,
             StepType: ctx.Step.StepType,
