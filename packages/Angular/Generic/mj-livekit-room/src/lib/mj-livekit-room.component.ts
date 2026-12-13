@@ -49,6 +49,7 @@ import {
   DEFAULT_GALLERY_PAGE_SIZE,
   IsAnnotateTopic,
   IsRoomStateTopic,
+  LIVEKIT_MODERATION_TOPIC,
   LiveKitPreviewRoomController,
   ParseAnnotateMessage,
   ParseRoomStateMessage,
@@ -67,6 +68,11 @@ import {
   type LiveKitRoomState,
   type LiveKitSharePolicy,
 } from '@memberjunction/livekit-room-core';
+import {
+  RecordingConsentModalComponent,
+  RecordingPolicyService,
+  type RecordingPolicyMode,
+} from './meetings/recording-policy.service';
 import { AgentAvatarNotices, type AgentAvatarNotice } from './agent-avatar-notices';
 import { DeviceErrorNoticeText } from './device-error-notice';
 import { TURN_POLL_DEFAULT_INTERVAL_MS, TurnStatePoller } from './turn-state-poller';
@@ -172,6 +178,7 @@ export interface AgentInRoom {
     MediaStageSurfaceDirective,
     MediaTileComponent,
     MediaAnnotationOverlayComponent,
+    RecordingConsentModalComponent,
   ],
   providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useFactory: roomControllerFactory }],
   template: `
@@ -267,7 +274,7 @@ export interface AgentInRoom {
         (ChatFileSelected)="OnChatFileSelected($event)"
         (ChatAttachmentDownload)="OnChatAttachmentDownload($event)"
         (SaveWhiteboardArtifact)="OnSaveWhiteboardArtifact($event)"
-        (Connected)="Connected.emit($event)"
+        (Connected)="OnRoomConnected($event)"
         (Disconnected)="OnRoomDisconnected($event)"
         (StateChanged)="OnRoomStateChanged($event)"
         (EndForAll)="EndMeeting()"
@@ -556,20 +563,57 @@ export interface AgentInRoom {
             <button type="button" class="mj-lk-agents__toggle" (click)="showAgentsPanel = !showAgentsPanel">
               <i class="fa-solid fa-robot"></i> Agents ({{ agentsInRoom.length }})
             </button>
-            @if (EnableInvite) {
-              <button type="button" class="mj-lk-agents__toggle" title="Copy a link to invite someone to this room"
-                (click)="CopyInvite()">
-                <i class="fa-solid" [class.fa-link]="!inviteCopied" [class.fa-check]="inviteCopied"></i>
-                {{ inviteCopied ? 'Link copied' : 'Copy link' }}
-              </button>
-              <button type="button" class="mj-lk-agents__toggle" title="Invite people from this workspace"
-                (click)="InvitePeopleRequested.emit(resolvedRoomName)">
-                <i class="fa-solid fa-user-plus"></i> Invite people
-              </button>
-            }
           </div>
         </div>
       }
+
+      @if (EnableInvite && resolvedRoomName) {
+        <div
+          class="mj-lk-invite-bar"
+          [class.mj-lk-invite-bar--offset]="Mode === 'agent' && EnableAgentManagement"
+          data-testid="mj-invite-pills">
+          <button
+            type="button"
+            class="mj-lk-agents__toggle"
+            data-testid="copy-link-btn"
+            title="Copy a link to invite someone to this room"
+            (click)="CopyInvite()">
+            <i class="fa-solid" [class.fa-link]="!inviteCopied" [class.fa-check]="inviteCopied"></i>
+            {{ inviteCopied ? 'Link copied' : 'Copy link' }}
+          </button>
+          <button
+            type="button"
+            class="mj-lk-agents__toggle"
+            data-testid="invite-people-btn"
+            title="Invite people from this workspace"
+            (click)="InvitePeopleRequested.emit(resolvedRoomName)">
+            <i class="fa-solid fa-user-plus"></i> Invite people
+          </button>
+        </div>
+      }
+
+      @if (UnmutePromptFrom) {
+        <div class="mj-lk-unmute-prompt" role="alertdialog" aria-label="Host requested unmute" data-testid="unmute-request-banner">
+          <span><strong>{{ UnmutePromptFrom }}</strong> would like you to unmute your microphone.</span>
+          <div class="mj-lk-unmute-prompt__actions">
+            <button mjButton type="button" Variant="primary" Size="sm" data-testid="accept-unmute-prompt" (click)="AcceptUnmutePrompt()">
+              Unmute
+            </button>
+            <button mjButton type="button" Variant="outline" Size="sm" data-testid="dismiss-unmute-prompt" (click)="UnmutePromptFrom = null">
+              Stay Muted
+            </button>
+          </div>
+        </div>
+      }
+
+      <mj-recording-consent-modal
+        [Visible]="RecordingConsentVisible"
+        [MeetingTitle]="Title || 'Meeting'"
+        [RecordingPolicy]="RecordingPolicy"
+        [ChimePlayed]="RecordingConsentChimePlayed"
+        (Accepted)="OnRecordingConsentAccepted()"
+        (Declined)="OnRecordingConsentDeclined()"
+      ></mj-recording-consent-modal>
 
       @if (EnableTurnTaking && resolvedRoomName) {
         <div class="mj-lk-turn">
@@ -960,11 +1004,57 @@ export interface AgentInRoom {
         align-items: center;
         gap: 8px;
       }
+      .mj-lk-invite-bar {
+        position: absolute;
+        left: 16px;
+        bottom: 84px;
+        z-index: 40;
+        display: flex;
+        gap: 8px;
+      }
+      .mj-lk-invite-bar--offset {
+        left: 140px;
+      }
+      .mj-lk-unmute-prompt {
+        position: absolute;
+        top: 64px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 45;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        font-size: 0.875rem;
+      }
+      .mj-lk-unmute-prompt__actions {
+        display: flex;
+        gap: 8px;
+      }
     `,
   ],
 })
 export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly recordingPolicyService = inject(RecordingPolicyService);
+
+  /** Optional collision-safe JoinCode used to build standalone `/meet/:code` copy links. */
+  @Input() public JoinCode: string | null = null;
+  /** Meeting recording policy controlling blocking consent prompts and chime notice. */
+  @Input() public RecordingPolicy: RecordingPolicyMode | string = 'Allowed';
+  /** Optional pre-minted LiveKit Server URL (used by external guests post-Waiting-Room admission). */
+  @Input() public PreMintedServerUrl: string | null = null;
+  /** Optional pre-minted LiveKit JWT (used by external guests post-Waiting-Room admission). */
+  @Input() public PreMintedToken: string | null = null;
+
+  public RecordingConsentVisible = false;
+  public RecordingConsentChimePlayed = false;
+  public UnmutePromptFrom: string | null = null;
+  private pendingRecordingStartAfterConsent = false;
 
   // ── MJ connection inputs ───────────────────────────────────────────────────────
   /**
@@ -1709,9 +1799,24 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.StateChanged.emit(state);
   }
 
-  /** Processes inbound data-channel packets for `mj.roomState` policy sync and `mj.annotate` vector strokes. */
+  /** Processes inbound data-channel packets for `mj.roomState`, `mj.annotate`, and `mj.moderation`. */
   public OnRoomDataReceived(msg: LiveKitDataMessage): void {
     this.DataReceived.emit(msg);
+    if (msg.Topic === LIVEKIT_MODERATION_TOPIC) {
+      try {
+        const mod = JSON.parse(msg.Text) as { Action?: string; TargetIdentity?: string; RequestedBy?: string };
+        if (
+          mod.Action === 'RequestUnmute' &&
+          (!mod.TargetIdentity || mod.TargetIdentity.toLowerCase() === this.LocalParticipantIdentity.toLowerCase())
+        ) {
+          this.UnmutePromptFrom = mod.RequestedBy || 'The host';
+          this.cdr.markForCheck();
+        }
+      } catch {
+        // Ignore malformed moderation packet
+      }
+      return;
+    }
     if (IsRoomStateTopic(msg.Topic)) {
       const parsed = ParseRoomStateMessage(msg.Text);
       if (parsed) {
@@ -2015,6 +2120,13 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.openPreview();
         return;
       }
+      if (this.PreMintedServerUrl && this.PreMintedToken) {
+        this.ServerUrl = this.PreMintedServerUrl;
+        this.Token = this.PreMintedToken;
+        this.ResolvedRoomName = this.RoomName ?? this.ResolvedRoomName;
+        this.ResolvedDisplayName = this.DisplayName;
+        return;
+      }
       const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.ResolvedDisplayName = this.DisplayName;
       const connect = this.Mode === 'agent' ? this.startAgentSession(client) : this.joinRoom(client);
@@ -2236,11 +2348,65 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     await this.roomComponent?.Controller?.SetMicrophoneEnabled(enabled);
   }
 
+  /** Handles LiveKit connection completion and evaluates blocking recording consent requirements. */
+  public OnRoomConnected(state: LiveKitRoomState): void {
+    this.Connected.emit(state);
+    void this.evaluateRecordingConsent(false);
+  }
+
+  /** Accepts host RequestUnmute prompt and enables the local microphone. */
+  public async AcceptUnmutePrompt(): Promise<void> {
+    this.UnmutePromptFrom = null;
+    await this.SetMicrophoneEnabled(true);
+    this.cdr.markForCheck();
+  }
+
+  /** Evaluates blocking recording consent modal + audio chime requirement before allowing recording to proceed. */
+  private async evaluateRecordingConsent(isActiveRecording: boolean): Promise<boolean> {
+    const room = this.ResolvedRoomName ?? '';
+    const identity = this.LocalParticipantIdentity || 'local';
+    if (!this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, isActiveRecording, room, identity)) {
+      return true;
+    }
+    this.RecordingConsentChimePlayed = await this.recordingPolicyService.PlayConsentChime();
+    this.RecordingConsentVisible = true;
+    this.cdr.markForCheck();
+    return false;
+  }
+
+  /** Records user recording consent and resumes any deferred recording start action. */
+  public async OnRecordingConsentAccepted(): Promise<void> {
+    const room = this.ResolvedRoomName ?? '';
+    const identity = this.LocalParticipantIdentity || 'local';
+    this.recordingPolicyService.AcceptConsent(room, identity);
+    this.RecordingConsentVisible = false;
+    const resumeRecording = this.pendingRecordingStartAfterConsent;
+    this.pendingRecordingStartAfterConsent = false;
+    this.cdr.markForCheck();
+    if (resumeRecording) {
+      await this.startRecordingAfterConsent();
+    }
+  }
+
+  /** Records consent decline and disconnects cleanly from the recorded room. */
+  public async OnRecordingConsentDeclined(): Promise<void> {
+    const room = this.ResolvedRoomName ?? '';
+    const identity = this.LocalParticipantIdentity || 'local';
+    this.recordingPolicyService.DeclineConsent(room, identity);
+    this.RecordingConsentVisible = false;
+    this.pendingRecordingStartAfterConsent = false;
+    this.cdr.markForCheck();
+    await this.roomComponent?.Leave();
+  }
+
   /**
-   * Builds the shareable invite URL for THIS room: the current page URL with a `room=<roomName>` query
-   * param. Opening it lands the invitee on the Live Room in join mode for the same room.
+   * Builds the shareable invite URL for THIS room: prefers standalone `/meet/:code` when {@link JoinCode}
+   * is present, otherwise appends `room=<roomName>` query parameter to the current page URL.
    */
   public get InviteUrl(): string {
+    if (this.JoinCode?.trim()) {
+      return new URL(`/meet/${encodeURIComponent(this.JoinCode.trim())}`, window.location.origin).toString();
+    }
     const url = new URL(window.location.href);
     url.searchParams.set('room', this.ResolvedRoomName ?? '');
     return url.toString();
@@ -2359,25 +2525,37 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.ResolvedRoomName) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
     if (!this.IsRecording) {
-      const result = await client.StartRecording(this.ResolvedRoomName);
-      if (result.Success) {
-        this.IsRecording = true;
-        this.currentEgressId = result.EgressID;
-      } else {
-        this.fail(result.ErrorMessage ?? 'Failed to start recording.');
+      const consented = await this.evaluateRecordingConsent(true);
+      if (!consented) {
+        this.pendingRecordingStartAfterConsent = true;
+        return;
       }
+      await this.startRecordingAfterConsent();
     } else if (this.currentEgressId) {
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const stopped = await client.StopRecording(this.currentEgressId);
       this.IsRecording = false;
       this.currentEgressId = null;
-      // The server registers the egress MP4 as an MJ: Files row on stop and returns its id — surface it
-      // in the playback panel. Absent when meeting-recording storage isn't configured server-side.
       if (stopped.Success && stopped.RecordingFileID) {
         this.RecordingFileId = stopped.RecordingFileID;
         this.ShowRecordingPanel = true;
       }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async startRecordingAfterConsent(): Promise<void> {
+    if (!this.ResolvedRoomName || this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const result = await client.StartRecording(this.ResolvedRoomName);
+    if (result.Success) {
+      this.IsRecording = true;
+      this.currentEgressId = result.EgressID;
+    } else {
+      this.fail(result.ErrorMessage ?? 'Failed to start recording.');
     }
     this.cdr.markForCheck();
   }

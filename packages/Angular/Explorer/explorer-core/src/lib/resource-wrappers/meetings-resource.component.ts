@@ -7,6 +7,7 @@ import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
+  type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
 import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
 import type { MJLiveKitRoomComponent, MJMeetingLobbyJoinEvent, MJMeetingLobbyJoinPrefs } from '@memberjunction/ng-mj-livekit-room';
@@ -61,6 +62,8 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
             [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            [JoinCode]="ActiveMeeting?.JoinCode ?? null"
+            [RecordingPolicy]="ActiveMeeting?.RecordingPolicy ?? 'Allowed'"
             (Connected)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (StateChanged)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (ErrorOccurred)="OnLiveRoomError($event)"
@@ -107,6 +110,7 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
           <mj-meeting-list
             [Provider]="ProviderToUse"
             (JoinMeeting)="OnJoinMeetingFromList($event)"
+            (InstantMeetingStarted)="OnInstantMeetingStarted($event)"
             (ScheduleRequested)="OnScheduleRequested()"
             (EditMeetingRequested)="OnEditMeetingRequested($event)"
           ></mj-meeting-list>
@@ -329,6 +333,20 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.Phase = 'lobby';
     this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
     this.publishAgentContext();
+  }
+
+  public OnInstantMeetingStarted(result: StartMeetingResult): void {
+    if (!result.Success || !result.Meeting) {
+      return;
+    }
+    this.EndError = null;
+    this.StartError = null;
+    this.ActiveMeeting = result.Meeting;
+    this.LiveRoomName = result.RoomName || result.Meeting.RoomName;
+    this.Phase = 'live';
+    this.UpdateQueryParams?.({ meetingId: result.Meeting.ID, phase: null });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   public async OnJoinConfirmed(prefs: MJMeetingLobbyJoinEvent & Partial<MJMeetingLobbyJoinPrefs>): Promise<void> {

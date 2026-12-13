@@ -6,6 +6,7 @@ import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
+  type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
 
 @Component({
@@ -59,12 +60,24 @@ import {
           </button>
         </div>
 
-        <button
-          type="button"
-          class="mj-btn mj-btn--primary"
-          (click)="OnSchedule()">
-          <i class="fa-solid fa-plus"></i> Schedule Meeting
-        </button>
+        <div class="mj-mtg-list-view__cta">
+          <button
+            type="button"
+            class="mj-btn mj-btn--success"
+            data-testid="meet-now-btn"
+            [disabled]="CreatingInstant"
+            (click)="OnMeetNow()">
+            <i class="fa-solid" [class.fa-video]="!CreatingInstant" [class.fa-spinner]="CreatingInstant" [class.fa-spin]="CreatingInstant"></i>
+            {{ CreatingInstant ? 'Starting...' : 'Meet Now' }}
+          </button>
+          <button
+            type="button"
+            class="mj-btn mj-btn--primary"
+            data-testid="schedule-meeting-btn"
+            (click)="OnSchedule()">
+            <i class="fa-solid fa-plus"></i> Schedule Meeting
+          </button>
+        </div>
       </div>
 
       <!-- State Views -->
@@ -422,6 +435,11 @@ import {
         color: var(--mj-text-secondary, #64748b);
         margin: 0 0 16px 0;
       }
+      .mj-mtg-list-view__cta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
     `,
   ],
 })
@@ -433,12 +451,14 @@ export class MJMeetingListComponent implements OnInit {
   @Output() JoinMeeting = new EventEmitter<MeetingInfo>();
   @Output() ScheduleRequested = new EventEmitter<void>();
   @Output() EditMeetingRequested = new EventEmitter<MeetingInfo>();
+  @Output() InstantMeetingStarted = new EventEmitter<StartMeetingResult>();
 
   public Meetings: MeetingInfo[] = [];
   public FilteredMeetings: MeetingInfo[] = [];
   public ActiveFilter: 'all' | 'live' | 'scheduled' | 'past' = 'all';
   public SearchQuery: string = '';
   public Loading: boolean = false;
+  public CreatingInstant: boolean = false;
   public ErrorMessage: string | null = null;
 
   ngOnInit(): void {
@@ -502,6 +522,31 @@ export class MJMeetingListComponent implements OnInit {
 
   public OnSchedule(): void {
     this.ScheduleRequested.emit();
+  }
+
+  public async OnMeetNow(): Promise<void> {
+    if (this.CreatingInstant) {
+      return;
+    }
+    this.CreatingInstant = true;
+    this.ErrorMessage = null;
+    this.cdr?.markForCheck();
+    try {
+      const client = new GraphQLMeetingClient(this.Provider || GraphQLDataProvider.Instance);
+      const res = await client.CreateInstantMeeting();
+      if (res.Success && res.Meeting) {
+        this.Meetings = [res.Meeting, ...this.Meetings];
+        this.ApplyFilter();
+        this.InstantMeetingStarted.emit(res);
+      } else {
+        this.ErrorMessage = res.ErrorMessage || 'Failed to start instant meeting.';
+      }
+    } catch (err) {
+      this.ErrorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.CreatingInstant = false;
+      this.cdr?.markForCheck();
+    }
   }
 
   public OnEdit(meeting: MeetingInfo): void {
