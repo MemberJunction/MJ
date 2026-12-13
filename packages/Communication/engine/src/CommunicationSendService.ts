@@ -27,7 +27,7 @@ import {
   SendRecipientOutcome,
   CommunicationSendResult,
 } from '@memberjunction/communication-types';
-import { AuthorizationEvaluator, EntityInfo, EntityPermissionType, HasRegisteredVisibilityRule, IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { AuthorizationEvaluator, EntityInfo, EntityPermissionType, HasRegisteredVisibilityRule, IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser, ResolveVisibility, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
   MJCommunicationLogEntity,
@@ -45,8 +45,13 @@ import {
   BrandKitEngine,
   type IBrandEditorialVoice,
   type IBrandKitAssetSnapshotItem,
+  type IBrandKitConfiguration,
   type IBrandVersionStyle,
   type IBrandWebTokens,
+  type MJBrandEntity,
+  type MJBrandKitAssetEntity,
+  type MJBrandKitEntity,
+  type MJBrandKitVersionEntity,
   type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
@@ -1530,36 +1535,37 @@ export class CommunicationSendService {
     const provider = this.getMetadataProvider();
     const caches = this.getProviderCaches();
     const linkedBrandKitIds = chain.map((s) => s.BrandKitID).filter((id): id is string => Boolean(id));
-    const hasLinkedBrandKit = linkedBrandKitIds.length > 0;
+    const uniqueBrandKitIds = Array.from(new UUIDSet(linkedBrandKitIds));
+    const hasLinkedBrandKit = uniqueBrandKitIds.length > 0;
     const canReadBrandKits = hasLinkedBrandKit && canCallerReadEntity(provider, 'MJ: Brand Kits', contextUser);
 
-    if (canReadBrandKits) {
-      const bkEngine = BrandKitEngine.Instance;
-      if (!bkEngine.Loaded && bkEngine.BrandKits.length === 0 && bkEngine.BrandKitVersions.length === 0 && provider) {
-        try {
-          await bkEngine.Config(false, contextUser, provider);
-        } catch (err) {
-          LogError(
-            `CommunicationSendService: failed loading BrandKitEngine for sender template context: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-    }
-
-    const visibleBrandKitIds = canReadBrandKits
-      ? await this.loadCallerVisibleBrandKitIds(linkedBrandKitIds, provider, contextUser)
-      : null;
+    const providerLoad = canReadBrandKits
+      ? await this.loadProviderBrandKits(uniqueBrandKitIds, provider, contextUser)
+      : { kitsById: new Map<string, MJBrandKitEntity>(), hiddenIds: new UUIDSet(), failed: false };
+    const brandKitsRlsApplies = canReadBrandKits && doesRowVisibilityApply(provider, 'MJ: Brand Kits', contextUser);
+    const allowSingletonFallback =
+      canReadBrandKits &&
+      !providerLoad.failed &&
+      !brandKitsRlsApplies &&
+      !BrandKitEngine.Instance.ProviderToUse;
 
     let versionTags = 'no-bk';
     if (canReadBrandKits) {
-      const kitsById = IndexByUUID(BrandKitEngine.Instance.BrandKits);
+      const singletonKitsById = allowSingletonFallback ? IndexByUUID(BrandKitEngine.Instance.BrandKits) : null;
       versionTags = linkedBrandKitIds
         .map((brandKitId) => {
-          if (visibleBrandKitIds !== null && !visibleBrandKitIds.Has(brandKitId)) {
+          if (providerLoad.hiddenIds.Has(brandKitId)) {
             return `${brandKitId.toLowerCase()}:denied`;
           }
-          const kit = kitsById.Get(brandKitId);
-          return `${brandKitId.toLowerCase()}:${kit?.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
+          const providerKit = providerLoad.kitsById.get(brandKitId.toLowerCase());
+          if (providerKit) {
+            return `${brandKitId.toLowerCase()}:${providerKit.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
+          }
+          if (providerLoad.failed || brandKitsRlsApplies || !singletonKitsById) {
+            return `${brandKitId.toLowerCase()}:unavailable`;
+          }
+          const singletonKit = singletonKitsById.Get(brandKitId);
+          return `${brandKitId.toLowerCase()}:${singletonKit?.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
         })
         .join('|');
     } else if (hasLinkedBrandKit) {
@@ -1574,19 +1580,31 @@ export class CommunicationSendService {
       }
     }
 
-    let resolvedAllLinkedBrandKits = true;
+    let resolvedAllLinkedBrandKits = !providerLoad.failed;
     const merged: Record<string, unknown> = {};
     for (let i = chain.length - 1; i >= 0; i--) {
       const s = chain[i];
-      if (s.BrandKitID && canReadBrandKits && (visibleBrandKitIds === null || visibleBrandKitIds.Has(s.BrandKitID))) {
-        const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: s.BrandKitID });
-        if (resolved) {
-          const projected = projectResolvedBrandKitForUser(resolved, provider, contextUser);
-          if (projected) {
-            mergeBrandKitIntoSenderContext(merged, projected);
+      if (s.BrandKitID && canReadBrandKits && !providerLoad.hiddenIds.Has(s.BrandKitID)) {
+        const providerKit = providerLoad.kitsById.get(s.BrandKitID.toLowerCase());
+        if (providerKit) {
+          const outcome = await this.resolveAndProjectBrandKitFromProvider(providerKit, provider, contextUser);
+          if (!outcome.Cacheable) {
+            resolvedAllLinkedBrandKits = false;
           }
-        } else {
-          resolvedAllLinkedBrandKits = false;
+          if (outcome.Projected) {
+            mergeBrandKitIntoSenderContext(merged, outcome.Projected);
+          }
+        } else if (allowSingletonFallback) {
+          const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: s.BrandKitID });
+          if (resolved) {
+            const visible = await this.filterResolvedBrandKitVisibility(resolved, provider, contextUser);
+            const projected = visible ? projectResolvedBrandKitForUser(visible, provider, contextUser) : null;
+            if (projected) {
+              mergeBrandKitIntoSenderContext(merged, projected);
+            }
+          } else {
+            resolvedAllLinkedBrandKits = false;
+          }
         }
       }
       if (s.TemplateContext) {
@@ -1621,47 +1639,340 @@ export class CommunicationSendService {
     return isolated;
   }
 
-  private async loadCallerVisibleBrandKitIds(
+  private async loadProviderBrandKits(
     brandKitIds: readonly string[],
     provider: IMetadataProvider | undefined,
     contextUser: UserInfo,
-  ): Promise<UUIDSet | null> {
-    if (!provider || typeof provider.EntityByName !== 'function') {
-      return null;
-    }
-    const entity = provider.EntityByName('MJ: Brand Kits');
-    if (!entity) {
-      return null;
-    }
-    const rlsApplies =
-      HasRegisteredVisibilityRule(entity, provider) ||
-      (typeof entity.UserExemptFromRowLevelSecurity === 'function' &&
-        !entity.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read));
-    if (!rlsApplies) {
-      return null;
-    }
-    const uniqueIds = Array.from(new UUIDSet(brandKitIds));
-    if (uniqueIds.length === 0) {
-      return new UUIDSet();
+  ): Promise<{ kitsById: Map<string, MJBrandKitEntity>; hiddenIds: UUIDSet; failed: boolean }> {
+    const kitsById = new Map<string, MJBrandKitEntity>();
+    const hiddenIds = new UUIDSet();
+    if (!provider || brandKitIds.length === 0 || !hasRunViewCapability(provider)) {
+      return { kitsById, hiddenIds, failed: false };
     }
     try {
-      const inList = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const res = await this.getRunView().RunView<{ ID: string }>(
+      const rv = RunView.FromMetadataProvider(provider);
+      const queries = brandKitIds.map((id) => ({
+        EntityName: 'MJ: Brand Kits',
+        ExtraFilter: `ID='${EscapeSQLString(id)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object' as const,
+      }));
+      const results = await rv.RunViews<MJBrandKitEntity>(queries, contextUser);
+      let failed = false;
+      for (let i = 0; i < brandKitIds.length; i++) {
+        const res = results[i];
+        if (!res || !res.Success) {
+          failed = true;
+          continue;
+        }
+        const kit = res.Results?.[0];
+        if (kit) {
+          const visible = await isRecordVisibleToCaller(provider, 'MJ: Brand Kits', kit.ID, contextUser, true);
+          if (visible) {
+            kitsById.set(kit.ID.toLowerCase(), kit);
+          } else {
+            hiddenIds.Add(kit.ID);
+          }
+        }
+      }
+      return { kitsById, hiddenIds, failed };
+    } catch (err) {
+      LogError(
+        `CommunicationSendService: failed querying MJ: Brand Kits for sender template context: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { kitsById, hiddenIds, failed: true };
+    }
+  }
+
+  private async resolveAndProjectBrandKitFromProvider(
+    kit: MJBrandKitEntity,
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+  ): Promise<{ Projected: ProjectedResolvedBrandKit | null; Cacheable: boolean }> {
+    if (!provider || !hasRunViewCapability(provider)) {
+      return { Projected: null, Cacheable: false };
+    }
+    const hasEntityLookup = typeof provider.EntityByName === 'function';
+    const brandKitsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brand Kits') : undefined;
+    const brandsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brands') : undefined;
+    const versionsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brand Kit Versions') : undefined;
+    const assetsEntity = hasEntityLookup ? provider.EntityByName('MJ: Brand Kit Assets') : undefined;
+
+    const rawKitCols = {
+      ID: kit.ID,
+      Name: kit.Name,
+      BrandID: kit.BrandID ?? null,
+      CurrentPublishedVersionID: kit.CurrentPublishedVersionID ?? null,
+      Style: readRawOrObjectColumn(kit.Style, () => kit.StyleObject),
+      Voice: readRawOrObjectColumn(kit.Voice, () => kit.VoiceObject),
+      Configuration: readRawOrObjectColumn(kit.Configuration, () => kit.ConfigurationObject),
+      GenerationPolicy: readRawOrObjectColumn(kit.GenerationPolicy, () => kit.GenerationPolicyObject),
+      NeverInvent: readRawOrObjectColumn(kit.NeverInvent, () => kit.NeverInventObject),
+    };
+    const projectedKit = projectEntityShape(provider, brandKitsEntity, rawKitCols, contextUser);
+    const rv = RunView.FromMetadataProvider(provider);
+
+    let brandId: string | null = 'BrandID' in projectedKit ? (projectedKit.BrandID ?? null) : null;
+    let brandName: string | null = null;
+    if (kit.BrandID && canCallerReadEntity(provider, 'MJ: Brands', contextUser)) {
+      try {
+        const brandRes = await rv.RunView<MJBrandEntity>(
+          {
+            EntityName: 'MJ: Brands',
+            ExtraFilter: `ID='${EscapeSQLString(kit.BrandID)}'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+          },
+          contextUser,
+        );
+        if (brandRes.Success && brandRes.Results.length > 0) {
+          const brand = brandRes.Results[0];
+          const brandVisible = await isRecordVisibleToCaller(provider, 'MJ: Brands', brand.ID, contextUser, true);
+          if (brandVisible) {
+            const projectedBrand = projectEntityShape(
+              provider,
+              brandsEntity,
+              { ID: brand.ID, Name: brand.Name },
+              contextUser,
+            );
+            if ('ID' in projectedBrand && typeof projectedBrand.ID === 'string') {
+              brandId = projectedBrand.ID;
+            }
+            if ('Name' in projectedBrand && typeof projectedBrand.Name === 'string') {
+              brandName = projectedBrand.Name;
+            }
+          }
+        }
+      } catch (err) {
+        LogError(
+          `CommunicationSendService: failed loading MJ: Brands '${kit.BrandID}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    const canReadAssets = canCallerReadEntity(provider, 'MJ: Brand Kit Assets', contextUser);
+    const currentPublishedId = kit.CurrentPublishedVersionID?.trim() ?? '';
+
+    if (currentPublishedId.length > 0) {
+      if (!canCallerReadEntity(provider, 'MJ: Brand Kit Versions', contextUser)) {
+        return { Projected: null, Cacheable: true };
+      }
+      let version: MJBrandKitVersionEntity | undefined;
+      try {
+        const verRes = await rv.RunView<MJBrandKitVersionEntity>(
+          {
+            EntityName: 'MJ: Brand Kit Versions',
+            ExtraFilter: `ID='${EscapeSQLString(currentPublishedId)}'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+          },
+          contextUser,
+        );
+        if (!verRes.Success) {
+          return { Projected: null, Cacheable: false };
+        }
+        version = verRes.Results[0];
+      } catch (err) {
+        LogError(
+          `CommunicationSendService: failed loading MJ: Brand Kit Versions '${currentPublishedId}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return { Projected: null, Cacheable: false };
+      }
+      if (
+        !version ||
+        !UUIDsEqual(version.BrandKitID, kit.ID) ||
+        version.Status !== 'Published' ||
+        !(await isRecordVisibleToCaller(provider, 'MJ: Brand Kit Versions', version.ID, contextUser, true))
+      ) {
+        return { Projected: null, Cacheable: true };
+      }
+
+      const rawVersionCols = {
+        ID: version.ID,
+        BrandKitID: version.BrandKitID,
+        VersionNumber: version.VersionNumber ?? null,
+        Status: version.Status,
+        Configuration: readRawOrObjectColumn(version.Configuration, () => version.ConfigurationObject),
+        AssetSnapshot: readRawOrObjectColumn(version.AssetSnapshot, () => version.AssetSnapshotObject),
+      };
+      const projectedVersion = projectEntityShape(provider, versionsEntity, rawVersionCols, contextUser);
+
+      const versionId =
+        'CurrentPublishedVersionID' in projectedKit && typeof projectedVersion.ID === 'string'
+          ? projectedVersion.ID
+          : null;
+      const versionNumber = typeof projectedVersion.VersionNumber === 'number' ? projectedVersion.VersionNumber : null;
+
+      let parsedConfig: IBrandKitConfiguration | undefined;
+      if ('Configuration' in projectedVersion) {
+        parsedConfig = parseJsonPlainObject<IBrandKitConfiguration>(projectedVersion.Configuration);
+      }
+
+      const derivedFromVersion = projectEntityShape(
+        provider,
+        versionsEntity,
         {
-          EntityName: 'MJ: Brand Kits',
-          ExtraFilter: `ID IN (${inList})`,
-          Fields: ['ID'],
-          ResultType: 'simple',
+          WebTokens: isPlainObjectRecord(parsedConfig?.WebTokens)
+            ? clonePlainJsonValue(parsedConfig.WebTokens)
+            : undefined,
+          EditorialVoice: isPlainObjectRecord(parsedConfig?.EditorialVoice)
+            ? clonePlainJsonValue(parsedConfig.EditorialVoice)
+            : undefined,
+          Style: isPlainObjectRecord(parsedConfig?.Style) ? clonePlainJsonValue(parsedConfig.Style) : null,
+          NeverInvent: Array.isArray(parsedConfig?.NeverInvent)
+            ? parsedConfig.NeverInvent.filter((item): item is string => typeof item === 'string')
+            : undefined,
         },
         contextUser,
       );
-      if (!res.Success) {
-        return new UUIDSet();
+
+      let projectedAssets: IBrandKitAssetSnapshotItem[] | undefined;
+      if (canReadAssets && 'AssetSnapshot' in projectedVersion) {
+        const parsedAssets = parseJsonArray<IBrandKitAssetSnapshotItem>(projectedVersion.AssetSnapshot);
+        if (parsedAssets) {
+          const visibleAssetIds = await loadVisibleBrandKitAssetIds(kit.ID, provider, contextUser);
+          const filteredAssets =
+            visibleAssetIds !== null
+              ? parsedAssets.filter((item) => item.AssetID && visibleAssetIds.Has(item.AssetID))
+              : parsedAssets;
+          projectedAssets = filteredAssets.map((item) => projectAssetSnapshotItemForUser(item, provider, assetsEntity, contextUser));
+        }
       }
-      return new UUIDSet(res.Results.map((r) => r.ID));
-    } catch {
-      return new UUIDSet();
+
+      return {
+        Projected: {
+          BrandKitID: typeof projectedKit.ID === 'string' ? projectedKit.ID : kit.ID,
+          BrandKitName: typeof projectedKit.Name === 'string' ? projectedKit.Name : undefined,
+          BrandID: brandId,
+          BrandName: brandName,
+          VersionID: versionId,
+          VersionNumber: versionNumber,
+          WebTokens: isPlainObjectRecord(derivedFromVersion.WebTokens) ? derivedFromVersion.WebTokens : undefined,
+          AssetSnapshot: projectedAssets,
+          EditorialVoice: isPlainObjectRecord(derivedFromVersion.EditorialVoice)
+            ? derivedFromVersion.EditorialVoice
+            : undefined,
+          Style: isPlainObjectRecord(derivedFromVersion.Style)
+            ? derivedFromVersion.Style
+            : 'Style' in derivedFromVersion
+              ? null
+              : undefined,
+          NeverInvent: Array.isArray(derivedFromVersion.NeverInvent) ? derivedFromVersion.NeverInvent : undefined,
+        },
+        Cacheable: true,
+      };
     }
+
+    // Live BrandKit resolution (no CurrentPublishedVersionID) — project actual source columns BEFORE deriving fields
+    const liveExtraConfig =
+      'Configuration' in projectedKit ? parseJsonPlainObject<Record<string, unknown>>(projectedKit.Configuration) : undefined;
+    const liveStyle =
+      'Style' in projectedKit ? parseJsonPlainObject<IBrandVersionStyle>(projectedKit.Style) ?? null : undefined;
+    const liveNeverInvent =
+      'NeverInvent' in projectedKit
+        ? parseJsonArray<unknown>(projectedKit.NeverInvent)?.filter((item): item is string => typeof item === 'string')
+        : undefined;
+
+    const derivedFromLive = projectEntityShape(
+      provider,
+      brandKitsEntity,
+      {
+        WebTokens: isPlainObjectRecord(liveExtraConfig?.['WebTokens'])
+          ? clonePlainJsonValue(liveExtraConfig['WebTokens'] as IBrandWebTokens)
+          : undefined,
+        EditorialVoice: isPlainObjectRecord(liveExtraConfig?.['EditorialVoice'])
+          ? clonePlainJsonValue(liveExtraConfig['EditorialVoice'] as IBrandEditorialVoice)
+          : undefined,
+        Style: liveStyle,
+        NeverInvent: liveNeverInvent,
+      },
+      contextUser,
+    );
+
+    let projectedAssets: IBrandKitAssetSnapshotItem[] | undefined;
+    if (canReadAssets) {
+      try {
+        const assetRes = await rv.RunView<MJBrandKitAssetEntity>(
+          {
+            EntityName: 'MJ: Brand Kit Assets',
+            ExtraFilter: `BrandKitID='${EscapeSQLString(kit.ID)}'`,
+            ResultType: 'entity_object',
+          },
+          contextUser,
+        );
+        if (assetRes.Success) {
+          const sortedAssets = [...assetRes.Results].sort((a, b) => {
+            const seqDiff = (a.Sequence ?? 0) - (b.Sequence ?? 0);
+            return seqDiff !== 0 ? seqDiff : (a.Name ?? '').localeCompare(b.Name ?? '');
+          });
+          const visibleAssets = await filterVisibleRecords(provider, 'MJ: Brand Kit Assets', sortedAssets, (a) => a.ID, contextUser, true);
+          projectedAssets = visibleAssets.map((asset) => projectLiveAssetForUser(asset, provider, assetsEntity, contextUser));
+        }
+      } catch (err) {
+        LogError(
+          `CommunicationSendService: failed loading MJ: Brand Kit Assets for BrandKit '${kit.ID}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return {
+      Projected: {
+        BrandKitID: typeof projectedKit.ID === 'string' ? projectedKit.ID : kit.ID,
+        BrandKitName: typeof projectedKit.Name === 'string' ? projectedKit.Name : undefined,
+        BrandID: brandId,
+        BrandName: brandName,
+        VersionID: null,
+        VersionNumber: null,
+        WebTokens: 'Configuration' in projectedKit && isPlainObjectRecord(derivedFromLive.WebTokens) ? derivedFromLive.WebTokens : undefined,
+        AssetSnapshot: projectedAssets,
+        EditorialVoice:
+          'Configuration' in projectedKit && isPlainObjectRecord(derivedFromLive.EditorialVoice)
+            ? derivedFromLive.EditorialVoice
+            : undefined,
+        Style:
+          'Style' in projectedKit
+            ? isPlainObjectRecord(derivedFromLive.Style)
+              ? derivedFromLive.Style
+              : 'Style' in derivedFromLive
+                ? null
+                : undefined
+            : undefined,
+        NeverInvent: 'NeverInvent' in projectedKit && Array.isArray(derivedFromLive.NeverInvent) ? derivedFromLive.NeverInvent : undefined,
+      },
+      Cacheable: true,
+    };
+  }
+
+  private async filterResolvedBrandKitVisibility(
+    resolved: ResolvedBrandKit,
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+  ): Promise<ResolvedBrandKit | null> {
+    if (!(await isRecordVisibleToCaller(provider, 'MJ: Brand Kits', resolved.BrandKit.ID, contextUser, false))) {
+      return null;
+    }
+    if (
+      resolved.BrandKitVersion &&
+      !(await isRecordVisibleToCaller(provider, 'MJ: Brand Kit Versions', resolved.BrandKitVersion.ID, contextUser, false))
+    ) {
+      return null;
+    }
+    let visibleBrand = resolved.Brand;
+    if (visibleBrand && !(await isRecordVisibleToCaller(provider, 'MJ: Brands', visibleBrand.ID, contextUser, false))) {
+      visibleBrand = null;
+    }
+    let visibleAssets = resolved.AssetSnapshot;
+    if (Array.isArray(visibleAssets) && visibleAssets.length > 0 && provider && hasRunViewCapability(provider)) {
+      const visibleAssetIds = await loadVisibleBrandKitAssetIds(resolved.BrandKit.ID, provider, contextUser);
+      if (visibleAssetIds !== null) {
+        visibleAssets = visibleAssets.filter((item) => item.AssetID && visibleAssetIds.Has(item.AssetID));
+      }
+    }
+    return {
+      ...resolved,
+      Brand: visibleBrand,
+      AssetSnapshot: visibleAssets,
+    };
   }
 
   private async loadPreference(
@@ -3286,6 +3597,281 @@ interface RawBrandKitPayloadShape {
   Configuration?: ResolvedBrandKit['Configuration'];
 }
 
+function hasRunViewCapability(provider: IMetadataProvider | undefined): boolean {
+  return Boolean(provider && 'RunView' in provider && typeof provider.RunView === 'function');
+}
+
+function doesRowVisibilityApply(
+  provider: IMetadataProvider | undefined,
+  entityName: string,
+  contextUser: UserInfo,
+): boolean {
+  if (!provider || typeof provider.EntityByName !== 'function') {
+    return false;
+  }
+  const entity = provider.EntityByName(entityName);
+  if (!entity) {
+    return false;
+  }
+  return (
+    HasRegisteredVisibilityRule(entity, provider) ||
+    (typeof entity.UserExemptFromRowLevelSecurity === 'function' &&
+      !entity.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read))
+  );
+}
+
+async function isRecordVisibleToCaller(
+  provider: IMetadataProvider | undefined,
+  entityName: 'MJ: Brand Kits' | 'MJ: Brand Kit Versions' | 'MJ: Brands',
+  recordId: string,
+  contextUser: UserInfo,
+  skipBaseRowCheck: boolean,
+): Promise<boolean> {
+  if (!provider || typeof provider.EntityByName !== 'function') {
+    return true;
+  }
+  const entity = provider.EntityByName(entityName);
+  if (!entity) {
+    return true;
+  }
+  if (HasRegisteredVisibilityRule(entity, provider)) {
+    const decisions = await ResolveVisibility([{ EntityName: entityName, RecordID: recordId }], contextUser, {
+      Provider: provider,
+      Caller: 'CommunicationSendService.ResolveSenderTemplateContext',
+      SkipBaseRowCheck: skipBaseRowCheck,
+    });
+    for (const decision of decisions.values()) {
+      return decision.Outcome !== 'Hidden';
+    }
+    return false;
+  }
+  if (
+    !skipBaseRowCheck &&
+    typeof entity.UserExemptFromRowLevelSecurity === 'function' &&
+    !entity.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read)
+  ) {
+    if (!hasRunViewCapability(provider)) {
+      return false;
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+      {
+        EntityName: entityName,
+        ExtraFilter: `ID='${EscapeSQLString(recordId)}'`, // pk-filter-ok: caller union restricts to MJ core Brand/BrandKit entities
+        Fields: ['ID'], // pk-filter-ok: caller union restricts to MJ core Brand/BrandKit entities
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      contextUser,
+    );
+    return res.Success && res.Results.length > 0;
+  }
+  return true;
+}
+
+async function filterVisibleRecords<T>(
+  provider: IMetadataProvider | undefined,
+  entityName: string,
+  records: readonly T[],
+  getId: (item: T) => string,
+  contextUser: UserInfo,
+  skipBaseRowCheck: boolean,
+): Promise<T[]> {
+  if (records.length === 0 || !provider || typeof provider.EntityByName !== 'function') {
+    return [...records];
+  }
+  const entity = provider.EntityByName(entityName);
+  if (!entity || !HasRegisteredVisibilityRule(entity, provider)) {
+    return [...records];
+  }
+  const refs = records.map((r) => ({ EntityName: entityName, RecordID: getId(r) }));
+  const decisions = await ResolveVisibility(refs, contextUser, {
+    Provider: provider,
+    Caller: 'CommunicationSendService.ResolveSenderTemplateContext',
+    SkipBaseRowCheck: skipBaseRowCheck,
+  });
+  const allowedIds = new UUIDSet();
+  for (const decision of decisions.values()) {
+    if (decision.Outcome !== 'Hidden') {
+      allowedIds.Add(decision.Ref.RecordID);
+    }
+  }
+  return records.filter((r) => allowedIds.Has(getId(r)));
+}
+
+async function loadVisibleBrandKitAssetIds(
+  brandKitId: string,
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+): Promise<UUIDSet | null> {
+  if (!doesRowVisibilityApply(provider, 'MJ: Brand Kit Assets', contextUser) || !hasRunViewCapability(provider)) {
+    return null;
+  }
+  try {
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+      {
+        EntityName: 'MJ: Brand Kit Assets',
+        ExtraFilter: `BrandKitID='${EscapeSQLString(brandKitId)}'`,
+        Fields: ['ID'],
+        ResultType: 'simple',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      return new UUIDSet();
+    }
+    const visibleRows = await filterVisibleRecords(
+      provider,
+      'MJ: Brand Kit Assets',
+      res.Results,
+      (r) => r.ID,
+      contextUser,
+      true,
+    );
+    return new UUIDSet(visibleRows.map((r) => r.ID));
+  } catch {
+    return new UUIDSet();
+  }
+}
+
+function readRawOrObjectColumn(rawText: string | null | undefined, readObj: () => unknown): unknown {
+  if (typeof rawText === 'string' && rawText.trim().length > 0) {
+    return rawText;
+  }
+  try {
+    const objVal = readObj();
+    if (objVal !== undefined && objVal !== null) {
+      return clonePlainJsonValue(objVal);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseJsonPlainObject<T extends object>(raw: unknown): T | undefined {
+  if (isPlainObjectRecord(raw)) {
+    return clonePlainJsonValue(raw as T);
+  }
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isPlainObjectRecord(parsed) ? (parsed as T) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function parseJsonArray<T>(raw: unknown): T[] | undefined {
+  if (Array.isArray(raw)) {
+    return clonePlainJsonValue(raw as T[]);
+  }
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function projectAssetSnapshotItemForUser(
+  item: IBrandKitAssetSnapshotItem,
+  provider: IMetadataProvider | undefined,
+  assetsEntity: EntityInfo | undefined,
+  contextUser: UserInfo,
+): IBrandKitAssetSnapshotItem {
+  const cleanItem = clonePlainJsonValue(item);
+  const allowedCols = projectEntityShape(
+    provider,
+    assetsEntity,
+    {
+      ID: true,
+      FileID: true,
+      Name: true,
+      AssetType: true,
+      IsPrimary: true,
+      Configuration: true,
+    },
+    contextUser,
+  );
+  const out: Partial<IBrandKitAssetSnapshotItem> = {};
+  if ('ID' in allowedCols) {
+    out.AssetID = cleanItem.AssetID;
+  }
+  if ('FileID' in allowedCols) {
+    out.FileID = cleanItem.FileID;
+  }
+  if ('Name' in allowedCols) {
+    out.Name = cleanItem.Name;
+  }
+  if ('AssetType' in allowedCols) {
+    out.AssetType = cleanItem.AssetType;
+  }
+  if ('IsPrimary' in allowedCols) {
+    out.IsPrimary = cleanItem.IsPrimary;
+  }
+  if ('Configuration' in allowedCols) {
+    if (cleanItem.PublicURL !== undefined) {
+      out.PublicURL = cleanItem.PublicURL;
+    }
+    if (cleanItem.AltText !== undefined) {
+      out.AltText = cleanItem.AltText;
+    }
+  }
+  return projectEntityShape(provider, assetsEntity, out, contextUser) as IBrandKitAssetSnapshotItem;
+}
+
+function projectLiveAssetForUser(
+  asset: MJBrandKitAssetEntity,
+  provider: IMetadataProvider | undefined,
+  assetsEntity: EntityInfo | undefined,
+  contextUser: UserInfo,
+): IBrandKitAssetSnapshotItem {
+  const rawCols = {
+    ID: asset.ID,
+    BrandKitID: asset.BrandKitID,
+    FileID: asset.FileID,
+    Name: asset.Name,
+    AssetType: asset.AssetType,
+    IsPrimary: Boolean(asset.IsPrimary),
+    Configuration: readRawOrObjectColumn(asset.Configuration, () => asset.ConfigurationObject),
+  };
+  const projected = projectEntityShape(provider, assetsEntity, rawCols, contextUser);
+  const config =
+    'Configuration' in projected ? parseJsonPlainObject<Record<string, unknown>>(projected.Configuration) : undefined;
+  const out: Partial<IBrandKitAssetSnapshotItem> = {};
+  if ('ID' in projected && typeof projected.ID === 'string') {
+    out.AssetID = projected.ID;
+  }
+  if ('FileID' in projected && typeof projected.FileID === 'string') {
+    out.FileID = projected.FileID;
+  }
+  if ('Name' in projected && typeof projected.Name === 'string') {
+    out.Name = projected.Name;
+  }
+  if ('AssetType' in projected && typeof projected.AssetType === 'string') {
+    out.AssetType = projected.AssetType;
+  }
+  if ('IsPrimary' in projected) {
+    out.IsPrimary = Boolean(projected.IsPrimary);
+  }
+  if (config) {
+    const pubUrl = config['PublicURL'];
+    const altText = config['AltText'];
+    if (typeof pubUrl === 'string' && pubUrl.trim().length > 0) {
+      out.PublicURL = pubUrl.trim();
+    }
+    if (typeof altText === 'string' && altText.trim().length > 0) {
+      out.AltText = altText.trim();
+    }
+  }
+  return out as IBrandKitAssetSnapshotItem;
+}
+
 function projectResolvedBrandKitForUser(
   resolved: ResolvedBrandKit,
   provider: IMetadataProvider | undefined,
@@ -3303,6 +3889,22 @@ function projectResolvedBrandKitForUser(
   const canReadVersion = !resolved.BrandKitVersion || canCallerReadEntity(provider, 'MJ: Brand Kit Versions', contextUser);
   const canReadBrand = !resolved.Brand || canCallerReadEntity(provider, 'MJ: Brands', contextUser);
   const canReadAssets = canCallerReadEntity(provider, 'MJ: Brand Kit Assets', contextUser);
+
+  const allowedKitCols = projectEntityShape(
+    provider,
+    brandKitsEntity,
+    {
+      ID: true,
+      Name: true,
+      BrandID: true,
+      CurrentPublishedVersionID: true,
+      Style: true,
+      Voice: true,
+      Configuration: true,
+      NeverInvent: true,
+    },
+    contextUser,
+  );
 
   const projectedKitHeader = projectEntityShape(
     provider,
@@ -3334,8 +3936,18 @@ function projectResolvedBrandKitForUser(
   }
 
   let versionId: string | null = null;
-  let versionNumber: number | null = resolved.VersionNumber ?? null;
-  if (canReadVersion && resolved.BrandKitVersion) {
+  let versionNumber: number | null = null;
+  let allowedVersionCols: Partial<{ ID: boolean; VersionNumber: boolean; Configuration: boolean; AssetSnapshot: boolean }> = {};
+  if (resolved.BrandKitVersion) {
+    if (!canReadVersion) {
+      return null;
+    }
+    allowedVersionCols = projectEntityShape(
+      provider,
+      versionsEntity,
+      { ID: true, VersionNumber: true, Configuration: true, AssetSnapshot: true },
+      contextUser,
+    );
     const projectedVersionMeta = projectEntityShape(
       provider,
       versionsEntity,
@@ -3345,19 +3957,49 @@ function projectResolvedBrandKitForUser(
       },
       contextUser,
     );
-    versionId = typeof projectedVersionMeta.ID === 'string' ? projectedVersionMeta.ID : null;
+    versionId =
+      'CurrentPublishedVersionID' in allowedKitCols && typeof projectedVersionMeta.ID === 'string'
+        ? projectedVersionMeta.ID
+        : null;
     versionNumber = typeof projectedVersionMeta.VersionNumber === 'number' ? projectedVersionMeta.VersionNumber : null;
-  } else if (!canReadVersion) {
-    return null;
   }
 
+  // Enforce source column permissions BEFORE deriving template fields (both live kits and versioned kits)
   const rawPayload: RawBrandKitPayloadShape = {
-    WebTokens: resolved.WebTokens ? clonePlainJsonValue(resolved.WebTokens) : undefined,
-    EditorialVoice: resolved.EditorialVoice ? clonePlainJsonValue(resolved.EditorialVoice) : undefined,
-    Style: resolved.Style ? clonePlainJsonValue(resolved.Style) : null,
-    NeverInvent: Array.isArray(resolved.NeverInvent) ? [...resolved.NeverInvent] : [],
-    Configuration: resolved.Configuration ? clonePlainJsonValue(resolved.Configuration) : undefined,
+    WebTokens: undefined,
+    EditorialVoice: undefined,
+    Style: null,
+    NeverInvent: [],
+    Configuration: undefined,
   };
+  let hasStyle = false;
+  let hasNeverInvent = false;
+
+  if (resolved.BrandKitVersion) {
+    if ('Configuration' in allowedVersionCols) {
+      rawPayload.WebTokens = resolved.WebTokens ? clonePlainJsonValue(resolved.WebTokens) : undefined;
+      rawPayload.EditorialVoice = resolved.EditorialVoice ? clonePlainJsonValue(resolved.EditorialVoice) : undefined;
+      rawPayload.Style = resolved.Style ? clonePlainJsonValue(resolved.Style) : null;
+      rawPayload.NeverInvent = Array.isArray(resolved.NeverInvent) ? [...resolved.NeverInvent] : [];
+      rawPayload.Configuration = resolved.Configuration ? clonePlainJsonValue(resolved.Configuration) : undefined;
+      hasStyle = true;
+      hasNeverInvent = true;
+    }
+  } else {
+    if ('Configuration' in allowedKitCols) {
+      rawPayload.WebTokens = resolved.WebTokens ? clonePlainJsonValue(resolved.WebTokens) : undefined;
+      rawPayload.EditorialVoice = resolved.EditorialVoice ? clonePlainJsonValue(resolved.EditorialVoice) : undefined;
+      rawPayload.Configuration = resolved.Configuration ? clonePlainJsonValue(resolved.Configuration) : undefined;
+    }
+    if ('Style' in allowedKitCols) {
+      rawPayload.Style = resolved.Style ? clonePlainJsonValue(resolved.Style) : null;
+      hasStyle = true;
+    }
+    if ('NeverInvent' in allowedKitCols) {
+      rawPayload.NeverInvent = Array.isArray(resolved.NeverInvent) ? [...resolved.NeverInvent] : [];
+      hasNeverInvent = true;
+    }
+  }
 
   let projectedPayload: Partial<RawBrandKitPayloadShape> = projectEntityShape(
     provider,
@@ -3372,28 +4014,15 @@ function projectResolvedBrandKitForUser(
       projectedPayload,
       contextUser,
     );
-    if (!('Configuration' in projectedPayload)) {
-      delete projectedPayload.WebTokens;
-      delete projectedPayload.EditorialVoice;
-      delete projectedPayload.Style;
-      delete projectedPayload.NeverInvent;
-    }
   }
 
   let projectedAssets: IBrandKitAssetSnapshotItem[] | undefined;
   if (canReadAssets) {
-    const versionAssetsAllowed = projectEntityShape(
-      provider,
-      versionsEntity,
-      { AssetSnapshot: resolved.AssetSnapshot },
-      contextUser,
-    );
-    if ('AssetSnapshot' in versionAssetsAllowed && Array.isArray(versionAssetsAllowed.AssetSnapshot)) {
-      projectedAssets = versionAssetsAllowed.AssetSnapshot.map((item) => {
-        const cleanItem = clonePlainJsonValue(item);
-        const projectedItem = projectEntityShape(provider, assetsEntity, cleanItem, contextUser);
-        return projectedItem as IBrandKitAssetSnapshotItem;
-      });
+    const canReadAssetSnapshot = !resolved.BrandKitVersion || 'AssetSnapshot' in allowedVersionCols;
+    if (canReadAssetSnapshot && Array.isArray(resolved.AssetSnapshot)) {
+      projectedAssets = resolved.AssetSnapshot.map((item) =>
+        projectAssetSnapshotItemForUser(item, provider, assetsEntity, contextUser),
+      );
     }
   }
 
@@ -3409,12 +4038,14 @@ function projectResolvedBrandKitForUser(
     EditorialVoice: isPlainObjectRecord(projectedPayload.EditorialVoice)
       ? projectedPayload.EditorialVoice
       : undefined,
-    Style: isPlainObjectRecord(projectedPayload.Style)
-      ? projectedPayload.Style
-      : 'Style' in projectedPayload
-        ? null
-        : undefined,
-    NeverInvent: Array.isArray(projectedPayload.NeverInvent) ? projectedPayload.NeverInvent : undefined,
+    Style: hasStyle
+      ? isPlainObjectRecord(projectedPayload.Style)
+        ? projectedPayload.Style
+        : 'Style' in projectedPayload
+          ? null
+          : undefined
+      : undefined,
+    NeverInvent: hasNeverInvent && Array.isArray(projectedPayload.NeverInvent) ? projectedPayload.NeverInvent : undefined,
   };
 }
 

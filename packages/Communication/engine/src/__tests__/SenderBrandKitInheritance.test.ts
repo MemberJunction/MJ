@@ -559,4 +559,204 @@ describe('CommunicationSender BrandKit inheritance', () => {
     expect(third['PrimaryColor']).toBe('#059669');
     expect((third['WebTokens'] as Record<string, unknown>)['BorderRadiusPx']).toBe(10);
   });
+
+  it('omits live configuration tokens when Configuration is denied', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ Name, ID: Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', GetDeniedReadFields: () => new Set(['configuration']) }) });
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([{ ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: null, Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }) } as never]);
+    const result = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(result).not.toHaveProperty('WebTokens');
+    expect(result).not.toHaveProperty('BrandKit.WebTokens');
+  });
+
+  it('resolves BrandKit data from the active communication provider rather than crossing provider boundaries via BrandKitEngine singleton', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
+
+    // Provider A (on BrandKitEngine singleton) holds v1 (#111111)
+    const providerA = { InstanceConnectionString: 'provider-a' };
+    Object.defineProperty(BrandKitEngine.Instance, 'ProviderToUse', {
+      value: providerA,
+      configurable: true,
+    });
+    const singletonV1 = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Singleton Provider A Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Provider A Brand',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#111111',
+      accentColor: '#222222',
+      borderRadiusPx: 4,
+      buttonStyle: 'square',
+      density: 'compact',
+      toneTraits: ['Stale'],
+      logoUrl: 'https://cdn.example.com/provider-a-v1.svg',
+    });
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([
+      { ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: CHILD_VERSION_1_ID } as never,
+    ]);
+    const singletonResolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(singletonV1);
+
+    try {
+      // Provider B (communication provider) holds v2 (#0EA5E9)
+      db.Seed('MJ: Brands', {
+        ID: CHILD_BRAND_ID,
+        Name: 'Provider B Brand',
+        Slug: 'provider-b-brand',
+        Status: 'Active',
+      });
+      db.Seed('MJ: Brand Kits', {
+        ID: CHILD_BRAND_KIT_ID,
+        Name: 'Provider B Kit',
+        BrandID: CHILD_BRAND_ID,
+        CurrentPublishedVersionID: CHILD_VERSION_2_ID,
+        Status: 'Active',
+      });
+      db.Seed('MJ: Brand Kit Versions', {
+        ID: CHILD_VERSION_2_ID,
+        BrandKitID: CHILD_BRAND_KIT_ID,
+        VersionNumber: 2,
+        Status: 'Published',
+        Configuration: JSON.stringify({
+          Style: {
+            Palette: [
+              { Name: 'Primary', Value: '#0EA5E9' },
+              { Name: 'Accent', Value: '#10B981' },
+            ],
+            Typography: [{ Role: 'Body', FontFamily: 'Inter, sans-serif' }],
+          },
+          EditorialVoice: { ToneTraits: ['ProviderB'] },
+          WebTokens: { BorderRadiusPx: 14, ButtonStyle: 'pill', Density: 'spacious' },
+          NeverInvent: ['Provider B secret'],
+        }),
+        AssetSnapshot: JSON.stringify([
+          {
+            AssetID: 'asset-b-2',
+            FileID: 'file-b-2',
+            Name: 'Provider B Mark',
+            AssetType: 'LogoMark',
+            IsPrimary: true,
+            PublicURL: 'https://cdn.example.com/provider-b-v2.svg',
+            AltText: 'Provider B Mark',
+          },
+        ]),
+      });
+
+      const resolvedB = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+      expect(singletonResolveSpy).not.toHaveBeenCalled();
+      expect(resolvedB['PrimaryColor']).toBe('#0EA5E9');
+      expect(resolvedB['AccentColor']).toBe('#10B981');
+      expect(resolvedB['LogoURL']).toBe('https://cdn.example.com/provider-b-v2.svg');
+      expect((resolvedB['BrandKit'] as { VersionNumber: number; BrandName: string }).VersionNumber).toBe(2);
+      expect((resolvedB['BrandKit'] as { VersionNumber: number; BrandName: string }).BrandName).toBe('Provider B Brand');
+
+      // When communication provider lacks a BrandKit that lives only on another provider's singleton, it must not leak
+      const missingKitId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb9999';
+      const missingSender = SeedSender(db, {
+        ID: '44444444-4444-4444-8444-444444449999',
+        BrandKitID: missingKitId,
+        IsDefault: false,
+        TemplateContext: JSON.stringify({ Tag: 'isolated' }),
+      });
+      const isolatedCtx = await service.ResolveSenderTemplateContext(String(missingSender.ID), users.CallerUser);
+      expect(isolatedCtx).toEqual({ Tag: 'isolated' });
+      expect(singletonResolveSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(BrandKitEngine.Instance, 'ProviderToUse', {
+        value: undefined,
+        configurable: true,
+      });
+    }
+  });
+
+  it('projects live BrandKit Style, NeverInvent, Configuration, and BrandKitAsset Configuration source columns before deriving template fields and honors linked-record RLS', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
+    db.Seed('MJ: Brands', {
+      ID: CHILD_BRAND_ID,
+      Name: 'Hidden Brand Under RLS',
+      Slug: 'hidden-brand',
+      Status: 'Active',
+    });
+    db.Seed('MJ: Brand Kits', {
+      ID: CHILD_BRAND_KIT_ID,
+      Name: 'Live FLS Kit',
+      BrandID: CHILD_BRAND_ID,
+      CurrentPublishedVersionID: null,
+      Status: 'Active',
+      Style: JSON.stringify({
+        Palette: [{ Name: 'Primary', Value: '#DC2626' }],
+        Typography: [],
+      }),
+      Configuration: JSON.stringify({
+        EditorialVoice: { ToneTraits: ['Candid'] },
+        WebTokens: { BorderRadiusPx: 12, ButtonStyle: 'pill', Density: 'spacious' },
+      }),
+      NeverInvent: JSON.stringify(['Confidential margin']),
+    });
+    db.Seed('MJ: Brand Kit Assets', {
+      ID: '55555555-5555-4555-8555-555555550001',
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      FileID: 'file-live-1',
+      Name: 'Live Logo',
+      AssetType: 'LogoMark',
+      IsPrimary: true,
+      Sequence: 1,
+      Configuration: JSON.stringify({
+        PublicURL: 'https://cdn.example.com/private-logo.svg',
+        AltText: 'Private Alt',
+      }),
+    });
+
+    const deniedByEntity: Record<string, Set<string>> = {
+      'MJ: Brand Kits': new Set(['style', 'neverinvent']),
+      'MJ: Brand Kit Assets': new Set(['configuration']),
+    };
+    const rlsEntities = new Set<string>(['MJ: Brands']);
+
+    const provider = CommunicationEngineBase.Instance.ProviderToUse as unknown as {
+      EntityByName?: (name: string) => unknown;
+      RunView: (params: { EntityName: string }, user?: unknown) => Promise<{ Success: boolean; Results: unknown[] }>;
+    };
+    const origRunView = provider.RunView.bind(provider);
+    provider.RunView = async (params, user) => {
+      if (params.EntityName === 'MJ: Brands' && (user as { ID?: string })?.ID === users.CallerUser.ID) {
+        return { Success: true, Results: [] };
+      }
+      return origRunView(params, user);
+    };
+    provider.EntityByName = (name: string) => ({
+      ID: `entity-${name}`,
+      Name: name,
+      FieldLevelSecurityApplies: name in deniedByEntity,
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetDeniedReadFields: (u: { ID: string }) =>
+        u.ID === users.CallerUser.ID ? (deniedByEntity[name] ?? new Set<string>()) : new Set<string>(),
+      UserExemptFromRowLevelSecurity: (u: { ID: string }) =>
+        u.ID === users.SystemUser.ID || !rlsEntities.has(name),
+    });
+
+    const ctx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    // Configuration was readable on MJ: Brand Kits -> WebTokens & EditorialVoice are present
+    expect(ctx['WebTokens']).toEqual({ BorderRadiusPx: 12, ButtonStyle: 'pill', Density: 'spacious' });
+    expect(ctx['EditorialVoice']).toEqual({ ToneTraits: ['Candid'] });
+    // Style and NeverInvent were denied on MJ: Brand Kits -> omitted before deriving PrimaryColor/Style/NeverInvent
+    expect(ctx['PrimaryColor']).toBeUndefined();
+    expect(ctx['NeverInvent']).toBeUndefined();
+    expect((ctx['BrandKit'] as { Style?: unknown; NeverInvent?: unknown }).Style).toBeUndefined();
+    expect((ctx['BrandKit'] as { Style?: unknown; NeverInvent?: unknown }).NeverInvent).toBeUndefined();
+    // Asset Configuration was denied on MJ: Brand Kit Assets -> PublicURL/AltText/LogoURL omitted while readable metadata remains
+    expect(ctx['LogoURL']).toBeUndefined();
+    expect(ctx['AssetSnapshot']).toEqual([
+      {
+        AssetID: '55555555-5555-4555-8555-555555550001',
+        FileID: 'file-live-1',
+        Name: 'Live Logo',
+        AssetType: 'LogoMark',
+        IsPrimary: true,
+      },
+    ]);
+    // MJ: Brands row was hidden by RLS for CallerUser -> BrandName is null
+    expect((ctx['BrandKit'] as { BrandName: string | null }).BrandName).toBeNull();
+  });
 });
