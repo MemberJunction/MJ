@@ -33,18 +33,36 @@ export const TOUR_REALTIME_BRIDGE_STORE_KEY = '___MJ_TOUR_REALTIME_BRIDGE';
 /** Global store key holding late-binding listener callbacks notified when the tour bridge registers/unregisters. */
 export const TOUR_REALTIME_BRIDGE_LISTENERS_KEY = '___MJ_TOUR_REALTIME_BRIDGE_LISTENERS';
 
+/** Choice option exposed on Choice steps so Sage never has to guess `choiceKey`. */
+export interface TourChannelChoiceOption {
+  ChoiceKey: string;
+  Label: string;
+  Description?: string;
+}
+
+/** Outgoing target step exposed on `activeStep` so `goToStep` uses exact authored keys. */
+export interface TourChannelOutgoingStep {
+  StepKey: string;
+  Title: string;
+}
+
 /** Read-only snapshot of the active tour step exposed as the `activeStep` noun. */
 export interface TourChannelActiveStepState {
   TourKey: string;
   TourName: string;
   StepKey: string;
   StepTitle: string;
+  StepType?: string;
   StepIndex: number;
   StepCount: number;
+  CanGoBack?: boolean;
+  IsLastStep?: boolean;
   Mode: string;
   DirectorType: string;
   GuideNotes?: string;
   VoiceScript?: string;
+  Choices?: TourChannelChoiceOption[];
+  OutgoingSteps?: TourChannelOutgoingStep[];
 }
 
 /** Visible anchor entry exposed as the `visibleAnchors` noun. */
@@ -145,13 +163,13 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
     'conversational sentences using `VoiceScript` and `GuideNotes` rather than reading `Body` verbatim, then pause ' +
     'for user questions or action. Only cite anchors currently present in `visibleAnchors`. Use `highlight` to ' +
     'point at a visible anchor with a short caption, `prepareStep` to reveal or navigate to the step target, ' +
-    '`selectChoice` when the user picks a branch by voice, `advanceStep` or `goBack` for pacing, `goToStep` to ' +
-    'move strictly along authored edges or back to completed steps, and `demonstrateStep` when the user asks to ' +
-    'be shown.',
+    '`selectChoice` using an exact `ChoiceKey` from `activeStep.Choices` when the user picks a branch by voice, ' +
+    '`advanceStep` or `goBack` (when `activeStep.CanGoBack` is true) for pacing, `goToStep` using an exact `StepKey` ' +
+    'from `activeStep.OutgoingSteps` or previously completed steps, and `demonstrateStep` when the user asks to be shown.',
   Nouns: [
     {
       Name: 'activeStep',
-      Description: 'Current Guided Tour session and active step state, or null when no tour is running.',
+      Description: 'Current Guided Tour session and active step state (including authored Choices and OutgoingSteps), or null when no tour is running.',
       Schema: {
         type: 'object',
         properties: {
@@ -159,12 +177,38 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
           TourName: { type: 'string' },
           StepKey: { type: 'string' },
           StepTitle: { type: 'string' },
+          StepType: { type: 'string' },
           StepIndex: { type: 'number' },
           StepCount: { type: 'number' },
+          CanGoBack: { type: 'boolean' },
+          IsLastStep: { type: 'boolean' },
           Mode: { type: 'string' },
           DirectorType: { type: 'string' },
           GuideNotes: { type: 'string' },
           VoiceScript: { type: 'string' },
+          Choices: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                ChoiceKey: { type: 'string' },
+                Label: { type: 'string' },
+                Description: { type: 'string' },
+              },
+              required: ['ChoiceKey', 'Label'],
+            },
+          },
+          OutgoingSteps: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                StepKey: { type: 'string' },
+                Title: { type: 'string' },
+              },
+              required: ['StepKey', 'Title'],
+            },
+          },
         },
       },
     },
@@ -309,7 +353,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
   private fallbackActiveTour: AppContextActiveTourSnapshot | null = null;
   private lastNarratedStepKey: string | null = null;
   private pendingCompletedStepTitle: string | null = null;
-  private suppressNextStepEnteredPrompt = false;
+  private activeAgentNavigationDepth = 0;
+  private agentNavObservedBridgeEvent = false;
+  private agentNavEmittedStepEntered = false;
 
   /** Matches the seeded `MJ: AI Agent Channels` row's `Name`. */
   public get ChannelName(): string {
@@ -395,8 +441,12 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return this.runAgentNavigationVerb(
           () => bridge.GoToStep(stepKey),
           () => {
-            const changeId = this.RecordChange({ Author: 'agent' });
-            this.EmitChannelEvent('step_entered', { stepKey }, changeId);
+            if (!this.agentNavObservedBridgeEvent) {
+              const changeId = this.RecordChange({ Author: 'agent' });
+              if (!this.agentNavEmittedStepEntered) {
+                this.EmitChannelEvent('step_entered', { stepKey }, changeId);
+              }
+            }
             const nextStep = bridge.GetActiveStep();
             return {
               movedToStepKey: stepKey,
@@ -430,7 +480,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return this.runAgentNavigationVerb(
           () => bridge.SelectChoice!(choiceKey),
           () => {
-            this.RecordChange({ Author: 'agent' });
+            if (!this.agentNavObservedBridgeEvent) {
+              this.RecordChange({ Author: 'agent' });
+            }
             const nextStep = bridge.GetActiveStep();
             return {
               selectedChoiceKey: choiceKey,
@@ -449,7 +501,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return this.runAgentNavigationVerb(
           () => bridge.AdvanceStep!(),
           () => {
-            this.RecordChange({ Author: 'agent' });
+            if (!this.agentNavObservedBridgeEvent) {
+              this.RecordChange({ Author: 'agent' });
+            }
             const nextStep = bridge.GetActiveStep();
             return {
               advanced: true,
@@ -468,7 +522,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         return this.runAgentNavigationVerb(
           () => bridge.GoBack!(),
           () => {
-            this.RecordChange({ Author: 'agent' });
+            if (!this.agentNavObservedBridgeEvent) {
+              this.RecordChange({ Author: 'agent' });
+            }
             const nextStep = bridge.GetActiveStep();
             return {
               movedBack: true,
@@ -571,7 +627,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     this.appContextSub = null;
     this.lastNarratedStepKey = null;
     this.pendingCompletedStepTitle = null;
-    this.suppressNextStepEnteredPrompt = false;
+    this.activeAgentNavigationDepth = 0;
+    this.agentNavObservedBridgeEvent = false;
+    this.agentNavEmittedStepEntered = false;
     super.Dispose();
   }
 
@@ -589,12 +647,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       currentStep.StepKey !== this.lastNarratedStepKey
     ) {
       this.lastNarratedStepKey = currentStep.StepKey;
-      const prompt =
+      const choiceHint = formatChoiceHint(currentStep.Choices);
+      const basePrompt =
         currentStep.VoiceScript ??
         (currentStep.GuideNotes
           ? `Guide the user on step "${currentStep.StepTitle}": ${currentStep.GuideNotes}`
           : `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in one or two short sentences, then invite the user to proceed or ask a question.`);
-      this.Context.RequestSpokenResponse(prompt);
+      this.Context.RequestSpokenResponse(choiceHint ? `${basePrompt} ${choiceHint}` : basePrompt);
     }
   }
 
@@ -604,7 +663,11 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     errorCode: string,
     defaultError: string,
   ): Promise<RealtimeChannelVerbResult> {
-    this.suppressNextStepEnteredPrompt = true;
+    this.activeAgentNavigationDepth += 1;
+    if (this.activeAgentNavigationDepth === 1) {
+      this.agentNavObservedBridgeEvent = false;
+      this.agentNavEmittedStepEntered = false;
+    }
     try {
       const res = await invoke();
       if (res.Success) {
@@ -612,12 +675,23 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       }
       return { Success: false, ErrorCode: errorCode, Error: res.ErrorMessage ?? defaultError };
     } finally {
-      this.suppressNextStepEnteredPrompt = false;
+      this.activeAgentNavigationDepth = Math.max(0, this.activeAgentNavigationDepth - 1);
+      if (this.activeAgentNavigationDepth === 0) {
+        this.agentNavObservedBridgeEvent = false;
+        this.agentNavEmittedStepEntered = false;
+      }
     }
   }
 
   private handleBridgeEvent(event: TourChannelBridgeEvent): void {
-    const changeId = this.RecordChange({ Author: 'user' });
+    const isAgentInitiated = this.activeAgentNavigationDepth > 0;
+    if (isAgentInitiated) {
+      this.agentNavObservedBridgeEvent = true;
+      if (event.Kind === 'step_entered') {
+        this.agentNavEmittedStepEntered = true;
+      }
+    }
+    const changeId = this.RecordChange({ Author: isAgentInitiated ? 'agent' : 'user' });
     this.EmitChannelEvent(
       event.Kind,
       {
@@ -627,6 +701,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       },
       changeId,
     );
+
+    if (event.Kind === 'tour_started') {
+      // Switching tours mid-flight or restarting the same tour should always narrate Step 1 fresh.
+      this.lastNarratedStepKey = null;
+      this.pendingCompletedStepTitle = null;
+      return;
+    }
 
     if (event.Kind === 'step_completed') {
       // Do not fire a separate RequestSpokenResponse here: step_entered arrives immediately
@@ -638,8 +719,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     if (event.Kind === 'tour_ended') {
       this.lastNarratedStepKey = null;
       this.pendingCompletedStepTitle = null;
-      this.suppressNextStepEnteredPrompt = false;
-      if (event.Outcome === 'Completed' && this.Context?.RequestSpokenResponse) {
+      if (!isAgentInitiated && event.Outcome === 'Completed' && this.Context?.RequestSpokenResponse) {
         this.Context.RequestSpokenResponse(
           'The user completed the guided tour. Offer a brief, warm one-sentence wrap-up and invite any follow-up questions.',
         );
@@ -651,8 +731,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       const completedTitle = this.pendingCompletedStepTitle;
       this.pendingCompletedStepTitle = null;
 
-      if (this.suppressNextStepEnteredPrompt) {
-        this.suppressNextStepEnteredPrompt = false;
+      if (isAgentInitiated) {
         this.lastNarratedStepKey = event.StepKey ?? null;
         return;
       }
@@ -663,6 +742,8 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       this.lastNarratedStepKey = event.StepKey ?? null;
 
       if (this.Context?.RequestSpokenResponse) {
+        const liveStep = readTourRealtimeBridge()?.GetActiveStep();
+        const choiceHint = formatChoiceHint(liveStep?.Choices);
         const ackPrefix = completedTitle ? `Briefly acknowledge that the user finished "${completedTitle}", then ` : '';
         const basePrompt =
           event.VoiceScript ??
@@ -674,7 +755,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         const prompt = ackPrefix
           ? `${ackPrefix}${basePrompt}`
           : basePrompt.charAt(0).toUpperCase() + basePrompt.slice(1);
-        this.Context.RequestSpokenResponse(prompt);
+        this.Context.RequestSpokenResponse(choiceHint ? `${prompt} ${choiceHint}` : prompt);
       }
     }
   }
@@ -706,6 +787,14 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
   }
 }
 
+function formatChoiceHint(choices: TourChannelChoiceOption[] | undefined): string {
+  if (!choices || choices.length === 0) {
+    return '';
+  }
+  const labels = choices.map((c) => `"${c.Label}" (ChoiceKey: ${c.ChoiceKey})`).join(', ');
+  return `Present these authored options briefly and call selectChoice with the matching ChoiceKey when the user chooses: ${labels}.`;
+}
+
 function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
   const out: JSONObject = {
     TourKey: step.TourKey,
@@ -717,11 +806,33 @@ function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
     Mode: step.Mode,
     DirectorType: step.DirectorType,
   };
+  if (step.StepType !== undefined) {
+    out['StepType'] = step.StepType;
+  }
+  if (step.CanGoBack !== undefined) {
+    out['CanGoBack'] = step.CanGoBack;
+  }
+  if (step.IsLastStep !== undefined) {
+    out['IsLastStep'] = step.IsLastStep;
+  }
   if (step.GuideNotes !== undefined) {
     out['GuideNotes'] = step.GuideNotes;
   }
   if (step.VoiceScript !== undefined) {
     out['VoiceScript'] = step.VoiceScript;
+  }
+  if (step.Choices && step.Choices.length > 0) {
+    out['Choices'] = step.Choices.map((c) => ({
+      ChoiceKey: c.ChoiceKey,
+      Label: c.Label,
+      ...(c.Description !== undefined ? { Description: c.Description } : {}),
+    }));
+  }
+  if (step.OutgoingSteps && step.OutgoingSteps.length > 0) {
+    out['OutgoingSteps'] = step.OutgoingSteps.map((s) => ({
+      StepKey: s.StepKey,
+      Title: s.Title,
+    }));
   }
   return out;
 }

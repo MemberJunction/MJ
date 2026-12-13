@@ -2122,6 +2122,7 @@ export class RealtimeSessionRuntime {
       this.catalogNotePending = true;
       this.flushChannelCatalogNote();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
 
       // Start browser-side recording (mic + agent mix) when consented. Best-effort: an
       // unsupported browser / missing remote stream degrades gracefully (mic-only or off)
@@ -3485,6 +3486,9 @@ export class RealtimeSessionRuntime {
   /** Whether the channel catalog note still has to be sent (see {@link flushChannelCatalogNote}). */
   private catalogNotePending = false;
 
+  /** Latest channel-requested spoken prompt queued while the realtime control channel is still connecting. */
+  private pendingChannelSpokenResponse: string | null = null;
+
   /** Plugins resolved for the current start but not yet initialized. Consumed by {@link activateChannels}. */
   private preparedChannels: PreparedChannel[] = [];
 
@@ -4479,15 +4483,32 @@ export class RealtimeSessionRuntime {
 
   /**
    * A channel asked the live model to SPEAK in reaction to channel input (e.g. a widget
-   * submission) — routed through the client's spoken-update channel. No-op when the
-   * session isn't live; empty instructions are dropped.
+   * submission or initial tour step) — routed through the client's spoken-update channel.
+   * When called before the session reaches `listening`/`isSessionLive()` (for example during
+   * channel `OnInitialize()` or `OnSessionStarted()`), queues the latest prompt and flushes it
+   * once live right after the channel catalog note; empty instructions are dropped.
    */
   private requestChannelSpokenResponse(instructions: string): void {
     const trimmed = instructions?.trim() ?? '';
-    if (trimmed.length === 0 || !this.client || !this.isSessionLive()) {
+    if (trimmed.length === 0) {
       return;
     }
+    if (!this.client || !this.isSessionLive()) {
+      this.pendingChannelSpokenResponse = trimmed;
+      return;
+    }
+    this.pendingChannelSpokenResponse = null;
     this.client.RequestSpokenUpdate(trimmed);
+  }
+
+  /** Flushes a channel spoken response queued while the session was still connecting. */
+  private flushPendingChannelSpokenResponse(): void {
+    if (!this.pendingChannelSpokenResponse || !this.client || !this.isSessionLive()) {
+      return;
+    }
+    const instructions = this.pendingChannelSpokenResponse;
+    this.pendingChannelSpokenResponse = null;
+    this.client.RequestSpokenUpdate(instructions);
   }
 
   /**
@@ -4655,6 +4676,7 @@ export class RealtimeSessionRuntime {
     // nothing to dispose — only the bookkeeping to forget.
     this.discardUnmountedChannels();
     this.catalogNotePending = false;
+    this.pendingChannelSpokenResponse = null;
     this.focusedChannelKey = null;
     this.lastNotedFocusedChannel = undefined;
     this.focusedChannelNotePending = false;
@@ -4999,6 +5021,7 @@ export class RealtimeSessionRuntime {
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
     }
   }
 

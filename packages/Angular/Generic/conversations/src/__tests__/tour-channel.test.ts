@@ -331,4 +331,107 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
 
     channel.Dispose();
   });
+
+  it('exposes Choices, OutgoingSteps, CanGoBack, and IsLastStep, resets narration on tour_started, and avoids duplicate step_entered on goToStep', async () => {
+    RegisterTourRealtimeBridge(null);
+    const spoken: string[] = [];
+    const emitted: Array<{ Name: string; Author?: unknown }> = [];
+    const channel = new TourChannel();
+    channel.Initialize(createChannelContext(spoken));
+
+    let branchListeners: Array<(evt: TourChannelBridgeEvent) => void> = [];
+    const stepState = {
+      TourKey: 'core.branching',
+      TourName: 'Branching Tour',
+      StepKey: 'choose-track',
+      StepTitle: 'Choose Your Track',
+      StepType: 'Choice',
+      StepIndex: 0,
+      StepCount: 3,
+      CanGoBack: false,
+      IsLastStep: false,
+      Mode: 'Guide',
+      DirectorType: 'Voice',
+      Choices: [
+        { ChoiceKey: 'track-ai', Label: 'Explore AI Studio' },
+        { ChoiceKey: 'track-data', Label: 'Explore Data Explorer' },
+      ],
+      OutgoingSteps: [
+        { StepKey: 'ai-step', Title: 'AI Studio Overview' },
+        { StepKey: 'data-step', Title: 'Data Explorer Overview' },
+      ],
+    };
+
+    const branchBridge: TourRealtimeBridge = {
+      GetActiveStep: () => stepState,
+      GetVisibleAnchors: () => [],
+      Highlight: async () => ({ Success: true }),
+      GoToStep: async (stepKey: string) => {
+        branchListeners.forEach((l) =>
+          l({
+            Kind: 'step_entered',
+            TourKey: 'core.branching',
+            StepKey: stepKey,
+            StepTitle: 'AI Studio Overview',
+          }),
+        );
+        return { Success: true };
+      },
+      PrepareStep: async () => ({ Success: true }),
+      SubscribeEvents: (listener) => {
+        branchListeners.push(listener);
+        return () => {
+          branchListeners = branchListeners.filter((l) => l !== listener);
+        };
+      },
+    };
+
+    const sub = channel.Events$.subscribe((evt) => {
+      emitted.push({ Name: evt.Name, Author: evt.Payload?.['author'] });
+    });
+
+    RegisterTourRealtimeBridge(branchBridge);
+    const state = channel.GetState();
+    expect(state['activeStep']).toMatchObject({
+      StepKey: 'choose-track',
+      StepType: 'Choice',
+      CanGoBack: false,
+      IsLastStep: false,
+      Choices: [
+        { ChoiceKey: 'track-ai', Label: 'Explore AI Studio' },
+        { ChoiceKey: 'track-data', Label: 'Explore Data Explorer' },
+      ],
+      OutgoingSteps: [
+        { StepKey: 'ai-step', Title: 'AI Studio Overview' },
+        { StepKey: 'data-step', Title: 'Data Explorer Overview' },
+      ],
+    });
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('ChoiceKey: track-ai');
+
+    // goToStep must emit step_entered only once and attribute author: 'agent'
+    emitted.length = 0;
+    const goRes = await channel.ApplyVerb('goToStep', { stepKey: 'ai-step' }, 'agent');
+    expect(goRes.Success).toBe(true);
+    expect(emitted.filter((e) => e.Name === 'step_entered')).toHaveLength(1);
+    const changeEvents = emitted.filter((e) => e.Author !== undefined);
+    expect(changeEvents.length).toBeGreaterThan(0);
+    expect(changeEvents.every((e) => e.Author === 'agent')).toBe(true);
+    expect(spoken).toHaveLength(1);
+
+    // tour_started resets lastNarratedStepKey so re-entering the same step narrates fresh
+    branchListeners.forEach((l) => l({ Kind: 'tour_started', TourKey: 'core.branching' }));
+    branchListeners.forEach((l) =>
+      l({
+        Kind: 'step_entered',
+        TourKey: 'core.branching',
+        StepKey: 'ai-step',
+        StepTitle: 'AI Studio Overview',
+      }),
+    );
+    expect(spoken).toHaveLength(2);
+
+    sub.unsubscribe();
+    channel.Dispose();
+  });
 });
