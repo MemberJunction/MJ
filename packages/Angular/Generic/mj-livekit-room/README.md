@@ -98,6 +98,13 @@ When bound to a `[MeetingID]`, `MJLiveKitRoomComponent` coordinates MemberJuncti
 - **Live Captions & WebVTT Sidecars**: `OnCaptionsToggled()` invokes `StartMeetingCaptions` / `StopMeetingCaptions`, tracking linked `TranscriptID` (`MJ: Transcripts`) and `CaptionsFileID` (`MJ: Files` WebVTT sidecar) fields on the meeting.
 - **Whiteboard Artifacts**: `OnSaveWhiteboardArtifact()` saves whiteboard JSON snapshots as versioned `MJ: Artifacts` (`Whiteboard` type) and `MJ: Artifact Versions` (`ContentMode: 'Text'`) records.
 
+## Instant Meetings, Pre-JWT Waiting Room, Moderation & Recording Consent
+
+- **Instant Meetings & Ungated Invite Links**: `MJMeetingListComponent` surfaces a **Meet Now** CTA (`CreateInstantMeeting`), while `MJLiveKitRoomComponent` renders **Copy link** / **Invite people** across both `agent` and `join` modes and prefers standalone `/meet/:code` URLs when `JoinCode` is present.
+- **Pre-JWT Waiting Room (`<mj-waiting-room-lobby>`)**: Displays the external guest pre-admission lobby with two-way lobby messaging and polling without mounting `<mj-livekit-room>` or holding a LiveKit JWT until the host admits the entry, plus a host Waiting Room queue view (`Admit`, `Admit All`, `Deny`, `Ban`).
+- **Blocking Recording Consent (`RecordingPolicyService` & `<mj-recording-consent-modal>`)**: Plays a WebAudio notice chime and presents an accessible ARIA consent modal before starting recording or entering `Automatic`-policy recorded meetings.
+- **Host/Co-Host Moderation (`<mj-livekit-meeting-controls>`)**: Provides server-backed **Mute All**, **Lock/Unlock Meeting**, per-participant **Mute**, **Ask Unmute** (`mj.moderation`), **Stop Video**, **Co-Host** promotion, and **Remove & Ban** actions.
+
 ## In Explorer
 
 `@memberjunction/ng-explorer-core` registers a `LiveKitRoomResource` (`DriverClass = 'LiveKitRoomResource'`)

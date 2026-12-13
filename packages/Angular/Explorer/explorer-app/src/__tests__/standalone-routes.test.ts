@@ -2,12 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { IsStandaloneRoute } from '../lib/standalone-routes';
 
 describe('IsStandaloneRoute', () => {
-    it('matches the OAuth callback, Excel connect, and public guest artifact pages', () => {
+    it('matches the OAuth callback, Excel connect, guest artifact, and public guest meeting pages', () => {
         expect(IsStandaloneRoute('/oauth/callback')).toBe(true);
         expect(IsStandaloneRoute('/office/connect')).toBe(true);
         expect(IsStandaloneRoute('/guest/artifact')).toBe(true);
         expect(IsStandaloneRoute('/guest/artifact#token=abc')).toBe(true);
         expect(IsStandaloneRoute('/guest/artifact?mlError=expired')).toBe(true);
+        expect(IsStandaloneRoute('/meet/ABCD234567')).toBe(true);
+        expect(IsStandaloneRoute('/guest/meet')).toBe(true);
+        expect(IsStandaloneRoute('/guest/meet#token=xyz')).toBe(true);
+        expect(IsStandaloneRoute('/meetings')).toBe(false);
     });
 
     it('ignores the query string and fragment', () => {

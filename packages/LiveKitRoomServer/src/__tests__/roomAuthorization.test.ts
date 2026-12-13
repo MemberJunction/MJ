@@ -65,7 +65,7 @@ describe('RoomAuthorizationService', () => {
       expect(batchParams.length).toBe(4);
       expect(batchParams[0].EntityName).toBe('MJ: Meetings');
       expect(batchParams[0].ResultType).toBe('simple');
-      expect(batchParams[0].Fields).toEqual(['ID', 'Status', 'HostUserID']);
+      expect(batchParams[0].Fields).toEqual(['ID', 'Status', 'HostUserID', 'AccessPolicy', 'WaitingRoomEnabled', 'LockState']);
       expect(batchParams[1].EntityName).toBe('MJ: Interactions');
       expect(batchParams[1].ResultType).toBe('simple');
       expect(batchParams[1].Fields).toEqual(['ID', 'Status', 'AgentSessionID']);
@@ -238,6 +238,72 @@ describe('RoomAuthorizationService', () => {
       const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
       expect(result.Authorized).toBe(false);
       expect(result.Reason).toMatch(/not a host or participant/i);
+    });
+
+    it('refuses access when participant is banned (BannedAt set)', async () => {
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'other-host',
+      };
+      const mockParticipant = {
+        ID: 'part-1',
+        MeetingID: 'meeting-1',
+        UserID: user.ID,
+        InviteStatus: 'Accepted',
+        Role: 'Attendee',
+        BannedAt: '2026-12-13T04:00:00Z',
+      };
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({ Success: true, Results: [mockParticipant] });
+
+      const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(result.Authorized).toBe(false);
+      expect(result.Reason).toMatch(/banned/i);
+    });
+
+    it('refuses non-host/non-cohost participant when LockState is Locked while allowing CoHost', async () => {
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'other-host',
+        LockState: 'Locked',
+      };
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'part-att', MeetingID: 'meeting-1', UserID: user.ID, InviteStatus: 'Accepted', Role: 'Attendee', BannedAt: null }],
+      });
+
+      const attendeeRes = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(attendeeRes.Authorized).toBe(false);
+      expect(attendeeRes.Reason).toMatch(/locked/i);
+
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      mockRunView.mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'part-ch', MeetingID: 'meeting-1', UserID: user.ID, InviteStatus: 'Accepted', Role: 'CoHost', BannedAt: null }],
+      });
+
+      const coHostRes = await service.AuthorizeRoomAccess('mtg-room', user, provider);
+      expect(coHostRes.Authorized).toBe(true);
     });
   });
 

@@ -286,6 +286,16 @@ const METHOD_GUARDED: Record<string, Record<string, string[]>> = {
     },
     // ResolveGuestArtifactSnapshot serves Magic-Link guest share sessions; owner link listing refuses them.
     'PublicGuestShareResolver.ts': { PublicGuestShareResolver: ['ListArtifactGuestShareLinks'] },
+    // Guest meeting preview/waiting-room/lobby operations serve scoped guests; host admission & invite issuance refuse them.
+    'GuestMeetingResolver.ts': {
+        GuestMeetingResolver: [
+            'ListWaitingRoomEntries',
+            'AdmitWaitingRoomEntry',
+            'AdmitAllWaitingRoom',
+            'DenyWaitingRoomEntry',
+            'CreateMeetingGuestInvite',
+        ],
+    },
     'RunAIAgentResolver.ts': { RunAIAgentResolver: ['RunAIAgent', 'RespondToAgentRequest', 'ReassignAgentRequest'] },
 };
 

@@ -2584,6 +2584,17 @@
         "primaryKey": {
           "ID": "8A4ECB12-7669-409D-B98B-A28F4F0D7E5D"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T175 - MJ Meet Instant Meet Now, External Guest /meet/:code, Waiting Room and Moderation",
+          "Sequence": 175,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "727ECF69-547F-410E-8F74-6E16B3176DBA"
+        }
       }
     ]
   },

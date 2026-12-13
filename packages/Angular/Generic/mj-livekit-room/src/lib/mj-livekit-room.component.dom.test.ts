@@ -1345,5 +1345,28 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
         input.remove();
       }
     });
+
+    it('renders Copy link / Invite pills in join mode when EnableInvite is true and uses JoinCode for /meet/:code URLs', async () => {
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-join-only',
+          JoinCode: 'ABCD234567',
+          EnableInvite: true,
+        },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentInstance.ResolvedRoomName = 'mj-mtg-join-only';
+      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      f.detectChanges();
+      await settle(f);
+
+      const copyBtn = f.nativeElement.querySelector('[data-testid="copy-link-btn"]');
+      expect(copyBtn).not.toBeNull();
+      expect(f.componentInstance.InviteUrl).toContain('/meet/ABCD234567');
+    });
   });
 });
