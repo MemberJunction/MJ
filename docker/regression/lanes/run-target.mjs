@@ -13,12 +13,15 @@
  *   summary --dir <dir>                           prints the Markdown summary of the collected targets.
  *           A target folder can hold run-target.log, the output of run-target.sh; the summary
  *           names its last ERROR line when the target could not run.
+ *   apply-scripts --repo <dir> --dir <target-dir> [--out-body <file>] [--run-url <url>]
+ *           applies LLM lane script updates from a collected target folder to a repository checkout.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { ApplyCollectedScripts } from './lib/apply-scripts.mjs';
 import { PortsOverlay, TargetPlan } from './lib/target.mjs';
 import { CollectTarget, ReadCollected } from './lib/collect.mjs';
 import { SummaryMarkdown } from './lib/summary.mjs';
@@ -30,6 +33,7 @@ const { positionals, values } = parseArgs({
         commit: { type: 'string' }, project: { type: 'string' }, 'script-run': { type: 'string' },
         'script-exit': { type: 'string' }, 'llm-exit': { type: 'string' },
         source: { type: 'string' }, since: { type: 'string' }, exit: { type: 'string' }, dir: { type: 'string' },
+        'out-body': { type: 'string' }, 'run-url': { type: 'string' },
     },
 });
 
@@ -69,6 +73,22 @@ function summary() {
     process.stdout.write(SummaryMarkdown(`Regression run ${basename(dir)}`, ReadCollected(dir)));
 }
 
+function applyScripts() {
+    required('repo', 'dir');
+    const res = ApplyCollectedScripts({
+        Repo: resolve(values.repo),
+        Dir: resolve(values.dir),
+        OutBody: values['out-body'] ? resolve(values['out-body']) : null,
+        RunUrl: values['run-url'] ?? null,
+    });
+    if (res.Changed) {
+        const listState = res.NotScriptableChanged ? 'updated' : 'unchanged';
+        console.log(`Applied scripts: ${res.NewScripts.length} new/updated, ${res.RemovedScripts.length} removed, not-scriptable ${listState}`);
+    } else {
+        console.log(`No script changes to apply (${res.Reason})`);
+    }
+}
+
 try {
     const command = positionals[0];
     if (command === 'plan') {
@@ -87,8 +107,10 @@ try {
         collect();
     } else if (command === 'summary') {
         summary();
+    } else if (command === 'apply-scripts') {
+        applyScripts();
     } else {
-        throw new Error('Usage: run-target.mjs plan|overlay|record|collect|summary');
+        throw new Error('Usage: run-target.mjs plan|overlay|record|collect|summary|apply-scripts');
     }
 } catch (error) {
     console.error(`run-target: ${error.message}`);

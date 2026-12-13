@@ -22,9 +22,9 @@ The suite needs Docker, about 16 GB of memory for the stack and Chromium, and ab
 flowchart LR
   subgraph GH["GitHub · MemberJunction/MJ"]
     WF["Workflow<br/>regression-targets.yml"]
-    HR["Hosted runner<br/>Job 1 Prepare, Job 3 Stop<br/>a few minutes each, no Docker"]
+    HR["Hosted runner<br/>Prepare, Stop, Propose Scripts<br/>a few minutes each, no Docker"]
     API["Actions API<br/>one-time runner config, job queue"]
-    RES["Run results<br/>artifact, kept 30 days<br/>job summary on the run page"]
+    RES["Run results<br/>artifact, kept 30 days<br/>job summary &amp; script PR"]
   end
   ENTRA["Azure Managed Identity<br/>OIDC federated credential<br/>custom role on one VM"]
   subgraph AZ["Azure · MJ_Regression_Test_Runner / rg-mj-regression-test"]
@@ -55,6 +55,7 @@ The hosted runner only starts and stops the VM. The suite runs on the VM under a
 | 6 | Run | VM | Runs `run-suite.sh`, which runs `run-target.sh --target <target> --down` for each target in turn, records timings, peak memory, and disk use, and collects results into `/data/results/<run id>`. The image build uses the Docker cache on the data disk. |
 | 7 | Run | VM | Writes the job summary, uploads `/data/results`, deletes each settings file, removes the uploaded result folder, prunes target result folders older than 14 days, and prunes Docker build cache and unused images so `/data` stays under 80%. The one-time runner then removes itself. |
 | 8 | Stop | hosted | Always runs. Deallocates the VM. The disks stay, so the next build is incremental. When the Run job did not finish, it writes "infrastructure failure" in the summary. |
+| 9 | Propose Scripts | hosted | Runs on `next` in parallel with Stop when Run finished. Downloads the artifact, runs `run-target.mjs apply-scripts` against `next`, verifies only `metadata-optional/regression-test/` changed, pushes to the bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next`. |
 
 ## 3. Azure resources
 
@@ -93,13 +94,14 @@ One script, `docker/regression/azure/setup-vm.sh`, runs through cloud-init when 
 |---|---|---|
 | Workflow → Azure | OIDC. A user-assigned managed identity (`id-vm-mj-regression-test`) in `main.bicep` has a federated credential for the subject `repo:MemberJunction/MJ:environment:regression`. No Azure secret is stored in GitHub. Only the Prepare and Stop jobs can get the token. | A custom role on the VM only: `virtualMachines/read`, `start/action`, `deallocate/action`, `runCommand/action` |
 | Workflow → GitHub runner API | Organization GitHub App "MJ Regression Test Runner", installed on `MemberJunction` for `MemberJunction/MJ` only. The token comes from `actions/create-github-app-token` for each run. | Organization permission Self-hosted runners: read and write. No repository permission. The runner goes into the runner group `mj-regression-test`, restricted to `MemberJunction/MJ` and this workflow |
+| Propose Scripts → GitHub repo | Repository GitHub App (`APP_CLIENT_ID` / `APP_PRIVATE_KEY`), minted only on `ubuntu-latest` when `apply-scripts` changes files under `metadata-optional/regression-test/` | `contents: write` and `pull-requests: write` only. Never merges pull requests (enforced by `check-app-token-no-merge.mjs`) |
 | VM → Stack secrets | Azure Key Vault, read as root by `/usr/local/sbin/mj-write-env` using the VM system-assigned identity | Key Vault access policy (`get`, `list`) for the VM identity; IMDS blocked for user `runner` and containers |
 | Stack → Open App repositories | Optional `GITHUB_TOKEN` stored in Key Vault (`env=GITHUB_TOKEN`) | Read only, public Open App repositories (never a personal `gh` token) |
 | Stack → model APIs | `AI_VENDOR_API_KEY__AnthropicLLM`, `AI_VENDOR_API_KEY__GeminiLLM` stored in Key Vault | Keys with a monthly spend limit at the vendor |
 
 ### The `regression` environment
 
-All jobs use the GitHub environment `regression`. Deployment branches are restricted to `next` (plus `CB-azure-regression-runner` during pre-merge testing) with required reviewers turned off.
+The `prepare`, `run`, and `stop` jobs use the GitHub environment `regression`. Deployment branches are restricted to `next` (plus `CB-azure-regression-runner` during pre-merge testing) with required reviewers turned off. The `propose-scripts` job runs outside `regression` on `ubuntu-latest` using the repository-level App credentials (`APP_CLIENT_ID` / `APP_PRIVATE_KEY`), so it cannot access Azure OIDC or `RUNNER_APP_KEY`.
 
 | Kind | Names |
 |---|---|
@@ -108,11 +110,12 @@ All jobs use the GitHub environment `regression`. Deployment branches are restri
 
 ## 6. Workflow
 
-`.github/workflows/regression-targets.yml` implements the three jobs (`prepare`, `run`, `stop`) with every action pinned to a commit SHA:
+`.github/workflows/regression-targets.yml` implements four jobs (`prepare`, `run`, `stop`, `propose-scripts`) with every action pinned to a commit SHA:
 
 - **Prepare (`ubuntu-latest`, `id-token: write`):** resolves targets and lanes (including the nightly skip check when `next` has not changed since the last successful scheduled run), signs in to Azure with OIDC, starts `vm-mj-regression-test`, mints an org runner token via `actions/create-github-app-token`, generates a one-time JIT config in runner group `mj-regression-test`, runs `/usr/local/bin/start-runner.sh` via Azure Run Command, and waits up to 20 minutes for the runner to come online.
 - **Run (`group: mj-regression-test`, unique per-run label, no `id-token`):** updates `/data/repo`, moves `/run/mj-regression/env.test` into `/data/repo/docker/regression/.env.test`, runs `docker/regression/azure/run-suite.sh` (which runs `run-target.sh --down`, collects results, records memory/disk/timings, and writes `summary.md`), publishes `$GITHUB_STEP_SUMMARY`, uploads `/data/results` as a 30-day artifact, and runs cleanup.
 - **Stop (`ubuntu-latest`, `if: always()`, `id-token: write`):** signs in to Azure with OIDC, deallocates the VM, and writes an infrastructure failure notice to `$GITHUB_STEP_SUMMARY` if the Run job did not finish.
+- **Propose Scripts (`ubuntu-latest`, `next` only, no `environment: regression`, no `id-token`):** downloads `regression-<run id>`, runs `node docker/regression/lanes/run-target.mjs apply-scripts` against `next` using the collected `next` target results, verifies only `metadata-optional/regression-test/` changed, mints a repo App token (`contents: write`, `pull-requests: write`), force-pushes the rolling bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next`.
 
 ## 7. Schedule and triggers
 
@@ -132,6 +135,7 @@ The Sunday run of three targets takes about 15 hours, so the Run job has a limit
 - **Artifact** `regression-<run id>`, kept 30 days. It has one folder for each run id: the folder of this run, and the folder of an earlier run that lost its VM before the upload. For each target it holds the run record (`targets/<target>/<stamp>.json`), `script-lane.json`, `llm-lane.json`, `report.md` and `report.html`, `apps-status.json`, the gap report (`gaps.json`, `gaps.md`), and the failure package of each failed test with its screenshots.
 - **Job summary** on the run page: for each target, the counts of passed, passed on retry, failed two times and not run (by app), and the count of app gaps.
 - **Run job result**: red when a test failed two times (`run-target.sh` exit 1) or a target could not run (exit 2). The summary says which.
+- **Replay script pull request**: when the LLM lane on `next` records new or renewed scripts, removes stale scripts, or updates `not-scriptable.json`, the hosted `propose-scripts` job pushes those files under `metadata-optional/regression-test/` to `chore/regression-scripts-update` and opens or updates a pull request into `next` for human review.
 - **Fix agent and verify run**: these stay local steps. A developer starts them from the failure package in the artifact.
 
 ## 9. Cost
@@ -167,7 +171,8 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 - No Azure secret is stored in GitHub. The user-assigned managed identity holds a custom role covering one VM and four actions; Run Command gives root rights on that VM. Only the Prepare and Stop jobs can ask for the OIDC token. The Run job, which builds and runs product code, cannot.
 - All stack and model API secrets live in Azure Key Vault, read as root only (the VM blocks IMDS for user `runner` and containers). `start-runner.sh` stages `.env.test` in `/run/mj-regression/env.test` (tmpfs, mode 600, owned by `runner`), the Run job moves it into `/data/repo/docker/regression/.env.test`, and the cleanup step deletes every copy. `--down` removes each stack and its database volume.
 - The Run Command call carries the one-time runner config. That config is good for one runner only, is staged in `/run/mj-regression/jit.config` (tmpfs, mode 600), and is deleted as soon as the runner process reads it.
-- The GitHub App has no repository permission. It can only add and remove runners of the organization.
+- The runner GitHub App has no repository permission. It can only add and remove runners of the organization.
+- Replay script pull requests are created only by the hosted `propose-scripts` job on `next` (never on the VM), strictly restricted to files under `metadata-optional/regression-test/`, and never merged by automation.
 - Every action in `.github/workflows/regression-targets.yml` is pinned to a commit SHA.
 
 ## 11. When something fails
@@ -204,12 +209,12 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 3. **Where secrets live:** Stack and model API secrets stay in Azure Key Vault. GitHub environment `regression` stores only `RUNNER_APP_KEY`.
 4. **Runner group:** Organization runner group `mj-regression-test` scoped to `MemberJunction/MJ` and `.github/workflows/regression-targets.yml`.
 5. **VM size, disk size, and pricing model:** `Standard_D8as_v7` (8 vCPU, 32 GB), 256 GiB Premium SSD v2 (55% used after deduplicated build), and regular pricing (no eviction risk, well within the $150/month budget).
+6. **Automated script PRs:** A hosted `propose-scripts` job applies LLM lane script updates from the `next` artifact to `metadata-optional/regression-test/`, pushes the rolling bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next` using the repository App (`APP_CLIENT_ID` / `APP_PRIVATE_KEY`).
 
 ### Open follow-ups
 
 1. **Who is told about a failed night.** Currently the workflow run page and GitHub notice to the workflow owner; optional team channel notification can be added later.
 2. **A commit that failed.** The skip rule checks the last successful night run, so a commit with a failed test runs again each night until `next` changes.
-3. **Automated PRs for newly recorded replay scripts.** The LLM lane exports updated scripts and `script-pr-body.md` into the 30-day artifact; opening a PR automatically from CI is not enabled yet.
 
 ### Not in this design
 

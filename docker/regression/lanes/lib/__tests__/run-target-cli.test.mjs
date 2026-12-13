@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ const SCRIPT_RUN = '20261208-1405-0ea7d349';
 
 function writeJson(path, value) {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(value)}\n`);
+    writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 function cli(args, env = {}) {
@@ -59,5 +59,43 @@ describe('run-target.mjs collect and summary', () => {
         const result = spawnSync(process.execPath, [CLI, 'collect', '--target', 'next'], { encoding: 'utf8' });
         expect(result.status).toBe(2);
         expect(result.stderr).toContain('--out');
+    });
+
+    it('applies collected LLM scripts to a checkout via apply-scripts', () => {
+        const repo = join(root, 'repo');
+        const llmRun = '20261208-1512-0ea7d349';
+        const runDir = 'run-20261208T151300Z';
+        const collected = join(root, 'collected/next');
+        const outBody = join(root, 'body.md');
+
+        writeJson(join(repo, 'metadata-optional/regression-test/tests/regression/.T050-demo.json'), {
+            fields: { Name: 'T050 - Demo', Tags: ['regression'], Configuration: { Timeout: 60 } },
+        });
+        writeJson(join(collected, 'collect.json'), { Target: 'next', LlmLaneRun: llmRun });
+        writeJson(join(collected, runDir, 'results.json'), {
+            testResults: [{ testName: 'T050 - Demo', status: 'Passed' }],
+        });
+        writeJson(join(collected, 'lanes', llmRun, 'llm-lane.json'), {
+            runId: llmRun,
+            commit: '0ea7d349',
+            appVersion: '6.3.0',
+            runs: { first: `/data/targets/next/docker/regression/test-results/${runDir}/results.json`, retry: null },
+            newScript: ['T050 - Demo'],
+            scriptKept: [],
+            passedNoScript: [],
+            staleScript: [],
+            passedOnRetry: [],
+            failedTwice: [],
+            notRun: [],
+        });
+        writeFileSync(
+            join(collected, 'lanes', llmRun, 'export1.jsonl'),
+            `${JSON.stringify({ Name: 'T050 - Demo', Pending: JSON.stringify({ version: 1, steps: [{ action: 'click' }] }) })}\n`,
+        );
+
+        const printed = cli(['apply-scripts', '--repo', repo, '--dir', collected, '--out-body', outBody, '--run-url', 'https://github.com/MemberJunction/MJ/actions/runs/1']);
+        expect(printed).toContain('Applied scripts: 1 new/updated');
+        expect(existsSync(join(repo, 'metadata-optional/regression-test/tests/regression/scripts/t050-demo.json'))).toBe(true);
+        expect(readFileSync(outBody, 'utf8')).toContain('https://github.com/MemberJunction/MJ/actions/runs/1');
     });
 });

@@ -286,3 +286,95 @@ jobs:
         name: Report infrastructure failure
         run: |
           echo "**Infrastructure failure.** The Run job did not finish: the runner did not start or the VM was lost. This is not a test failure." >> "$GITHUB_STEP_SUMMARY"
+
+  propose-scripts:
+    needs: [prepare, run]
+    if: always() && github.repository == 'MemberJunction/MJ' && github.ref_name == 'next' && needs.run.outputs.finished == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      BRANCH: chore/regression-scripts-update
+    steps:
+      - name: Checkout next
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: next
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download regression results artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: regression-${{ github.run_id }}
+          path: ${{ runner.temp }}/results
+
+      - id: apply
+        name: Apply collected LLM lane scripts
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/results/${GITHUB_RUN_ID}/next"
+          [ -d "$target_dir" ] || target_dir="$RUNNER_TEMP/results/next"
+          if [ ! -f "$target_dir/collect.json" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No collected next target in artifact; skipping script PR." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          node docker/regression/lanes/run-target.mjs apply-scripts \
+            --repo . \
+            --dir "$target_dir" \
+            --out-body "$RUNNER_TEMP/script-pr-body.md" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          outside="$(git status --porcelain -- . ':(exclude)metadata-optional/regression-test')"
+          if [ -n "$outside" ]; then
+            echo "::error::Unexpected changes outside metadata-optional/regression-test:"
+            printf '%s\n' "$outside"
+            exit 1
+          fi
+
+          if [ -z "$(git status --porcelain -- metadata-optional/regression-test)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No replay script changes to propose." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.apply.outputs.changed == 'true'
+        id: token
+        name: Mint App token for script PR
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - if: steps.apply.outputs.changed == 'true'
+        name: Push bot branch and open or update script PR
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          APP_TOKEN: ${{ steps.token.outputs.token }}
+          APP_SLUG: ${{ steps.token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          BOT_ID="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${BOT_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -- metadata-optional/regression-test
+          git commit -m "test(regression): update replay scripts from LLM lane"
+          git push --force "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}" "HEAD:refs/heads/${BRANCH}"
+
+          EXISTING="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base next --state open --json number --jq '.[0].number // ""')"
+          if [ -n "$EXISTING" ]; then
+            URL="$(gh pr edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/script-pr-body.md")"
+            echo "Updated replay scripts pull request: $URL" >> "$GITHUB_STEP_SUMMARY"
+          else
+            URL="$(gh pr create --repo "$GITHUB_REPOSITORY" --base next --head "$BRANCH" \
+              --title "test(regression): update replay scripts from LLM lane" \
+              --body-file "$RUNNER_TEMP/script-pr-body.md")"
+            echo "Opened replay scripts pull request: $URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
