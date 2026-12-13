@@ -9,7 +9,7 @@ MemberJunction provides an isomorphic, multi-layer clustering stack spanning low
 | Layer | Package | Primary Exports | Responsibilities |
 |---|---|---|---|
 | **Vector Kernel & Clustering Primitives** | `@memberjunction/ai-vectors-memory` | `SimpleVectorService`, `CreateSeededRandom`, `ClampSilhouetteSampleSize`, `BaseVectorAccelerator` | In-memory storage, distance metrics, K-Means (K-Means++), X-Means BIC splitting, DBSCAN, `SuggestK` (silhouette/xmeans/elbow), sampled silhouette evaluation, worker job dispatching |
-| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `ClusterStageTimingsMs`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, auto-K selection, per-stage latency telemetry, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
+| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `BaseClusterAlgorithm`, `IClusterAlgorithmDriver`, `InProcessClusterDriver`, `VectorClusterResult`, `ClusterDriverCapabilities`, `ClusterDriverContext`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `ClusterStageTimingsMs`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, pluggable ClassFactory clustering drivers, auto-K selection, per-stage latency telemetry, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
 | **Transport & UI** | `@memberjunction/graphql-dataprovider`, `@memberjunction/ng-clustering` | `GraphQLClusterClient`, `<mj-cluster-scatter>`, `<mj-cluster-config-panel>` | Client-decoupled GraphQL execution and interactive 2D/3D scatter visualization |
 
 For server-side acceleration (worker-thread pools and native backends), `@memberjunction/ai-vectors-memory-server` plugs into `BaseVectorAccelerator` and executes `SimpleVectorService.RunClusterJob(job)` using the same options and deterministic behavior.
@@ -162,3 +162,67 @@ node packages/AI/Clustering/benchmarks/stage-timings.mjs
 ## 7. Worker-Thread Offloading
 
 `SimpleVectorService.KMeansClusterAsync` and `DBSCANClusterAsync` forward `Seed` and `SilhouetteSampleSize` on `VectorClusterJob` to any registered `BaseVectorAccelerator` (such as `WorkerPoolVectorAccelerator` in `@memberjunction/ai-vectors-memory-server`), and `SimpleVectorService.RunClusterJob` returns `SilhouetteSampled` and `SilhouetteSampleSize` on `VectorClusterJobResult` so offloaded worker runs produce the same results and metadata as in-process runs.
+
+---
+
+## 8. Pluggable Cluster Algorithm Drivers (`BaseClusterAlgorithm`)
+
+`@memberjunction/clustering-engine` defines an extensible driver contract built on `MJGlobal.Instance.ClassFactory`:
+
+| Export | Kind | Purpose |
+|---|---|---|
+| `IClusterAlgorithmDriver` | Interface | Public driver contract (`DriverKey`, `Capabilities`, `Cluster(vectors, config, context?)`) |
+| `BaseClusterAlgorithm` | Abstract class (`@RequiresSubclass()`) | Enforces `AbortSignal` cancellation, `ClusterDriverContext` bounds, and capability checks before calling `DoCluster()` |
+| `ClusterDriverCapabilities` | Interface | Advertises `SupportedAlgorithms`, `SupportedMetrics`, `SupportsAutoK`, `SupportsStreaming`, `SupportsCancellation`, `SupportsDeterministicSeed`, `MaxRecommendedVectors`, and `ExecutionMode` |
+| `ClusterDriverContext` | Interface | Optional per-run `ContextUser`, `Provider`, `AbortSignal`, `TimeoutMs`, `MaxComputeBudget`, and `OnProgress` |
+| `VectorClusterResult` | Interface | Standardized driver output (`Clusters`, `Centroids`, `Outliers`, `DistancesToCentroid`, `DistanceKeys`, `Metadata`) |
+| `InProcessClusterDriver` | Class (`@RegisterClass(BaseClusterAlgorithm, 'InProcess')`) | Default driver delegating Lloyd K-Means, X-Means/`SuggestK` auto-K, and DBSCAN to `SimpleVectorService` |
+| `EnsureClusterDriversRegistered()` / `LoadInProcessClusterDriver()` | Functions | Tree-shaking guards invoked on package import to preserve `@RegisterClass` side effects |
+
+### 8.1 Implementing a Custom Driver
+
+```typescript
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import {
+    BaseClusterAlgorithm,
+    ClusterConfig,
+    ClusterDriverCapabilities,
+    ClusterDriverContext,
+    ClusterInputVector,
+    VectorClusterResult,
+} from '@memberjunction/clustering-engine';
+
+@RegisterClass(BaseClusterAlgorithm, 'CustomDriver')
+export class CustomClusterDriver extends BaseClusterAlgorithm {
+    public override get DriverKey(): string {
+        return 'CustomDriver';
+    }
+
+    public override get Capabilities(): ClusterDriverCapabilities {
+        return {
+            SupportedAlgorithms: ['kmeans'],
+            SupportedMetrics: ['euclidean', 'cosine'],
+            SupportsAutoK: false,
+            SupportsStreaming: true,
+            SupportsCancellation: true,
+            SupportsDeterministicSeed: true,
+            ExecutionMode: 'remote',
+        };
+    }
+
+    protected override async DoCluster(
+        vectors: readonly ClusterInputVector[],
+        config: ClusterConfig,
+        context?: ClusterDriverContext,
+    ): Promise<VectorClusterResult> {
+        // Compute assignments and optional DistancesToCentroid for downstream stages
+        throw new Error('Not implemented');
+    }
+}
+
+// Resolve via ClassFactory (throws if key is unregistered because BaseClusterAlgorithm uses @RequiresSubclass())
+const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorithm>(
+    BaseClusterAlgorithm,
+    'InProcess',
+);
+```

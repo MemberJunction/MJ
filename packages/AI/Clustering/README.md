@@ -13,6 +13,7 @@ Framework-agnostic clustering and dimensionality-reduction engine for MemberJunc
 - **Persistence & Reload**: `SaveAnalysis`, `LoadAnalysisConfig`, `ReloadAndRunAnalysis`, `ParsePersistedConfig`, and `ParsePersistedMetrics` persist and restore `Seed`, `SilhouetteSampleSize`, `AutoK`, `Strategy`, and `StageTimingsMs` cleanly while remaining backward-compatible with historical `MJ: Cluster Analysis` records.
 - **Dimensionality Reduction**: 2D and 3D scatter projection using UMAP (`umap-js`) with deterministic PCA fallback.
 - **Vector Source Adapters**: Includes `InMemoryVectorSource` and `EntityDocumentVectorSource` (`IClusterVectorSource`).
+- **Pluggable Algorithm Drivers**: Defines `IClusterAlgorithmDriver`, `@RequiresSubclass()` abstract `BaseClusterAlgorithm`, `ClusterDriverCapabilities`, `ClusterDriverContext`, and `VectorClusterResult`, with the default `InProcessClusterDriver` registered with `MJGlobal.Instance.ClassFactory` under `'InProcess'`.
 
 ## Quick Start
 
@@ -41,6 +42,38 @@ const result = await engine.RunPipeline(config, source, contextUser);
 console.log('Stage timings (ms):', result.Metrics.StageTimingsMs);
 const analysisId = await engine.SaveAnalysis(result, config, { Name: 'Segmentation', UserID: contextUser.ID }, contextUser, provider);
 const rerun = await engine.ReloadAndRunAnalysis(analysisId!, source, contextUser, provider);
+```
+
+## Pluggable Algorithm Drivers
+
+`@memberjunction/clustering-engine` exposes a ClassFactory-resolved driver contract (`IClusterAlgorithmDriver` / `BaseClusterAlgorithm`) so clustering execution strategies can be swapped or extended without modifying pipeline orchestration:
+
+- **`BaseClusterAlgorithm` / `IClusterAlgorithmDriver`**: Declares `DriverKey`, `Capabilities` (`ClusterDriverCapabilities`), and `Cluster(vectors, config, context)` returning a `VectorClusterResult` (including optional `DistancesToCentroid` and `DistanceKeys` for streaming/out-of-core drivers). Decorated with `@RequiresSubclass()` so resolving an unregistered driver key fails loudly.
+- **`InProcessClusterDriver`**: Default driver decorated with `@RegisterClass(BaseClusterAlgorithm, 'InProcess')`. Delegates Lloyd K-Means, X-Means / `SuggestK` auto-K selection, and DBSCAN to `SimpleVectorService` with full `Seed` and bounded sampled silhouette parity.
+- **`EnsureClusterDriversRegistered()` / `LoadInProcessClusterDriver()`**: Tree-shaking guard helpers invoked at module initialization so bundlers preserve built-in `@RegisterClass` registrations.
+
+```typescript
+import { MJGlobal } from '@memberjunction/global';
+import {
+    BaseClusterAlgorithm,
+    DefaultClusterConfig,
+    EnsureClusterDriversRegistered,
+} from '@memberjunction/clustering-engine';
+
+EnsureClusterDriversRegistered();
+
+const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseClusterAlgorithm>(
+    BaseClusterAlgorithm,
+    'InProcess',
+)!;
+
+const result = await driver.Cluster(vectors, {
+    ...DefaultClusterConfig(),
+    Algorithm: 'kmeans',
+    K: 3,
+    DistanceMetric: 'euclidean',
+    Seed: 42,
+});
 ```
 
 ## Benchmark Harness
