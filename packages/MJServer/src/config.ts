@@ -1400,8 +1400,8 @@ const configInfoSchema = z.object({
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
     /**
-     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
-     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
+     * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
      * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
      */
     strictStartupCheck: z.boolean().optional(),

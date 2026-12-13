@@ -102,9 +102,20 @@ The **Home** application (`metadata/applications/.home-application.json`, `Class
 
 ### 2.1 Core Home Capabilities
 
-1. **Quiet View Mode & Whisper-Quiet Customize Trigger**:
-   - In normal View Mode, `HomeDashboardComponent` renders the personalized greeting header (`Good morning, <Name>`) and the resolved Card Grid canvas with zero editing clutter.
-   - A subtle gear icon in the top-right header (`.home-card-grid-customize-btn`) displays a compact badge count whenever the user has active personal customizations (for example, `4` in the screenshot above).
+1. **Quiet View Mode & Single-Gear Home Menu (`mj-home-dashboard-switcher`)**:
+   - In normal View Mode, `HomeDashboardComponent` renders the personalized greeting header (`Good morning, <Name>`) and the active Card Grid or Golden Layout canvas with zero editing clutter.
+   - A single whisper-quiet gear icon (`⚙`) in the top-right header opens the compact Home menu (`.home-card-grid-gear-menu`), showing a subtle customization count badge when viewing Default Home with personal overrides:
+     - **`Switch Dashboard <count> ▸`**: Opens the **Visual Icon-Tile Switcher** — a wide `540px` 2-column flyout gallery on desktop (`Default Home`, **`PINNED`**, and **`ALL DASHBOARDS`** the signed-in user has permission to view, complete with live search, layout-mode badges, and cleanly wrapped 2-line titles). Below `COMPACT_SUBMENU_BREAKPOINT_PX` (`760px`), it transitions automatically into an **inline mobile drill-in panel** with a `← Back` header, search input, and touch-friendly single-column tiles with zero horizontal overflow.
+     - **`Customize Home`** (when on Default Home) or **`Edit Dashboard`** (when viewing any editable `Config` dashboard in-place): Enters edit mode directly beneath the Home greeting without leaving the Home App — exposing **`+ Add Part`**, **`Properties`**, **`Cancel`**, **`✓ Save`**, and 2D card drag/resize controls in-place.
+     - **`Open in Dashboards`** (when viewing a selected dashboard): Opens the active dashboard in a full Dashboards-app tab for sharing, cloning, or layer administration.
+     - **`+ New dashboard`** and **`Manage pins`**: Instant creation and pin organization without crowding the quiet header.
+   - **Persistent In-Place Switching (`HomeApp.ActiveDashboardID`)**: Picking any `card-grid` or `golden-layout` dashboard switches the canvas right underneath the Home greeting with zero Dashboards-app chrome and persists the selection to `MJ: User Settings` (`HomeApp.ActiveDashboardID`) via `UserInfoEngine.Instance` so it stays active across reloads.
+
+![Home App quiet gear menu open on desktop with Switch Dashboard, Edit Dashboard, Open in Dashboards, + New dashboard, and Manage pins alongside the 2-column Visual Icon-Tile gallery showing Default Home, Pinned dashboards, and All Dashboards](images/home-dashboards/home-gear-switcher-desktop.png)
+
+![Mobile 390px Home App Switch Dashboard inline drill-in panel with Back button, search input, and cleanly wrapped icon-tile cards with zero overflow](images/home-dashboards/home-gear-switcher-mobile.png)
+
+![In-place Edit Dashboard directly inside the Home App on CEO — Executive Association Pulse showing + Add Part, Properties, Cancel, Save, and card drag/resize controls right beneath the Home greeting](images/home-dashboards/home-inplace-edit.png)
 2. **Three Built-In Compiled Home Widgets (`metadata/applications/.home-application.json`)**:
    - **`HomePinnedShortcutsWidget`** (`Pinned`, `fa-solid fa-thumbtack`) — renders the user's pinned shortcuts grouped by optional folder/group name, including dashboards, views, queries, records, app pages, and one-click **Action Pins** (`action-pin-config-dialog` / `action-pin-runner-dialog`).
    - **`HomeQuickAccessWidget`** (`My applications`, `fa-solid fa-table-cells-large`) — launches every application the user has access to (`UserInfoEngine.UserHasApplicationAccess`), with configurable `maxApps` and `showRecents` props.
@@ -113,7 +124,7 @@ The **Home** application (`metadata/applications/.home-application.json`, `Class
    - Users can pin **any page, view, query, dashboard, record, report, or Action** to Home from the **user avatar menu** (shell-wide *Pin current page to Home*), from any **tab context menu** (*Pin to Home*), or from **Dashboard / View actions**.
    - `HomeAppPinService` (`@memberjunction/ng-shared`) persists pins in `MJ: User Settings` under `HomeApp.PinnedItems` via `UserInfoEngine.Instance` (debounced, zero `localStorage`), with automatic duplicate detection, grouping, drag reordering, and lightweight SVG-`foreignObject` thumbnail capture (`html-to-image`, guarded by a 3,000-node DOM budget and 4-second timeout so heavy grids never jank the UI).
    - Supported pin `ResourceType` values (`ResolvePinResourceType`): `'Dashboards'`, `'User Views'`, `'Queries'`, `'Reports'`, `'Records'`, `'Custom'`, and `'Actions'`.
-   - **Pinned Dashboards Switcher**: Any pinned `Config` dashboard (`CanShowInHome`) appears in Home's inline dashboard switcher (`BuildPinnedDashboards`), allowing executives to open and even edit pinned dashboards directly inside Home without leaving their landing surface.
+   - **Pinned & Accessible Dashboards Switcher**: Every pinned `Config` dashboard (`CanShowInHome`) plus every other accessible `Config` dashboard (`BuildOtherAccessibleDashboards`) appears in Home's `Switch Dashboard ▸` visual tile gallery, letting executives and operators switch, persist (`HomeApp.ActiveDashboardID`), and even edit editable dashboards directly inside Home without leaving their landing surface.
 4. **Relationship to Chief of Staff Work Surfaces & Primary Thread**:
    - While the **Home App** is a user's visual workspace launchpad (cards, views, queries, pinned shortcuts, and notifications), **Chief of Staff** provides the complementary conversational & proactive layer — a durable private **Primary Thread** (`MJ: Conversations`, linked on `MJ: AI Agent User Policies.HomeConversationID`) fed by opt-in, summary-only **Work Surfaces** (Microsoft Mail/Calendar, Gmail/Google Calendar, Slack, Teams) and governed `MJ: Field Suggestions`. Users can pin their Chief of Staff thread or open the Chat drawer right alongside their Home canvas. See [`CHIEF_OF_STAFF_GUIDE.md`](CHIEF_OF_STAFF_GUIDE.md) and [`CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md`](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md).
 
@@ -232,7 +243,7 @@ Every metadata dashboard part resolves its `DriverClass` from `metadata/dashboar
 | **`Query`** | `0EBDB415-EE18-46D4-B12E-03F3770921BA` | `QueryPanelRenderer` (`QueryPartComponent`) | `type: "Query"`, `queryId` **or** `queryName`, `showParameterControls` (default `true`), `autoRefreshSeconds` (default `0`), `inputMappings` | **Inputs:** `MJ: Query Parameters` (excluding `IsServerSet: true`; unmapped params stay user-fillable)<br>**Events:** `RowSelected` (all `MJ: Query Fields` columns) | Renders `<mj-query-viewer>` with parameter bar, persisted user params, `MappedParameters` override (read-only when driven by a dashboard property), optional auto-refresh timer, clickable entity record links, `{{query:"..."}}` composition, **Query Role** + rendered-SQL **FLS** enforcement. |
 | **`Artifact`** | `7191FBEE-C686-4D5F-94BA-1B4C6BF700C5` | `ArtifactPanelRenderer` (`ArtifactPartComponent`) | `type: "Artifact"`, `artifactId`, `versionNumber`, `showHeader` (default `false`), `showTabs` (default `true`) | **Inputs:** none<br>**Events:** none (emits record & nav requests) | Renders `<mj-artifact-viewer-panel>` for saved reports, charts, Skip interactive dashboards, Docs/Sheets/Slides, and Data artifacts; includes one-click **Analyze** (`DataSnapshot` → Chat conversation) and entity record drill-through; enforces artifact permissions. |
 | **`WebURL`** | `549188C0-01B3-453C-9985-D6B5AF8F789C` | `WebURLPanelRenderer` (`WebURLPartComponent`) | `type: "WebURL"`, `url`, `sandboxMode` (`'standard' \| 'strict' \| 'permissive'`), `allowFullscreen` (default `true`), `inputMappings` | **Inputs:** One required `'any'` input per `{Name}` placeholder in `url` (URL-encoded automatically)<br>**Events:** none | Embeds `http://` or `https://` pages in a sandboxed `<iframe>` (strictly refuses `javascript:` / non-HTTP schemes to prevent XSS in shared dashboards), with 3-second blocked-embed fallback link (*Open in new window*). |
-| **`Component`** | `D853C60E-B179-4B80-BFF3-B3BAF7A6559F` | `ComponentPanelRenderer` (`ComponentPartComponent`) | **Runtime JSX/TSX:** `type: "Component"`, `componentName`, `componentNamespace`, `componentVersion`, `props`, `inputMappings`<br>**Compiled Angular:** `type: "Component"`, `compiledWidgetClassName` (or `driverClass`), `props`, `inputMappings` | **Inputs:** `ComponentSpec.properties` (or compiled `WidgetDiscoveryMetadata.Properties` / DB `Specification.properties`)<br>**Events:** `ComponentSpec.events` (or compiled `Events`) | Unified P13 renderer for **both**: (1) **Runtime `MJ: Components`** (`<mj-react-component>` with `ComponentSpecCacheService`, transitive `ApprovalStatus = 'Approved'` gate + optional `AllowAuthorPreview`, `utilities.views` & `UserViewViewer`, and `WidgetHostProps`), and (2) **Compiled Angular `BaseDashboardPart` widgets** resolved lazily via `ClassFactory.GetRegistrationAsync`. Both receive governed per-placement `UserStateScope` persisted via `UserInfoEngine`. |
+| **`Component`** | `D853C60E-B179-4B80-BFF3-B3BAF7A6559F` | `ComponentPanelRenderer` (`ComponentPartComponent`) | **Runtime JSX/TSX (incl. `@Skip`-generated):** `type: "Component"`, `componentName`, `componentNamespace`, `componentVersion`, `props`, `inputMappings`<br>**Compiled Angular:** `type: "Component"`, `compiledWidgetClassName` (or `driverClass`), `props`, `inputMappings` | **Inputs:** `ComponentSpec.properties` (or compiled `WidgetDiscoveryMetadata.Properties` / DB `Specification.properties`)<br>**Events:** `ComponentSpec.events` (or compiled `Events`) | Unified P13 renderer for **both**: (1) **Self-contained Runtime `MJ: Components`** — including live **`@Skip`-generated interactive components** persisted as `ApprovalStatus = 'Approved'` rows in `MJ: Components` and rendered via `<mj-react-component>` with `ComponentSpecCacheService`, transitive approval enforcement (+ optional `AllowAuthorPreview`), `utilities.views` / `utilities.rq`, and `WidgetHostProps` — embedded directly alongside native `View` and `Query` cards; and (2) **Compiled Angular `BaseDashboardPart` widgets** resolved lazily across app chunks via `ClassFactory.GetRegistrationAsync` + `LAZY_FEATURE_CONFIG`. Both receive governed per-placement `UserStateScope` persisted via `UserInfoEngine`. |
 
 ### 3.3 Built-In Cross-App Compiled Widgets Shipped in MJ Core
 
@@ -249,7 +260,7 @@ Out of the box, MemberJunction ships eight compiled `BaseDashboardPart` widgets 
 | `SchedulingHealthWidget` | `Scheduling` | Scheduling Health | Operations | `home, dashboard, tray` | Live scheduled job health, recent run outcomes, and failure indicators |
 | `SystemHealthWidget` | `Admin` | System Health & Diagnostics | Diagnostics | `home, dashboard, tray` | Platform diagnostics, runtime health signals, and admin operational checks |
 
-Installed OpenApps and BizApps (such as `bizapps-orders`, `bizapps-accounting`, `bizapps-tasks`, `bizapps-committees`, or your own domain OpenApp) publish additional widgets into the exact same `MJ: Components` catalog — see [Section 5.2](#52-registering-a-cross-app-widget-from-an-openapp).
+Installed OpenApps and BizApps (such as `bizapps-orders`, `bizapps-accounting`, `bizapps-tasks`, `bizapps-committees`, or your own domain OpenApp) publish additional compiled and `@Skip`-generated runtime widgets into the exact same `MJ: Components` catalog — see [Section 5.2](#52-registering-a-cross-app-widget-from-an-openapp). Every compiled widget registers with a **string literal key** in `@RegisterClass(BaseDashboardPart, '<WidgetName>')` so `mj codegen manifest --lazy-config` emits its `BaseDashboardPart::<WidgetName>` chunk entry into `LAZY_FEATURE_CONFIG` and loads cross-app chunks on demand whenever placed on Home or any dashboard.
 
 ### 3.4 Decision Matrix: Card Grid vs. Golden Layout vs. Hybrid
 
@@ -286,7 +297,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 1: CEO / Executive Director — *Strategic Pulse & Board Readiness*
 
 - **Role & Daily Goals:** Needs a calm, 60-second morning briefing across ICF membership health, annual revenue trajectory, World Cheese Cup & advocacy momentum, and quick one-click jumps to the four pinned Board dashboards (`Membership Analytics`, `Revenue and Finance`, `Events and Learning`, `Member Engagement`) — without touching SQL or grid filters.
-- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'standard'`)** delivered as a high-priority **`Executive`** Role Layer on the Home App, paired with pinned Skip-authored Board dashboards on the Home switcher.
+- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'standard'`)** delivered as a high-priority **`Executive`** Role Layer on the Home App, pairing a live **`@Skip`-generated `ExecutiveMembershipRevenuePulse`** runtime component right above native MoreCheese `View` (Pie Chart) and `Query` (Revenue by Product Category) cards.
+
+![CEO — Executive Association Pulse running live inside Home with @Skip-generated Executive Membership & Revenue Pulse KPIs and charts above native Members by Segment Pie Chart and Total Revenue by Product Category query](images/home-dashboards/persona-ceo-morecheese.png)
 
 ```text
 +------------------------------------------------------------------------------+
@@ -429,7 +442,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 2: CFO / Finance & Accounting Director — *Revenue, Dues, AR Aging & Close Workbench*
 
 - **Role & Daily Goals:** Monitors monthly dues collections vs. invoiced totals, works down overdue accounts receivable (`Balance > $500`), inspects order-line GL breakdowns by product category, and compares year-over-year cash realization during month-end close.
-- **Layout Style:** **Hybrid** — a locked **`Finance`** Role Card Grid on Home for daily collections posture, linked to a **Golden Layout (`layoutMode: 'golden-layout'`) Close Workbench** in the Dashboards App with a shared `FiscalYear` dashboard property and a `RowSelected` cross-filter wire from customer balances into open orders.
+- **Layout Style:** **Hybrid** — a **`Finance`** Role Card Grid on Home featuring a live **`@Skip`-generated `CFOReceivablesRevenueBreakdown`** runtime component (with period filters, AR aging KPIs, and revenue-vs-cash chart) directly above native **Orders by Status & Type (Pivot)** and **Total Revenue by Product Category** cards, paired with a **Golden Layout (`layoutMode: 'golden-layout'`) Close Workbench** using a shared `FiscalYear` property and `RowSelected` cross-filter wire.
+
+![CFO — Revenue & Orders Workbench running live inside Home with @Skip-generated CFO Receivables & Revenue Breakdown component above native Orders by Status & Type Pivot and Total Revenue by Product Category query](images/home-dashboards/persona-cfo-morecheese.png)
 
 ```text
 +-----------------------------------+------------------------------------------+
@@ -593,7 +608,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 3: VP of Membership & Events — *Growth, Renewals, Event Registrations & Chapter Health*
 
 - **Role & Daily Goals:** Tracks global member footprint, World Cheese Cup competition medalists, Predictive Studio renewal-risk cohorts, expiring certifications, event registration velocity, and chapter/committee participation so regional directors can intervene before members lapse.
-- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'full'`)** shared to the **`Membership Leadership`** role, blending rich **User View** modes (`Map`, `Chart`, `Grid`), governed **Queries**, and a **Runtime TSX `ComponentSpec`** widget for Predictive Studio renewal risk.
+- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'full'`)** shared to the **`Membership Leadership`** role, blending a live **`@Skip`-generated `MemberGrowthEventsOverview`** runtime component (2019–2026 acquisition/enrollment trends and World Cheese Cup medal distribution) with rich native **User View** modes (`Bar Chart`, `Pie Chart`, `Map`, `Grid`) and governed **Queries**.
+
+![VP Membership & Events — Growth Hub running live inside Home with @Skip-generated Member Growth & Events Overview component above native Competition Entries Bar Chart and Members by Segment Pie Chart views](images/home-dashboards/persona-vp-membership-events.png)
 
 ```text
 +------------------------------------------------------------------------------+
@@ -725,7 +742,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 4: IT / Platform Administrator — *System Health, Permissions/RLS Governance, Jobs & AI Spend*
 
 - **Role & Daily Goals:** Keeps the MJ + MoreCheese platform healthy, verifies scheduled jobs (Loom/sync/email/predictive scoring), tracks AI agent run completion rates and token/cost budgets, resolves duplicate-suspect person records, and audits entity/user permissions.
-- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'full'`)** built almost entirely from **shipped MJ Core compiled cross-app widgets** paired with operational governance views and an AI spend query — zero custom dashboard code required!
+- **Layout Style:** **Card Grid (`layoutMode: 'card-grid'`, `layoutWidth: 'full'`)** built almost entirely from **shipped MJ Core compiled cross-app widgets** (lazy-loaded on demand from `Admin`, `Scheduling`, `AI`, and `Actions` feature chunks via `LAZY_FEATURE_CONFIG`) paired with live governance views (**AI Models Catalog** and **Platform Users Directory**) — zero custom dashboard code required!
+
+![IT & AI Platform Admin — Operations Cockpit running live inside Home with all 6 cards active: System Health & Diagnostics, Scheduling Health, AI Agent Activity, Actions Summary, AI Models Catalog, and Platform Users Directory](images/home-dashboards/persona-it-admin-cockpit.png)
 
 ```text
 +--------------------------------------+---------------------------------------+
@@ -867,7 +886,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 5: Data & AI Analyst — *Golden-Layout Multi-Pane SQL, Views & Skip `ComponentSpec` Lab*
 
 - **Role & Daily Goals:** Investigates cohort lifetime value (`Member Lifetime Value by Cohort Year`), course completion drop-offs (`Course Performance Summary` & `Course Dropouts — Affinage & Sensory Tracks`), and cross-filters live SQL results against entity grids and Skip-generated interactive visualizations — maximizing individual panes on demand.
-- **Layout Style:** **Golden Layout (`layoutMode: 'golden-layout'`)** analytical workbench using **2×2 dockable tab stacks**, shared **`CohortYear`** and **`SelectedCourseID`** `DashboardProperty` declarations, and live **`RowSelected` → `DashboardWire`** master-detail cross-filtering.
+- **Layout Style:** **Golden Layout (`layoutMode: 'golden-layout'`)** analytical workbench using **2×2 dockable tab stacks** (running seamlessly in-place right beneath Home's quiet header or in the Dashboards app), shared **`CohortYear`** and **`SelectedCourseID`** `DashboardProperty` declarations, and live **`RowSelected` → `DashboardWire`** master-detail cross-filtering.
+
+![Data & AI Analyst — Multi-Pane Workbench rendering a live 2x2 8-tab Golden Layout directly beneath the quiet Home header combining governed SQL Queries with live Pie Chart and Pivot Views](images/home-dashboards/persona-analyst-golden-layout.png)
 
 ```text
 +--------------------------------------+---------------------------------------+
@@ -1046,7 +1067,9 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 ### Persona 6: Power User / Member Services Coordinator — *Daily Kanban Tasks, Quick Entity Launcher & Pinned Shortcuts*
 
 - **Role & Daily Goals:** Handles incoming member onboarding (especially non-English new members), clears daily support tasks and open quotes on a Kanban board, runs one-click Action Pins (e.g., *Send Welcome Kit* or *Refresh Member Roster*), and jumps straight into `People`, `Organizations`, `Order Headers`, and `Member Profiles` in Data Explorer — with two saved personal layout snapshots (*Daily Triage* vs. *Conference Week*).
-- **Layout Style:** **Personal Card Grid Overlay (`MJ: Dashboard User States`)** layered cleanly on top of the Org Default Home layout, taking advantage of **Action Pins**, **`DataExplorerEntitiesWidget`**, Kanban **`View`** parts, and **Saved Layout Versions**.
+- **Layout Style:** **Personal Card Grid Overlay (`MJ: Dashboard User States`)** layered cleanly on top of the Org Default Home layout, taking advantage of **Pinned Shortcuts**, live **Order Pipeline (Kanban)** views, lazy-loaded **`DataExplorerEntitiesWidget`**, **Non-English Onboarding** queues, and **Saved Layout Versions**.
+
+![Power User — Daily Member Services Home rendering Pinned Shortcuts, live Order Pipeline Kanban board, lazy-loaded Data Explorer Entities quick launcher, and Non-English Member Onboarding directly inside Home](images/home-dashboards/persona-power-user-home.png)
 
 ```text
 +------------------------------------------------------------------------------+
@@ -1217,7 +1240,7 @@ npx mj sync push --dir ./metadata/dashboards
 
 To surface your app's own widget inside **every** user's Unified Part Gallery (under your app's pill, filtered by application access, and lazy-loaded on demand):
 
-1. **Implement a `BaseDashboardPart` subclass** (for Compiled Angular) and register it with `@RegisterClass(BaseDashboardPart, 'MoreCheeseRenewalSummaryWidget')` inside a lazy-loadable Angular subpath export (see [`LAZY_LOADING_GUIDE.md`](LAZY_LOADING_GUIDE.md) and [`DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md#publishing-an-app-dashboard-part-via-metadataapplications)).
+1. **Implement a `BaseDashboardPart` subclass** (for Compiled Angular) and register it with a **string literal key** — `@RegisterClass(BaseDashboardPart, 'MoreCheeseRenewalSummaryWidget')` (never a variable/const, so the static AST manifest scanner extracts the key cleanly!) — inside a lazy-loadable Angular subpath export (see [`LAZY_LOADING_GUIDE.md`](LAZY_LOADING_GUIDE.md) and [`DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md#publishing-an-app-dashboard-part-via-metadataapplications)).
 2. **Or author a runtime TSX/JSX `ComponentSpec`** using `WidgetHostProps` (`onOpenRecord`, `onInvokeAction`, `onNotify`, `onSaveUserSettings`) and `utilities.views` (see [`USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)).
 3. **Declare the `MJ: Components` row** inside your app's `metadata/applications/.<app>-application.json` under `relatedEntities["MJ: Components"]`:
 

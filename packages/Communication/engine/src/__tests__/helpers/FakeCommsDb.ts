@@ -8,7 +8,7 @@ import { BaseEntity, BaseEntityResult, IMetadataProvider, IRunViewProvider, RunV
  * - `Save()` / `Delete()` return booleans and report through `LatestResult.CompleteMessage`.
  * - Every `RunView` hands out NEW entity objects built from the stored row, so an unsaved
  *   in-memory mutation is never visible to another reader (exactly like the database).
- * - The CHECK / UNIQUE constraints of the Communications V2 schema
+ * - The CHECK / UNIQUE constraints of the Communications schema
  *   (`migrations/v6/V202611231029__v6.3.x__Communications_V2_Schema.sql`) are enforced on save.
  * - `uniqueidentifier` columns read back upper-case, the way SQL Server returns them.
  * - String comparison in filters is case-insensitive (`SQL_Latin1_General_CP1_CI_AS`).
@@ -416,7 +416,7 @@ export class FakeCommsDb {
       if (failure) throw new Error(failure);
       return true;
     };
-    if (description === 'V2SendService.tryAtomicClaimLog') {
+    if (description === 'CommunicationSendService.tryAtomicClaimLog') {
       const row = logs.find((r) => sameText(r.ID, String(parameters[0])));
       if (!row) return [];
       const reclaimStale = Number(parameters[1]) === 1;
@@ -432,7 +432,7 @@ export class FakeCommsDb {
       row.__mj_UpdatedAt = new Date();
       return [{ ID: String(row.ID) }];
     }
-    if (description === 'V2SendService.claimDueDeferredLogs') {
+    if (description === 'CommunicationSendService.claimDueDeferredLogs') {
       const now = new Date();
       const due = logs
         .filter((r) => r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)

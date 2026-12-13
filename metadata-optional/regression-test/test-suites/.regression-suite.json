@@ -2474,6 +2474,61 @@
           "lastModified": "2026-12-10T15:05:05.366Z",
           "checksum": "61d31daf730ffe57f0a792d49c4172f04a044faa9b9156815481806221229d5a"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T165 - Data Explorer Command Studio Home and Persistent Rail",
+          "Sequence": 165,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5657BBD7-9065-45E4-B3C1-4A80AD8453BA"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T166 - Data Explorer Views Library Cross-Entity Management",
+          "Sequence": 166,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8FD6EC1B-2C6D-46AF-A168-6B7AAC05ADBD"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T167 - Data Explorer Queries Command Studio and SQL Composition",
+          "Sequence": 167,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F37BE457-37B8-45D6-BF29-A7DCFA616E7D"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T168 - Data Explorer Lists Management Operations and View Rehydration",
+          "Sequence": 168,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9838F454-96AD-46D0-B6BA-9389ECC6A18F"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T169 - Data Explorer End-to-End Entity View List and Query Flow",
+          "Sequence": 169,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "35BD0CE6-B822-4E90-80C8-98530818FC51"
+        }
       }
     ]
   },

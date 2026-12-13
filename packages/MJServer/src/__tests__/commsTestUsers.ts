@@ -1,5 +1,5 @@
 /**
- * User and authorization builders for the Communications V2 unit tests. Kept apart from
+ * User and authorization builders for the Communications unit tests. Kept apart from
  * commsTestFakes.ts because these need `@memberjunction/core` at runtime (see the note there).
  */
 import { AuthorizationInfo, AuthorizationRoleInfo, UserInfo, UserRoleInfo } from '@memberjunction/core';

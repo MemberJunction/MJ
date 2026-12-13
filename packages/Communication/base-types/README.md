@@ -261,19 +261,19 @@ All parameter and result types used across the framework:
 
 `ForwardMessageParams.ContextData` matches the other operations: MS Graph reads `ContextData.Email` as the mailbox to forward from, which a stored Azure Service Principal credential (no account email) needs.
 
-## Communications V2
+## Compliance Send Pipeline
 
-V2 adds a compliance-gated send pipeline to the framework. This package holds its contracts; the
+The compliance-gated send pipeline sits on `CommunicationEngine` alongside the direct send path. This package holds its contracts; the
 implementation is in [`@memberjunction/communication-engine`](../engine/README.md). The full picture, including
 the data flow, entities and worked examples for every extension point, is in the
-[Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md).
+[Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md).
 
 ### What this package adds
 
 | File | Exports |
 |------|---------|
-| `src/V2Types.ts` | The V2 DTOs. Every export and field has TSDoc; read it there rather than here. |
-| `src/V2Drivers.ts` | The driver base classes and `PrincipalMessageContext`. |
+| `src/DispatchTypes.ts` | The dispatch & compliance DTOs. Every export and field has TSDoc; read it there rather than here. |
+| `src/DispatchDrivers.ts` | The driver base classes and `PrincipalMessageContext`. |
 | `src/BaseProvider.ts` | `Message.CorrelationLogID`, `Message.DisableProviderTracking`, `MessageResult.ProviderMessageID`; `NormalizedNotification.Kind = 'activity'` with `ActivityEvents`; `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` on `BaseCommunicationProvider` and the matching `ProviderOperation` values. |
 | `src/BaseEngine.ts` | `CommunicationEngineBase` now also caches `Principals`, `SenderTypes`, `Jurisdictions`, `JurisdictionMembers`, `ComplianceRegimes`, `ComplianceRuleTypes`, `ComplianceRegimeRules`, `ComplianceRegimeJurisdictions` and `SuppressionPolicies`. |
 
@@ -282,7 +282,7 @@ the data flow, entities and worked examples for every extension point, is in the
 | Purpose | Types |
 |---------|-------|
 | Describing a send | `SendingEnvelope`, `MessagePayload`, `RecipientSendTarget`, `PrincipalRecordRef`, `EndpointTarget`, `SendToPrincipalsParams` |
-| Send results | `SendV2Result`, `SendV2RecipientOutcome`, `SendV2OutcomeStatus` |
+| Send results | `CommunicationSendResult`, `SendRecipientOutcome`, `SendOutcomeStatus` |
 | Eligibility | `EvaluateEligibilityParams`, `EvaluateEligibilityResult`, `SendableRecipient`, `BlockedRecipient`, `ResolvedEndpoint`, `PrincipalAttributes` |
 | The gate and rule drivers | `ComplianceEvalContext`, `ComplianceRuleOutcome`, `ComplianceObligations`, `ComplianceGateResult`, `ComplianceAuditSnapshot` |
 | Delivery and engagement events | `NormalizedActivityEvent` |
@@ -346,8 +346,8 @@ return `Success: false` with a "does not support" message. See section 13.5 of t
 
 ### Configuration
 
-This package reads no environment variables for V2. The settings that affect V2 are listed in the guide's
-[configuration reference](../../../guides/COMMUNICATIONS_V2_GUIDE.md#12-configuration-reference).
+This package reads no environment variables for the compliance send pipeline. The settings that affect dispatch and compliance are listed in the guide's
+[configuration reference](../../../guides/COMMUNICATIONS_GUIDE.md#12-configuration-reference).
 
 ## Dependencies
 

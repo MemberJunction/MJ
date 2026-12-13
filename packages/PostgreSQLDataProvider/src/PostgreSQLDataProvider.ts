@@ -228,6 +228,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const loginRows = await queryRunner<{
             current_user_name?: string;
             is_exempt?: boolean;
+            is_superuser?: boolean;
+            owns_tables?: boolean;
+            owned_schemas?: string | null;
             active_policy_count?: string | number;
         }>(
             `SELECT
@@ -239,10 +242,42 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                         AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
                     )
                 ) AS is_exempt,
+                COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), FALSE) AS is_superuser,
+                EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.pg_class c
+                    INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+                    WHERE c.relkind IN ('r', 'p')
+                      AND n.nspname <> 'information_schema'
+                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
+                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                ) AS owns_tables,
+                (
+                    SELECT string_agg(DISTINCT n.nspname, ', ' ORDER BY n.nspname)
+                    FROM pg_catalog.pg_class c
+                    INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
+                    WHERE c.relkind IN ('r', 'p')
+                      AND n.nspname <> 'information_schema'
+                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
+                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                ) AS owned_schemas,
                 (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
         );
         const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
         const loginExempt = Boolean(loginRows?.[0]?.is_exempt);
+        const isSuperuser = Boolean(loginRows?.[0]?.is_superuser);
+        const ownsTables = Boolean(loginRows?.[0]?.owns_tables);
+        const ownedSchemas = typeof loginRows?.[0]?.owned_schemas === 'string' ? loginRows[0].owned_schemas.trim() : '';
+        const hasElevatedDDLPrivilege = isSuperuser || ownsTables;
+        const elevatedDDLPrivilegeReason = hasElevatedDDLPrivilege
+            ? isSuperuser && ownsTables
+                ? `PostgreSQL SUPERUSER role and table ownership${ownedSchemas ? ` (${ownedSchemas})` : ''}`
+                : isSuperuser
+                    ? 'PostgreSQL SUPERUSER role'
+                    : `PostgreSQL table ownership${ownedSchemas ? ` on schema(s) ${ownedSchemas}` : ''} (can ALTER TABLE ... DISABLE / NO FORCE ROW LEVEL SECURITY)`
+            : undefined;
         const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
 
         const polRows = await queryRunner<{
@@ -616,6 +651,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             ExistingIndexSignatures: indexSigs,
             IntegrityViolationsByTable: integrityViolations,
             GrantBypassHint: `Grant role '${bypassRoleName}' (e.g. GRANT "${bypassRoleName}" TO "${loginName}") or BYPASSRLS to your migration/CodeGen login.`,
+            HasElevatedDDLPrivilege: hasElevatedDDLPrivilege,
+            ...(elevatedDDLPrivilegeReason ? { ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
         };
     }
 

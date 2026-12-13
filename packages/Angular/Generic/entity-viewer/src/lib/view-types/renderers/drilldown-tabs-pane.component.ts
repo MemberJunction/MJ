@@ -259,8 +259,8 @@ export class DrilldownTabsPaneComponent extends BaseAngularComponent {
   /** RunViewParams passed to the inner `<mj-entity-data-grid>`. */
   @Input() GridParams: RunViewParams | null = null;
 
-  /** Prefix for semantic `data-testid` attributes (`'chart'` or `'pivot'`). */
-  @Input() TestIdPrefix: 'chart' | 'pivot' = 'chart';
+  /** Prefix for semantic `data-testid` attributes (`'chart'`, `'pivot'`, `'tag-cloud'`, `'map'`, or `'cluster'`). */
+  @Input() TestIdPrefix: 'chart' | 'pivot' | 'tag-cloud' | 'map' | 'cluster' = 'chart';
 
   /** Emitted when the user activates a tab. */
   @Output() TabSelected = new EventEmitter<string>();

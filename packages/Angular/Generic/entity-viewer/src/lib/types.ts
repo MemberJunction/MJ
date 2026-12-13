@@ -1,4 +1,5 @@
 import { EntityInfo, CompositeKey } from '@memberjunction/core';
+import type { GridDensityMode } from '@memberjunction/viewing-core';
 import {
   ViewGridState,
   MJUserViewEntity_IGridSortSetting,
@@ -347,6 +348,18 @@ export interface EntityViewerConfig {
   gridRowHeight?: number;
 
   /**
+   * Grid row density mode (`'compact' | 'comfortable' | 'spacious'`) forwarded to grid view renderers.
+   * Leave `null`/`undefined` to let the grid renderer read the user's persisted density preference.
+   */
+  gridDensity?: GridDensityMode | null;
+
+  /**
+   * Explicitly shows or hides the Compact / Comfortable / Spacious density selector inside the grid toolbar.
+   * Leave `null`/`undefined` to use the grid renderer's default (`true` when the grid toolbar is shown).
+   */
+  gridShowDensitySelector?: boolean | null;
+
+  /**
    * Enables AG Grid cell focus ring and Arrow/Tab/Enter/j/k keyboard navigation when true.
    * @default false
    */
@@ -532,6 +545,8 @@ export const DEFAULT_VIEWER_CONFIG: Required<EntityViewerConfig> = {
   defaultSortField: '',
   defaultSortDirection: 'asc',
   gridRowHeight: 40,
+  gridDensity: null,
+  gridShowDensitySelector: null,
   gridAllowCellFocus: false,
   gridEnableInlineEdit: false,
   gridShowBulkActionBar: false,

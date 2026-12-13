@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
-import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
   MJResourcePermissionEntity,
@@ -31,7 +31,17 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { BuildPkString, ColumnLayoutCore, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import {
+  BuildPkString,
+  ColumnLayoutCore,
+  ExportColumnTypeForSQLType,
+  NormalizeBuiltInViewTypeName,
+  NormalizeViewTypeConfigs,
+  UpsertViewTypeConfig,
+  ValidateTypedViewConfig,
+  WorkspaceDraftState,
+  type ExtendedCompositeFilterDescriptor,
+} from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
 import type { StagedViewPermissionGrant } from '../view-config-panel/view-sharing-panel/view-sharing-panel.component';
@@ -49,7 +59,12 @@ import {
   SortDirection
 } from '../types';
 import { EntityViewerComponent, ViewTypeConfigChangeEventArgs } from '../entity-viewer/entity-viewer.component';
-import { ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
+import {
+  ViewRelatedRecordNavigation,
+  ViewDrilldownDateRange,
+  ViewDrilldownFilterRequest,
+  ViewTypeEngine,
+} from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
@@ -72,6 +87,10 @@ import {
   ReadDataExplorerLayoutPrefs,
   WriteDataExplorerLayoutPrefsDebounced,
 } from '@memberjunction/viewing-core';
+import {
+  ReadFavoriteViewIdsFromUserSettings,
+  SaveFavoriteViewIdsToUserSettings,
+} from './pinned-views.helper';
 
 const PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY = 'mj.view.autoSavePersonalViews';
 const PERSONAL_VIEW_AUTO_SAVE_DEBOUNCE_MS = 1200;
@@ -113,6 +132,17 @@ export interface ViewDeleteOperation {
   ViewID: string;
   /** The name of the deleted view (captured before deletion). */
   ViewName: string;
+}
+
+/**
+ * Payload emitted via {@link ViewWorkspaceComponent.FavoriteViewToggled} when the user stars or
+ * unstars the active saved view from the workspace toolbar.
+ */
+export interface WorkspaceFavoriteViewToggledEvent {
+  /** The `MJ: User Views` row ID that was favorited or unfavorited. */
+  ViewID: string;
+  /** True when the view was added to favorites; false when it was removed. */
+  IsFavorited: boolean;
 }
 
 /**
@@ -187,6 +217,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       // and re-parse its GridState now that Entity metadata is available.
       this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
       this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      this.syncCurrentViewFavoriteState();
       if (this._initialized) {
         this.resetDraftState();
         this.cdr.markForCheck();
@@ -258,6 +289,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = value;
     this.SelectedViewId = value?.ID ?? null;
+    this.syncCurrentViewFavoriteState();
     this.CurrentGridState = value ? this.parseViewGridState(value) : this.loadUserDefaultGridState();
     this.ViewModified = false;
     this.PersonalAutoSaveStatus = 'idle';
@@ -356,14 +388,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.syncDrawerDriver();
   }
 
-  /** Current grid density mode reflected in toolbar pills and `<mj-entity-data-grid>` `[RowHeight]`. */
+  /** Current grid density mode forwarded to Grid view renderers via {@link InnerViewerConfig}. */
   @Input() Density: GridDensityMode = 'comfortable';
 
   /** Width of the right-side record detail drawer in pixels. */
   @Input() DetailWidth: number = DEFAULT_DETAIL_DRAWER_WIDTH;
 
-  /** Shows the Compact/Comfortable/Spacious density pill selector in the workspace toolbar. */
+  /** Controls whether Grid view renderers display the Compact/Comfortable/Spacious density selector in the grid toolbar. */
   @Input() ShowDensitySelector: boolean = true;
+
+  /** Shows a Favorite / Unfavorite star button next to the view selector whenever a saved view is active. */
+  @Input() ShowFavoriteButton: boolean = true;
 
   /** Shows a "Save as List" button in the workspace toolbar when a saved view is active. */
   @Input() ShowSaveAsListButton: boolean = false;
@@ -499,8 +534,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Emitted when the detail drawer opens or collapses. */
   @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
 
-  /** Emitted when the user switches the toolbar grid density pill. */
+  /** Emitted when the user switches the grid density mode. */
   @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Emitted when the user toggles the Favorite star button on an active saved view. */
+  @Output() FavoriteViewToggled = new EventEmitter<WorkspaceFavoriteViewToggledEvent>();
 
   /** Emitted when the right record detail drawer width changes. */
   @Output() DetailWidthChange = new EventEmitter<number>();
@@ -555,11 +593,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     });
   }
 
-  public readonly DensityOptions: ReadonlyArray<{ mode: GridDensityMode; label: string }> = [
-    { mode: 'compact', label: 'Compact' },
-    { mode: 'comfortable', label: 'Comfortable' },
-    { mode: 'spacious', label: 'Spacious' },
-  ];
+  /** Whether the currently selected saved view is in the user's favorited / pinned views setting. */
+  public IsCurrentViewFavorited: boolean = false;
 
   public get HasCustomDrawerDriver(): boolean {
     return this.customDrawerRef !== null;
@@ -922,6 +957,14 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * `DisplayState.viewTypeConfigs`.
    */
   public OnAfterViewTypeConfigChange(event: ViewTypeConfigChangeEventArgs): void {
+    const density = event?.Config?.['density'] as GridDensityMode | undefined;
+    if (density && density !== this.Density) {
+      this.Density = density;
+      this.DensityChange.emit(density);
+      this.persistWorkspaceLayoutPrefs({ density });
+      this.cdr.markForCheck();
+      return;
+    }
     const gridState = event?.Config?.['gridState'] as ViewGridState | undefined;
     if (gridState) {
       this.CurrentGridState = gridState;
@@ -1084,6 +1127,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         this.CurrentGridState = this.loadUserDefaultGridState();
       }
     }
+    this.syncCurrentViewFavoriteState();
   }
 
   ngOnDestroy(): void {
@@ -1098,6 +1142,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
     this.PersonalAutoSaveStatus = 'idle';
     this.selectedRecordId = null;
@@ -1151,6 +1196,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.entityViewerRef?.ActiveViewTypeId ?? null;
   }
 
+  /**
+   * Effective active `MJ: View Types` row ID forwarded to `<mj-view-config-panel>` (falls back to
+   * `CurrentViewEntity.ViewTypeID` before the inner viewer finishes resolving).
+   */
+  get ActiveViewTypeID(): string | null {
+    return this.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+  }
+
+  /**
+   * Snapshot of merged per-ViewType configurations forwarded to `<mj-view-config-panel>` when opened.
+   */
+  public ActiveViewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }> = [];
+
   /** @deprecated Use {@link ActiveViewTypeId}. */
   get activeViewTypeId(): string | null {
     return this.ActiveViewTypeId;
@@ -1165,6 +1223,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return {
       ...(this.ViewerConfig ?? {}),
       showViewModeToggle: false,
+      gridDensity: this.ViewerConfig?.gridDensity ?? this.Density,
+      gridShowDensitySelector: this.ViewerConfig?.gridShowDensitySelector ?? this.ShowDensitySelector,
       gridRowHeight: this.ViewerConfig?.gridRowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.Density],
       gridAllowCellFocus: this.ViewerConfig?.gridAllowCellFocus ?? this.AllowCellFocus,
       gridEnableInlineEdit: this.ViewerConfig?.gridEnableInlineEdit ?? this.EnableInlineEdit,
@@ -1192,6 +1252,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.CurrentViewEntity = event.View;
     this.SelectedViewId = event.ViewID;
+    this.syncCurrentViewFavoriteState();
     this.ViewModified = false;
     this.filterText = '';
     this.FilterDialogState = null;
@@ -1220,6 +1281,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.SelectedViewId || this.CurrentViewEntity) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.filterText = '';
       this.FilterDialogState = null;
@@ -1323,6 +1385,46 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.DensityChange.emit(density);
     this.persistWorkspaceLayoutPrefs({ density });
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Toggles whether the active saved view is favorited in `'DataExplorer.PinnedViews.v1'` via
+   * `UserInfoEngine.Instance`. Updates UI optimistically and rolls back cleanly on persistence error.
+   */
+  public async OnToggleFavoriteView(): Promise<void> {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      return;
+    }
+    const previousState = this.IsCurrentViewFavorited;
+    const favoriteIds = ReadFavoriteViewIdsFromUserSettings();
+    const nextState = !favoriteIds.Has(viewId);
+    if (nextState) {
+      favoriteIds.Add(viewId);
+    } else {
+      favoriteIds.Delete(viewId);
+    }
+
+    this.IsCurrentViewFavorited = nextState;
+    this.cdr.detectChanges();
+
+    const saved = await SaveFavoriteViewIdsToUserSettings(favoriteIds);
+    if (!saved) {
+      this.IsCurrentViewFavorited = previousState;
+      this.cdr.detectChanges();
+      return;
+    }
+
+    this.FavoriteViewToggled.emit({ ViewID: viewId, IsFavorited: nextState });
+  }
+
+  private syncCurrentViewFavoriteState(): void {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      this.IsCurrentViewFavorited = false;
+      return;
+    }
+    this.IsCurrentViewFavorited = ReadFavoriteViewIdsFromUserSettings().Has(viewId);
   }
 
   public OnDetailWidthSaved(width: number): void {
@@ -1513,6 +1615,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnConfigureViewRequested(): void {
     this.DefaultSaveAsNew = false;
     this.syncPendingNewViewFilterState();
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1593,6 +1696,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public OnSaveViewRequested(event: SaveViewRequestedEvent): void {
     this.DefaultSaveAsNew = event.SaveAsNew || false;
     this.syncPendingNewViewFilterState();
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1644,6 +1748,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.CurrentViewEntity || this.SelectedViewId) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.ViewSelected.emit(null);
       this.SelectedViewChange.emit(null);
@@ -2087,20 +2192,55 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
-    if (!request || !Array.isArray(request.Filters) || request.Filters.length === 0) {
+    const composite = this.buildDrilldownCompositeFilter(request);
+    if (!composite) {
       return;
     }
+    this.OnFilterPillChanged(composite);
+    this.entityViewerRef?.SelectViewTypeByName('Grid');
+    this.cdr.detectChanges();
+  }
+
+  private buildDrilldownCompositeFilter(request: ViewDrilldownFilterRequest): CompositeFilterDescriptor | null {
+    const rawFilters = Array.isArray(request?.Filters) ? request.Filters : [];
+    const dateRanges = Array.isArray(request?.DateRanges) ? request.DateRanges : [];
+    if (!request || (rawFilters.length === 0 && dateRanges.length === 0)) {
+      return null;
+    }
+
     const filters: CompositeFilterDescriptor['filters'] = [];
-    for (const f of request.Filters) {
+    const rangeFields = new Set(dateRanges.map((r) => r.Field.trim().toLowerCase()));
+
+    for (const f of rawFilters) {
+      if (f.StartDate && f.EndExclusiveDate) {
+        if (!rangeFields.has(f.Field.trim().toLowerCase())) {
+          this.appendDateRangeFilter(filters, {
+            Field: f.Field,
+            StartDate: f.StartDate,
+            EndExclusiveDate: f.EndExclusiveDate,
+          });
+        }
+        continue;
+      }
       if (Array.isArray(f.ExcludeValues) && f.ExcludeValues.length > 0) {
+        const hasNegatedDateRange = dateRanges.some(
+          (r) => r.Negate && r.Field.trim().toLowerCase() === f.Field.trim().toLowerCase()
+        );
         for (const excluded of f.ExcludeValues) {
           const isBlankExcluded = excluded === '(Blank)';
+          if (!isBlankExcluded && hasNegatedDateRange) {
+            // Date-bucketed "Other" exclusions are expressed as negated DateRanges below.
+            continue;
+          }
           filters.push({
             field: f.Field,
             operator: isBlankExcluded ? 'isnotnull' : 'neq',
             value: isBlankExcluded ? null : excluded,
           });
         }
+      } else if (!f.IsBlank && rangeFields.has(f.Field.trim().toLowerCase())) {
+        // Handled as half-open [StartDate, EndExclusiveDate) bounds via DateRanges below.
+        continue;
       } else {
         filters.push({
           field: f.Field,
@@ -2109,13 +2249,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
         });
       }
     }
-    const composite: CompositeFilterDescriptor = {
-      logic: 'and',
-      filters,
-    };
-    this.OnFilterPillChanged(composite);
-    this.entityViewerRef?.SelectViewTypeByName('Grid');
-    this.cdr.detectChanges();
+
+    for (const range of dateRanges) {
+      this.appendDateRangeFilter(filters, range);
+    }
+
+    return filters.length > 0 ? { logic: 'and', filters } : null;
+  }
+
+  private appendDateRangeFilter(
+    filters: CompositeFilterDescriptor['filters'],
+    range: ViewDrilldownDateRange
+  ): void {
+    if (!range.Field || !range.StartDate || !range.EndExclusiveDate) {
+      return;
+    }
+    if (range.Negate) {
+      filters.push({
+        logic: 'or',
+        filters: [
+          { field: range.Field, operator: 'lt', value: range.StartDate },
+          { field: range.Field, operator: 'gte', value: range.EndExclusiveDate },
+        ],
+      });
+      return;
+    }
+    filters.push({ field: range.Field, operator: 'gte', value: range.StartDate });
+    filters.push({ field: range.Field, operator: 'lt', value: range.EndExclusiveDate });
   }
 
   public get CurrentJustAskColumns(): string[] {
@@ -2232,9 +2392,13 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       void this.entityViewerRef?.LoadData();
     }
 
-    if (preview.ViewTypeName || preview.GroupByField) {
-      const targetViewType = preview.ViewTypeName || this.resolveGroupableViewTypeForJustAsk();
-      const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
+    if (preview.ViewTypeName || preview.GroupByField || preview.ViewTypeConfigJson) {
+      const targetViewType = preview.ViewTypeName || this.resolveTargetViewTypeForJustAsk(preview);
+      const configPatch = this.buildJustAskViewTypeConfigPatch(
+        targetViewType,
+        preview.GroupByField,
+        preview.ViewTypeConfigJson
+      );
       if (targetViewType) {
         this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch, { persist: false });
       }
@@ -2387,9 +2551,18 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return items;
   }
 
-  private resolveGroupableViewTypeForJustAsk(): string {
+  private resolveTargetViewTypeForJustAsk(preview: AiFilterPreviewGeneratedEvent): string {
+    if (preview.ViewTypeConfigJson && !preview.GroupByField) {
+      return this.CurrentJustAskViewType || 'Grid';
+    }
     const currentLower = this.CurrentJustAskViewType.toLowerCase();
-    if (currentLower.includes('chart') || currentLower.includes('pivot') || currentLower.includes('kanban')) {
+    if (
+      currentLower.includes('chart') ||
+      currentLower.includes('pivot') ||
+      currentLower.includes('kanban') ||
+      currentLower.includes('timeline') ||
+      currentLower.includes('cards')
+    ) {
       return this.CurrentJustAskViewType;
     }
     return 'Kanban';
@@ -2397,19 +2570,48 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   private buildJustAskViewTypeConfigPatch(
     viewTypeName?: string,
-    groupByField?: string
+    groupByField?: string,
+    viewTypeConfigJson?: string
   ): Record<string, unknown> | undefined {
-    if (!groupByField) {
-      return undefined;
+    const merged: Record<string, unknown> = {};
+    const canonicalType = NormalizeBuiltInViewTypeName(viewTypeName);
+
+    if (groupByField) {
+      const lower = (canonicalType ?? viewTypeName ?? '').toLowerCase();
+      if (lower.includes('pivot')) {
+        merged['rowFields'] = [groupByField];
+      } else if (lower.includes('chart')) {
+        merged['categoryField'] = groupByField;
+      } else if (lower.includes('timeline')) {
+        merged['swimlaneField'] = groupByField;
+      } else if (lower.includes('tagcloud')) {
+        merged['fieldName'] = groupByField;
+      } else {
+        merged['groupByField'] = groupByField;
+      }
     }
-    const lower = (viewTypeName ?? '').toLowerCase();
-    if (lower.includes('pivot')) {
-      return { rowFields: [groupByField] };
+
+    if (viewTypeConfigJson?.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(viewTypeConfigJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const typeKey = canonicalType ?? viewTypeName ?? 'Grid';
+          const validated = ValidateTypedViewConfig(
+            typeKey,
+            parsed as Record<string, unknown>,
+            this._entity,
+            this.ProviderToUse?.CurrentUser
+          );
+          if (validated.Valid && Object.keys(validated.NormalizedConfig).length > 0) {
+            Object.assign(merged, validated.NormalizedConfig);
+          }
+        }
+      } catch {
+        // Ignore malformed JSON gracefully; preserve any valid GroupByField patch
+      }
     }
-    if (lower.includes('chart')) {
-      return { categoryField: groupByField };
-    }
-    return { groupByField };
+
+    return Object.keys(merged).length > 0 ? merged : undefined;
   }
 
   private scheduleJustAskOverlayFallback(): void {
@@ -2607,6 +2809,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       if (success) {
         this.IsConfigPanelOpen = false;
         this.clearPendingNewViewState();
+        this.syncViewerAfterStudioSave(event);
         // The view selector re-derives its lists reactively from UserViewEngine's cache
         // (BaseEntity save auto-invalidates the engine); we only need to reload the grid data.
         await this.entityViewerRef?.LoadData();
@@ -2651,7 +2854,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     this.applyFilterFieldsToView(newView, event);
     newView.AlternateBaseView = event.AlternateBaseView || null;
-    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+    const activeViewTypeId =
+      event.ViewTypeID ?? this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
     if (activeViewTypeId) {
       newView.ViewTypeID = activeViewTypeId;
     }
@@ -2719,6 +2923,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.CurrentViewEntity = newView;
     this.SelectedViewId = newView.ID;
+    this.syncCurrentViewFavoriteState();
     this._alternateBaseView = null;
     this.ViewModified = false;
     this.CurrentGridState = this.parseViewGridState(newView);
@@ -2889,7 +3094,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
     this.applyFilterFieldsToView(view, event);
     view.AlternateBaseView = event.AlternateBaseView || null;
-    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId;
+    const activeViewTypeId = event.ViewTypeID ?? this.entityViewerRef?.ActiveViewTypeId;
     if (activeViewTypeId) {
       view.ViewTypeID = activeViewTypeId;
     }
@@ -3016,12 +3221,20 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     try {
       const gridState = this.buildGridState(event);
+      const liveConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+      const mergedDefaultConfigs =
+        (event.ViewTypeConfigs && event.ViewTypeConfigs.length > 0) || liveConfigs.length > 0
+          ? this.mergeViewTypeConfigs(liveConfigs, event.ViewTypeConfigs ?? [])
+          : undefined;
       if (gridState) {
         gridState.sortSettings = this.buildGridSortSettings(event) ?? gridState.sortSettings;
         const settingKey = `default-view-setting/${this._entity.Name}`;
         const saved = await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(gridState));
         if (saved) {
-          this.entityViewerRef?.SaveDefaultViewTypeSettings();
+          this.entityViewerRef?.SaveDefaultViewTypeSettings(
+            event.ViewTypeID ?? undefined,
+            mergedDefaultConfigs
+          );
           this.deselectActiveViewForDefaultLayout();
           this.CurrentGridState = {
             columnSettings: gridState.columnSettings as ViewGridState['columnSettings'],
@@ -3042,6 +3255,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
             5000
           );
         }
+      } else if (event.ViewTypeID || (mergedDefaultConfigs && mergedDefaultConfigs.length > 0)) {
+        this.entityViewerRef?.SaveDefaultViewTypeSettings(
+          event.ViewTypeID ?? undefined,
+          mergedDefaultConfigs
+        );
+        this.deselectActiveViewForDefaultLayout();
+        this.ViewModified = false;
+        this.resetDraftState();
+        this.IsConfigPanelOpen = false;
+        this.clearPendingNewViewState();
+        this.cdr.detectChanges();
       } else {
         this.IsConfigPanelOpen = false;
       }
@@ -3103,6 +3327,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.PersonalAutoSaveStatus = 'idle';
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
     this.IsConfigPanelOpen = false;
     this.CurrentGridState = this.loadUserDefaultGridState();
@@ -3311,6 +3536,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
     this.DefaultSaveAsNew = true;
     this.ShowQuickSaveDialog = false;
+    this.refreshActiveViewTypeConfigsSnapshot();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -3649,6 +3875,25 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       : JSON.stringify({ logic: 'and', filters: [] });
   }
 
+  private refreshActiveViewTypeConfigsSnapshot(): void {
+    const existing = this.CurrentViewEntity?.DisplayStateObject?.viewTypeConfigs;
+    const live = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+    this.ActiveViewTypeConfigs = this.mergeViewTypeConfigs(existing, live);
+  }
+
+  private syncViewerAfterStudioSave(event: ViewSaveEvent): void {
+    if (!this.entityViewerRef) {
+      return;
+    }
+    this.entityViewerRef.RevertViewTypeConfigs();
+    if (event.ViewTypeID && !UUIDsEqual(this.entityViewerRef.ActiveViewTypeId, event.ViewTypeID)) {
+      this.entityViewerRef.SelectViewTypeById(event.ViewTypeID);
+      // SelectViewTypeById emits AfterViewTypeChange; the save just persisted this exact ViewTypeID.
+      this.cancelPendingPersonalAutoSave();
+      this.ViewModified = false;
+    }
+  }
+
   /**
    * Build an `MJUserViewEntity_IDisplayState` merging existing display state with
    * live viewer `viewTypeConfigs` (Kanban/Chart/Pivot/etc.) and any grid, card, timeline,
@@ -3660,9 +3905,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   ): MJUserViewEntity_IDisplayState | null {
     const existing = view?.DisplayStateObject ?? (event.SaveAsNew ? this.CurrentViewEntity?.DisplayStateObject : undefined);
     const liveViewTypeConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
-    const mergedViewTypeConfigs = liveViewTypeConfigs.length > 0
-      ? this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs)
-      : existing?.viewTypeConfigs;
+    const eventViewTypeConfigs = event.ViewTypeConfigs ?? [];
+    const hasConfigUpdates = liveViewTypeConfigs.length > 0 || eventViewTypeConfigs.length > 0;
+    let mergedViewTypeConfigs = existing?.viewTypeConfigs;
+    if (hasConfigUpdates) {
+      const withLive = this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs);
+      mergedViewTypeConfigs = eventViewTypeConfigs.length > 0
+        ? this.mergeViewTypeConfigs(withLive, eventViewTypeConfigs)
+        : withLive;
+    }
     const activeDefaultMode = this.resolveDefaultModeFromActiveViewType() ?? existing?.defaultMode ?? 'grid';
 
     if (
@@ -3671,7 +3922,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       !event.TimelineState &&
       !event.AlternateBaseView &&
       !existing &&
-      liveViewTypeConfigs.length === 0
+      !hasConfigUpdates
     ) {
       return null;
     }
@@ -3687,27 +3938,55 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     };
   }
 
+  private buildViewTypeAliasResolutions(): Array<{ CanonicalId: string; Aliases: string[] }> {
+    const byId = new UUIDMap<{ CanonicalId: string; Aliases: Set<string> }>();
+    const addAliases = (canonicalId: string | null | undefined, candidates: Array<string | null | undefined>): void => {
+      if (!canonicalId || !canonicalId.trim()) {
+        return;
+      }
+      let entry = byId.Get(canonicalId);
+      if (!entry) {
+        entry = { CanonicalId: canonicalId, Aliases: new Set<string>() };
+        byId.Set(canonicalId, entry);
+      }
+      for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+          entry.Aliases.add(candidate.trim());
+        }
+      }
+    };
+
+    const viewTypes = ViewTypeEngine.Instance?.ViewTypes ?? [];
+    for (const vt of viewTypes) {
+      addAliases(vt.ID, [vt.Name, vt.DisplayName, vt.DriverClass]);
+    }
+    const viewerOptions = this.entityViewerRef?.AvailableViewTypes ?? [];
+    for (const opt of viewerOptions) {
+      addAliases(opt.viewTypeId, [opt.key, opt.label, opt.descriptor?.Name, opt.descriptor?.DisplayName]);
+    }
+
+    return Array.from(byId.Values()).map(entry => ({
+      CanonicalId: entry.CanonicalId,
+      Aliases: Array.from(entry.Aliases),
+    }));
+  }
+
   private mergeViewTypeConfigs(
     existing: MJUserViewEntity_IDisplayState['viewTypeConfigs'],
     live: Array<{ viewTypeId: string; config: Record<string, unknown> }>
   ): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
-    const byId = new UUIDMap<{ viewTypeId: string; config: Record<string, unknown> }>();
-    if (Array.isArray(existing)) {
-      for (const item of existing) {
-        if (item?.viewTypeId) {
-          byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...(item.config ?? {}) } });
-        }
-      }
+    const aliasResolutions = this.buildViewTypeAliasResolutions();
+    const aliasById = IndexByUUID(aliasResolutions, r => r.CanonicalId);
+    let merged = NormalizeViewTypeConfigs(existing, aliasResolutions).map(entry => ({
+      viewTypeId: entry.viewTypeId,
+      config: { ...entry.config },
+    }));
+    const normalizedLive = NormalizeViewTypeConfigs(live, aliasResolutions);
+    for (const item of normalizedLive) {
+      const aliases = aliasById.Get(item.viewTypeId)?.Aliases ?? [];
+      merged = UpsertViewTypeConfig(merged, item.viewTypeId, { ...item.config }, 'merge', aliases);
     }
-    for (const item of live) {
-      const prev = byId.Get(item.viewTypeId);
-      if (prev) {
-        byId.Set(item.viewTypeId, { viewTypeId: prev.viewTypeId, config: { ...prev.config, ...item.config } });
-      } else {
-        byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...item.config } });
-      }
-    }
-    return Array.from(byId.Values());
+    return merged;
   }
 
   private resolveDefaultModeFromActiveViewType(): MJUserViewEntity_IDisplayState['defaultMode'] | undefined {

@@ -6,7 +6,7 @@ import { URL } from 'url';
 import { z } from 'zod';
 import { DataSourceInfo, ProviderInfo } from './types';
 import sql from 'mssql';
-import { DatabaseProviderBase, GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from '@memberjunction/core';
+import { DatabaseProviderBase } from '@memberjunction/core';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 
 const gzip = promisify(gzipCallback);
@@ -151,13 +151,19 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
 }
 
 
+  export type PoolQueryParameters = unknown[];
+  export type PoolQueryResultRows = Record<string, unknown>[];
+  export type QueryEnabledConnectionPool = sql.ConnectionPool & {
+    query: (sql: string, params?: PoolQueryParameters) => Promise<PoolQueryResultRows>; // case-violation-ok-legacy-back-compat: preserves TypeORM-compatible query method contract expected by external callers
+  };
+
   /**
    * Returns the read-only data source if it exists, otherwise returns the read-write data source if options is not provided or if options.allowFallbackToReadWrite is true.
    * @param dataSources 
    * @param options 
    * @returns 
    */
-  export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): QueryEnabledConnectionPool {
     const readOnlyDataSource = dataSources.find((ds) => ds.type === 'Read-Only');
     if (readOnlyDataSource) {
       return ExtendConnectionPoolWithQuery(readOnlyDataSource.dataSource);
@@ -238,7 +244,7 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * @param dataSources 
    * @returns 
    */
-  export function GetReadWriteDataSource(dataSources: DataSourceInfo[]): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  export function GetReadWriteDataSource(dataSources: DataSourceInfo[]): QueryEnabledConnectionPool {
     const readWriteDataSource = dataSources.find((ds) => ds.type === 'Read-Write');
     if (readWriteDataSource) {
       return ExtendConnectionPoolWithQuery(readWriteDataSource.dataSource);
@@ -246,83 +252,37 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
     throw new Error('No suitable read-write data source found');
   }
 
+  export type PoolQueryExecutor = (pool: sql.ConnectionPool, query: string, parameters?: PoolQueryParameters) => Promise<PoolQueryResultRows>;
+  const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
+
+  /**
+   * Registers the SQL pool query executor used by {@link ExtendConnectionPoolWithQuery} so
+   * `pool.query()` routes through `SQLServerDataProvider.ExecuteSQLWithPool` (with native RLS
+   * session stamping). Invoked by `MJServer.serve()` and during `SQLServerDataProvider.Config()`.
+   */
+  export function RegisterPoolQueryExecutor(executor: PoolQueryExecutor): void {
+    GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] = executor;
+  }
+
   /**
    * Extends a ConnectionPool with a query method that returns results in the format expected by generated code
    * This provides backwards compatibility with code that expects TypeORM-style query results
    */
-  export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
-    const extendedPool = pool as any;
-    extendedPool.query = async (sqlQuery: string, parameters?: any): Promise<any[]> => {
-      const request = new sql.Request(pool);
-      // Add parameters if provided
-      if (parameters) {
-        if (Array.isArray(parameters)) {
-          parameters.forEach((value, index) => {
-            request.input(`p${index}`, value);
-          });
-          // Replace ? with @p0, @p1, etc. in the query
-          let paramIndex = 0;
-          sqlQuery = sqlQuery.replace(/\?/g, () => `@p${paramIndex++}`);
-        }
+  export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): QueryEnabledConnectionPool {
+    const extendedPool = pool as QueryEnabledConnectionPool;
+    extendedPool.query = async (sqlQuery: string, parameters?: PoolQueryParameters): Promise<PoolQueryResultRows> => {
+      const executor = GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] as PoolQueryExecutor | undefined;
+      if (!executor) {
+        throw new Error(
+          'ExtendConnectionPoolWithQuery requires SQLServerDataProvider.Config(), serve(), or RegisterPoolQueryExecutor() to initialize before calling pool.query().'
+        );
       }
-      const startTime = performance.now();
-      const notifyPoolSqlObservers = (rowCount: number, errorMessage?: string): void => {
-        if (typeof IsDiagnosticCaptureSuppressed === 'function' && IsDiagnosticCaptureSuppressed()) {
-          return;
-        }
-        const observers = GetGlobalObjectStore()?.['___MJ_SQL_OBSERVERS___'] as
-          | Set<{ onSqlExecuted: (obs: Record<string, unknown>) => void }>
-          | undefined;
-        if (!observers || observers.size === 0) {
-          return;
-        }
-        const ctx = typeof GetDiagnosticContext === 'function' ? GetDiagnosticContext() : undefined;
-        const obs: Record<string, unknown> = {
-          ts: Date.now(),
-          sql: sqlQuery,
-          parameterTypes: Array.isArray(parameters)
-            ? parameters.map((v, idx) => ({
-                name: `p${idx}`,
-                sqlType: v === null ? 'null' : typeof v,
-                byteLength: typeof v === 'string' ? v.length : 0,
-              }))
-            : [],
-          durationMs: performance.now() - startTime,
-          rowCount,
-          isMutation: false,
-          description: 'ConnectionPool.query',
-          ...(errorMessage ? { errorMessage } : {}),
-          ...(ctx
-            ? {
-                diagnosticContext: ctx,
-                sessionId: ctx.sessionId ?? ctx.SessionID,
-                traceId: ctx.traceId ?? ctx.TraceID,
-                spanId: ctx.spanId ?? ctx.SpanID,
-              }
-            : {}),
-        };
-        for (const observer of observers) {
-          try {
-            observer.onSqlExecuted(obs);
-          } catch {
-            // Observer errors must never affect SQL execution
-          }
-        }
-      };
-      try {
-        const result = await request.query(sqlQuery);
-        const rows = result.recordset || [];
-        notifyPoolSqlObservers(rows.length);
-        return rows;
-      } catch (err) {
-        notifyPoolSqlObservers(0, err instanceof Error ? err.message : String(err));
-        throw err;
-      }
+      return executor(pool, sqlQuery, Array.isArray(parameters) ? parameters : undefined);
     };
     return extendedPool;
   }
 
 /** @deprecated Use {@link ExtendConnectionPoolWithQuery}. */
-export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): QueryEnabledConnectionPool {
   return ExtendConnectionPoolWithQuery(pool);
 }

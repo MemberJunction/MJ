@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import { ViewTypeEngine } from '../view-types';
 import { MJGlobal } from '@memberjunction/global';
 import { createFakeProvider, renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../module';
@@ -13,8 +14,10 @@ import {
 import {
   CancelDataExplorerLayoutPrefs,
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
+  GRID_DENSITY_ROW_HEIGHT,
 } from '@memberjunction/viewing-core';
-import { ViewWorkspaceComponent } from './view-workspace.component';
+import { WORKSPACE_FAVORITE_VIEWS_SETTING_KEY } from './pinned-views.helper';
+import { ViewWorkspaceComponent, type WorkspaceFavoriteViewToggledEvent } from './view-workspace.component';
 
 @Component({
   standalone: true,
@@ -83,25 +86,43 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     const comp = f.componentInstance as ViewWorkspaceComponent;
     expect(comp.Density).toBe('spacious');
     expect(comp.DetailWidth).toBe(510);
+    expect(comp.InnerViewerConfig.gridDensity).toBe('spacious');
+    expect(comp.InnerViewerConfig.gridShowDensitySelector).toBe(true);
     expect(comp.InnerViewerConfig.gridRowHeight).toBe(52);
   });
 
-  it('switches grid density via toolbar pill buttons and persists debounced layout settings to UserInfoEngine', async () => {
+  it('does NOT render density buttons in the outer workspace toolbar and syncs Grid plugin density changes via OnAfterViewTypeConfigChange', async () => {
+    const entity = makeEntity();
+    const savedView = {
+      ID: '12345678-1234-4123-8123-1234567890ab',
+      EntityID: entity.ID,
+      Name: 'Grid View',
+      UserCanEdit: true,
+    } as unknown as MJUserViewEntityExtended;
     const f = renderComponentFixture(ViewWorkspaceComponent, {
       imports: [EntityViewerModule],
-      inputs: { Entity: makeEntity(), Density: 'comfortable', Provider: createFakeProvider() },
+      inputs: { Entity: entity, SelectedView: savedView, Density: 'comfortable', Provider: createFakeProvider() },
     });
     const comp = f.componentInstance as ViewWorkspaceComponent;
     const densityChanges = capture(comp.DensityChange);
 
-    const compactBtn = query(f, '[data-density="compact"]') as HTMLButtonElement;
-    expect(compactBtn).not.toBeNull();
-    compactBtn.click();
+    // Outer workspace toolbar must NOT contain grid density controls
+    expect(query(f, '.workspace-toolbar .workspace-density-group')).toBeNull();
+    expect(query(f, '.workspace-toolbar [data-density]')).toBeNull();
+
+    // Grid plugin renderer emits configChanged with density + rowHeight -> workspace syncs without dirtying saved view
+    comp.OnAfterViewTypeConfigChange({
+      ViewTypeID: 'grid-type-id',
+      Config: { density: 'compact', rowHeight: GRID_DENSITY_ROW_HEIGHT.compact },
+      Cancel: false,
+    });
     f.detectChanges(false);
 
     expect(comp.Density).toBe('compact');
+    expect(comp.InnerViewerConfig.gridDensity).toBe('compact');
     expect(comp.InnerViewerConfig.gridRowHeight).toBe(28);
     expect(densityChanges).toEqual(['compact']);
+    expect(comp.ViewModified).toBe(false);
 
     await vi.advanceTimersByTimeAsync(450);
     const saved = JSON.parse(settingsStore.get(DATA_EXPLORER_LAYOUT_PREFS_KEY) ?? '{}');
@@ -155,7 +176,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     newBtn.click();
     expect(saveAsListSpy.length).toBe(1);
     expect(newStdSpy.length).toBe(1);
-    expect(queryAll(f, '.workspace-density-group button').length).toBe(3);
+    expect(query(f, '.workspace-toolbar .workspace-density-group')).toBeNull();
   });
 
   it('handles Just Ask AddColumns, RemoveColumns, ClearFilter, OrderBy, and Chart/Pivot GroupBy while preserving existing filters', () => {
@@ -1745,5 +1766,352 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders the Favorite View star button only for saved views, persists DataExplorer.PinnedViews.v1, emits FavoriteViewToggled, and rolls back on failure', async () => {
+    const entity = makeEntity();
+    const viewId = 'F1111111-1111-4111-8111-111111111111';
+    const savedView = {
+      ID: viewId,
+      EntityID: entity.ID,
+      Name: 'Quarterly Revenue Chart',
+      UserCanEdit: true,
+    } as unknown as MJUserViewEntityExtended;
+
+    // 1. Default (unsaved) view hides the favorite star button
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Entity: entity, Provider: createFakeProvider() },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
+
+    // 2. Selecting a saved view renders the star button in unfavorited state
+    comp.SelectedView = savedView;
+    f.detectChanges(false);
+
+    const favBtn = query(f, '[data-testid="workspace-favorite-view-btn"]') as HTMLButtonElement | null;
+    expect(favBtn).not.toBeNull();
+    expect(favBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(favBtn!.classList.contains('is-favorited')).toBe(false);
+
+    // 3. Clicking favorite persists to UserInfoEngine ('DataExplorer.PinnedViews.v1') and emits FavoriteViewToggled
+    const events = capture<WorkspaceFavoriteViewToggledEvent>(comp.FavoriteViewToggled);
+    favBtn!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(true);
+    expect(favBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(favBtn!.classList.contains('is-favorited')).toBe(true);
+    expect(JSON.parse(settingsStore.get(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY) ?? '[]')).toEqual([viewId.toLowerCase()]);
+    expect(events).toEqual([{ ViewID: viewId, IsFavorited: true }]);
+
+    // 4. Case-insensitive UUID check on reload/re-selection restores favorited state
+    settingsStore.set(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY, JSON.stringify([viewId.toLowerCase()]));
+    comp.SelectedView = null;
+    f.detectChanges(false);
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
+    comp.SelectedView = { ...savedView, ID: viewId.toUpperCase() } as unknown as MJUserViewEntityExtended;
+    f.detectChanges(false);
+    expect(comp.IsCurrentViewFavorited).toBe(true);
+
+    // 5. Clicking again unfavorites cleanly
+    const favBtn2 = query(f, '[data-testid="workspace-favorite-view-btn"]') as HTMLButtonElement;
+    favBtn2.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(false);
+    expect(favBtn2.getAttribute('aria-pressed')).toBe('false');
+    expect(JSON.parse(settingsStore.get(WORKSPACE_FAVORITE_VIEWS_SETTING_KEY) ?? '[]')).toEqual([]);
+    expect(events).toEqual([
+      { ViewID: viewId, IsFavorited: true },
+      { ViewID: viewId.toUpperCase(), IsFavorited: false },
+    ]);
+
+    // 6. Persistence failure rolls back optimistic state and does not emit FavoriteViewToggled
+    vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockResolvedValueOnce(false);
+    favBtn2.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(comp.IsCurrentViewFavorited).toBe(false);
+    expect(events).toHaveLength(2);
+
+    // 7. ShowFavoriteButton=false hides the button even for a saved view
+    f.componentRef.setInput('ShowFavoriteButton', false);
+    f.detectChanges(false);
+    expect(query(f, '[data-testid="workspace-favorite-view-btn"]')).toBeNull();
+  });
+
+  it('applies validated Just Ask ViewTypeConfigJson into the active ViewType while preserving existing filter pills', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+    const selectSpy = vi.spyOn(viewer, 'SelectViewTypeByName');
+
+    // First set an active AI filter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'active contacts',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      SmartFilterPrompt: 'Active contacts',
+      UserExplanation: 'Filtered to Active contacts.',
+    });
+
+    // Then apply a complex Pivot ViewTypeConfigJson without modifying the filter
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'pivot by status with heatmap',
+      WhereClause: '',
+      HasWhereClauseChange: false,
+      ViewTypeName: 'Pivot',
+      ViewTypeConfigJson: JSON.stringify({
+        rowFields: ['Status'],
+        cellVisualization: 'heatmap',
+        showGrandTotals: true,
+        showSubtotals: true,
+      }),
+      UserExplanation: 'Switched to Pivot grouped by Status with heatmap shading.',
+    });
+
+    // Filter pill stays intact while Pivot typed config is forwarded cleanly
+    expect(comp.EffectiveSmartFilterPrompt).toBe('Active contacts');
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      'Pivot',
+      {
+        rowFields: ['Status'],
+        cellVisualization: 'heatmap',
+        showGrandTotals: true,
+        showSubtotals: true,
+      },
+      { persist: false }
+    );
+  });
+
+  it('converts date-bucketed DateRanges in OnDrilldownToGridRequested into gte/lt CompositeFilterDescriptor filters and switches to Grid', () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+    const selectSpy = vi.spyOn(viewer, 'SelectViewTypeByName');
+
+    // Combined categorical + date-bucketed slice (e.g., Pivot cell Status = 'Active' AND OrderDate = '2025-10')
+    comp.OnDrilldownToGridRequested({
+      Filters: [
+        { Field: 'Status', Value: 'Active', IsBlank: false },
+        { Field: 'OrderDate', Value: '2025-10', IsBlank: false },
+      ],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01' },
+      ],
+      SqlFilter: "[Status] = 'Active' AND ([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')",
+      Label: 'Active · 2025-10',
+    });
+
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        { field: 'Status', operator: 'eq', value: 'Active' },
+        { field: 'OrderDate', operator: 'gte', value: '2025-10-01' },
+        { field: 'OrderDate', operator: 'lt', value: '2025-11-01' },
+      ],
+    });
+    expect(selectSpy).toHaveBeenLastCalledWith('Grid');
+
+    // Negated date range (e.g. excluding a rolled-up date bucket) emits an OR outside-range group
+    comp.OnDrilldownToGridRequested({
+      Filters: [],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2025-10-01', EndExclusiveDate: '2025-11-01', Negate: true },
+      ],
+      Label: 'Other',
+    });
+
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        {
+          logic: 'or',
+          filters: [
+            { field: 'OrderDate', operator: 'lt', value: '2025-10-01' },
+            { field: 'OrderDate', operator: 'gte', value: '2025-11-01' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('P1-3: OnSaveDefaultViewSettings applies Chart ViewTypeID + Donut config onto live viewer and writes them to UserInfoEngine.SetSetting', async () => {
+    const chartViewTypeId = '01F114F2-FABF-4873-B278-93CD1C6C45FB';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSetting');
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    await comp.OnSaveDefaultViewSettings({
+      Name: 'Default',
+      Description: '',
+      IsShared: false,
+      SaveAsNew: false,
+      Columns: [{ fieldId: 'f2', fieldName: 'Name', displayName: 'Name', visible: true, width: null, orderIndex: 0, field: entity.Fields[1] }],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      ViewTypeID: chartViewTypeId,
+      ViewTypeConfigs: [
+        { viewTypeId: chartViewTypeId, config: { chartType: 'donut', categoryField: 'Status' } },
+      ],
+    });
+
+    const viewerSettingKey = `mj.entityViewer.${entity.ID.toLowerCase()}.view`;
+    const viewerWriteCall = [...setSettingSpy.mock.calls].reverse().find(([key]) => key === viewerSettingKey);
+    expect(viewerWriteCall).toBeDefined();
+    const persisted = JSON.parse(viewerWriteCall![1] as string) as {
+      viewTypeId: string | null;
+      viewTypeConfigs: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    };
+    expect(persisted.viewTypeId?.toLowerCase()).toBe(chartViewTypeId.toLowerCase());
+    const chartCfg = persisted.viewTypeConfigs.find(
+      (c) => c.viewTypeId.toLowerCase() === chartViewTypeId.toLowerCase()
+    );
+    expect(chartCfg?.config['chartType']).toBe('donut');
+    expect(chartCfg?.config['categoryField']).toBe('Status');
+  });
+
+  it('P1-12 & P2: compiles negated date-bucket Other without scalar neq and deduplicates legacy alias + UUID viewTypeConfigs on save', async () => {
+    const chartViewTypeId = '01F114F2-FABF-4873-B278-93CD1C6C45FB';
+    const chartViewTypeStub = {
+      ID: chartViewTypeId,
+      Name: 'Chart',
+      DisplayName: 'Chart',
+      DriverClass: 'ChartViewType',
+    } satisfies Pick<MJViewTypeEntity, 'ID' | 'Name' | 'DisplayName' | 'DriverClass'> as unknown as MJViewTypeEntity;
+    vi.spyOn(ViewTypeEngine.Instance, 'ViewTypes', 'get').mockReturnValue([chartViewTypeStub]);
+
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const savedView = {
+      ID: 'D2222222-2222-4222-8222-222222222222',
+      EntityID: entity.ID,
+      Name: 'Alias Dedup View',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      SmartFilterExplanation: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: chartViewTypeId,
+      DisplayState: null,
+      DisplayStateObject: {
+        defaultMode: 'grid' as const,
+        viewTypeConfigs: [
+          { viewTypeId: 'ChartViewType', config: { chartType: 'bar', categoryField: 'Status' } },
+        ],
+      },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: savedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    // P1-12: Even if Filters carries ExcludeValues alongside negated DateRanges for the same field,
+    // no invalid scalar `neq` filter is emitted!
+    comp.OnDrilldownToGridRequested({
+      Filters: [{ Field: 'OrderDate', Value: null, IsBlank: false, ExcludeValues: ['2026-Q1'] }],
+      DateRanges: [
+        { Field: 'OrderDate', StartDate: '2026-01-01', EndExclusiveDate: '2026-04-01', Negate: true },
+      ],
+      Label: 'Other',
+    });
+    expect(comp.ActiveDraftFilter).toEqual({
+      logic: 'and',
+      filters: [
+        {
+          logic: 'or',
+          filters: [
+            { field: 'OrderDate', operator: 'lt', value: '2026-01-01' },
+            { field: 'OrderDate', operator: 'gte', value: '2026-04-01' },
+          ],
+        },
+      ],
+    });
+
+    // P2: Saving Studio config with canonical UUID deduplicates the legacy 'ChartViewType' alias entry
+    await comp.OnSaveView({
+      Name: 'Alias Dedup View',
+      Description: '',
+      IsShared: false,
+      SaveAsNew: false,
+      Columns: [],
+      SortField: null,
+      SortDirection: 'asc',
+      SortItems: [],
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      FilterState: null,
+      AggregatesConfig: null,
+      ViewTypeID: chartViewTypeId,
+      ViewTypeConfigs: [
+        { viewTypeId: chartViewTypeId, config: { chartType: 'donut' } },
+      ],
+    });
+
+    const savedConfigs = savedView.DisplayStateObject?.viewTypeConfigs ?? [];
+    expect(savedConfigs).toHaveLength(1);
+    expect(savedConfigs[0].viewTypeId.toLowerCase()).toBe(chartViewTypeId.toLowerCase());
+    expect(savedConfigs[0].config['chartType']).toBe('donut');
+    expect(savedConfigs[0].config['categoryField']).toBe('Status');
   });
 });

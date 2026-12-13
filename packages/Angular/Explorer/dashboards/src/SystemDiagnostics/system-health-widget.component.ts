@@ -73,7 +73,7 @@ function formatByteSize(bytes: number): string {
  * local cache efficiency, telemetry insights, and recent error log signals across
  * `home`, `dashboard`, and `tray` surfaces.
  */
-@RegisterClass(BaseDashboardPart, SYSTEM_HEALTH_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'SystemHealthWidget')
 @Component({
     standalone: true,
     selector: 'mj-system-health-widget',

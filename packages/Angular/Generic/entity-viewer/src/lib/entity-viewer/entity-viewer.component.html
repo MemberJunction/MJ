@@ -80,7 +80,7 @@
     <div
       class="loading-container"
       data-testid="viewer-loading-container"
-      [hidden]="!((IsResolvingViewType && !!EffectiveEntity) || (IsLoading && FilteredRecords.length === 0))">
+      [hidden]="!((IsResolvingViewType && !!EffectiveEntity) || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0))">
       <mj-loading [text]="LoadingMessage" size="medium"></mj-loading>
     </div>
 
@@ -99,7 +99,7 @@
 
     <!-- Empty state: no records found. Suppressed while resolving view type or while a plug-in is active —
          every plug-in renders its own empty/loading state, so the container never shows a generic "no records" over it. -->
-    @if (EffectiveEntity && FilteredRecords.length === 0 && !IsLoading && !IsResolvingViewType && !IsDynamicViewActive) {
+    @if (EffectiveEntity && FilteredRecords.length === 0 && !IsLoading && !IsInitialLoadPending && !IsResolvingViewType && !IsDynamicViewActive) {
       <mj-empty-state
         class="empty-state-fill"
         [Variant]="IsNoRecordsFiltered ? 'no-results' : 'empty'"
@@ -108,8 +108,9 @@
 
     <!-- Plug-in (dynamic) view renderer host — the ONLY render path. The active descriptor's
          RendererComponent is created into #dynamicViewHost via ViewContainerRef and fed the generic
-         IViewRenderer contract. Hidden while resolving the initial view type so Grid never flashes before Chart/Kanban/Pivot. -->
-    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="!EffectiveEntity || IsResolvingViewType">
+         IViewRenderer contract. Hidden while resolving the initial view type or awaiting initial data so
+         Grid never flashes before Chart/Kanban/Pivot and analytical views never flash empty before load. -->
+    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="!EffectiveEntity || IsResolvingViewType || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)">
       <ng-template #dynamicViewHost></ng-template>
     </div>
   </div>
