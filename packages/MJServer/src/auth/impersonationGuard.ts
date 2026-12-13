@@ -150,6 +150,7 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Magic Link Redemptions',
     'MJ: Artifact Guest Share Links',
     'MJ: Public Links',
+    'MJ: Page Domains',
     'MJ: List Invitations',
 ]);
 
