@@ -1,7 +1,7 @@
 # Azure Regression Runner
 
-- **Status:** Active implementation
-- **Date:** December 10, 2026
+- **Status:** Ready for merge
+- **Date:** December 12, 2026
 - **Depends on:** the two-lane regression suite (`docker/regression/lanes`, with `run-target.sh`). Build step 0 puts it into the sources of each target.
 - **Repos:** MJ (workflow, Azure templates, VM scripts). Azure and GitHub organization settings are outside the repo.
 
@@ -12,7 +12,7 @@ The GitHub Actions of `MemberJunction/MJ` run the two-lane regression suite on o
 | Starts from | A schedule on `next`, or a manual start |
 | Runs on | One Linux VM, deallocated between runs |
 | Azure secret in GitHub | None. The login uses OIDC |
-| Azure cost | About $88 a month with the disks, or about $32 on Spot |
+| Azure cost | About $70–$95 a month with 256 GiB Premium SSD v2 at regular price |
 
 ## 1. How it fits together
 
@@ -63,7 +63,7 @@ All resources live in one resource group (`rg-mj-regression-test`) in the dedica
 | Resource | Setting | Why |
 |---|---|---|
 | Subscription & resource group | `MJ_Regression_Test_Runner` / `rg-mj-regression-test` | Dedicated billing, Owner scope for custom RBAC, one budget, one group to manage |
-| VM | `vm-mj-regression-test`, Ubuntu 24.04 LTS, `Standard_D8as_v7` (8 vCPU, 32 GB), availability zone 1 | The stack and Chromium use about 16 GB; the image build uses all cores. The zone is necessary for the Premium SSD v2 data disk. Size is confirmed by measurement (build step 4) |
+| VM | `vm-mj-regression-test`, Ubuntu 24.04 LTS, `Standard_D8as_v7` (8 vCPU, 32 GB), availability zone 1 | Confirmed by measurement: peak RAM is 14.1–14.7 GiB of 32 GB, and the deduplicated build + stack start + script lane completes in ~152 minutes. The zone is necessary for the Premium SSD v2 data disk |
 | OS disk | 64 GB Standard SSD | System only |
 | Data disk | 256 GiB Premium SSD v2, mounted at `/data`. 3,000 IOPS and 125 MB/s are included at any size | Docker data root, the images and build cache of each target (`next`, `edge`, `lts`), the permanent clone, the target worktrees and the results |
 | Key Vault | `kv-mjreg-<unique>` (access policies) | Holds all stack secrets (`env=<NAME>` tags). Read by the VM system-assigned identity (root only; IMDS is blocked for `runner` and containers) |
@@ -203,13 +203,13 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 2. **Azure authentication:** User-assigned managed identity in `main.bicep` with OIDC federated credential (`repo:MemberJunction/MJ:environment:regression`) and a VM-scoped custom role.
 3. **Where secrets live:** Stack and model API secrets stay in Azure Key Vault. GitHub environment `regression` stores only `RUNNER_APP_KEY`.
 4. **Runner group:** Organization runner group `mj-regression-test` scoped to `MemberJunction/MJ` and `.github/workflows/regression-targets.yml`.
+5. **VM size, disk size, and pricing model:** `Standard_D8as_v7` (8 vCPU, 32 GB), 256 GiB Premium SSD v2 (55% used after deduplicated build), and regular pricing (no eviction risk, well within the $150/month budget).
 
-### Open after measurement (build step 4)
+### Open follow-ups
 
-1. **Spot or regular price.** Regular pricing is active now. Spot lowers VM compute cost by about 80% (~$52/month) at the cost of occasional evictions or capacity misses; changing Spot requires recreating the VM.
-2. **VM and disk size.** Currently `Standard_D8as_v7` with 256 GiB Premium SSD v2; confirm after three full runs.
-3. **Who is told about a failed night.** The run page and GitHub notice to the workflow owner, or also a message to a team channel.
-4. **A commit that failed.** The skip rule checks the last successful night run, so a commit with a failed test runs again each night until `next` changes. The alternative is to run each commit once.
+1. **Who is told about a failed night.** Currently the workflow run page and GitHub notice to the workflow owner; optional team channel notification can be added later.
+2. **A commit that failed.** The skip rule checks the last successful night run, so a commit with a failed test runs again each night until `next` changes.
+3. **Automated PRs for newly recorded replay scripts.** The LLM lane exports updated scripts and `script-pr-body.md` into the 30-day artifact; opening a PR automatically from CI is not enabled yet.
 
 ### Not in this design
 

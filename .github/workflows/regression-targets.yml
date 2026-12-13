@@ -14,12 +14,6 @@ on:
         description: 'script,llm or script or llm'
         default: 'script,llm'
         required: true
-  # Temporary pre-merge test trigger on CB-azure-regression-runner; remove before merging to next.
-  push:
-    branches:
-      - CB-azure-regression-runner
-    paths:
-      - docker/regression/azure/.workflow-test-trigger
 
 permissions:
   contents: read
@@ -64,9 +58,6 @@ jobs:
             last="$(gh run list -R "$GITHUB_REPOSITORY" -w regression-targets.yml -e schedule \
               -s success -L 1 --json headSha -q '.[0].headSha // empty')"
             [ "$last" = "$GITHUB_SHA" ] && targets="${targets/next/}"
-          elif [ "$EVENT_NAME" = push ]; then
-            targets=next
-            lanes=script
           fi
           targets="$(echo "$targets" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')"
           for t in $targets; do
