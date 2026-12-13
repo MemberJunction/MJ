@@ -5,6 +5,8 @@ export * from './SendToAudience';
 export * from './CalendarEventLinks';
 export * from './DefaultCommunicationPrincipal';
 export * from './CommunicationSendService';
+export * from './ConsentService';
+export * from './SuppressionListService';
 export * from './CommsActivityWorker';
 export * from './InboundCommsTypes';
 export * from './InboundCommsIngressGuard';

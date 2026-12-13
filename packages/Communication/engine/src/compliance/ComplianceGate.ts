@@ -1,16 +1,21 @@
 import { MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+  BaseCommunicationConsentBridge,
   BaseComplianceRule,
+  BridgeConsentDecision,
   CommunicationEngineBase,
   ComplianceAuditSnapshot,
   ComplianceEvalContext,
   ComplianceGateResult,
   ComplianceObligations,
   ComplianceRuleOutcome,
+  ConsentBridgeEvaluationContext,
   EnforcementMode,
   MessageClass,
+  PrincipalRecordRef,
   SuppressionReason,
 } from '@memberjunction/communication-types';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJCommunicationSuppressionEntity } from '@memberjunction/core-entities';
 import { JurisdictionResolver } from './JurisdictionResolver';
 import type { QuietHoursEvalContext } from './rules/QuietHoursRuleDriver';
@@ -38,6 +43,10 @@ export interface ComplianceGateEvalOptions {
   InstanceEnforcementMode?: EnforcementMode;
   /** Unsubscribe link to place in the returned obligations, when already known. */
   UnsubscribeURL?: string;
+  /** Pre-evaluated decisions from dynamically discovered `BaseCommunicationConsentBridge` drivers. */
+  ExternalConsentDecisions?: BridgeConsentDecision[];
+  /** Pre-evaluated external decisions for `ctx.OwnerPrincipal` (Agent endpoints). */
+  OwnerExternalConsentDecisions?: BridgeConsentDecision[];
 }
 
 interface SuppressionEvaluation {
@@ -171,12 +180,14 @@ export class ComplianceGate {
       );
     }
 
-    // Step 3: Preferences & Option B override
+    // Step 3: Preferences, Owner-Principal Inheritance, External Bridges & Option B override
     const prefBlock = this.evaluatePreferences(
       ctx,
       suppressionResult.OverridableBlock,
       regimeResult.MergedRules,
       auditSnapshot,
+      options.ExternalConsentDecisions,
+      options.OwnerExternalConsentDecisions,
     );
     if (prefBlock) {
       return this.applyEnforcementMode({
@@ -217,6 +228,72 @@ export class ComplianceGate {
       Obligations: regimeResult.Obligations,
       AuditSnapshot: auditSnapshot,
     };
+  }
+
+  /**
+   * Asynchronous convenience wrapper that dynamically discovers registered
+   * {@link BaseCommunicationConsentBridge} instances via `ClassFactory`, evaluates external
+   * consent for both `ctx.Principal` and `ctx.OwnerPrincipal` (if present), and delegates to
+   * {@link Evaluate}.
+   */
+  public async EvaluateWithBridges(
+    ctx: ComplianceEvalContext,
+    options: ComplianceGateEvalOptions & {
+      ContextUser: UserInfo;
+      Provider?: IMetadataProvider;
+      EntityName?: string;
+      OwnerEntityName?: string;
+    },
+  ): Promise<ComplianceGateResult> {
+    const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge);
+    const bridges: BaseCommunicationConsentBridge[] = [];
+    const seenKeys = new Set<string>();
+    for (const reg of registrations) {
+      const inst = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
+        BaseCommunicationConsentBridge,
+        reg.Key,
+      );
+      if (!inst || !inst.BridgeKey) continue;
+      const key = inst.BridgeKey.trim().toLowerCase();
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      bridges.push(inst);
+    }
+
+    const evalForPrincipal = async (
+      principal: PrincipalRecordRef | undefined,
+      entityName?: string,
+    ): Promise<BridgeConsentDecision[]> => {
+      if (!principal || bridges.length === 0) return [];
+      const matching = bridges.filter((b) => b.AppliesToEntity(principal.EntityID, entityName));
+      const decisions: BridgeConsentDecision[] = [];
+      const bridgeCtx: ConsentBridgeEvaluationContext = {
+        Principal: principal,
+        EntityName: entityName,
+        ChannelID: ctx.ChannelID,
+        PreferenceID: ctx.Preference?.ID ?? null,
+        SenderID: ctx.Sender.ID,
+        MessageClass: ctx.MessageClass,
+        ContextUser: options.ContextUser,
+        Provider: options.Provider,
+      };
+      for (const b of matching) {
+        const res = await b.EvaluateExternalConsent(bridgeCtx);
+        decisions.push({ BridgeKey: b.BridgeKey, Result: res });
+      }
+      return decisions;
+    };
+
+    const [externalDecisions, ownerDecisions] = await Promise.all([
+      options.ExternalConsentDecisions ?? evalForPrincipal(ctx.Principal, options.EntityName),
+      options.OwnerExternalConsentDecisions ?? evalForPrincipal(ctx.OwnerPrincipal, options.OwnerEntityName),
+    ]);
+
+    return this.Evaluate(ctx, {
+      ...options,
+      ExternalConsentDecisions: externalDecisions,
+      OwnerExternalConsentDecisions: ownerDecisions,
+    });
   }
 
   private evaluateEndpointStatus(
@@ -304,6 +381,14 @@ export class ComplianceGate {
       s.EntityID !== null &&
       UUIDsEqual(s.EntityID, ctx.Principal.EntityID) &&
       s.RecordID === ctx.Principal.RecordID
+    ) {
+      return true;
+    }
+    if (
+      ctx.OwnerPrincipal &&
+      s.EntityID !== null &&
+      UUIDsEqual(s.EntityID, ctx.OwnerPrincipal.EntityID) &&
+      s.RecordID === ctx.OwnerPrincipal.RecordID
     ) {
       return true;
     }
@@ -450,7 +535,59 @@ export class ComplianceGate {
     overridableSuppression: MJCommunicationSuppressionEntity | undefined,
     mergedRules: Record<string, Record<string, unknown>>,
     auditSnapshot: ComplianceAuditSnapshot,
+    externalDecisions?: BridgeConsentDecision[],
+    ownerExternalDecisions?: BridgeConsentDecision[],
   ): { Reason: string; Detail: string; SuppressionID?: string } | null {
+    // Inherit owner opt-outs onto Agent endpoints (even before local preference evaluation)
+    if (ctx.OwnerPrincipal && ctx.OwnerPrincipalPreference) {
+      if (ctx.OwnerPrincipalPreference.State === 'Opted Out') {
+        return {
+          Reason: 'OptedOut',
+          Detail: `Owner principal (${ctx.OwnerPrincipal.EntityID}:${ctx.OwnerPrincipal.RecordID}) opted out of preference '${ctx.Preference?.Name ?? ctx.OwnerPrincipalPreference.CommunicationPreferenceID}'`,
+        };
+      }
+      if (
+        ctx.OwnerPrincipalPreference.State === 'Pending' &&
+        (ctx.MessageClass === 'Marketing' || ctx.MessageClass === 'Operational')
+      ) {
+        return {
+          Reason: 'DoubleOptInPending',
+          Detail: 'Owner principal double opt-in confirmation is pending',
+        };
+      }
+    }
+
+    const ownerBridgeBlock = this.pickMostRecentBridgeOptOut(
+      ownerExternalDecisions,
+      ctx.OwnerPrincipalPreference?.ConsentAt,
+      ctx.MessageClass,
+    );
+    if (ownerBridgeBlock) {
+      return {
+        Reason: ownerBridgeBlock.Result.Reason ?? 'ExternalOptOut',
+        Detail:
+          ownerBridgeBlock.Result.Detail ??
+          `Owner principal opted out via external consent bridge '${ownerBridgeBlock.BridgeKey}'`,
+      };
+    }
+
+    const externalDecision = this.pickMostRecentBridgeDecision(
+      externalDecisions,
+      ctx.PrincipalPreference?.ConsentAt,
+    );
+    if (
+      externalDecision &&
+      externalDecision.Result.State === 'Opted Out' &&
+      (ctx.MessageClass !== 'Transactional' || Boolean(ctx.Preference))
+    ) {
+      return {
+        Reason: externalDecision.Result.Reason ?? 'ExternalOptOut',
+        Detail:
+          externalDecision.Result.Detail ??
+          `Blocked by external consent bridge '${externalDecision.BridgeKey}'`,
+      };
+    }
+
     if (!ctx.Preference) {
       if (overridableSuppression) {
         return {
@@ -530,6 +667,10 @@ export class ComplianceGate {
       ctx.PrincipalAttributes?.IsExistingCustomer === true;
 
     if (!isSoftOptInAllowed && ctx.Preference.DefaultState === 'Opted Out') {
+      if (externalDecision && externalDecision.Result.State === 'Opted In') {
+        auditSnapshot.OverrideApplied = `Bridge:${externalDecision.BridgeKey}`;
+        return null;
+      }
       return {
         Reason: 'OptedOut',
         Detail: `Preference '${ctx.Preference.Name}' defaults to Opted Out`,
@@ -537,6 +678,38 @@ export class ComplianceGate {
     }
 
     return null;
+  }
+
+  private pickMostRecentBridgeOptOut(
+    decisions: BridgeConsentDecision[] | undefined,
+    localConsentAt: Date | null | undefined,
+    messageClass: MessageClass,
+  ): BridgeConsentDecision | undefined {
+    const picked = this.pickMostRecentBridgeDecision(decisions, localConsentAt);
+    if (!picked || picked.Result.State !== 'Opted Out') return undefined;
+    if (messageClass === 'Transactional') return undefined;
+    return picked;
+  }
+
+  private pickMostRecentBridgeDecision(
+    decisions: BridgeConsentDecision[] | undefined,
+    localConsentAt: Date | null | undefined,
+  ): BridgeConsentDecision | undefined {
+    if (!decisions || decisions.length === 0) return undefined;
+    const valid = decisions
+      .filter((d) => d.Result.HasExternalRecord && d.Result.State !== undefined)
+      .sort((a, b) => {
+        const aTime = a.Result.ConsentAt ? a.Result.ConsentAt.getTime() : 0;
+        const bTime = b.Result.ConsentAt ? b.Result.ConsentAt.getTime() : 0;
+        return bTime - aTime;
+      });
+    if (valid.length === 0) return undefined;
+    const top = valid[0];
+    // Enforce recency: a strictly newer local consent record beats an older external bridge record
+    if (localConsentAt && top.Result.ConsentAt && localConsentAt.getTime() > top.Result.ConsentAt.getTime()) {
+      return undefined;
+    }
+    return top;
   }
 
   private canApplyOptionBOverride(

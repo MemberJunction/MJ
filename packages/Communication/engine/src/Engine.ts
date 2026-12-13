@@ -21,6 +21,28 @@ import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
 import { CommunicationDispatchConfig, CommunicationSendService } from "./CommunicationSendService";
 import {
+    ConsentService,
+    type BulkImportConsentParams,
+    type BulkImportConsentResult,
+    type InitiateDoubleOptInParams,
+    type InitiateDoubleOptInResult,
+    type RecordPublicConsentParams,
+    type RecordPublicConsentResult,
+    type SyncExternalConsentParams,
+    type SyncExternalConsentResult,
+} from "./ConsentService";
+import {
+    SendToAudience,
+    type SendToAudienceParams,
+    type SendToAudienceResult,
+} from "./SendToAudience";
+import {
+    SuppressionListService,
+    type SyncSuppressionListParams,
+    type SyncSuppressionListResult,
+} from "./SuppressionListService";
+import type { BaseCommunicationConsentBridge } from "@memberjunction/communication-types";
+import {
     LOCAL_JSON_COMMUNICATION_PROVIDER_NAME,
     LoadLocalJsonCommunicationProvider,
     MJ_MOCK_COMM_DIR_ENV,
@@ -81,6 +103,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
      */
     private _providerInstanceCache: Map<string, BaseCommunicationProvider> = new Map();
     private _sendService = new CommunicationSendService();
+    private _consentService = new ConsentService();
     private _scheduledSweepTimer: ReturnType<typeof setInterval> | undefined;
     private _scheduledSweepRunning = false;
 
@@ -97,6 +120,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     public async ProcessDueScheduledLogs(
         contextUser?: UserInfo,
         batchSize = 50,
+        now: Date = new Date(),
     ): Promise<{ Processed: number; Sent: number; Failed: number; Redeferred: number }> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
@@ -109,7 +133,58 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             user,
             (name) => this.GetProvider(name),
             batchSize,
+            now,
         );
+    }
+
+    /**
+     * Initiates a Double Opt-In verification token and Pending principal preference entry with
+     * an audit log record.
+     */
+    public async InitiateDoubleOptIn(params: InitiateDoubleOptInParams): Promise<InitiateDoubleOptInResult> {
+        return this._consentService.InitiateDoubleOptIn(params);
+    }
+
+    /**
+     * Records a public or API consent decision (`Opted In` or `Opted Out`) with recency and
+     * external bridge propagation.
+     */
+    public async RecordPublicConsent(params: RecordPublicConsentParams): Promise<RecordPublicConsentResult> {
+        return this._consentService.RecordPublicConsent(params);
+    }
+
+    /**
+     * Bulk-imports timestamp-ordered historical consent entries into the consent audit log and
+     * reconciles the latest preference state.
+     */
+    public async BulkImportConsent(params: BulkImportConsentParams): Promise<BulkImportConsentResult> {
+        return this._consentService.BulkImportConsent(params);
+    }
+
+    /**
+     * Synchronizes external consent state and propagates consent change notifications via
+     * dynamically discovered `BaseCommunicationConsentBridge` implementations.
+     */
+    public async SyncExternalConsent(params: SyncExternalConsentParams): Promise<SyncExternalConsentResult> {
+        return this._consentService.SyncExternalConsent(params);
+    }
+
+    /**
+     * Performs non-destructive delta synchronization from a linked `MJ: Lists` audience into owned
+     * `MJ: Communication Suppressions` rows.
+     */
+    public async SyncSuppressionList(params: SyncSuppressionListParams): Promise<SyncSuppressionListResult> {
+        return SuppressionListService.Instance.SyncList({
+            ...params,
+            Provider: params.Provider ?? this.base.ProviderToUse,
+        });
+    }
+
+    /**
+     * Discovers registered {@link BaseCommunicationConsentBridge} implementations matching an entity.
+     */
+    public DiscoverConsentBridges(entityID?: string, entityName?: string): BaseCommunicationConsentBridge[] {
+        return this._consentService.DiscoverConsentBridges(entityID, entityName);
     }
 
     /**
@@ -243,6 +318,18 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         );
     }
 
+    /**
+     * Resolves an `AudienceSource` (subtracting optional `ExcludeSources` holdouts), injects
+     * per-recipient `CorrelationData`, supports `PreviewOnly` dry-run estimation, and fans out
+     * either via `Send()` (when `Envelope` is supplied) or `SendMessages()`.
+     */
+    public async SendToAudience(params: SendToAudienceParams): Promise<SendToAudienceResult> {
+        return SendToAudience({
+            ...params,
+            Provider: params.Provider ?? this.base.ProviderToUse,
+        });
+    }
+
     // ── Proxied cached collections (single source of truth: CommunicationEngineBase.Instance) ──
     public get BaseMessageTypes(): MJCommunicationBaseMessageTypeEntity[] { return this.base.BaseMessageTypes; }
     public get Providers(): MJCommunicationProviderEntityExtended[] { return this.base.Providers; }
@@ -323,6 +410,9 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             const messageCopy = new Message(message);
             messageCopy.To = r.To;
             messageCopy.ContextData = r.ContextData;
+            if (r.CorrelationData) {
+                messageCopy.CorrelationData = r.CorrelationData;
+            }
             const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
             results.push(result);
         }

@@ -420,7 +420,11 @@ export class FakeCommsDb {
       const row = logs.find((r) => sameText(r.ID, String(parameters[0])));
       if (!row) return [];
       const reclaimStale = Number(parameters[1]) === 1;
-      const staleBefore = Date.now() - Number(parameters[2]) * 60_000;
+      const nowUtc = parameters[3] instanceof Date ? parameters[3] : new Date();
+      const staleBefore =
+        parameters[2] instanceof Date
+          ? parameters[2].getTime()
+          : nowUtc.getTime() - Number(parameters[2]) * 60_000;
       const isStale =
         row.Status === 'In-Progress' &&
         isBlank(row.ProviderMessageID) &&
@@ -429,11 +433,11 @@ export class FakeCommsDb {
       const eligible = row.Status === 'Pending' || row.Status === 'Failed' || (reclaimStale && isStale);
       if (!eligible || !claimable(row)) return [];
       row.Status = 'In-Progress';
-      row.__mj_UpdatedAt = new Date();
+      row.__mj_UpdatedAt = nowUtc;
       return [{ ID: String(row.ID) }];
     }
     if (description === 'CommunicationSendService.claimDueDeferredLogs') {
-      const now = new Date();
+      const now = parameters[1] instanceof Date ? parameters[1] : new Date();
       const due = logs
         .filter((r) => r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)
         .sort((a, b) => (a.ScheduledAt as Date).getTime() - (b.ScheduledAt as Date).getTime())
