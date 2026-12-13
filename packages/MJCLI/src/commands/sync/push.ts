@@ -117,9 +117,12 @@ export default class SyncPush extends SyncPushPlugin {
           `(${configError instanceof Error ? configError.message : String(configError)}).`
       );
     }
+    // LoadMJConfig() returns null when mj.config.cjs (or MJ_CONFIG_FILE) exists but fails to load,
+    // after logging the error; with no config file at all it returns the env-var defaults instead.
     if (!syncConfig) {
       throw new RLSLoginExemptionError(
-        'Refusing `mj sync push`: no MetadataSync configuration (mj.config.cjs) was found, so the RLS login check cannot run.'
+        'Refusing `mj sync push`: the MetadataSync configuration (mj.config.cjs or MJ_CONFIG_FILE) could not be loaded ' +
+          '(see "Error loading MJ config" above for the syntax or load error), so the RLS login check cannot run.'
       );
     }
     return syncConfig;

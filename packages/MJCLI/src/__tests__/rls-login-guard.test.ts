@@ -320,7 +320,7 @@ describe('rls-login-guard (#7509)', () => {
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
-  it('SyncPush refuses when the MetadataSync configuration cannot be loaded', async () => {
+  it('SyncPush refuses when LoadMJConfig() throws (defence in depth; the real loader returns null instead)', async () => {
     mockLoadMJConfig.mockImplementation(() => {
       throw new Error('mj.config.cjs: Unexpected token');
     });
@@ -330,11 +330,23 @@ describe('rls-login-guard (#7509)', () => {
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
-  it('SyncPush refuses when no MetadataSync configuration is found', async () => {
+  it('SyncPush refuses with a load-error message when LoadMJConfig() returns null (how it reports a broken mj.config.cjs)', async () => {
     mockLoadMJConfig.mockReturnValue(null);
 
     const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
-    await expect(cmd.RunExecute()).rejects.toThrow(/no MetadataSync configuration \(mj\.config\.cjs\) was found/);
+    await expect(cmd.RunExecute()).rejects.toThrow(
+      /MetadataSync configuration \(mj\.config\.cjs or MJ_CONFIG_FILE\) could not be loaded \(see "Error loading MJ config" above/
+    );
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush refuses when there is no config file and LoadMJConfig() returns only its env defaults', async () => {
+    // With no mj.config.cjs, LoadMJConfig() merges {} into its defaults: dbHost falls back to 'localhost'.
+    mockLoadMJConfig.mockReturnValue({ dbPlatform: 'sqlserver', dbHost: 'localhost', dbPort: 1433 });
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/missing dbDatabase \(DB_DATABASE\), dbUsername \(DB_USERNAME\)\./);
+    expect(mockOpenConnection).not.toHaveBeenCalled();
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
