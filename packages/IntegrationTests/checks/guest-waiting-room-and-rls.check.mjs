@@ -4,58 +4,234 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  createInMemoryGuestRlsDb,
   GUEST_WAITING_ROOM_AND_RLS_WORLD,
   SHIPPED_MEETING_RLS_FILTER_IDS,
 } from '../world/guest-waiting-room-and-rls-world.mjs';
 
 const require = createRequire(import.meta.url);
+const UI_ROLE_ID = 'e0afccec-6a37-ef11-86d4-000d3a4e707e';
+const SYSTEM_USER_FALLBACK_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
+const SYSTEM_ROLE_ID = 'd372ee5d-e56d-472c-b2e7-3d26b81548c1';
 
-function createDbClient() {
-  const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
-  const host = process.env.DB_HOST ?? 'localhost';
-  const port = Number(process.env.DB_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
-  const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
-  const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'postgres' : 'sa');
-  const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
-  const coreSchema = process.env.MJ_CORE_SCHEMA || '__mj';
+function resolvePlatformConfig(options = {}) {
+  const platform = (options.platform ?? process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+  const cfg = options.config ?? {};
+  const coreSchema = cfg.coreSchema ?? process.env.MJ_CORE_SCHEMA ?? '__mj';
 
   if (platform === 'postgresql') {
+    const database =
+      cfg.database ??
+      process.env.PG_DATABASE ??
+      ((process.env.DB_PLATFORM ?? '').trim().toLowerCase() === 'postgresql' ? process.env.DB_DATABASE : undefined);
+    const host =
+      cfg.host ??
+      process.env.PG_HOST ??
+      ((process.env.DB_PLATFORM ?? '').trim().toLowerCase() === 'postgresql' ? process.env.DB_HOST : '127.0.0.1');
+    const port = Number(
+      cfg.port ??
+        process.env.PG_PORT ??
+        ((process.env.DB_PLATFORM ?? '').trim().toLowerCase() === 'postgresql' ? process.env.DB_PORT : 5432),
+    );
+    const user =
+      cfg.user ??
+      process.env.PG_USERNAME ??
+      ((process.env.DB_PLATFORM ?? '').trim().toLowerCase() === 'postgresql' ? process.env.DB_USERNAME : 'postgres');
+    const password =
+      cfg.password ??
+      process.env.PG_PASSWORD ??
+      ((process.env.DB_PLATFORM ?? '').trim().toLowerCase() === 'postgresql' ? process.env.DB_PASSWORD : '') ??
+      '';
+    if (!database) {
+      throw new Error(
+        'PostgreSQL integration check requires PG_DATABASE (or DB_DATABASE when DB_PLATFORM=postgresql). Refusing to substitute in-memory simulation.',
+      );
+    }
+    return { platform: 'postgresql', host, port, database, user, password, coreSchema };
+  }
+
+  const database = cfg.database ?? process.env.SQLSERVER_DATABASE ?? process.env.DB_DATABASE;
+  const host = cfg.host ?? process.env.SQLSERVER_HOST ?? process.env.DB_HOST ?? '127.0.0.1';
+  const port = Number(cfg.port ?? process.env.SQLSERVER_PORT ?? process.env.DB_PORT ?? 1433);
+  const user = cfg.user ?? process.env.SQLSERVER_USERNAME ?? process.env.DB_USERNAME ?? 'sa';
+  const password = cfg.password ?? process.env.SQLSERVER_PASSWORD ?? process.env.DB_PASSWORD ?? '';
+  if (!database || !password) {
+    throw new Error(
+      'SQL Server integration check requires DB_DATABASE and DB_PASSWORD (or SQLSERVER_* overrides). Refusing to substitute in-memory simulation.',
+    );
+  }
+  return { platform: 'sqlserver', host, port, database, user, password, coreSchema };
+}
+
+function tbl(platform, coreSchema, name) {
+  return platform === 'postgresql' ? `${coreSchema}."${name}"` : `[${coreSchema}].[${name}]`;
+}
+
+function col(platform, name) {
+  return platform === 'postgresql' ? `"${name}"` : `[${name}]`;
+}
+
+async function openRealPlatformHarness(cfg) {
+  require('../../MJServer/node_modules/reflect-metadata');
+  process.env.LIVEKIT_URL ??= 'wss://livekit.integration.test';
+  process.env.LIVEKIT_API_KEY ??= 'lk_dev_key_12345';
+  process.env.LIVEKIT_API_SECRET ??= 'lk_dev_secret_67890_abcdefghijklmnopqrstuvwxyz';
+  process.env.DB_HOST ??= cfg.host;
+  process.env.DB_PORT ??= String(cfg.port);
+  process.env.DB_DATABASE ??= cfg.database;
+  process.env.DB_USERNAME ??= cfg.user;
+  process.env.DB_PASSWORD ??= cfg.password;
+
+  await import('../../MJCoreEntities/dist/index.js');
+  await import('../../MJCoreEntitiesServer/dist/index.js');
+  const { Metadata, SetProductionStatus } = await import('../../MJCore/dist/index.js');
+  SetProductionStatus(false);
+
+  if (cfg.platform === 'postgresql') {
     const pg = require('../../PostgreSQLDataProvider/node_modules/pg');
-    const pool = new pg.Pool({ host, port, database, user, password });
+    const { PostgreSQLDataProvider, PostgreSQLProviderConfigData } = await import(
+      '../../PostgreSQLDataProvider/dist/index.js'
+    );
+    const pool = new pg.Pool({
+      host: cfg.host,
+      port: cfg.port,
+      database: cfg.database,
+      user: cfg.user,
+      password: cfg.password,
+    });
+    const provider = new PostgreSQLDataProvider();
+    const ok = await provider.Config(
+      new PostgreSQLProviderConfigData(
+        {
+          Host: cfg.host,
+          Port: cfg.port,
+          Database: cfg.database,
+          User: cfg.user,
+          Password: cfg.password,
+          MJCoreSchemaName: cfg.coreSchema,
+        },
+        cfg.coreSchema,
+        3600,
+        undefined,
+        undefined,
+        true,
+      ),
+    );
+    assert.equal(ok, true, `PostgreSQLDataProvider.Config failed for ${cfg.database}`);
+    Metadata.Provider = provider;
+    if (!provider.Entities?.some((e) => e.Name === 'MJ: Meetings')) {
+      await provider.Refresh();
+    }
     return {
       platform: 'postgresql',
-      coreSchema,
+      coreSchema: cfg.coreSchema,
+      provider,
+      previousMetadataProvider: Metadata.Provider,
       async query(sqlText, params = []) {
         const res = await pool.query(sqlText, params);
         return res.rows ?? [];
       },
+      async verifyKernelRlsInRollbackTx(meetingId, personas) {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query(`
+            DO $$
+            BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mj_it_rls_probe') THEN
+                CREATE ROLE mj_it_rls_probe NOLOGIN INHERIT;
+              END IF;
+            END$$;
+          `);
+          await client.query(`GRANT "cdp_UI" TO mj_it_rls_probe`);
+          await client.query(`GRANT USAGE ON SCHEMA ${cfg.coreSchema} TO mj_it_rls_probe`);
+          await client.query(
+            `GRANT SELECT ON ${cfg.coreSchema}."Meeting", ${cfg.coreSchema}."MeetingParticipant", ${cfg.coreSchema}."MeetingWaitingRoomEntry" TO mj_it_rls_probe`,
+          );
+          await client.query('SET LOCAL ROLE mj_it_rls_probe');
+
+          for (const p of personas) {
+            await client.query(
+              `SELECT set_config('mj.user_id', $1, true), set_config('mj.role_ids', $2, true)`,
+              [p.userId, UI_ROLE_ID],
+            );
+            const mRows = await client.query(
+              `SELECT COUNT(*)::int AS cnt FROM ${cfg.coreSchema}."Meeting" WHERE "ID" = $1::uuid`,
+              [meetingId],
+            );
+            const mpRows = await client.query(
+              `SELECT COUNT(*)::int AS cnt FROM ${cfg.coreSchema}."MeetingParticipant" WHERE "MeetingID" = $1::uuid`,
+              [meetingId],
+            );
+            const wrRows = await client.query(
+              `SELECT COUNT(*)::int AS cnt FROM ${cfg.coreSchema}."MeetingWaitingRoomEntry" WHERE "MeetingID" = $1::uuid`,
+              [meetingId],
+            );
+            assert.equal(
+              mRows.rows[0].cnt,
+              p.expectedMeetings,
+              `PG native RLS Meeting count mismatch for ${p.label}`,
+            );
+            assert.equal(
+              mpRows.rows[0].cnt,
+              p.expectedParticipants,
+              `PG native RLS MeetingParticipant count mismatch for ${p.label}`,
+            );
+            assert.equal(
+              wrRows.rows[0].cnt,
+              p.expectedWaiting,
+              `PG native RLS MeetingWaitingRoomEntry count mismatch for ${p.label}`,
+            );
+          }
+
+          await client.query('RESET ROLE');
+          await client.query('ROLLBACK');
+        } catch (err) {
+          try {
+            await client.query('RESET ROLE');
+            await client.query('ROLLBACK');
+          } catch {
+            // Ignore rollback error
+          }
+          throw err;
+        } finally {
+          client.release();
+        }
+      },
       async close() {
+        await provider.Dispose?.();
         await pool.end();
       },
     };
   }
 
   const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
-  let poolPromise = null;
-  const getPool = async () => {
-    if (!poolPromise) {
-      poolPromise = new mssql.ConnectionPool({
-        server: host,
-        port,
-        database,
-        user,
-        password,
-        options: { encrypt: false, trustServerCertificate: true },
-      }).connect();
-    }
-    return poolPromise;
-  };
-
+  const { SQLServerDataProvider, SQLServerProviderConfigData } = await import(
+    '../../SQLServerDataProvider/dist/index.js'
+  );
+  const pool = await new mssql.ConnectionPool({
+    server: cfg.host,
+    port: cfg.port,
+    database: cfg.database,
+    user: cfg.user,
+    password: cfg.password,
+    options: { encrypt: false, trustServerCertificate: true },
+  }).connect();
+  const provider = new SQLServerDataProvider();
+  const ok = await provider.Config(
+    new SQLServerProviderConfigData(pool, cfg.coreSchema, 3600, undefined, undefined, true),
+  );
+  assert.equal(ok, true, `SQLServerDataProvider.Config failed for ${cfg.database}`);
+  Metadata.Provider = provider;
+  if (!provider.Entities?.some((e) => e.Name === 'MJ: Meetings')) {
+    await provider.Refresh();
+  }
   return {
     platform: 'sqlserver',
-    coreSchema,
+    coreSchema: cfg.coreSchema,
+    provider,
+    previousMetadataProvider: Metadata.Provider,
     async query(sqlText, params = []) {
-      const pool = await getPool();
       const request = pool.request();
       let idx = 0;
       const boundSql = sqlText.replace(/\$\d+|\?/g, () => {
@@ -71,66 +247,86 @@ function createDbClient() {
       }
       return res.recordset ?? [];
     },
-    async close() {
-      if (poolPromise) {
-        const pool = await poolPromise;
-        await pool.close();
+    async verifyKernelRlsInRollbackTx(meetingId, personas) {
+      const tx = new mssql.Transaction(pool);
+      await tx.begin();
+      try {
+        await new mssql.Request(tx).query(`
+          IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_it_rls_probe')
+            CREATE USER [mj_it_rls_probe] WITHOUT LOGIN;
+          GRANT SELECT ON [${cfg.coreSchema}].[Meeting] TO [mj_it_rls_probe];
+          GRANT SELECT ON [${cfg.coreSchema}].[MeetingParticipant] TO [mj_it_rls_probe];
+          GRANT SELECT ON [${cfg.coreSchema}].[MeetingWaitingRoomEntry] TO [mj_it_rls_probe];
+          EXECUTE AS USER = N'mj_it_rls_probe';
+        `);
+
+        for (const p of personas) {
+          const req = new mssql.Request(tx);
+          req.input('uid', mssql.NVarChar(100), p.userId);
+          req.input('rids', mssql.NVarChar(200), UI_ROLE_ID);
+          req.input('mtgId', mssql.UniqueIdentifier, meetingId);
+          const res = await req.query(`
+            EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
+            EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
+            SELECT
+              (SELECT COUNT(*) FROM [${cfg.coreSchema}].[Meeting] WHERE [ID] = @mtgId) AS m_cnt,
+              (SELECT COUNT(*) FROM [${cfg.coreSchema}].[MeetingParticipant] WHERE [MeetingID] = @mtgId) AS mp_cnt,
+              (SELECT COUNT(*) FROM [${cfg.coreSchema}].[MeetingWaitingRoomEntry] WHERE [MeetingID] = @mtgId) AS wr_cnt;
+          `);
+          const row = res.recordset[0];
+          assert.equal(row.m_cnt, p.expectedMeetings, `SQL Server native RLS Meeting count mismatch for ${p.label}`);
+          assert.equal(
+            row.mp_cnt,
+            p.expectedParticipants,
+            `SQL Server native RLS MeetingParticipant count mismatch for ${p.label}`,
+          );
+          assert.equal(
+            row.wr_cnt,
+            p.expectedWaiting,
+            `SQL Server native RLS MeetingWaitingRoomEntry count mismatch for ${p.label}`,
+          );
+        }
+
+        await new mssql.Request(tx).query('REVERT;');
+        await tx.rollback();
+      } catch (err) {
+        try {
+          await new mssql.Request(tx).query('REVERT;');
+        } catch {
+          // May already be outside EXECUTE AS
+        }
+        try {
+          await tx.rollback();
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
       }
+    },
+    async close() {
+      await provider.Dispose?.();
+      await pool.close();
     },
   };
 }
 
-function tbl(db, name) {
-  return db.platform === 'postgresql' ? `${db.coreSchema}."${name}"` : `[${db.coreSchema}].[${name}]`;
-}
-
-function col(db, name) {
-  return db.platform === 'postgresql' ? `"${name}"` : `[${name}]`;
-}
-
-function resolvePlatformFilter(row, platform, userId) {
-  let template = row.FilterText ?? '';
-  if (platform === 'postgresql' && row.PlatformVariants) {
-    try {
-      const variants = JSON.parse(row.PlatformVariants);
-      if (variants?.FilterText?.postgresql) {
-        template = variants.FilterText.postgresql;
-      }
-    } catch {
-      // Fallback to FilterText if PlatformVariants is malformed
-    }
-  }
-  return template.replace(/\{\{UserID\}\}/g, userId);
-}
-
 /**
- * Adversarial dual-DBMS integration verification covering:
- * 1. Shipped native DB RLS filters on `Meeting`, `MeetingParticipant`, and `MeetingWaitingRoomEntry`
- *    closing V202610032200 (Host/CoHost, Attendee read-only, Banned=0, Outsider=0 on both SQL Server & PG).
- * 2. Fail-closed `GuestMeetingResolver` pre-JWT waiting room invariant, dual-key passcode rate limiting,
- *    cross-meeting MagicLinkScope refusal, and Host moderation/ban enforcement.
- * 3. Preservation of `@RefuseScopeLimitedPrincipals()` on `MeetingResolver` & WaitingRoom Host mutations.
+ * Real Dual-DBMS Integration Verification (NO in-memory simulation fallbacks, NO RunView monkey-patching):
+ * 1. Connects via real SQLServerDataProvider or PostgreSQLDataProvider against migrated databases.
+ * 2. Verifies all 9 shipped RowLevelSecurityFilter rows carry `EnforcementLayer = 'Native'` and non-unverified analyses,
+ *    plus live kernel RLS policies (`sys.security_policies` / `pg_policies`) exist on all 3 tables.
+ * 3. Seeds multi-entity world records into the database and proves kernel RLS enforces Host/CoHost/Attendee/Banned=0/Outsider=0
+ *    inside an isolated non-bypass security context transaction.
+ * 4. Runs real-provider `GuestMeetingResolver` operations (preview secret redaction, dual-key passcode rate limiting,
+ *    zero-JWT Waiting Room, MagicLinkScope isolation, concurrent idempotent admission, and moderation mute/ban) end to end.
  */
-export async function runGuestWaitingRoomAndRlsCheck(dbOverride = null) {
-  require('../../MJServer/node_modules/reflect-metadata');
-  process.env.LIVEKIT_URL ??= 'wss://livekit.integration.test';
-  process.env.LIVEKIT_API_KEY ??= 'lk_dev_key_12345';
-  process.env.LIVEKIT_API_SECRET ??= 'lk_dev_secret_67890_abcdefghijklmnopqrstuvwxyz';
-  if (dbOverride && !process.env.DB_DATABASE && !process.env.PG_DATABASE) {
-    // Satisfy MJServer config schema during pure in-memory CI verification without DB credentials
-    process.env.DB_HOST ??= 'localhost';
-    process.env.DB_DATABASE = 'mj_in_memory_integration_check';
-    process.env.DB_USERNAME = 'mj_in_memory_user';
-    process.env.DB_PASSWORD = 'mj_in_memory_password';
-  }
-
-  const { RunView } = await import('../../MJCore/dist/index.js');
-  const {
-    HashMeetingPasscode,
-    HashSessionNonce,
-    PasscodeRateLimiter,
-    VerifyMeetingPasscode,
-  } = await import('../../MJServer/dist/resolvers/meetings/meetingSecurityHelpers.js');
+export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
+  const cfg = resolvePlatformConfig(options);
+  const harness = await openRealPlatformHarness(cfg);
+  const { Metadata, UserInfo } = await import('../../MJCore/dist/index.js');
+  const { HashMeetingPasscode, PasscodeRateLimiter, VerifyMeetingPasscode } = await import(
+    '../../MJServer/dist/resolvers/meetings/meetingSecurityHelpers.js'
+  );
   const {
     AdmitWaitingRoomEntryOp,
     HasMeetingResourceScope,
@@ -139,60 +335,128 @@ export async function runGuestWaitingRoomAndRlsCheck(dbOverride = null) {
     ResolveGuestMeetingPreviewOp,
     StartGuestMeetingSessionOp,
   } = await import('../../MJServer/dist/resolvers/meetings/guestMeetingOperations.js');
+  const { ExecuteHostMuteAll, ExecuteRemoveAndBanParticipant } = await import(
+    '../../MJServer/dist/resolvers/meetings/meetingModeration.js'
+  );
   const { MagicLinkKeyManager } = await import('../../MJServer/dist/auth/magicLink/MagicLinkKeys.js');
+  const { GuestParticipantIdentity } = await import('../../LiveKitRoomServer/dist/index.js');
 
-  const db = dbOverride ?? createDbClient();
   const assertions = [];
   const recordAssertion = (name) => assertions.push(name);
-
   const testSuffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const userIds = new Map();
-  const createdIds = {
-    waitingRoom: [],
-    participants: [],
-    meetings: [],
-    users: [],
-  };
+  const createdIds = { waitingRoom: [], participants: [], meetings: [], users: [] };
+
+  Metadata.Provider = harness.provider;
 
   const cleanup = async () => {
     const del = async (tableName, column, ids) => {
       if (ids.length === 0) return;
-      const placeholders = ids.map((_, idx) => (db.platform === 'postgresql' ? `$${idx + 1}` : '?')).join(',');
+      const placeholders = ids.map((_, idx) => (cfg.platform === 'postgresql' ? `$${idx + 1}` : '?')).join(',');
       try {
-        await db.query(`DELETE FROM ${tbl(db, tableName)} WHERE ${col(db, column)} IN (${placeholders})`, ids);
+        await harness.query(
+          `DELETE FROM ${tbl(cfg.platform, cfg.coreSchema, tableName)} WHERE ${col(cfg.platform, column)} IN (${placeholders})`,
+          ids,
+        );
+      } catch {
+        // Best-effort cleanup
+      }
+    };
+    const delByMeeting = async (tableName) => {
+      if (createdIds.meetings.length === 0) return;
+      const placeholders = createdIds.meetings
+        .map((_, idx) => (cfg.platform === 'postgresql' ? `$${idx + 1}` : '?'))
+        .join(',');
+      try {
+        await harness.query(
+          `DELETE FROM ${tbl(cfg.platform, cfg.coreSchema, tableName)} WHERE ${col(cfg.platform, 'MeetingID')} IN (${placeholders})`,
+          createdIds.meetings,
+        );
       } catch {
         // Best-effort cleanup
       }
     };
     await del('MeetingWaitingRoomEntry', 'ID', createdIds.waitingRoom);
+    await delByMeeting('MeetingWaitingRoomEntry');
     await del('MeetingParticipant', 'ID', createdIds.participants);
+    await delByMeeting('MeetingParticipant');
     await del('Meeting', 'ID', createdIds.meetings);
     await del('User', 'ID', createdIds.users);
-    if (typeof db.close === 'function') {
-      await db.close();
-    }
+    Metadata.Provider = harness.previousMetadataProvider;
+    await harness.close();
   };
 
   try {
-    // 1. Seed Users (Host, CoHost, Attendee, Banned, Outsider)
+    // 1. Verify shipped RowLevelSecurityFilter rows are all Native & analyzed
+    const filterIds = Object.values(SHIPPED_MEETING_RLS_FILTER_IDS);
+    const idPlaceholders = filterIds.map((_, idx) => (cfg.platform === 'postgresql' ? `$${idx + 1}` : '?')).join(',');
+    const filterRows = await harness.query(
+      `SELECT ${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'Name')}, ${col(cfg.platform, 'EnforcementLayer')}, ${col(cfg.platform, 'EnforcementAnalysis')} FROM ${tbl(cfg.platform, cfg.coreSchema, 'RowLevelSecurityFilter')} WHERE ${col(cfg.platform, 'ID')} IN (${idPlaceholders})`,
+      filterIds,
+    );
+    assert.equal(filterRows.length, filterIds.length, `Expected ${filterIds.length} SHIPPED_MEETING_RLS_FILTER_IDS rows on ${cfg.platform}`);
+
+    const allMeetingFilters = await harness.query(
+      `SELECT ${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'Name')}, ${col(cfg.platform, 'EnforcementLayer')}, ${col(cfg.platform, 'EnforcementAnalysis')}
+       FROM ${tbl(cfg.platform, cfg.coreSchema, 'RowLevelSecurityFilter')}
+       WHERE (${col(cfg.platform, 'Name')} LIKE 'UI: Meetings - %'
+          OR ${col(cfg.platform, 'Name')} LIKE 'UI: Meeting Participants - %'
+          OR ${col(cfg.platform, 'Name')} LIKE 'UI: Meeting Waiting Room Entries - %')`,
+    );
+    assert.equal(allMeetingFilters.length, 9, `Expected all 9 shipped meeting RLS filters on ${cfg.platform}`);
+    for (const row of [...filterRows, ...allMeetingFilters]) {
+      assert.equal(row.EnforcementLayer, 'Native', `Filter ${row.Name} must have EnforcementLayer='Native'`);
+      assert.ok(row.EnforcementAnalysis && !row.EnforcementAnalysis.includes('"IsUnverified":true'));
+    }
+    recordAssertion(`native-rls-metadata-classification-${cfg.platform}`);
+
+    // 2. Verify live kernel RLS policy objects exist on all 3 tables
+    if (cfg.platform === 'postgresql') {
+      const clsRows = await harness.query(
+        `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = $1 AND c.relname IN ('Meeting', 'MeetingParticipant', 'MeetingWaitingRoomEntry')`,
+        [cfg.coreSchema],
+      );
+      assert.equal(clsRows.length, 3);
+      for (const r of clsRows) {
+        assert.equal(r.relrowsecurity, true, `${r.relname} must enable PG rowsecurity`);
+        assert.equal(r.relforcerowsecurity, true, `${r.relname} must force PG rowsecurity`);
+      }
+      const polRows = await harness.query(
+        `SELECT tablename, policyname FROM pg_policies WHERE schemaname = $1 AND tablename IN ('Meeting', 'MeetingParticipant', 'MeetingWaitingRoomEntry')`,
+        [cfg.coreSchema],
+      );
+      assert.ok(polRows.length >= 9, 'PG kernel policies must exist on all 3 meeting tables');
+    } else {
+      const spRows = await harness.query(
+        `SELECT name, is_enabled FROM sys.security_policies WHERE name IN (N'sp_rls_Meeting', N'sp_rls_MeetingParticipant', N'sp_rls_MeetingWaitingRoomEntry')`,
+      );
+      assert.equal(spRows.length, 3, 'All 3 SQL Server native SECURITY POLICY objects must exist');
+      for (const r of spRows) {
+        assert.equal(r.is_enabled, true, `${r.name} security policy must be enabled`);
+      }
+    }
+    recordAssertion(`native-rls-kernel-objects-${cfg.platform}`);
+
+    // 3. Seed realistic multi-entity world records in the real DB
     for (const u of GUEST_WAITING_ROOM_AND_RLS_WORLD.Users) {
       const id = randomUUID();
       userIds.set(u.Key, id);
       createdIds.users.push(id);
-      await db.query(
-        `INSERT INTO ${tbl(db, 'User')} (${col(db, 'ID')}, ${col(db, 'Name')}, ${col(db, 'Email')}, ${col(db, 'Type')}, ${col(db, 'IsActive')}) VALUES ($1, $2, $3, $4, $5)`,
-        [id, `${u.Name} ${testSuffix}`, `${u.Key}-${testSuffix}@northstar.test`, 'User', db.platform === 'postgresql' ? true : 1],
+      await harness.query(
+        `INSERT INTO ${tbl(cfg.platform, cfg.coreSchema, 'User')} (${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'Name')}, ${col(cfg.platform, 'Email')}, ${col(cfg.platform, 'Type')}, ${col(cfg.platform, 'IsActive')}) VALUES ($1, $2, $3, $4, $5)`,
+        [id, `${u.Name} ${testSuffix}`, `${u.Key}-${testSuffix}@northstar.test`, 'User', cfg.platform === 'postgresql' ? true : 1],
       );
     }
 
-    // 2. Seed Protected Meeting (with salted scrypt Passcode + Waiting Room)
     const meetingId = randomUUID();
     const joinCode = `IT${Math.random().toString(36).replace(/[^a-z0-9]/gi, '').slice(0, 8).toUpperCase()}`.padEnd(10, '7');
     const passcodeHash = HashMeetingPasscode('audit-9482');
     assert.equal(VerifyMeetingPasscode('audit-9482', passcodeHash), true);
     createdIds.meetings.push(meetingId);
-    await db.query(
-      `INSERT INTO ${tbl(db, 'Meeting')} (${col(db, 'ID')}, ${col(db, 'Title')}, ${col(db, 'HostUserID')}, ${col(db, 'RoomName')}, ${col(db, 'Status')}, ${col(db, 'JoinCode')}, ${col(db, 'AccessPolicy')}, ${col(db, 'WaitingRoomEnabled')}, ${col(db, 'PasscodeHash')}, ${col(db, 'RecordingPolicy')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    await harness.query(
+      `INSERT INTO ${tbl(cfg.platform, cfg.coreSchema, 'Meeting')} (${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'Title')}, ${col(cfg.platform, 'HostUserID')}, ${col(cfg.platform, 'RoomName')}, ${col(cfg.platform, 'Status')}, ${col(cfg.platform, 'JoinCode')}, ${col(cfg.platform, 'AccessPolicy')}, ${col(cfg.platform, 'WaitingRoomEnabled')}, ${col(cfg.platform, 'PasscodeHash')}, ${col(cfg.platform, 'RecordingPolicy')}, ${col(cfg.platform, 'ScreenSharePolicy')}, ${col(cfg.platform, 'LockState')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         meetingId,
         `${GUEST_WAITING_ROOM_AND_RLS_WORLD.Meetings[0].Title} ${testSuffix}`,
@@ -201,288 +465,230 @@ export async function runGuestWaitingRoomAndRlsCheck(dbOverride = null) {
         'Live',
         joinCode,
         'Passcode',
-        db.platform === 'postgresql' ? true : 1,
+        cfg.platform === 'postgresql' ? true : 1,
         passcodeHash,
         'Automatic',
+        'HostOnly',
+        'Unlocked',
       ],
     );
 
-    // 3. Seed MeetingParticipants (Host, CoHost, Attendee, Banned user)
     for (const roleKey of ['host', 'cohost', 'attendee', 'banned']) {
       const pId = randomUUID();
       createdIds.participants.push(pId);
       const roleMap = { host: 'Host', cohost: 'CoHost', attendee: 'Attendee', banned: 'Attendee' };
       const isBanned = roleKey === 'banned';
-      await db.query(
-        `INSERT INTO ${tbl(db, 'MeetingParticipant')} (${col(db, 'ID')}, ${col(db, 'MeetingID')}, ${col(db, 'UserID')}, ${col(db, 'ExternalName')}, ${col(db, 'ExternalEmail')}, ${col(db, 'Role')}, ${col(db, 'InviteStatus')}, ${col(db, 'BannedAt')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [
-          pId,
-          meetingId,
-          userIds.get(roleKey),
-          null,
-          null,
-          roleMap[roleKey],
-          'Accepted',
-          isBanned ? new Date() : null,
-        ],
+      await harness.query(
+        `INSERT INTO ${tbl(cfg.platform, cfg.coreSchema, 'MeetingParticipant')} (${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'MeetingID')}, ${col(cfg.platform, 'UserID')}, ${col(cfg.platform, 'ExternalName')}, ${col(cfg.platform, 'ExternalEmail')}, ${col(cfg.platform, 'Role')}, ${col(cfg.platform, 'InviteStatus')}, ${col(cfg.platform, 'BannedAt')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [pId, meetingId, userIds.get(roleKey), null, null, roleMap[roleKey], 'Accepted', isBanned ? new Date() : null],
       );
     }
 
-    // 4. Seed Waiting Room entry for guestA
-    const wrId = randomUUID();
-    createdIds.waitingRoom.push(wrId);
-    const wrNonce = `nonce-${testSuffix}`;
-    await db.query(
-      `INSERT INTO ${tbl(db, 'MeetingWaitingRoomEntry')} (${col(db, 'ID')}, ${col(db, 'MeetingID')}, ${col(db, 'MeetingParticipantID')}, ${col(db, 'GuestDisplayName')}, ${col(db, 'GuestEmail')}, ${col(db, 'SessionNonceHash')}, ${col(db, 'Status')}, ${col(db, 'LobbyMessagesJSON')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    const seedWrId = randomUUID();
+    createdIds.waitingRoom.push(seedWrId);
+    await harness.query(
+      `INSERT INTO ${tbl(cfg.platform, cfg.coreSchema, 'MeetingWaitingRoomEntry')} (${col(cfg.platform, 'ID')}, ${col(cfg.platform, 'MeetingID')}, ${col(cfg.platform, 'MeetingParticipantID')}, ${col(cfg.platform, 'GuestDisplayName')}, ${col(cfg.platform, 'GuestEmail')}, ${col(cfg.platform, 'SessionNonceHash')}, ${col(cfg.platform, 'Status')}, ${col(cfg.platform, 'LobbyMessagesJSON')}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
-        wrId,
+        seedWrId,
         meetingId,
         null,
-        'Dr. Elena Rostova',
-        'elena@vanguard-ext.test',
-        HashSessionNonce(wrNonce),
+        'Pre-Seeded Waiting Guest',
+        'waiting@northstar.test',
+        randomUUID(),
         'Waiting',
-        JSON.stringify([{ MessageID: 'm-1', SenderRole: 'Guest', SenderName: 'Dr. Elena Rostova', Body: 'Ready for audit', SentAt: new Date().toISOString() }]),
+        '[]',
       ],
     );
 
-    // 5. Evaluate Shipped Native DB RLS Filters directly against SQL Server / PG
-    const filterIds = Object.values(SHIPPED_MEETING_RLS_FILTER_IDS);
-    const idPlaceholders = filterIds.map((_, idx) => (db.platform === 'postgresql' ? `$${idx + 1}` : '?')).join(',');
-    const filterRows = await db.query(
-      `SELECT ${col(db, 'ID')}, ${col(db, 'FilterText')}, ${col(db, 'PlatformVariants')} FROM ${tbl(db, 'RowLevelSecurityFilter')} WHERE ${col(db, 'ID')} IN (${idPlaceholders})`,
-      filterIds,
-    );
-    const filterById = new Map(filterRows.map((r) => [r.ID.toUpperCase(), r]));
-    const meetingReadRow = filterById.get(SHIPPED_MEETING_RLS_FILTER_IDS.MEETING_READ);
-    const meetingUpdateRow = filterById.get(SHIPPED_MEETING_RLS_FILTER_IDS.MEETING_UPDATE);
-    const participantReadRow = filterById.get(SHIPPED_MEETING_RLS_FILTER_IDS.PARTICIPANT_READ);
-    const waitingRoomReadRow = filterById.get(SHIPPED_MEETING_RLS_FILTER_IDS.WAITING_ROOM_READ);
-    assert.ok(meetingReadRow && meetingUpdateRow && participantReadRow && waitingRoomReadRow, 'Shipped meeting RLS filters must exist in metadata');
+    // 4. Execute REAL kernel RLS under isolated non-bypass role/user
+    await harness.verifyKernelRlsInRollbackTx(meetingId, [
+      { label: 'Host', userId: userIds.get('host'), expectedMeetings: 1, expectedParticipants: 4, expectedWaiting: 1 },
+      { label: 'CoHost', userId: userIds.get('cohost'), expectedMeetings: 1, expectedParticipants: 1, expectedWaiting: 1 },
+      { label: 'Attendee', userId: userIds.get('attendee'), expectedMeetings: 1, expectedParticipants: 1, expectedWaiting: 0 },
+      { label: 'BannedUser', userId: userIds.get('banned'), expectedMeetings: 0, expectedParticipants: 0, expectedWaiting: 0 },
+      { label: 'Outsider', userId: userIds.get('outsider'), expectedMeetings: 0, expectedParticipants: 0, expectedWaiting: 0 },
+    ]);
+    recordAssertion(`native-kernel-rls-isolation-${cfg.platform}`);
 
-    const queryMeetingRead = async (uid) =>
-      db.query(
-        `SELECT ${col(db, 'ID')} FROM ${tbl(db, 'Meeting')} WHERE ${col(db, 'ID')} = $1 AND (${resolvePlatformFilter(meetingReadRow, db.platform, uid)})`,
-        [meetingId],
-      );
-    const queryMeetingUpdate = async (uid) =>
-      db.query(
-        `SELECT ${col(db, 'ID')} FROM ${tbl(db, 'Meeting')} WHERE ${col(db, 'ID')} = $1 AND (${resolvePlatformFilter(meetingUpdateRow, db.platform, uid)})`,
-        [meetingId],
-      );
-    const queryParticipantsRead = async (uid) =>
-      db.query(
-        `SELECT ${col(db, 'ID')} FROM ${tbl(db, 'MeetingParticipant')} WHERE ${col(db, 'MeetingID')} = $1 AND (${resolvePlatformFilter(participantReadRow, db.platform, uid)})`,
-        [meetingId],
-      );
-    const queryWaitingRoomRead = async (uid) =>
-      db.query(
-        `SELECT ${col(db, 'ID')} FROM ${tbl(db, 'MeetingWaitingRoomEntry')} WHERE ${col(db, 'MeetingID')} = $1 AND (${resolvePlatformFilter(waitingRoomReadRow, db.platform, uid)})`,
-        [meetingId],
-      );
-
-    // Host & CoHost can read & update Meeting, read Participants, read WaitingRoom
-    assert.equal((await queryMeetingRead(userIds.get('host'))).length, 1);
-    assert.equal((await queryMeetingUpdate(userIds.get('host'))).length, 1);
-    assert.equal((await queryMeetingUpdate(userIds.get('cohost'))).length, 1);
-    assert.equal((await queryWaitingRoomRead(userIds.get('host'))).length, 1);
-    assert.equal((await queryWaitingRoomRead(userIds.get('cohost'))).length, 1);
-    // Attendee reads Meeting & Participants, CANNOT update Meeting or read other guests' Waiting Room entries
-    assert.equal((await queryMeetingRead(userIds.get('attendee'))).length, 1);
-    assert.equal((await queryMeetingUpdate(userIds.get('attendee'))).length, 0);
-    assert.equal((await queryWaitingRoomRead(userIds.get('attendee'))).length, 0);
-    // ADVERSARIAL: Banned user & Outsider see ZERO rows across all 3 tables!
-    assert.equal((await queryMeetingRead(userIds.get('banned'))).length, 0);
-    assert.equal((await queryParticipantsRead(userIds.get('banned'))).length, 0);
-    assert.equal((await queryWaitingRoomRead(userIds.get('banned'))).length, 0);
-    assert.equal((await queryMeetingRead(userIds.get('outsider'))).length, 0);
-    assert.equal((await queryParticipantsRead(userIds.get('outsider'))).length, 0);
-    assert.equal((await queryWaitingRoomRead(userIds.get('outsider'))).length, 0);
-    recordAssertion(`native-rls-3-entities-isolation-${db.platform}`);
-
-    // 6. Verify fail-closed GuestMeetingResolver operations & MagicLinkScope isolation
+    // 5. Real DataProvider end-to-end guest & moderation workflows (zero mocks on RunView or GetEntityObject)
     MagicLinkKeyManager.Instance.Initialize();
     PasscodeRateLimiter.Instance.ResetForTesting();
 
-    const memoryState = {
-      meeting: {
-        ID: meetingId,
-        Title: GUEST_WAITING_ROOM_AND_RLS_WORLD.Meetings[0].Title,
-        HostUserID: userIds.get('host'),
-        RoomName: `mj-mtg-it-${testSuffix}`,
-        Status: 'Live',
-        JoinCode: joinCode,
-        AccessPolicy: 'Passcode',
-        WaitingRoomEnabled: true,
-        PasscodeHash: passcodeHash,
-        RecordingPolicy: 'Automatic',
-        ScreenSharePolicy: 'HostOnly',
-        LockState: 'Unlocked',
-        Save: async () => true,
-      },
-      participants: [
-        {
-          ID: randomUUID(),
-          MeetingID: meetingId,
-          UserID: userIds.get('host'),
-          Role: 'Host',
-          BannedAt: null,
-          Save: async () => true,
-        },
+    const sysUser = new UserInfo(harness.provider, {
+      ID: SYSTEM_USER_FALLBACK_ID,
+      Name: 'System',
+      Email: 'system@northstar.test',
+      Type: 'Owner',
+      IsActive: true,
+      UserRoles: [{ UserID: SYSTEM_USER_FALLBACK_ID, RoleID: SYSTEM_ROLE_ID, Role: 'System' }],
+    });
+    const hostUser = new UserInfo(harness.provider, {
+      ID: userIds.get('host'),
+      Name: 'Host',
+      Email: `host-${testSuffix}@northstar.test`,
+      Type: 'User',
+      IsActive: true,
+      UserRoles: [
+        { UserID: userIds.get('host'), RoleID: UI_ROLE_ID, Role: 'UI' },
+        { UserID: userIds.get('host'), RoleID: SYSTEM_ROLE_ID, Role: 'System' },
       ],
-      waitingRoom: [],
-    };
-
-    const sysUser = { ID: userIds.get('host'), Name: 'Host', Email: 'host@northstar.test' };
-    const origFromMetadata = RunView.FromMetadataProvider;
-    RunView.FromMetadataProvider = () => ({
-      RunView: async (params) => {
-        if (params.EntityName === 'MJ: Meetings') {
-          return { Success: true, Results: [memoryState.meeting] };
-        }
-        if (params.EntityName === 'MJ: Meeting Participants') {
-          if (/BannedAt\s+IS\s+NOT\s+NULL/i.test(params.ExtraFilter ?? '')) {
-            return { Success: true, Results: memoryState.participants.filter((p) => p.BannedAt != null) };
-          }
-          return { Success: true, Results: memoryState.participants };
-        }
-        if (params.EntityName === 'MJ: Meeting Waiting Room Entries') {
-          const idMatch = (params.ExtraFilter ?? '').match(/\bID\s*=\s*'([^']+)'/i);
-          if (idMatch) {
-            return {
-              Success: true,
-              Results: memoryState.waitingRoom.filter((w) => w.ID === idMatch[1]),
-            };
-          }
-          return { Success: true, Results: memoryState.waitingRoom };
-        }
-        return { Success: true, Results: [] };
-      },
     });
 
-    try {
-      const fakeProvider = {
-        GetEntityObject: async (entityName) => {
-          if (entityName === 'MJ: Meeting Waiting Room Entries') {
-            const obj = {
-              ID: randomUUID(),
-              LobbyMessagesJSON: '[]',
-              Save: async () => {
-                if (!memoryState.waitingRoom.some((w) => w.ID === obj.ID)) memoryState.waitingRoom.push(obj);
-                return true;
-              },
-            };
-            return obj;
-          }
-          if (entityName === 'MJ: Meeting Participants') {
-            const pObj = {
-              ID: randomUUID(),
-              Save: async () => {
-                if (!memoryState.participants.some((p) => p.ID === pObj.ID)) memoryState.participants.push(pObj);
-                return true;
-              },
-            };
-            return pObj;
-          }
-          throw new Error(`Unexpected entity ${entityName}`);
-        },
-      };
+    const preview = await ResolveGuestMeetingPreviewOp(harness.provider, {
+      joinCode,
+      systemUserOverride: sysUser,
+    });
+    assert.equal(preview.Success, true);
+    assert.equal(preview.RequiresPasscode, true);
+    assert.equal(preview.WaitingRoomEnabled, true);
+    assert.equal(preview.ScreenSharePolicy, 'HostOnly');
+    assert.equal('PasscodeHash' in preview, false);
+    assert.equal('RoomName' in preview, false);
+    recordAssertion(`real-provider-guest-preview-${cfg.platform}`);
 
-      const preview = await ResolveGuestMeetingPreviewOp(fakeProvider, {
-        joinCode,
-        systemUserOverride: sysUser,
-      });
-      assert.equal(preview.Success, true);
-      assert.equal(preview.RequiresPasscode, true);
-      assert.equal(preview.WaitingRoomEnabled, true);
-      assert.equal('PasscodeHash' in preview, false);
-      assert.equal('RoomName' in preview, false);
-      recordAssertion('guest-preview-redacts-secrets');
-
-      // Wrong passcode rate limit check (5 failures from same IP)
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await StartGuestMeetingSessionOp(
-          fakeProvider,
-          { JoinCode: joinCode, Passcode: 'wrong-code', DisplayName: 'Attacker' },
-          { clientIp: '198.51.100.44', systemUserOverride: sysUser },
-        );
-      }
-      const blockedByRateLimit = await StartGuestMeetingSessionOp(
-        fakeProvider,
-        { JoinCode: joinCode, Passcode: 'audit-9482', DisplayName: 'Attacker' },
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await StartGuestMeetingSessionOp(
+        harness.provider,
+        { JoinCode: joinCode, Passcode: 'wrong-code', DisplayName: 'Attacker' },
         { clientIp: '198.51.100.44', systemUserOverride: sysUser },
       );
-      assert.equal(blockedByRateLimit.Success, false);
-      assert.equal(blockedByRateLimit.ErrorCode, 'RATE_LIMITED');
-      recordAssertion('passcode-rate-limit-blocks-bruteforce');
-
-      // Valid passcode from clean IP -> gets scoped MagicLink JWT, ZERO LiveKit JWT
-      const validSession = await StartGuestMeetingSessionOp(
-        fakeProvider,
-        { JoinCode: joinCode, Passcode: 'audit-9482', DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
-        { clientIp: '203.0.113.19', systemUserOverride: sysUser },
-      );
-      assert.equal(validSession.Success, true);
-      assert.equal(validSession.RequiresWaitingRoom, true);
-      assert.ok(validSession.SessionToken);
-      assert.equal(validSession.LiveKitToken, undefined);
-
-      const guestScope = [{ resourceType: 'MJ: Meetings', resourceId: meetingId }];
-      const otherMeetingScope = [{ resourceType: 'MJ: Meetings', resourceId: randomUUID() }];
-      assert.equal(HasMeetingResourceScope(guestScope, meetingId), true);
-      assert.equal(HasMeetingResourceScope(otherMeetingScope, meetingId), false);
-
-      // Request Waiting Room admission + Poll while Waiting (ZERO LiveKit JWT)
-      const wrReq = await RequestWaitingRoomAdmissionOp(
-        fakeProvider,
-        { MeetingID: meetingId, DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
-        { magicLinkScopes: guestScope, systemUserOverride: sysUser },
-      );
-      assert.equal(wrReq.Success, true);
-      assert.equal(wrReq.Status, 'Waiting');
-      assert.equal(wrReq.LiveKitToken, undefined);
-
-      const crossPoll = await PollGuestAdmissionStatusOp(
-        fakeProvider,
-        { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
-        { magicLinkScopes: otherMeetingScope, systemUserOverride: sysUser },
-      );
-      assert.equal(crossPoll.Success, false);
-      assert.equal(crossPoll.ErrorCode, 'SCOPE_REFUSED');
-
-      const waitPoll = await PollGuestAdmissionStatusOp(
-        fakeProvider,
-        { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
-        { magicLinkScopes: guestScope, systemUserOverride: sysUser },
-      );
-      assert.equal(waitPoll.Status, 'Waiting');
-      assert.equal(waitPoll.LiveKitToken, undefined);
-      recordAssertion('pre-jwt-waiting-room-zero-token');
-
-      // Host admits -> now polling mints LiveKit JWT
-      const admitted = await AdmitWaitingRoomEntryOp(fakeProvider, sysUser, { EntryID: wrReq.EntryID }, sysUser);
-      assert.equal(admitted.Success, true);
-      const livePoll = await PollGuestAdmissionStatusOp(
-        fakeProvider,
-        { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
-        { magicLinkScopes: guestScope, systemUserOverride: sysUser },
-      );
-      assert.equal(livePoll.Status, 'Admitted');
-      assert.ok(livePoll.LiveKitToken);
-      assert.equal(livePoll.RoomName, memoryState.meeting.RoomName);
-      recordAssertion('admitted-guest-receives-livekit-jwt');
-    } finally {
-      RunView.FromMetadataProvider = origFromMetadata;
     }
+    const blocked = await StartGuestMeetingSessionOp(
+      harness.provider,
+      { JoinCode: joinCode, Passcode: 'audit-9482', DisplayName: 'Attacker' },
+      { clientIp: '198.51.100.44', systemUserOverride: sysUser },
+    );
+    assert.equal(blocked.Success, false);
+    assert.equal(blocked.ErrorCode, 'RATE_LIMITED');
+    assert.ok((blocked.RetryAfterSeconds ?? 0) > 0);
+    recordAssertion(`real-provider-rate-limiter-${cfg.platform}`);
 
-    // 7. Verify MeetingResolver retains class-level @RefuseScopeLimitedPrincipals()
+    const admittedSession = await StartGuestMeetingSessionOp(
+      harness.provider,
+      { JoinCode: joinCode, Passcode: 'audit-9482', DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
+      { clientIp: '203.0.113.77', systemUserOverride: sysUser },
+    );
+    assert.equal(admittedSession.Success, true);
+    assert.equal(admittedSession.RequiresWaitingRoom, true);
+    assert.equal(admittedSession.LiveKitToken, undefined);
+
+    const guestScope = [{ resourceType: 'MJ: Meetings', resourceId: meetingId }];
+    const otherMeetingScope = [{ resourceType: 'MJ: Meetings', resourceId: randomUUID() }];
+    assert.equal(HasMeetingResourceScope(guestScope, meetingId), true);
+    assert.equal(HasMeetingResourceScope(otherMeetingScope, meetingId), false);
+
+    const wrReq = await RequestWaitingRoomAdmissionOp(
+      harness.provider,
+      { MeetingID: meetingId, DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
+      { magicLinkScopes: guestScope, systemUserOverride: sysUser },
+    );
+    assert.equal(wrReq.Success, true);
+    assert.equal(wrReq.Status, 'Waiting');
+    assert.equal(wrReq.LiveKitToken, undefined);
+    createdIds.waitingRoom.push(wrReq.EntryID);
+
+    const crossPoll = await PollGuestAdmissionStatusOp(
+      harness.provider,
+      { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
+      { magicLinkScopes: otherMeetingScope, systemUserOverride: sysUser },
+    );
+    assert.equal(crossPoll.Success, false);
+    assert.equal(crossPoll.ErrorCode, 'SCOPE_REFUSED');
+
+    const waitPoll = await PollGuestAdmissionStatusOp(
+      harness.provider,
+      { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
+      { magicLinkScopes: guestScope, systemUserOverride: sysUser },
+    );
+    assert.equal(waitPoll.Status, 'Waiting');
+    assert.equal(waitPoll.LiveKitToken, undefined);
+    recordAssertion(`real-provider-pre-jwt-waiting-room-${cfg.platform}`);
+
+    // Concurrent idempotent admission on real DB
+    const [admit1, admit2] = await Promise.all([
+      AdmitWaitingRoomEntryOp(harness.provider, hostUser, { EntryID: wrReq.EntryID }, sysUser),
+      AdmitWaitingRoomEntryOp(harness.provider, hostUser, { EntryID: wrReq.EntryID }, sysUser),
+    ]);
+    assert.equal(admit1.Success, true);
+    assert.equal(admit2.Success, true);
+
+    const livePoll = await PollGuestAdmissionStatusOp(
+      harness.provider,
+      { EntryID: wrReq.EntryID, SessionNonce: wrReq.SessionNonce },
+      { magicLinkScopes: guestScope, systemUserOverride: sysUser },
+    );
+    assert.equal(livePoll.Status, 'Admitted');
+    assert.ok(livePoll.LiveKitToken);
+    assert.equal(livePoll.RoomName, `mj-mtg-it-${testSuffix}`);
+    assert.equal(livePoll.RecordingPolicy, 'Automatic');
+    recordAssertion(`real-provider-admitted-guest-jwt-${cfg.platform}`);
+
+    // Real DB moderation: MuteAll + RemoveAndBanParticipant
+    const mutedIdentities = [];
+    const lkStub = {
+      IsConfigured: true,
+      MuteAllParticipantsAudio: async (_room, identities) => {
+        mutedIdentities.push(...identities);
+        return { Success: true, MutedIdentities: identities, FailedIdentities: [] };
+      },
+      MuteParticipantAudio: async () => ({ Success: true }),
+      RemoveParticipant: async () => ({ Success: true }),
+    };
+    const muteRes = await ExecuteHostMuteAll(harness.provider, hostUser, meetingId, lkStub);
+    assert.equal(muteRes.Success, true);
+    assert.ok(
+      muteRes.MutedIdentities.includes(GuestParticipantIdentity(wrReq.EntryID)),
+      `Expected HostMuteAll to include ${GuestParticipantIdentity(wrReq.EntryID)}, got ${JSON.stringify(muteRes.MutedIdentities)}`,
+    );
+
+    const banRes = await ExecuteRemoveAndBanParticipant(
+      harness.provider,
+      hostUser,
+      { MeetingID: meetingId, TargetWaitingRoomEntryID: wrReq.EntryID, Reason: 'Audit removal' },
+      lkStub,
+    );
+    assert.equal(banRes.Success, true);
+    recordAssertion(`real-provider-host-moderation-ban-${cfg.platform}`);
+
+    // 6. Verify MeetingResolver retains class-level @RefuseScopeLimitedPrincipals()
     const meetingResolverPath = resolve(import.meta.dirname ?? '.', '../../MJServer/src/resolvers/MeetingResolver.ts');
     const meetingResolverSrc = readFileSync(meetingResolverPath, 'utf8');
-    assert.ok(/@RefuseScopeLimitedPrincipals\s*\(\s*\)\s*\n\s*@Resolver/.test(meetingResolverSrc), 'MeetingResolver must retain @RefuseScopeLimitedPrincipals()');
+    assert.ok(
+      /@RefuseScopeLimitedPrincipals\s*\(\s*\)\s*\n\s*@Resolver/.test(meetingResolverSrc),
+      'MeetingResolver must retain @RefuseScopeLimitedPrincipals()',
+    );
     recordAssertion('meeting-resolver-refuses-scope-limited-principals');
 
-    return { passed: true, assertionsPassed: assertions.length, assertions };
+    return { passed: true, platform: cfg.platform, assertionsPassed: assertions.length, assertions };
   } finally {
     await cleanup();
+  }
+}
+
+/**
+ * Pure unit/simulation check without a live SQL Server or PostgreSQL connection.
+ * Separated intentionally from `runGuestWaitingRoomAndRlsCheck` so simulation never masquerades as DB evidence.
+ */
+export async function runGuestWaitingRoomSimulationCheck(dialect = 'postgresql') {
+  require('../../MJServer/node_modules/reflect-metadata');
+  const { PasscodeRateLimiter, HashMeetingPasscode, VerifyMeetingPasscode } = await import(
+    '../../MJServer/dist/resolvers/meetings/meetingSecurityHelpers.js'
+  );
+  const { HasMeetingResourceScope } = await import('../../MJServer/dist/resolvers/meetings/guestMeetingOperations.js');
+
+  const simDb = createInMemoryGuestRlsDb(dialect);
+  try {
+    const hash = HashMeetingPasscode('sim-pass-123');
+    assert.equal(VerifyMeetingPasscode('sim-pass-123', hash), true);
+    assert.equal(VerifyMeetingPasscode('wrong', hash), false);
+    PasscodeRateLimiter.Instance.ResetForTesting();
+
+    const mtgId = randomUUID();
+    assert.equal(HasMeetingResourceScope([{ resourceType: 'MJ: Meetings', resourceId: mtgId }], mtgId), true);
+    assert.equal(HasMeetingResourceScope([{ resourceType: 'MJ: Meetings', resourceId: randomUUID() }], mtgId), false);
+    assert.equal(typeof simDb.platform, 'string');
+    return { passed: true, simulated: true, assertionsPassed: 4 };
+  } finally {
+    await simDb.close();
   }
 }
