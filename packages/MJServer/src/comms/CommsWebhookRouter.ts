@@ -305,3 +305,6 @@ export function CreateCommsWebhookRouter(options: CommsWebhookRouterOptions = {}
 
     return router;
 }
+
+/** Alias for {@link CreateCommsWebhookRouter}. */
+export const CommsWebhookRouter = CreateCommsWebhookRouter;

@@ -98,6 +98,9 @@ export interface SendToAudienceParams {
   Provider?: IMetadataProvider;
 }
 
+/** Alias for {@link SendToAudienceParams}. */
+export type SendAudienceParams = SendToAudienceParams;
+
 /**
  * Resolve an `AudienceSource` into concrete `MessageRecipient`s (subtracting any `ExcludeSources`
  * holdouts, injecting `PerRecipientCorrelation`, and optionally previewing without sending), then
