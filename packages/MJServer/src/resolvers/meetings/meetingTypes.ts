@@ -526,6 +526,15 @@ export class ModerationActionResult {
 }
 
 @ObjectType()
+export class MuteAllFailedIdentity {
+  @Field(() => String)
+  Identity: string;
+
+  @Field(() => String)
+  ErrorMessage: string;
+}
+
+@ObjectType()
 export class MuteAllResult {
   @Field(() => Boolean)
   Success: boolean;
@@ -535,6 +544,9 @@ export class MuteAllResult {
 
   @Field(() => [String])
   MutedIdentities: string[];
+
+  @Field(() => [MuteAllFailedIdentity], { nullable: true })
+  FailedIdentities?: MuteAllFailedIdentity[];
 }
 
 @InputType()
@@ -586,6 +598,30 @@ export class LockMeetingInput {
 
   @Field(() => String)
   LockState: string;
+}
+
+@InputType()
+export class SetParticipantScreenShareInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  ParticipantID?: string;
+
+  @Field(() => String, { nullable: true })
+  TargetIdentity?: string;
+
+  @Field(() => Boolean)
+  CanShareScreen: boolean;
+}
+
+@InputType()
+export class UpdateMeetingScreenSharePolicyInput {
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String)
+  ScreenSharePolicy: string;
 }
 
 @ObjectType()

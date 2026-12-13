@@ -7,6 +7,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
+  DirectGuestParticipantIdentity,
   GuestParticipantIdentity,
   LiveKitParticipantService,
   LiveKitTokenService,
@@ -19,10 +20,12 @@ import {
   MuteAllResult,
   PromoteToCoHostInput,
   RemoveAndBanParticipantInput,
+  SetParticipantScreenShareInput,
   StartMeetingResult,
+  UpdateMeetingScreenSharePolicyInput,
 } from './meetingTypes.js';
 import * as defaultHelpers from './meetingHelpers.js';
-import { NormalizeLockState } from './meetingSecurityHelpers.js';
+import { NormalizeLockState, NormalizeScreenSharePolicy } from './meetingSecurityHelpers.js';
 
 export type ModerationHelpers = typeof defaultHelpers;
 
@@ -150,8 +153,9 @@ export async function ExecuteHostMuteAll(
       return { Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may mute all participants.', MutedIdentities: [] };
     }
 
+    const sysUser = getSystemOrUser(user);
     const callerIdentity = LiveKitUserIdentity(user.ID);
-    const participants = await h.LoadParticipants(meeting.ID, user, provider);
+    const participants = await h.LoadParticipants(meeting.ID, sysUser, provider);
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const wrRes = await rv.RunView<{ ID: string; MeetingParticipantID: string | null }>(
       {
@@ -160,12 +164,28 @@ export async function ExecuteHostMuteAll(
         Fields: ['ID', 'MeetingParticipantID'],
         ResultType: 'simple',
       },
-      user,
+      sysUser,
     );
 
+    const activeParticipantById = new Map(
+      participants.filter((p) => !p.BannedAt && !p.LeftAt).map((p) => [p.ID.toLowerCase(), p]),
+    );
+    const admittedParticipantIds = new Set<string>();
     const identities = new Set<string>();
+    if (wrRes.Success && wrRes.Results) {
+      for (const entry of wrRes.Results) {
+        if (entry.MeetingParticipantID) {
+          admittedParticipantIds.add(entry.MeetingParticipantID.toLowerCase());
+          if (!activeParticipantById.has(entry.MeetingParticipantID.toLowerCase())) {
+            continue;
+          }
+        }
+        identities.add(GuestParticipantIdentity(entry.ID));
+      }
+    }
+
     for (const p of participants) {
-      if (p.BannedAt) {
+      if (p.BannedAt || p.LeftAt) {
         continue;
       }
       if (p.UserID) {
@@ -173,16 +193,13 @@ export async function ExecuteHostMuteAll(
         if (id !== callerIdentity) {
           identities.add(id);
         }
-      }
-    }
-    if (wrRes.Success && wrRes.Results) {
-      for (const entry of wrRes.Results) {
-        identities.add(GuestParticipantIdentity(entry.ID));
+      } else if (!p.AgentID && p.Role === 'Guest' && !admittedParticipantIds.has(p.ID.toLowerCase())) {
+        identities.add(DirectGuestParticipantIdentity(p.ID));
       }
     }
 
     if (identities.size === 0) {
-      return { Success: true, MutedIdentities: [] };
+      return { Success: true, MutedIdentities: [], FailedIdentities: [] };
     }
 
     const batchRes = await participantService.MuteAllParticipantsAudio(meeting.RoomName, Array.from(identities));
@@ -190,6 +207,7 @@ export async function ExecuteHostMuteAll(
       Success: batchRes.Success,
       ErrorMessage: batchRes.ErrorMessage,
       MutedIdentities: batchRes.MutedIdentities,
+      FailedIdentities: batchRes.FailedIdentities,
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -323,6 +341,9 @@ export async function ExecuteRemoveAndBanParticipant(
           sysUser,
         );
         participant = pLookup.Success && pLookup.Results?.[0] ? pLookup.Results[0] : null;
+      } else if (tid.startsWith('guest-direct-')) {
+        const directParticipantId = tid.slice('guest-direct-'.length);
+        participant = await loadParticipantEntity(directParticipantId, sysUser, provider);
       } else if (tid.startsWith('guest-')) {
         const wrId = tid.slice('guest-'.length);
         const wrLookup = await rv.RunView<MJMeetingWaitingRoomEntryEntity>(
@@ -521,6 +542,219 @@ export async function ExecuteReclaimHost(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingModeration] ReclaimHost exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Host/Co-Host moderation operation granting or revoking an individual participant's LiveKit
+ * screen-share publish source permission and updating `MeetingParticipant.CanShareScreen`.
+ */
+export async function ExecuteSetParticipantScreenSharePermission(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  input: SetParticipantScreenShareInput,
+  participantService: LiveKitParticipantService = new LiveKitParticipantService(),
+  helpers?: Partial<ModerationHelpers>,
+): Promise<ModerationActionResult> {
+  const h = resolveHelpers(helpers);
+  try {
+    const meeting = await h.LoadMeetingEntity(input.MeetingID, user, provider);
+    if (!meeting) {
+      return { Success: false, ErrorMessage: 'Meeting not found.' };
+    }
+    if (!(await h.IsUserHostOrCoHost(meeting, user, provider))) {
+      return { Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may change screen-share permissions.' };
+    }
+
+    const sysUser = getSystemOrUser(user);
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    let participant: MJMeetingParticipantEntity | null = null;
+    let targetIdentity = input.TargetIdentity?.trim() || '';
+
+    if (input.ParticipantID?.trim()) {
+      participant = await loadParticipantEntity(input.ParticipantID, sysUser, provider);
+      if (!participant || !UUIDsEqual(participant.MeetingID, meeting.ID)) {
+        return { Success: false, ErrorMessage: 'Participant does not belong to this meeting.' };
+      }
+      if (!targetIdentity) {
+        if (participant.UserID) {
+          targetIdentity = LiveKitUserIdentity(participant.UserID);
+        } else if (participant.Role === 'Guest') {
+          const wrRes = await rv.RunView<{ ID: string }>(
+            {
+              EntityName: 'MJ: Meeting Waiting Room Entries',
+              ExtraFilter: `MeetingParticipantID = '${EscapeSQLString(participant.ID)}' AND Status = 'Admitted'`,
+              Fields: ['ID'],
+              ResultType: 'simple',
+            },
+            sysUser,
+          );
+          targetIdentity = wrRes.Success && wrRes.Results?.[0]
+            ? GuestParticipantIdentity(wrRes.Results[0].ID)
+            : DirectGuestParticipantIdentity(participant.ID);
+        }
+      }
+    } else if (targetIdentity) {
+      const tid = targetIdentity.toLowerCase();
+      if (tid.startsWith('user-')) {
+        const uid = tid.slice('user-'.length);
+        const pLookup = await rv.RunView<MJMeetingParticipantEntity>(
+          {
+            EntityName: 'MJ: Meeting Participants',
+            ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND UserID = '${EscapeSQLString(uid)}'`,
+            ResultType: 'entity_object',
+          },
+          sysUser,
+        );
+        participant = pLookup.Success && pLookup.Results?.[0] ? pLookup.Results[0] : null;
+      } else if (tid.startsWith('guest-direct-')) {
+        participant = await loadParticipantEntity(tid.slice('guest-direct-'.length), sysUser, provider);
+      } else if (tid.startsWith('guest-')) {
+        const wrLookup = await rv.RunView<{ MeetingParticipantID: string | null }>(
+          {
+            EntityName: 'MJ: Meeting Waiting Room Entries',
+            ExtraFilter: `ID = '${EscapeSQLString(tid.slice('guest-'.length))}' AND MeetingID = '${EscapeSQLString(meeting.ID)}'`,
+            Fields: ['MeetingParticipantID'],
+            ResultType: 'simple',
+          },
+          sysUser,
+        );
+        const mpId = wrLookup.Success && wrLookup.Results?.[0]?.MeetingParticipantID;
+        if (mpId) {
+          participant = await loadParticipantEntity(mpId, sysUser, provider);
+        }
+      }
+    }
+
+    if (participant) {
+      participant.CanShareScreen = input.CanShareScreen;
+      if (!(await participant.Save())) {
+        return {
+          Success: false,
+          ErrorMessage: participant.LatestResult?.CompleteMessage ?? 'Failed to save participant screen-share permission.',
+        };
+      }
+    }
+
+    if (targetIdentity && participantService.IsConfigured) {
+      const lkRes = await participantService.SetParticipantScreenSharePermission(
+        meeting.RoomName,
+        targetIdentity,
+        input.CanShareScreen,
+      );
+      if (!lkRes.Success && !lkRes.NotInRoom) {
+        return {
+          Success: false,
+          ErrorMessage: lkRes.ErrorMessage ?? 'Failed to update LiveKit screen-share permission.',
+          Participant: participant ? h.MapParticipantToType(participant) : undefined,
+        };
+      }
+    }
+
+    return {
+      Success: true,
+      Participant: participant ? h.MapParticipantToType(participant) : undefined,
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    LogError(`[MeetingModeration] SetParticipantScreenSharePermission exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Host/Co-Host moderation operation updating `Meeting.ScreenSharePolicy` (`Everyone | HostOnly | Disabled`)
+ * and enforcing participant LiveKit `CanShareScreen` track source permissions across active participants.
+ */
+export async function ExecuteUpdateMeetingScreenSharePolicy(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  input: UpdateMeetingScreenSharePolicyInput,
+  participantService: LiveKitParticipantService = new LiveKitParticipantService(),
+  helpers?: Partial<ModerationHelpers>,
+): Promise<ModerationActionResult> {
+  const h = resolveHelpers(helpers);
+  try {
+    const meeting = await h.LoadMeetingEntity(input.MeetingID, user, provider);
+    if (!meeting) {
+      return { Success: false, ErrorMessage: 'Meeting not found.' };
+    }
+    if (!(await h.IsUserHostOrCoHost(meeting, user, provider))) {
+      return { Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may update screen-share policy.' };
+    }
+
+    const policy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, 'Everyone');
+    meeting.ScreenSharePolicy = policy;
+    if (!(await meeting.Save())) {
+      return {
+        Success: false,
+        ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update screen-share policy.',
+      };
+    }
+
+    const sysUser = getSystemOrUser(user);
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const pRes = await rv.RunView<MJMeetingParticipantEntity>(
+      {
+        EntityName: 'MJ: Meeting Participants',
+        ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND BannedAt IS NULL AND LeftAt IS NULL`,
+        ResultType: 'entity_object',
+      },
+      sysUser,
+    );
+    const wrRes = await rv.RunView<{ ID: string; MeetingParticipantID: string | null }>(
+      {
+        EntityName: 'MJ: Meeting Waiting Room Entries',
+        ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND Status = 'Admitted'`,
+        Fields: ['ID', 'MeetingParticipantID'],
+        ResultType: 'simple',
+      },
+      sysUser,
+    );
+    const wrByParticipant = new Map<string, string>();
+    if (wrRes.Success && wrRes.Results) {
+      for (const e of wrRes.Results) {
+        if (e.MeetingParticipantID) {
+          wrByParticipant.set(e.MeetingParticipantID.toLowerCase(), e.ID);
+        }
+      }
+    }
+
+    if (pRes.Success && pRes.Results) {
+      for (const p of pRes.Results) {
+        if (p.AgentID) {
+          continue;
+        }
+        const isHostOrCoHost = p.Role === 'Host' || p.Role === 'CoHost';
+        const allowShare = policy === 'Everyone' || (policy === 'HostOnly' && isHostOrCoHost);
+        if (p.CanShareScreen !== allowShare) {
+          p.CanShareScreen = allowShare;
+          await p.Save().catch(() => undefined);
+        }
+        if (participantService.IsConfigured) {
+          let targetIdentity: string | null = null;
+          if (p.UserID) {
+            targetIdentity = LiveKitUserIdentity(p.UserID);
+          } else if (p.Role === 'Guest') {
+            const entryId = wrByParticipant.get(p.ID.toLowerCase());
+            targetIdentity = entryId ? GuestParticipantIdentity(entryId) : DirectGuestParticipantIdentity(p.ID);
+          }
+          if (targetIdentity) {
+            await participantService.SetParticipantScreenSharePermission(meeting.RoomName, targetIdentity, allowShare).catch(() => undefined);
+          }
+        }
+      }
+    }
+
+    const updatedParticipants = await h.LoadParticipants(meeting.ID, sysUser, provider);
+    return {
+      Success: true,
+      Meeting: h.MapMeetingToType(meeting, updatedParticipants),
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    LogError(`[MeetingModeration] UpdateMeetingScreenSharePolicy exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
 }

@@ -364,9 +364,14 @@ export class LiveKitParticipantService {
       }
     }
     return {
-      Success: true,
+      Success: failedIdentities.length === 0,
       MutedIdentities: mutedIdentities,
       FailedIdentities: failedIdentities,
+      ...(failedIdentities.length > 0
+        ? {
+            ErrorMessage: `Failed to mute ${failedIdentities.length} participant(s): ${failedIdentities.map((f) => f.Identity).join(', ')}`,
+          }
+        : {}),
     };
   }
 

@@ -2,6 +2,7 @@ import { LogError, type IMetadataProvider } from '@memberjunction/core';
 import { gql } from 'graphql-request';
 import { GraphQLDataProvider } from './graphQLDataProvider';
 
+/** Summary metadata for an invited, active, host, AI agent, or guest meeting participant. */
 export interface MeetingParticipantInfo {
   ID: string;
   MeetingID: string;
@@ -22,6 +23,7 @@ export interface MeetingParticipantInfo {
   BannedAt?: string;
 }
 
+/** Canonical MemberJunction meeting record including room coordinates, security/moderation policy, and participants. */
 export interface MeetingInfo {
   ID: string;
   Title: string;
@@ -56,6 +58,7 @@ export interface MeetingInfo {
   UpdatedAt: string;
 }
 
+/** Optional configuration input for creating an unscheduled instant meeting via `CreateInstantMeeting`. */
 export interface CreateInstantMeetingInput {
   Title?: string;
   Description?: string;
@@ -69,6 +72,7 @@ export interface CreateInstantMeetingInput {
   SourceRecordID?: string;
 }
 
+/** Mutation response payload returned by host and co-host meeting moderation operations. */
 export interface ModerationActionResult {
   Success: boolean;
   ErrorMessage?: string;
@@ -76,24 +80,35 @@ export interface ModerationActionResult {
   Participant?: MeetingParticipantInfo;
 }
 
+/** Per-participant failure detail returned by batch `HostMuteAll` moderation calls. */
+export interface MuteAllFailedIdentityInfo {
+  Identity: string;
+  ErrorMessage: string;
+}
+
+/** Batch mute response reporting both muted LiveKit identities and any individual participant mute failures. */
 export interface MuteAllResult {
   Success: boolean;
   ErrorMessage?: string;
   MutedIdentities: string[];
+  FailedIdentities?: MuteAllFailedIdentityInfo[];
 }
 
+/** Input specifying a participant to promote to or demote from Co-Host privileges. */
 export interface PromoteToCoHostInput {
   MeetingID: string;
   ParticipantID: string;
   Promote?: boolean;
 }
 
+/** Input targeting a participant LiveKit identity for audio mute, unmute request, or video-stop moderation. */
 export interface HostMuteParticipantInput {
   MeetingID: string;
   TargetIdentity: string;
   Muted?: boolean;
 }
 
+/** Input identifying an attendee or guest participant to evict from the room and persistently ban from rejoining. */
 export interface RemoveAndBanParticipantInput {
   MeetingID: string;
   TargetParticipantID?: string;
@@ -102,11 +117,27 @@ export interface RemoveAndBanParticipantInput {
   Reason?: string;
 }
 
+/** Input toggling a meeting's admission lock state (`Unlocked` vs `Locked`). */
 export interface LockMeetingInput {
   MeetingID: string;
   LockState: string;
 }
 
+/** Input updating whether a specific participant is authorized to publish a screen-share track. */
+export interface SetParticipantScreenShareInput {
+  MeetingID: string;
+  ParticipantID?: string;
+  TargetIdentity?: string;
+  CanShareScreen: boolean;
+}
+
+/** Input updating a meeting's room-wide screen-share policy (`Everyone`, `HostOnly`, or `Disabled`). */
+export interface UpdateMeetingScreenSharePolicyInput {
+  MeetingID: string;
+  ScreenSharePolicy: 'Everyone' | 'HostOnly' | 'Disabled';
+}
+
+/** Lobby text message exchanged between a waiting guest and the host prior to room admission. */
 export interface WaitingRoomLobbyMessageInfo {
   MessageID: string;
   SenderRole: string;
@@ -115,6 +146,7 @@ export interface WaitingRoomLobbyMessageInfo {
   SentAt: string;
 }
 
+/** Waiting Room entry state tracked for an external guest awaiting host admission or denial. */
 export interface WaitingRoomEntryInfo {
   ID: string;
   MeetingID: string;
@@ -128,6 +160,7 @@ export interface WaitingRoomEntryInfo {
   DecisionNote?: string;
 }
 
+/** Public pre-join preview returned for a meeting join code without exposing private credentials or room names. */
 export interface GuestMeetingPreviewInfo {
   Success: boolean;
   ErrorMessage?: string;
@@ -144,6 +177,7 @@ export interface GuestMeetingPreviewInfo {
   ScreenSharePolicy?: string;
 }
 
+/** Result of exchanging a join code (and optional passcode/MagicLink) for a guest session or Waiting Room hold. */
 export interface GuestMeetingSessionResult {
   Success: boolean;
   ErrorMessage?: string;
@@ -159,6 +193,7 @@ export interface GuestMeetingSessionResult {
   RetryAfterSeconds?: number;
 }
 
+/** Admission polling, lobby message, or host decision outcome carrying LiveKit credentials only when admitted. */
 export interface WaitingRoomAdmissionResult {
   Success: boolean;
   ErrorMessage?: string;
@@ -175,6 +210,7 @@ export interface WaitingRoomAdmissionResult {
   RecordingPolicy?: string;
 }
 
+/** Host request parameters for issuing a resource-scoped Magic Link invitation to an external meeting guest. */
 export interface CreateMeetingGuestInviteInput {
   MeetingID: string;
   Email?: string;
@@ -182,6 +218,7 @@ export interface CreateMeetingGuestInviteInput {
   MaxUses?: number;
 }
 
+/** Response containing the created Magic Link invitation identifier, redemption URL, and expiration timestamp. */
 export interface CreateMeetingGuestInviteResult {
   Success: boolean;
   ErrorMessage?: string;
@@ -190,6 +227,7 @@ export interface CreateMeetingGuestInviteResult {
   ExpiresAt?: string;
 }
 
+/** Credentials submitted by an external guest on `/meet/:code` to begin pre-admission verification. */
 export interface StartGuestMeetingSessionInput {
   JoinCode: string;
   Passcode?: string;
@@ -197,35 +235,41 @@ export interface StartGuestMeetingSessionInput {
   GuestEmail?: string;
 }
 
+/** Payload submitted by a verified guest requesting entry into a meeting's pre-JWT Waiting Room. */
 export interface RequestWaitingRoomAdmissionInput {
   MeetingID: string;
   DisplayName: string;
   GuestEmail?: string;
 }
 
+/** Polling payload carrying the Waiting Room `EntryID` and single-guest `SessionNonce` authorization secret. */
 export interface PollGuestAdmissionInput {
   EntryID: string;
   SessionNonce: string;
 }
 
+/** Payload for posting a lobby chat message between a waiting guest (with `SessionNonce`) and the meeting host. */
 export interface PostWaitingRoomLobbyMessageInput {
   EntryID: string;
   Body: string;
   SessionNonce?: string;
 }
 
+/** Host moderation decision payload for admitting or denying (and optionally banning) a Waiting Room guest entry. */
 export interface DecideWaitingRoomEntryInput {
   EntryID: string;
   Note?: string;
   Ban?: boolean;
 }
 
+/** Phone number metadata available for PSTN dial-in bridges on scheduled or active meetings. */
 export interface DialInPhoneNumberInfo {
   ID: string;
   Number: string;
   Label?: string;
 }
 
+/** Participant descriptor used when adding users, AI agents, or external contacts during meeting create/update. */
 export interface MeetingParticipantInput {
   UserID?: string;
   AgentID?: string;
@@ -235,6 +279,7 @@ export interface MeetingParticipantInput {
   Role?: string;
 }
 
+/** Input payload for scheduling a new meeting via `CreateMeeting`. */
 export interface CreateMeetingInput {
   Title: string;
   Description?: string;
@@ -253,6 +298,7 @@ export interface CreateMeetingInput {
   Participants?: MeetingParticipantInput[];
 }
 
+/** Input payload for updating metadata, security policy, or participant roster of an existing meeting. */
 export interface UpdateMeetingInput {
   MeetingID: string;
   Title?: string;
@@ -333,17 +379,20 @@ export interface MeetingCaptionsResult {
   WebVTTContent?: string;
 }
 
+/** RSVP update payload indicating an attendee's attendance response. */
 export interface RSVPMeetingInput {
   MeetingID: string;
   InviteStatus: 'Accepted' | 'Declined' | 'Tentative';
 }
 
+/** Standard mutation response carrying a single {@link MeetingInfo} record on success. */
 export interface MeetingResult {
   Success: boolean;
   ErrorMessage?: string;
   Meeting?: MeetingInfo;
 }
 
+/** Response returned when starting or reclaiming a live meeting with the caller's LiveKit access token. */
 export interface StartMeetingResult {
   Success: boolean;
   ErrorMessage?: string;
@@ -858,6 +907,7 @@ export class GraphQLMeetingClient {
     }
   }
 
+  /** Mutes every active non-caller participant audio track (including Waiting Room and direct-join guests). */
   public async HostMuteAll(meetingID: string): Promise<MuteAllResult> {
     try {
       const mutation = gql`
@@ -866,6 +916,10 @@ export class GraphQLMeetingClient {
             Success
             ErrorMessage
             MutedIdentities
+            FailedIdentities {
+              Identity
+              ErrorMessage
+            }
           }
         }
       `;
@@ -1235,6 +1289,7 @@ export class GraphQLMeetingClient {
     }
   }
 
+  /** Issues a scoped Magic Link guest invitation token (`MJ: Meetings`) for an external recipient. */
   public async CreateMeetingGuestInvite(input: CreateMeetingGuestInviteInput): Promise<CreateMeetingGuestInviteResult> {
     try {
       const mutation = gql`
@@ -1253,6 +1308,48 @@ export class GraphQLMeetingClient {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GraphQLMeetingClient.CreateMeetingGuestInvite error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Grants or revokes screen-share publish permission for an individual participant in an active meeting. */
+  public async SetParticipantScreenSharePermission(input: SetParticipantScreenShareInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation SetParticipantScreenSharePermission($input: SetParticipantScreenShareInput!) {
+          SetParticipantScreenSharePermission(input: $input) {
+            Success
+            ErrorMessage
+            Participant { ${PARTICIPANT_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.SetParticipantScreenSharePermission ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.SetParticipantScreenSharePermission error: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Updates the meeting's persisted `ScreenSharePolicy` (`Everyone` | `HostOnly` | `Disabled`) and syncs LiveKit permissions. */
+  public async UpdateMeetingScreenSharePolicy(input: UpdateMeetingScreenSharePolicyInput): Promise<ModerationActionResult> {
+    try {
+      const mutation = gql`
+        mutation UpdateMeetingScreenSharePolicy($input: UpdateMeetingScreenSharePolicyInput!) {
+          UpdateMeetingScreenSharePolicy(input: $input) {
+            Success
+            ErrorMessage
+            Meeting { ${MEETING_FIELDS} }
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(mutation, { input });
+      return (result?.UpdateMeetingScreenSharePolicy ?? { Success: false, ErrorMessage: 'No response' }) as ModerationActionResult;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GraphQLMeetingClient.UpdateMeetingScreenSharePolicy error: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
   }

@@ -160,7 +160,19 @@ export async function ExecuteCreateMeeting(
     hostParticipant.UserID = user.ID;
     hostParticipant.Role = 'Host';
     hostParticipant.InviteStatus = 'Accepted';
-    await hostParticipant.Save();
+    const hostSaved = await hostParticipant.Save().catch((err) => {
+      LogError(`[MeetingResolver] CreateMeeting host participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!hostSaved) {
+      if (typeof meeting.Delete === 'function') {
+        await meeting.Delete().catch(() => undefined);
+      }
+      return {
+        Success: false,
+        ErrorMessage: hostParticipant.LatestResult?.CompleteMessage ?? 'Failed to persist host participant record.',
+      };
+    }
 
     // Add other participants
     const participants: MeetingParticipantType[] = [h.MapParticipantToType(hostParticipant, user.Name, user.Email)];
@@ -477,17 +489,16 @@ export async function ExecuteStartMeeting(
     }
 
     // 3. Initiate recording if RecordingPolicy is 'Automatic'
-    if (meeting.RecordingPolicy === 'Automatic') {
-      try {
-        const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
-        if (egress && egress.EgressID) {
-          if (interaction) {
-            await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
-          }
-        }
-      } catch (recErr) {
-        LogError(`[MeetingResolver] Automatic recording initiation failed for room ${meeting.RoomName}: ${recErr instanceof Error ? recErr.message : String(recErr)}`);
-      }
+    const recordingStart = await startAutomaticMeetingRecordingIfNeeded(meeting, interaction, user, provider, h);
+    if (!recordingStart.Success) {
+      meeting.Status = 'Scheduled';
+      meeting.StartedAt = null;
+      meeting.RecordingPolicy = 'Allowed';
+      await meeting.Save().catch(() => undefined);
+      return {
+        Success: false,
+        ErrorMessage: recordingStart.ErrorMessage ?? 'Failed to start automatic recording for meeting.',
+      };
     }
 
     // 4. Mint LiveKit client token for the caller
@@ -495,6 +506,38 @@ export async function ExecuteStartMeeting(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] StartMeeting exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Shared recording startup lifecycle used by both `ExecuteStartMeeting` and `ExecuteCreateInstantMeeting`.
+ * Initiates recording exactly once when `meeting.RecordingPolicy === 'Automatic'` and surfaces failures cleanly.
+ */
+async function startAutomaticMeetingRecordingIfNeeded(
+  meeting: MJMeetingEntity,
+  interaction: Awaited<ReturnType<MeetingHelpers['EnsureMeetingInteraction']>>,
+  user: UserInfo,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<{ Success: boolean; EgressID?: string; ErrorMessage?: string }> {
+  if (meeting.RecordingPolicy !== 'Automatic') {
+    return { Success: true };
+  }
+  try {
+    const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
+    if (!egress || !egress.EgressID) {
+      const msg = 'Automatic recording did not return an EgressID.';
+      LogError(`[MeetingResolver] ${msg} (room ${meeting.RoomName})`);
+      return { Success: false, ErrorMessage: msg };
+    }
+    if (interaction) {
+      await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
+    }
+    return { Success: true, EgressID: egress.EgressID };
+  } catch (recErr) {
+    const msg = recErr instanceof Error ? recErr.message : String(recErr);
+    LogError(`[MeetingResolver] Automatic recording initiation failed for room ${meeting.RoomName}: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
 }
@@ -708,8 +751,9 @@ export async function ExecuteCreateInstantMeeting(
     meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input?.RecordingPolicy);
     meeting.ChatPolicy = h.NormalizeChatPolicy(input?.ChatPolicy);
     meeting.JoinCode = joinCode;
-    meeting.AccessPolicy = NormalizeAccessPolicy(input?.AccessPolicy, input?.Passcode ? 'Passcode' : 'MagicLink');
-    meeting.WaitingRoomEnabled = input?.WaitingRoomEnabled ?? false;
+    // Default instant meetings to Open + WaitingRoomEnabled so shared /meet/:code links work cleanly while holding external guests behind the host admission gate.
+    meeting.AccessPolicy = NormalizeAccessPolicy(input?.AccessPolicy, input?.Passcode ? 'Passcode' : 'Open');
+    meeting.WaitingRoomEnabled = input?.WaitingRoomEnabled ?? true;
     meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input?.ScreenSharePolicy, 'Everyone');
     meeting.LockState = 'Unlocked';
     meeting.SourceEntityID = input?.SourceEntityID?.trim() || null;
@@ -730,9 +774,31 @@ export async function ExecuteCreateInstantMeeting(
     hostParticipant.Role = 'Host';
     hostParticipant.InviteStatus = 'Accepted';
     hostParticipant.JoinedAt = now;
-    await hostParticipant.Save();
+    const hostSaved = await hostParticipant.Save().catch((err) => {
+      LogError(`[MeetingResolver] CreateInstantMeeting host participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!hostSaved) {
+      if (typeof meeting.Delete === 'function') {
+        await meeting.Delete().catch(() => undefined);
+      }
+      return {
+        Success: false,
+        ErrorMessage: hostParticipant.LatestResult?.CompleteMessage ?? 'Failed to persist host participant record.',
+      };
+    }
 
-    await h.EnsureMeetingInteraction(meeting, user, provider);
+    const interaction = await h.EnsureMeetingInteraction(meeting, user, provider);
+    const recordingStart = await startAutomaticMeetingRecordingIfNeeded(meeting, interaction, user, provider, h);
+    if (!recordingStart.Success) {
+      meeting.Status = 'Cancelled';
+      meeting.RecordingPolicy = 'Allowed';
+      await meeting.Save().catch(() => undefined);
+      return {
+        Success: false,
+        ErrorMessage: recordingStart.ErrorMessage ?? 'Failed to start automatic recording for instant meeting.',
+      };
+    }
 
     const participants = [h.MapParticipantToType(hostParticipant, user.Name, user.Email)];
     const tokenResult = await tokenService.MintToken({

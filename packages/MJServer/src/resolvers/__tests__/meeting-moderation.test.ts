@@ -18,6 +18,43 @@ const tokenMocks = vi.hoisted(() => ({
     RoomName: params.RoomName,
     ServerUrl: 'wss://livekit.example.com',
   })),
+  createInvite: vi.fn(async () => ({
+    Ok: true,
+    InviteID: 'invite-1',
+    RawToken: 'raw-ml-token-123',
+    RedeemUrl: 'https://api.example.com/magic-link/redeem?token=raw-ml-token-123',
+  })),
+  startRecording: vi.fn(async (roomName: string) => ({
+    EgressID: `egress-${roomName}`,
+  })),
+}));
+
+vi.mock('../meetingRecordingStorage.js', () => ({
+  StartMeetingRoomRecording: (roomName: string) => tokenMocks.startRecording(roomName),
+}));
+
+vi.mock('../../config.js', () => ({
+  configInfo: {
+    publicUrl: 'https://api.example.com',
+    magicLink: {
+      audience: 'mj-magic-link',
+      restrictedRoleName: 'Magic Link Baseline',
+      explorerUrl: 'https://explorer.example.com',
+      meetingGuestSharing: { enabled: true },
+    },
+  },
+}));
+
+vi.mock('../../auth/magicLink/MagicLinkService.js', () => ({
+  MagicLinkService: class {
+    public static GetActiveInstance(): null {
+      return null;
+    }
+    public static SetActiveInstance(): void {
+      // no-op for unit tests
+    }
+    public CreateInvite = tokenMocks.createInvite;
+  },
 }));
 
 vi.mock('@memberjunction/livekit-room-server', async () => {
@@ -33,6 +70,7 @@ vi.mock('@memberjunction/livekit-room-server', async () => {
 });
 
 import { ExecuteCreateInstantMeeting } from '../meetings/meetingMutations.js';
+import { StartGuestMeetingSessionOp } from '../meetings/guestMeetingOperations.js';
 import {
   ExecuteHostMuteAll,
   ExecuteHostMuteParticipant,
@@ -41,7 +79,9 @@ import {
   ExecuteReclaimHost,
   ExecuteRemoveAndBanParticipant,
   ExecuteRequestParticipantUnmute,
+  ExecuteSetParticipantScreenSharePermission,
   ExecuteStopParticipantVideo,
+  ExecuteUpdateMeetingScreenSharePolicy,
 } from '../meetings/meetingModeration.js';
 import { JOIN_CODE_LENGTH } from '../meetings/meetingSecurityHelpers.js';
 
@@ -213,6 +253,7 @@ function makeParticipantServiceStub(): LiveKitParticipantService {
     StopParticipantVideo: vi.fn(async () => ({ Success: true })),
     RemoveParticipant: vi.fn(async () => ({ Success: true })),
     UpdateRoomLockState: vi.fn(async () => ({ Success: true })),
+    SetParticipantScreenSharePermission: vi.fn(async () => ({ Success: true })),
   };
   return svc as LiveKitParticipantService;
 }
@@ -395,5 +436,98 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
     expect(hostReclaim.Success).toBe(true);
     expect(hostReclaim.ClientToken).toContain('host');
     expect(store.participants.find((p) => p.ID === 'p-cohost')?.Role).toBe('Attendee');
+  });
+
+  it('makes the default Meet Now invitation usable by its intended guest', async () => {
+    const created = await ExecuteCreateInstantMeeting(provider, hostUser);
+    expect(created.Success).toBe(true);
+    const guest = await StartGuestMeetingSessionOp(
+      provider,
+      { JoinCode: created.Meeting!.JoinCode!, DisplayName: 'Guest' },
+      { systemUserOverride: hostUser },
+    );
+    expect(guest.ErrorCode).not.toBe('MAGIC_LINK_REQUIRED');
+  });
+
+  it('includes directly joined guests in Mute All and surfaces partial failures', async () => {
+    store.participants.push(
+      makeParticipant(store, { ID: 'direct-one', UserID: null, ExternalName: 'Guest', Role: 'Guest', JoinedAt: new Date() }),
+    );
+    const result = await ExecuteHostMuteAll(provider, hostUser, 'mtg-1', lkService);
+    expect(result.MutedIdentities).toContain('guest-direct-direct-one');
+
+    vi.mocked(lkService.MuteAllParticipantsAudio).mockResolvedValueOnce({
+      Success: false,
+      MutedIdentities: ['guest-direct-direct-one'],
+      FailedIdentities: [{ Identity: 'user-att-1', ErrorMessage: 'No audio track' }],
+      ErrorMessage: 'Failed to mute 1 participant(s): user-att-1',
+    });
+    const partial = await ExecuteHostMuteAll(provider, hostUser, 'mtg-1', lkService);
+    expect(partial.Success).toBe(false);
+    expect(partial.FailedIdentities).toHaveLength(1);
+    expect(partial.ErrorMessage).toContain('user-att-1');
+  });
+
+  it('starts automatic recording for instant meetings and fails accurately if recording startup fails', async () => {
+    tokenMocks.startRecording.mockClear();
+    const ok = await ExecuteCreateInstantMeeting(provider, hostUser, {
+      Title: 'Recorded Sync',
+      RecordingPolicy: 'Automatic',
+    });
+    expect(ok.Success).toBe(true);
+    expect(tokenMocks.startRecording).toHaveBeenCalledTimes(1);
+
+    tokenMocks.startRecording.mockRejectedValueOnce(new Error('Storage unavailable'));
+    const failed = await ExecuteCreateInstantMeeting(provider, hostUser, {
+      Title: 'Broken Rec Sync',
+      RecordingPolicy: 'Automatic',
+    });
+    expect(failed.Success).toBe(false);
+    expect(failed.ErrorMessage).toContain('Storage unavailable');
+    const savedBroken = store.meetings.find((m) => m.Title === 'Broken Rec Sync');
+    expect(savedBroken?.Status).toBe('Cancelled');
+    expect(savedBroken?.RecordingPolicy).toBe('Allowed');
+  });
+
+  it('fails CreateInstantMeeting when host participant persistence fails', async () => {
+    const badHost = makeParticipant(store, { Save: vi.fn(async () => false) });
+    vi.mocked(provider.GetEntityObject)
+      .mockResolvedValueOnce({
+        ID: 'mtg-bad-host',
+        Title: '',
+        HostUserID: '',
+        RoomName: '',
+        Status: 'Live',
+        Save: vi.fn(async () => true),
+        Delete: vi.fn(async () => true),
+      } as unknown as MJMeetingEntity)
+      .mockResolvedValueOnce(badHost);
+    const res = await ExecuteCreateInstantMeeting(provider, hostUser, { Title: 'Bad Host' });
+    expect(res.Success).toBe(false);
+  });
+
+  it('enforces Disabled and HostOnly screen-share policies across participants', async () => {
+    store.participants.push(
+      makeParticipant(store, { ID: 'p-att-share', UserID: attendeeUser.ID, Role: 'Attendee', CanShareScreen: true }),
+    );
+    const disabledRes = await ExecuteUpdateMeetingScreenSharePolicy(
+      provider,
+      hostUser,
+      { MeetingID: 'mtg-1', ScreenSharePolicy: 'Disabled' },
+      lkService,
+    );
+    expect(disabledRes.Success).toBe(true);
+    expect(disabledRes.Meeting?.ScreenSharePolicy).toBe('Disabled');
+    expect(store.participants.find((p) => p.ID === 'p-att-share')?.CanShareScreen).toBe(false);
+
+    const grantRes = await ExecuteSetParticipantScreenSharePermission(
+      provider,
+      hostUser,
+      { MeetingID: 'mtg-1', ParticipantID: 'p-att-share', CanShareScreen: true },
+      lkService,
+    );
+    expect(grantRes.Success).toBe(true);
+    expect(store.participants.find((p) => p.ID === 'p-att-share')?.CanShareScreen).toBe(true);
+    expect(lkService.SetParticipantScreenSharePermission).toHaveBeenCalled();
   });
 });

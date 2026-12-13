@@ -8,7 +8,11 @@ import type {
   MJResourceTypeEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/sqlserver-dataprovider';
-import { GuestParticipantIdentity, LiveKitTokenService } from '@memberjunction/livekit-room-server';
+import {
+  DirectGuestParticipantIdentity,
+  GuestParticipantIdentity,
+  LiveKitTokenService,
+} from '@memberjunction/livekit-room-server';
 import { BuildSessionClaims, GenerateSessionId } from '../../auth/magicLink/magicLinkCore.js';
 import { MagicLinkKeyManager } from '../../auth/magicLink/MagicLinkKeys.js';
 import { MagicLinkService } from '../../auth/magicLink/MagicLinkService.js';
@@ -57,6 +61,29 @@ const MAX_GUEST_DISPLAY_NAME_LENGTH = 200; // matches WaitingRoomEntry.GuestDisp
 
 /** Default invitation expiration in hours when issuing Magic Link guest invites for a meeting. */
 const DEFAULT_MEETING_INVITE_HOURS = 24; // 24-hour default invite lifetime
+
+/** Per-entry in-memory serialization mutex so concurrent Admit/Deny calls never create duplicate participants. */
+const entryDecisionLocks = new Map<string, Promise<void>>();
+
+async function withEntryDecisionLock<T>(entryID: string, task: () => Promise<T>): Promise<T> {
+  const key = entryID.trim().toLowerCase();
+  const prev = entryDecisionLocks.get(key) ?? Promise.resolve();
+  let releaseCurrent: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const chained = prev.then(() => current);
+  entryDecisionLocks.set(key, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    releaseCurrent();
+    if (entryDecisionLocks.get(key) === chained) {
+      entryDecisionLocks.delete(key);
+    }
+  }
+}
 
 /** Structured scope descriptor bound onto guest meeting sessions and Magic Links. */
 export interface MeetingMagicLinkScope {
@@ -404,9 +431,19 @@ export async function StartGuestMeetingSessionOp(
     guestParticipant.InviteStatus = 'Accepted';
     guestParticipant.JoinedAt = new Date();
     guestParticipant.CanShareScreen = meeting.ScreenSharePolicy === 'Everyone';
-    await guestParticipant.Save();
+    const savedParticipant = await guestParticipant.Save().catch((err) => {
+      LogError(`[GuestMeeting] Direct guest participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!savedParticipant) {
+      return {
+        Success: false,
+        ErrorCode: 'SAVE_FAILED',
+        ErrorMessage: guestParticipant.LatestResult?.CompleteMessage ?? 'Failed to persist guest participant record.',
+      };
+    }
 
-    const participantIdentity = `guest-direct-${guestParticipant.ID}`.toLowerCase();
+    const participantIdentity = DirectGuestParticipantIdentity(guestParticipant.ID);
     const lkToken = await tokenService.MintToken({
       RoomName: meeting.RoomName,
       Identity: participantIdentity,
@@ -796,70 +833,111 @@ export async function AdmitWaitingRoomEntryOp(
   input: DecideWaitingRoomEntryInput,
   systemUserOverride?: UserInfo,
 ): Promise<WaitingRoomAdmissionResult> {
-  try {
-    const sysUser = getPrivilegedUser(systemUserOverride ?? user);
-    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const eRes = await rv.RunView<MJMeetingWaitingRoomEntryEntity>(
-      {
-        EntityName: 'MJ: Meeting Waiting Room Entries',
-        ExtraFilter: `ID = '${EscapeSQLString(input.EntryID.trim())}'`,
-        ResultType: 'entity_object',
-      },
-      user,
-    );
-    const entry = eRes.Success && eRes.Results?.[0] ? eRes.Results[0] : null;
-    if (!entry) {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Waiting room entry not found.' };
-    }
-
-    const meeting = await loadMeetingByIDPrivileged(entry.MeetingID, provider, user);
-    if (!meeting || !(await IsUserHostOrCoHost(meeting, user, provider))) {
-      return { Success: false, ErrorCode: 'UNAUTHORIZED', ErrorMessage: 'Only the host or co-host may admit guests.' };
-    }
-
-    const now = new Date();
-    let participantId = entry.MeetingParticipantID ?? null;
-    if (!participantId) {
-      const gp = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', sysUser);
-      gp.MeetingID = meeting.ID;
-      gp.ExternalName = entry.GuestDisplayName;
-      gp.ExternalEmail = entry.GuestEmail ?? null;
-      gp.Role = 'Guest';
-      gp.InviteStatus = 'Accepted';
-      gp.JoinedAt = now;
-      gp.CanShareScreen = meeting.ScreenSharePolicy === 'Everyone';
-      if (await gp.Save()) {
-        participantId = gp.ID;
+  return withEntryDecisionLock(input.EntryID, async () => {
+    try {
+      const sysUser = getPrivilegedUser(systemUserOverride ?? user);
+      const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+      const eRes = await rv.RunView<MJMeetingWaitingRoomEntryEntity>(
+        {
+          EntityName: 'MJ: Meeting Waiting Room Entries',
+          ExtraFilter: `ID = '${EscapeSQLString(input.EntryID.trim())}'`,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      const entry = eRes.Success && eRes.Results?.[0] ? eRes.Results[0] : null;
+      if (!entry) {
+        return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Waiting room entry not found.' };
       }
-    }
 
-    entry.MeetingParticipantID = participantId;
-    entry.Status = 'Admitted';
-    entry.DecidedAt = now;
-    entry.DecidedByUserID = user.ID;
-    if (input.Note !== undefined) {
-      entry.DecisionNote = input.Note?.trim() || null;
-    }
-    if (!(await entry.Save())) {
+      const meeting = await loadMeetingByIDPrivileged(entry.MeetingID, provider, user);
+      if (!meeting || !(await IsUserHostOrCoHost(meeting, user, provider))) {
+        return { Success: false, ErrorCode: 'UNAUTHORIZED', ErrorMessage: 'Only the host or co-host may admit guests.' };
+      }
+
+      if (entry.Status === 'Admitted' && entry.MeetingParticipantID) {
+        return {
+          Success: true,
+          EntryID: entry.ID,
+          Status: 'Admitted',
+          LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
+          DecisionNote: entry.DecisionNote ?? undefined,
+        };
+      }
+
+      const now = new Date();
+      let participantId = entry.MeetingParticipantID ?? null;
+      let createdParticipant: MJMeetingParticipantEntity | null = null;
+      if (!participantId) {
+        const gp = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', sysUser);
+        gp.MeetingID = meeting.ID;
+        gp.ExternalName = entry.GuestDisplayName;
+        gp.ExternalEmail = entry.GuestEmail ?? null;
+        gp.Role = 'Guest';
+        gp.InviteStatus = 'Accepted';
+        gp.JoinedAt = now;
+        gp.CanShareScreen = meeting.ScreenSharePolicy === 'Everyone';
+        const gpSaved = await gp.Save().catch((err) => {
+          LogError(`[GuestMeeting] AdmitWaitingRoomEntry participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+          return false;
+        });
+        if (!gpSaved) {
+          return {
+            Success: false,
+            ErrorCode: 'SAVE_FAILED',
+            ErrorMessage: gp.LatestResult?.CompleteMessage ?? 'Failed to persist admitted participant record.',
+          };
+        }
+        participantId = gp.ID;
+        createdParticipant = gp;
+      }
+
+      const prevStatus = entry.Status;
+      const prevParticipantID = entry.MeetingParticipantID;
+      const prevDecidedAt = entry.DecidedAt;
+      const prevDecidedBy = entry.DecidedByUserID;
+      const prevDecisionNote = entry.DecisionNote;
+
+      entry.MeetingParticipantID = participantId;
+      entry.Status = 'Admitted';
+      entry.DecidedAt = now;
+      entry.DecidedByUserID = user.ID;
+      if (input.Note !== undefined) {
+        entry.DecisionNote = input.Note?.trim() || null;
+      }
+      const entrySaved = await entry.Save().catch((err) => {
+        LogError(`[GuestMeeting] AdmitWaitingRoomEntry entry save threw: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      });
+      if (!entrySaved) {
+        entry.MeetingParticipantID = prevParticipantID;
+        entry.Status = prevStatus;
+        entry.DecidedAt = prevDecidedAt;
+        entry.DecidedByUserID = prevDecidedBy;
+        entry.DecisionNote = prevDecisionNote;
+        if (createdParticipant && typeof createdParticipant.Delete === 'function') {
+          await createdParticipant.Delete().catch(() => undefined);
+        }
+        return {
+          Success: false,
+          ErrorCode: 'SAVE_FAILED',
+          ErrorMessage: entry.LatestResult?.CompleteMessage ?? 'Failed to admit guest.',
+        };
+      }
+
       return {
-        Success: false,
-        ErrorCode: 'SAVE_FAILED',
-        ErrorMessage: entry.LatestResult?.CompleteMessage ?? 'Failed to admit guest.',
+        Success: true,
+        EntryID: entry.ID,
+        Status: 'Admitted',
+        LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
+        DecisionNote: entry.DecisionNote ?? undefined,
       };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[GuestMeeting] AdmitWaitingRoomEntry failed: ${msg}`);
+      return { Success: false, ErrorCode: 'SERVER_ERROR', ErrorMessage: msg };
     }
-
-    return {
-      Success: true,
-      EntryID: entry.ID,
-      Status: 'Admitted',
-      LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
-      DecisionNote: entry.DecisionNote ?? undefined,
-    };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    LogError(`[GuestMeeting] AdmitWaitingRoomEntry failed: ${msg}`);
-    return { Success: false, ErrorCode: 'SERVER_ERROR', ErrorMessage: msg };
-  }
+  });
 }
 
 /** Host/CoHost operation admitting every currently `Waiting` entry in a meeting. */
@@ -921,65 +999,96 @@ export async function DenyWaitingRoomEntryOp(
   input: DecideWaitingRoomEntryInput,
   systemUserOverride?: UserInfo,
 ): Promise<WaitingRoomAdmissionResult> {
-  try {
-    const sysUser = getPrivilegedUser(systemUserOverride ?? user);
-    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-    const eRes = await rv.RunView<MJMeetingWaitingRoomEntryEntity>(
-      {
-        EntityName: 'MJ: Meeting Waiting Room Entries',
-        ExtraFilter: `ID = '${EscapeSQLString(input.EntryID.trim())}'`,
-        ResultType: 'entity_object',
-      },
-      user,
-    );
-    const entry = eRes.Success && eRes.Results?.[0] ? eRes.Results[0] : null;
-    if (!entry) {
-      return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Waiting room entry not found.' };
-    }
+  return withEntryDecisionLock(input.EntryID, async () => {
+    try {
+      const sysUser = getPrivilegedUser(systemUserOverride ?? user);
+      const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+      const eRes = await rv.RunView<MJMeetingWaitingRoomEntryEntity>(
+        {
+          EntityName: 'MJ: Meeting Waiting Room Entries',
+          ExtraFilter: `ID = '${EscapeSQLString(input.EntryID.trim())}'`,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      const entry = eRes.Success && eRes.Results?.[0] ? eRes.Results[0] : null;
+      if (!entry) {
+        return { Success: false, ErrorCode: 'NOT_FOUND', ErrorMessage: 'Waiting room entry not found.' };
+      }
 
-    const meeting = await loadMeetingByIDPrivileged(entry.MeetingID, provider, user);
-    if (!meeting || !(await IsUserHostOrCoHost(meeting, user, provider))) {
-      return { Success: false, ErrorCode: 'UNAUTHORIZED', ErrorMessage: 'Only the host or co-host may deny guests.' };
-    }
+      const meeting = await loadMeetingByIDPrivileged(entry.MeetingID, provider, user);
+      if (!meeting || !(await IsUserHostOrCoHost(meeting, user, provider))) {
+        return { Success: false, ErrorCode: 'UNAUTHORIZED', ErrorMessage: 'Only the host or co-host may deny guests.' };
+      }
 
-    const now = new Date();
-    if (input.Ban) {
-      const bp = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', sysUser);
-      bp.MeetingID = meeting.ID;
-      bp.ExternalName = entry.GuestDisplayName;
-      bp.ExternalEmail = entry.GuestEmail ?? null;
-      bp.Role = 'Guest';
-      bp.InviteStatus = 'Declined';
-      bp.BannedAt = now;
-      if (await bp.Save()) {
+      const now = new Date();
+      let createdBannedParticipant: MJMeetingParticipantEntity | null = null;
+      const prevParticipantID = entry.MeetingParticipantID;
+      if (input.Ban) {
+        const bp = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', sysUser);
+        bp.MeetingID = meeting.ID;
+        bp.ExternalName = entry.GuestDisplayName;
+        bp.ExternalEmail = entry.GuestEmail ?? null;
+        bp.Role = 'Guest';
+        bp.InviteStatus = 'Declined';
+        bp.BannedAt = now;
+        const bpSaved = await bp.Save().catch((err) => {
+          LogError(`[GuestMeeting] DenyWaitingRoomEntry ban participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+          return false;
+        });
+        if (!bpSaved) {
+          return {
+            Success: false,
+            ErrorCode: 'SAVE_FAILED',
+            ErrorMessage: bp.LatestResult?.CompleteMessage ?? 'Failed to persist banned guest record.',
+          };
+        }
+        createdBannedParticipant = bp;
         entry.MeetingParticipantID = bp.ID;
       }
-    }
 
-    entry.Status = 'Denied';
-    entry.DecidedAt = now;
-    entry.DecidedByUserID = user.ID;
-    entry.DecisionNote = input.Note?.trim() || null;
-    if (!(await entry.Save())) {
+      const prevStatus = entry.Status;
+      const prevDecidedAt = entry.DecidedAt;
+      const prevDecidedBy = entry.DecidedByUserID;
+      const prevDecisionNote = entry.DecisionNote;
+
+      entry.Status = 'Denied';
+      entry.DecidedAt = now;
+      entry.DecidedByUserID = user.ID;
+      entry.DecisionNote = input.Note?.trim() || null;
+      const entrySaved = await entry.Save().catch((err) => {
+        LogError(`[GuestMeeting] DenyWaitingRoomEntry entry save threw: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      });
+      if (!entrySaved) {
+        entry.MeetingParticipantID = prevParticipantID;
+        entry.Status = prevStatus;
+        entry.DecidedAt = prevDecidedAt;
+        entry.DecidedByUserID = prevDecidedBy;
+        entry.DecisionNote = prevDecisionNote;
+        if (createdBannedParticipant && typeof createdBannedParticipant.Delete === 'function') {
+          await createdBannedParticipant.Delete().catch(() => undefined);
+        }
+        return {
+          Success: false,
+          ErrorCode: 'SAVE_FAILED',
+          ErrorMessage: entry.LatestResult?.CompleteMessage ?? 'Failed to deny guest.',
+        };
+      }
+
       return {
-        Success: false,
-        ErrorCode: 'SAVE_FAILED',
-        ErrorMessage: entry.LatestResult?.CompleteMessage ?? 'Failed to deny guest.',
-      };
-    }
-
-    return {
-      Success: true,
-      EntryID: entry.ID,
-      Status: 'Denied',
+        Success: true,
+        EntryID: entry.ID,
+        Status: 'Denied',
       LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
       DecisionNote: entry.DecisionNote ?? undefined,
     };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    LogError(`[GuestMeeting] DenyWaitingRoomEntry failed: ${msg}`);
-    return { Success: false, ErrorCode: 'SERVER_ERROR', ErrorMessage: msg };
-  }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[GuestMeeting] DenyWaitingRoomEntry failed: ${msg}`);
+      return { Success: false, ErrorCode: 'SERVER_ERROR', ErrorMessage: msg };
+    }
+  });
 }
 
 /**

@@ -79,10 +79,27 @@ describe('LiveKitParticipantService Host Moderation', () => {
       getParticipant,
     };
     const res = await new LiveKitParticipantService(CONFIG, client).MuteAllParticipantsAudio('room-1', ['user-a', 'user-b']);
-    expect(res.Success).toBe(true);
+    expect(res.Success).toBe(false);
+    expect(res.ErrorMessage).toContain('user-b');
     expect(res.MutedIdentities).toEqual(['user-a']);
     expect(res.FailedIdentities).toHaveLength(1);
     expect(mutePublishedTrack).toHaveBeenCalledWith('room-1', 'user-a', 'TR_A', true);
+  });
+
+  it('returns Success=true when every participant audio track mutes cleanly', async () => {
+    const mutePublishedTrack = vi.fn(async () => undefined);
+    const getParticipant = vi.fn(async (_room: string, identity: string) =>
+      new ParticipantInfo({ identity, tracks: [{ sid: `TR_${identity}`, type: 0 }] }),
+    );
+    const client: ParticipantUpdateClientLike = {
+      updateParticipant: vi.fn(async () => undefined),
+      mutePublishedTrack,
+      getParticipant,
+    };
+    const res = await new LiveKitParticipantService(CONFIG, client).MuteAllParticipantsAudio('room-1', ['user-a', 'guest-direct-1']);
+    expect(res.Success).toBe(true);
+    expect(res.MutedIdentities).toEqual(['user-a', 'guest-direct-1']);
+    expect(res.FailedIdentities).toHaveLength(0);
   });
 
   it('sends a targeted mj.moderation RequestUnmute data packet', async () => {

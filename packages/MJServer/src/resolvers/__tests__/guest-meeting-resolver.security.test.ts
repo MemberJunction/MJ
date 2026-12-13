@@ -494,4 +494,46 @@ describe('GuestMeetingResolver Security Boundaries & Waiting Room (REQ-7.2, REQ-
     expect(rejoinBlocked.Success).toBe(false);
     expect(rejoinBlocked.ErrorCode).toBe('BANNED');
   });
+
+  it('keeps the entry Waiting when participant creation fails', async () => {
+    const entry = createWaitingRoomEntryRecord(store, {});
+    store.waitingRoomEntries.push(entry);
+    const participant = createParticipantRecord(store, { Save: vi.fn(async () => false) });
+    vi.mocked(provider.GetEntityObject).mockResolvedValueOnce(participant);
+    const result = await AdmitWaitingRoomEntryOp(provider, hostUser, { EntryID: entry.ID }, hostUser);
+    expect(result.Success).toBe(false);
+    expect(entry.Status).toBe('Waiting');
+    expect(entry.Save).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent AdmitWaitingRoomEntry calls and creates only one participant', async () => {
+    const entry = createWaitingRoomEntryRecord(store, {});
+    store.waitingRoomEntries.push(entry);
+    const [r1, r2] = await Promise.all([
+      AdmitWaitingRoomEntryOp(provider, hostUser, { EntryID: entry.ID }, hostUser),
+      AdmitWaitingRoomEntryOp(provider, hostUser, { EntryID: entry.ID }, hostUser),
+    ]);
+    expect(r1.Success).toBe(true);
+    expect(r2.Success).toBe(true);
+    expect(store.participants).toHaveLength(1);
+    expect(entry.MeetingParticipantID).toBe(store.participants[0].ID);
+  });
+
+  it('fails closed in StartGuestMeetingSession direct join when guest participant Save returns false', async () => {
+    store.meetings[0].AccessPolicy = 'Open';
+    store.meetings[0].WaitingRoomEnabled = false;
+    store.meetings[0].Status = 'Live';
+    store.meetings[0].PasscodeHash = null;
+    const participant = createParticipantRecord(store, { Save: vi.fn(async () => false) });
+    vi.mocked(provider.GetEntityObject).mockResolvedValueOnce(participant);
+    const result = await StartGuestMeetingSessionOp(
+      provider,
+      { JoinCode: 'ABCD234567', DisplayName: 'Direct Guest' },
+      { clientIp: '203.0.113.90', systemUserOverride: hostUser },
+    );
+    expect(result.Success).toBe(false);
+    expect(result.ErrorCode).toBe('SAVE_FAILED');
+    expect(result.LiveKitToken).toBeUndefined();
+    expect(mocks.mintToken).not.toHaveBeenCalled();
+  });
 });

@@ -6,7 +6,7 @@
  */
 
 /** Screen-share permission policy enforced across participants in a room. */
-export type LiveKitSharePolicy = 'Everyone' | 'HostOnly';
+export type LiveKitSharePolicy = 'Everyone' | 'HostOnly' | 'Disabled';
 
 /** Canonical `mj.roomState` payload synchronized over LiveKit reliable data packets. */
 export interface LiveKitRoomStateMessage {
@@ -14,7 +14,7 @@ export interface LiveKitRoomStateMessage {
   Version: 1;
   /** Participant identity pinned by the host to Spotlight, or `null` to clear Host Spotlight. */
   SpotlightIdentity: string | null;
-  /** Optional screen-share permission policy (`'Everyone'` or `'HostOnly'`). */
+  /** Optional screen-share permission policy (`'Everyone'`, `'HostOnly'`, or `'Disabled'`). */
   SharePolicy?: LiveKitSharePolicy;
   /** Optional host lock controlling whether non-host participants can draw screen-share annotations. */
   AllowAnnotations?: boolean;
@@ -26,6 +26,9 @@ export interface LiveKitRoomStateMessage {
 
 /** Evaluates whether the local participant is allowed to start a screen share under `sharePolicy`. */
 export function CanParticipantShareScreen(sharePolicy: LiveKitSharePolicy | undefined, isHost: boolean): boolean {
+  if (sharePolicy === 'Disabled') {
+    return false;
+  }
   if (sharePolicy === 'HostOnly') {
     return isHost;
   }
@@ -61,7 +64,7 @@ interface RawRoomStatePayload {
 }
 
 function parseSharePolicy(raw: RoomStateJsonField): LiveKitSharePolicy | undefined {
-  if (raw === 'Everyone' || raw === 'HostOnly') {
+  if (raw === 'Everyone' || raw === 'HostOnly' || raw === 'Disabled') {
     return raw;
   }
   if (typeof raw === 'string') {
@@ -71,6 +74,9 @@ function parseSharePolicy(raw: RoomStateJsonField): LiveKitSharePolicy | undefin
     }
     if (normalized === 'hostonly' || normalized === 'host-only' || normalized === 'host_only') {
       return 'HostOnly';
+    }
+    if (normalized === 'disabled' || normalized === 'none' || normalized === 'off') {
+      return 'Disabled';
     }
   }
   return undefined;

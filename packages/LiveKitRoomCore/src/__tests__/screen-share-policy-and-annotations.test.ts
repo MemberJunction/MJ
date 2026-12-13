@@ -394,4 +394,13 @@ describe('mj.annotate protocol & AllowAnnotations lock', () => {
     expect(state.Strokes).toEqual([]);
     expect(state.Lasers).toEqual([]);
   });
+
+  it('enforces Everyone, HostOnly, and Disabled share policies consistently', () => {
+    expect(CanParticipantShareScreen('Everyone', false)).toBe(true);
+    expect(CanParticipantShareScreen('HostOnly', false)).toBe(false);
+    expect(CanParticipantShareScreen('HostOnly', true)).toBe(true);
+    expect(CanParticipantShareScreen('Disabled', true)).toBe(false);
+    expect(CanParticipantShareScreen('Disabled', false)).toBe(false);
+    expect(ParseRoomStateMessage(SerializeRoomStateMessage({ Version: 1, SpotlightIdentity: null, SharePolicy: 'Disabled', UpdatedAt: 100 }))?.SharePolicy).toBe('Disabled');
+  });
 });

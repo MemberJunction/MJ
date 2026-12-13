@@ -37,6 +37,8 @@ import {
   HostMuteParticipantInput,
   RemoveAndBanParticipantInput,
   LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
 } from './meetings/meetingTypes.js';
 import {
   LoadMeetingEntity,
@@ -78,6 +80,8 @@ import {
   ExecuteRemoveAndBanParticipant,
   ExecuteLockMeeting,
   ExecuteReclaimHost,
+  ExecuteSetParticipantScreenSharePermission,
+  ExecuteUpdateMeetingScreenSharePolicy,
 } from './meetings/meetingModeration.js';
 import {
   ExecuteMeetingChatMessages,
@@ -702,6 +706,50 @@ export class MeetingResolver extends ResolverBase {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`[MeetingResolver] ReclaimHost exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  @Mutation(() => ModerationActionResult)
+  async SetParticipantScreenSharePermission(
+    @Arg('input', () => SetParticipantScreenShareInput) input: SetParticipantScreenShareInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteSetParticipantScreenSharePermission(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] SetParticipantScreenSharePermission exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  @Mutation(() => ModerationActionResult)
+  async UpdateMeetingScreenSharePolicy(
+    @Arg('input', () => UpdateMeetingScreenSharePolicyInput) input: UpdateMeetingScreenSharePolicyInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteUpdateMeetingScreenSharePolicy(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] UpdateMeetingScreenSharePolicy exception: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
   }
