@@ -292,9 +292,9 @@ describe('MeetingsResource', () => {
       ScreenSharePolicy: 'Everyone',
       LockState: 'Unlocked',
       Participants: [
-        { ID: 'p-co', MeetingID: sampleMeeting.ID, UserID: 'cohost-1', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true },
-        { ID: 'p-ban', MeetingID: sampleMeeting.ID, UserID: 'banned-co', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
-        { ID: 'p-att', MeetingID: sampleMeeting.ID, UserID: 'att-1', Role: 'Attendee', RSVPStatus: 'Accepted', CanShareScreen: true },
+        { ID: 'p-co', MeetingID: sampleMeeting.ID, UserID: 'cohost-1', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true },
+        { ID: 'p-ban', MeetingID: sampleMeeting.ID, UserID: 'banned-co', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+        { ID: 'p-att', MeetingID: sampleMeeting.ID, UserID: 'att-1', Role: 'Attendee', InviteStatus: 'Accepted', CanShareScreen: true },
       ],
     };
 
@@ -314,7 +314,7 @@ describe('MeetingsResource', () => {
     resource.ActiveMeeting = {
       ...baseMeeting,
       Participants: [
-        { ID: 'p-me', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true },
+        { ID: 'p-me', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true },
       ],
     };
     expect(resource.IsPrimaryHost).toBe(false);
@@ -325,7 +325,7 @@ describe('MeetingsResource', () => {
     resource.ActiveMeeting = {
       ...baseMeeting,
       Participants: [
-        { ID: 'p-me-banned', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', RSVPStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+        { ID: 'p-me-banned', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
       ],
     };
     expect(resource.IsPrimaryHost).toBe(false);
