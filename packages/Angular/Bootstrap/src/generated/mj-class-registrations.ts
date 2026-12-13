@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (613 classes)
+// @memberjunction/core-entities (614 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -464,6 +464,7 @@ import {
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1517,6 +1518,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1677,11 +1679,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
     MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVideoArchetypeEntity,
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
     MJWorkActivityEntity,
@@ -1881,11 +1883,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TestSuiteHierarchyPanel,
     UserHeaderPanel,
     UserOverviewPanel,
-    UserViewCategoryHierarchyPanel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UserViewCategoryHierarchyPanel,
     TagEngineBase,
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -2055,7 +2057,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 954;
+export const CLASS_REGISTRATIONS_COUNT = 955;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

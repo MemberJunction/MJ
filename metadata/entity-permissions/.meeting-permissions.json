@@ -1,0 +1,254 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meetings",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Updatable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Host Deletable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.654Z",
+      "checksum": "c23e7125ce08a375ce539dd55b07f249bdbcf7a14280c05e5a1b5aead1053f83"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meetings",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Updatable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Host Deletable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.670Z",
+      "checksum": "9f945193fadbb0320393d5a7d7df2f6078d360c0aad13925fc8b107d5b8da43d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meetings",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Updatable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meetings - Host Deletable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.678Z",
+      "checksum": "fa47b64e91a871f4c199485e629330c38a4466f76687f9b5719bea86cc4391ff"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meetings",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.730Z",
+      "checksum": "e3fdc370f469c62825a6d13c4d512115636635420f6e754333a82c8d29134ce4"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Participants",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Participants&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.745Z",
+      "checksum": "436d19d601a6b0f4fdc3050b863f7f136e0a7aa470fdb7059b95493244cd5c7a"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Participants",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Participants&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.753Z",
+      "checksum": "0820d6cb13d5a7660300efa475e575eaf177fc7f9d359de6164075b05e19a42f"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Participants",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Participants - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Participants&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.760Z",
+      "checksum": "7f2fcbf55ffe81027a1d67fed3e93b9bbd61f1b874f9f1ca2d1645f0b0b18cec"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Participants",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Participants&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.777Z",
+      "checksum": "7b072f0ec1b200048d1764360454177dbe438ae69ee50f2be9c4224034df6310"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.797Z",
+      "checksum": "e37f55fc7e661d12cd7e1bc70460eb51754edf474dd327ce0fa60420be355f54"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.804Z",
+      "checksum": "646badde9b33f7a7baa01352ef0e2c4cc0cabed86a89dafedb8cce74e53db207"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Readable Rows",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Creatable Rows",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Meeting Waiting Room Entries - Host Writable Rows"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.812Z",
+      "checksum": "8e48e4a44ffb78a3d1a59774c47aab25672a3453a49bbcc249f172159b0a26c0"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.828Z",
+      "checksum": "213f2b8879dbece6cd9f4b0b6dd848955825dae4e3396e0584e5355cacea39a6"
+    }
+  }
+]
