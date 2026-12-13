@@ -422,4 +422,141 @@ describe('CommunicationSender BrandKit inheritance', () => {
     expect(resolveSpy).not.toHaveBeenCalled();
     expect(ctx).toEqual({ BrandName: 'Plain Sender' });
   });
+
+  it('does not reuse a privileged sender context for another user', async () => {
+    SeedSender(db, { ID: IDS.Sender, TemplateContext: JSON.stringify({ Private: 'restricted' }) });
+    await service.ResolveSenderTemplateContext(IDS.Sender, users.SystemUser);
+    db.FailRunView(ENTITY.Senders, { Message: 'Access denied' });
+    const result = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser).catch(() => ({}));
+    expect(result).not.toHaveProperty('Private');
+  });
+
+  it('isolates sender, ancestry, and BrandKit context caches across callers and enforces BrandKit entity/field visibility', async () => {
+    SeedSender(db, {
+      ID: IDS.ParentSender,
+      BrandKitID: PARENT_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ ParentSecret: 'top-secret' }),
+    });
+    SeedSender(db, {
+      ID: IDS.Sender,
+      ParentSenderID: IDS.ParentSender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ ChildSecret: 'child-secret' }),
+    });
+
+    const parentKit = makeResolvedBrandKit({
+      brandKitId: PARENT_BRAND_KIT_ID,
+      brandKitName: 'Parent Kit',
+      brandId: PARENT_BRAND_ID,
+      brandName: 'Parent Brand',
+      versionId: PARENT_VERSION_ID,
+      versionNumber: 1,
+      primaryColor: '#111111',
+      accentColor: '#999999',
+      borderRadiusPx: 6,
+      buttonStyle: 'rounded',
+      density: 'compact',
+      toneTraits: ['authoritative'],
+      logoUrl: 'https://cdn.example.com/parent.svg',
+    });
+    const childKit = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Child Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Child Brand',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#222222',
+      accentColor: '#38BDF8',
+      borderRadiusPx: 8,
+      buttonStyle: 'pill',
+      density: 'comfortable',
+      toneTraits: ['concise'],
+      logoUrl: 'https://cdn.example.com/child.svg',
+    });
+
+    vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation(async ({ brandKitId }) => {
+      if (UUIDsEqual(brandKitId, PARENT_BRAND_KIT_ID)) return parentKit;
+      if (UUIDsEqual(brandKitId, CHILD_BRAND_KIT_ID)) return childKit;
+      return null;
+    });
+
+    const providerWithFls = CommunicationEngineBase.Instance.ProviderToUse as unknown as Record<string, unknown>;
+    const denyReadForCaller = new Set<string>(['MJ: Brand Kits']);
+    const deniedBrandKitFields = new Set<string>(['editorialvoice', 'description']);
+    providerWithFls.EntityByName = (name: string) => ({
+      ID: `entity-${name}`,
+      Name: name,
+      FieldLevelSecurityApplies: name === 'MJ: Brand Kit Versions',
+      GetUserPermisions: (u: { ID: string }) => ({
+        CanRead: u.ID === users.SystemUser.ID || !denyReadForCaller.has(name),
+      }),
+      GetDeniedReadFields: (u: { ID: string }) =>
+        u.ID === users.CallerUser.ID && name === 'MJ: Brand Kit Versions'
+          ? deniedBrandKitFields
+          : new Set<string>(),
+    });
+
+    const sysCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.SystemUser);
+    expect(sysCtx['PrimaryColor']).toBe('#222222');
+    expect((sysCtx['EditorialVoice'] as { ToneTraits?: string[] })?.ToneTraits).toEqual(['concise']);
+
+    // CallerUser cannot read MJ: Brand Kits -> must NOT receive SystemUser's warmed BrandKit context
+    const deniedCallerCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(deniedCallerCtx['PrimaryColor']).toBeUndefined();
+    expect(deniedCallerCtx['EditorialVoice']).toBeUndefined();
+    expect(deniedCallerCtx['WebTokens']).toBeUndefined();
+
+    // Grant MJ: Brand Kits read, but keep FLS denial on EditorialVoice on MJ: Brand Kit Versions
+    denyReadForCaller.delete('MJ: Brand Kits');
+    service.ClearCache();
+    const flsProjectedCtx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(flsProjectedCtx['PrimaryColor']).toBe('#222222');
+    expect(flsProjectedCtx['EditorialVoice']).toBeUndefined();
+  });
+
+  it('does not cache incomplete sender template context when BrandKit fails to resolve, and isolates returned clones', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ FooterText: 'Acme Footer' }),
+    });
+
+    const publishedKit = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Published Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Published Brand',
+      versionId: CHILD_VERSION_2_ID,
+      versionNumber: 2,
+      primaryColor: '#059669',
+      accentColor: '#34D399',
+      borderRadiusPx: 10,
+      buttonStyle: 'rounded',
+      density: 'comfortable',
+      toneTraits: ['warm'],
+      logoUrl: 'https://cdn.example.com/published.svg',
+    });
+
+    const resolveSpy = vi
+      .spyOn(BrandKitEngine.Instance, 'ResolveBrandKit')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(publishedKit);
+
+    const first = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(first['FooterText']).toBe('Acme Footer');
+    expect(first['PrimaryColor']).toBeUndefined();
+
+    // Previously, first result was cached so publishedKit was never picked up on subsequent call
+    const second = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    expect(second['PrimaryColor']).toBe('#059669');
+
+    // Mutating returned object must not pollute cached sender template context
+    second['PrimaryColor'] = '#000000';
+    (second['WebTokens'] as Record<string, unknown>)['BorderRadiusPx'] = 999;
+    const third = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(third['PrimaryColor']).toBe('#059669');
+    expect((third['WebTokens'] as Record<string, unknown>)['BorderRadiusPx']).toBe(10);
+  });
 });

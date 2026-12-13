@@ -27,7 +27,7 @@ import {
   SendRecipientOutcome,
   CommunicationSendResult,
 } from '@memberjunction/communication-types';
-import { AuthorizationEvaluator, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { AuthorizationEvaluator, EntityInfo, EntityPermissionType, HasRegisteredVisibilityRule, IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
   MJCommunicationLogEntity,
@@ -49,7 +49,7 @@ import {
   type IBrandWebTokens,
   type ResolvedBrandKit,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
 import { ComplianceGate } from './compliance/ComplianceGate';
@@ -317,6 +317,22 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 /** How long senders, sender ancestry, sender template context and preferences are cached, in milliseconds. */
 const CACHE_TTL_MS = 60_000;
 
+interface ProviderScopedSenderCaches {
+  senderCache: Map<string, { value: MJCommunicationSenderEntity; expiresAt: number }>;
+  senderAncestryCache: Map<string, { value: MJCommunicationSenderEntity[]; expiresAt: number }>;
+  senderTemplateCtxCache: Map<string, { value: Record<string, unknown>; expiresAt: number }>;
+  preferenceCache: Map<string, { value: MJCommunicationPreferenceEntity; expiresAt: number }>;
+}
+
+function createEmptySenderCaches(): ProviderScopedSenderCaches {
+  return {
+    senderCache: new Map(),
+    senderAncestryCache: new Map(),
+    senderTemplateCtxCache: new Map(),
+    preferenceCache: new Map(),
+  };
+}
+
 /**
  * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
@@ -325,10 +341,25 @@ const CACHE_TTL_MS = 60_000;
  */
 export class CommunicationSendService {
   private config: CommunicationDispatchConfig = {};
-  private senderCache = new Map<string, { value: MJCommunicationSenderEntity; expiresAt: number }>();
-  private senderAncestryCache = new Map<string, { value: MJCommunicationSenderEntity[]; expiresAt: number }>();
-  private senderTemplateCtxCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
-  private preferenceCache = new Map<string, { value: MJCommunicationPreferenceEntity; expiresAt: number }>();
+  private providerCaches = new WeakMap<IMetadataProvider, ProviderScopedSenderCaches>();
+  private defaultCaches: ProviderScopedSenderCaches = createEmptySenderCaches();
+
+  private getProviderCaches(): ProviderScopedSenderCaches {
+    const provider = this.getMetadataProvider();
+    if (!provider) {
+      return this.defaultCaches;
+    }
+    let caches = this.providerCaches.get(provider);
+    if (!caches) {
+      caches = createEmptySenderCaches();
+      this.providerCaches.set(provider, caches);
+    }
+    return caches;
+  }
+
+  private getMetadataProvider(): IMetadataProvider | undefined {
+    return CommunicationEngineBase.Instance.ProviderToUse ?? Metadata.Provider ?? undefined;
+  }
 
   /** Merges settings into the current configuration and clears the sender and preference caches. */
   public Configure(config: CommunicationDispatchConfig): void {
@@ -341,10 +372,11 @@ export class CommunicationSendService {
    * preferences. Call it after changing those rows when the change must apply at once.
    */
   public ClearCache(): void {
-    this.senderCache.clear();
-    this.senderAncestryCache.clear();
-    this.senderTemplateCtxCache.clear();
-    this.preferenceCache.clear();
+    this.providerCaches = new WeakMap<IMetadataProvider, ProviderScopedSenderCaches>();
+    this.defaultCaches.senderCache.clear();
+    this.defaultCaches.senderAncestryCache.clear();
+    this.defaultCaches.senderTemplateCtxCache.clear();
+    this.defaultCaches.preferenceCache.clear();
   }
 
   /**
@@ -1395,10 +1427,18 @@ export class CommunicationSendService {
     senderID: string | undefined,
     contextUser: UserInfo,
   ): Promise<MJCommunicationSenderEntity | undefined> {
-    const cacheKey = senderID ? senderID.toLowerCase() : '__default__';
-    const cached = this.senderCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value;
+    const provider = this.getMetadataProvider();
+    if (!canCallerReadEntity(provider, 'MJ: Communication Senders', contextUser)) {
+      return undefined;
+    }
+    const caches = this.getProviderCaches();
+    const rawKey = senderID ? senderID.toLowerCase() : '__default__';
+    const cacheKey = UserScopedCacheKey(contextUser?.ID, rawKey);
+    if (cacheKey) {
+      const cached = caches.senderCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
     }
 
     const rv = this.getRunView();
@@ -1419,10 +1459,13 @@ export class CommunicationSendService {
       );
     }
     const found = res.Results.length > 0 ? res.Results[0] : undefined;
-    if (found) {
+    if (found && cacheKey) {
       const expiresAt = Date.now() + CACHE_TTL_MS;
-      this.senderCache.set(cacheKey, { value: found, expiresAt });
-      this.senderCache.set(found.ID.toLowerCase(), { value: found, expiresAt });
+      caches.senderCache.set(cacheKey, { value: found, expiresAt });
+      const foundKey = UserScopedCacheKey(contextUser?.ID, found.ID.toLowerCase());
+      if (foundKey) {
+        caches.senderCache.set(foundKey, { value: found, expiresAt });
+      }
     }
     return found;
   }
@@ -1431,10 +1474,17 @@ export class CommunicationSendService {
     sender: MJCommunicationSenderEntity,
     contextUser: UserInfo,
   ): Promise<MJCommunicationSenderEntity[]> {
-    const cacheKey = sender.ID.toLowerCase();
-    const cached = this.senderAncestryCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value;
+    const provider = this.getMetadataProvider();
+    if (!canCallerReadEntity(provider, 'MJ: Communication Senders', contextUser)) {
+      return [];
+    }
+    const caches = this.getProviderCaches();
+    const cacheKey = UserScopedCacheKey(contextUser?.ID, sender.ID.toLowerCase());
+    if (cacheKey) {
+      const cached = caches.senderAncestryCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return [...cached.value];
+      }
     }
 
     const chain: MJCommunicationSenderEntity[] = [sender];
@@ -1448,8 +1498,10 @@ export class CommunicationSendService {
       chain.push(parent);
       parentId = parent.ParentSenderID;
     }
-    this.senderAncestryCache.set(cacheKey, { value: chain, expiresAt: Date.now() + CACHE_TTL_MS });
-    return chain;
+    if (cacheKey) {
+      caches.senderAncestryCache.set(cacheKey, { value: chain, expiresAt: Date.now() + CACHE_TTL_MS });
+    }
+    return [...chain];
   }
 
   /**
@@ -1465,6 +1517,9 @@ export class CommunicationSendService {
       return {};
     }
     const chain = await this.loadSenderAncestry(sender, contextUser);
+    if (chain.length === 0) {
+      return {};
+    }
     return this.resolveSenderTemplateContext(chain, contextUser);
   }
 
@@ -1472,10 +1527,14 @@ export class CommunicationSendService {
     chain: MJCommunicationSenderEntity[],
     contextUser: UserInfo,
   ): Promise<Record<string, unknown>> {
-    const hasLinkedBrandKit = chain.some((s) => Boolean(s.BrandKitID));
-    if (hasLinkedBrandKit) {
+    const provider = this.getMetadataProvider();
+    const caches = this.getProviderCaches();
+    const linkedBrandKitIds = chain.map((s) => s.BrandKitID).filter((id): id is string => Boolean(id));
+    const hasLinkedBrandKit = linkedBrandKitIds.length > 0;
+    const canReadBrandKits = hasLinkedBrandKit && canCallerReadEntity(provider, 'MJ: Brand Kits', contextUser);
+
+    if (canReadBrandKits) {
       const bkEngine = BrandKitEngine.Instance;
-      const provider = CommunicationEngineBase.Instance.ProviderToUse;
       if (!bkEngine.Loaded && bkEngine.BrandKits.length === 0 && bkEngine.BrandKitVersions.length === 0 && provider) {
         try {
           await bkEngine.Config(false, contextUser, provider);
@@ -1487,30 +1546,47 @@ export class CommunicationSendService {
       }
     }
 
+    const visibleBrandKitIds = canReadBrandKits
+      ? await this.loadCallerVisibleBrandKitIds(linkedBrandKitIds, provider, contextUser)
+      : null;
+
     let versionTags = 'no-bk';
-    if (hasLinkedBrandKit) {
+    if (canReadBrandKits) {
       const kitsById = IndexByUUID(BrandKitEngine.Instance.BrandKits);
-      versionTags = chain
-        .filter((s) => Boolean(s.BrandKitID))
-        .map((s) => {
-          const kit = kitsById.Get(s.BrandKitID!);
-          return `${s.BrandKitID!.toLowerCase()}:${kit?.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
+      versionTags = linkedBrandKitIds
+        .map((brandKitId) => {
+          if (visibleBrandKitIds !== null && !visibleBrandKitIds.Has(brandKitId)) {
+            return `${brandKitId.toLowerCase()}:denied`;
+          }
+          const kit = kitsById.Get(brandKitId);
+          return `${brandKitId.toLowerCase()}:${kit?.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
         })
         .join('|');
-    }
-    const cacheKey = `${chain[0].ID.toLowerCase()}::${versionTags}`;
-    const cached = this.senderTemplateCtxCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value;
+    } else if (hasLinkedBrandKit) {
+      versionTags = 'bk-denied';
     }
 
+    const cacheKey = UserScopedCacheKey(contextUser?.ID, chain[0].ID.toLowerCase(), versionTags);
+    if (cacheKey) {
+      const cached = caches.senderTemplateCtxCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return clonePlainJsonRecord(cached.value);
+      }
+    }
+
+    let resolvedAllLinkedBrandKits = true;
     const merged: Record<string, unknown> = {};
     for (let i = chain.length - 1; i >= 0; i--) {
       const s = chain[i];
-      if (s.BrandKitID) {
+      if (s.BrandKitID && canReadBrandKits && (visibleBrandKitIds === null || visibleBrandKitIds.Has(s.BrandKitID))) {
         const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: s.BrandKitID });
         if (resolved) {
-          mergeBrandKitIntoSenderContext(merged, resolved);
+          const projected = projectResolvedBrandKitForUser(resolved, provider, contextUser);
+          if (projected) {
+            mergeBrandKitIntoSenderContext(merged, projected);
+          }
+        } else {
+          resolvedAllLinkedBrandKits = false;
         }
       }
       if (s.TemplateContext) {
@@ -1535,18 +1611,70 @@ export class CommunicationSendService {
         Object.assign(merged, extra);
       }
     }
-    this.senderTemplateCtxCache.set(cacheKey, { value: merged, expiresAt: Date.now() + CACHE_TTL_MS });
-    return merged;
+    const isolated = clonePlainJsonRecord(merged);
+    if (cacheKey && resolvedAllLinkedBrandKits) {
+      caches.senderTemplateCtxCache.set(cacheKey, {
+        value: clonePlainJsonRecord(isolated),
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+    }
+    return isolated;
+  }
+
+  private async loadCallerVisibleBrandKitIds(
+    brandKitIds: readonly string[],
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+  ): Promise<UUIDSet | null> {
+    if (!provider || typeof provider.EntityByName !== 'function') {
+      return null;
+    }
+    const entity = provider.EntityByName('MJ: Brand Kits');
+    if (!entity) {
+      return null;
+    }
+    const rlsApplies =
+      HasRegisteredVisibilityRule(entity, provider) ||
+      (typeof entity.UserExemptFromRowLevelSecurity === 'function' &&
+        !entity.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read));
+    if (!rlsApplies) {
+      return null;
+    }
+    const uniqueIds = Array.from(new UUIDSet(brandKitIds));
+    if (uniqueIds.length === 0) {
+      return new UUIDSet();
+    }
+    try {
+      const inList = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await this.getRunView().RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Brand Kits',
+          ExtraFilter: `ID IN (${inList})`,
+          Fields: ['ID'],
+          ResultType: 'simple',
+        },
+        contextUser,
+      );
+      if (!res.Success) {
+        return new UUIDSet();
+      }
+      return new UUIDSet(res.Results.map((r) => r.ID));
+    } catch {
+      return new UUIDSet();
+    }
   }
 
   private async loadPreference(
     preferenceID: string,
     contextUser: UserInfo,
   ): Promise<MJCommunicationPreferenceEntity> {
-    const cacheKey = preferenceID.toLowerCase();
-    const cached = this.preferenceCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.value;
+    const caches = this.getProviderCaches();
+    const cacheKey = UserScopedCacheKey(contextUser?.ID, preferenceID.toLowerCase());
+    if (cacheKey) {
+      const cached = caches.preferenceCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
     }
 
     const rv = this.getRunView();
@@ -1564,7 +1692,9 @@ export class CommunicationSendService {
     if (res.Results.length === 0) {
       throw new Error(`Communication preference '${preferenceID}' was not found`);
     }
-    this.preferenceCache.set(cacheKey, { value: res.Results[0], expiresAt: Date.now() + CACHE_TTL_MS });
+    if (cacheKey) {
+      caches.preferenceCache.set(cacheKey, { value: res.Results[0], expiresAt: Date.now() + CACHE_TTL_MS });
+    }
     return res.Results[0];
   }
 
@@ -3083,16 +3213,209 @@ function parseCorrelationData(raw: string | null | undefined): Record<string, un
 /** Typed BrandKit projection injected into outbound `Sender` template context. */
 export interface SenderBrandKitTemplateContext {
   BrandKitID: string;
-  BrandKitName: string;
+  BrandKitName?: string;
   BrandID: string | null;
   BrandName: string | null;
   VersionID: string | null;
   VersionNumber: number | null;
-  WebTokens: IBrandWebTokens;
-  AssetSnapshot: IBrandKitAssetSnapshotItem[];
-  EditorialVoice: IBrandEditorialVoice;
+  WebTokens?: IBrandWebTokens;
+  AssetSnapshot?: IBrandKitAssetSnapshotItem[];
+  EditorialVoice?: IBrandEditorialVoice;
+  Style?: IBrandVersionStyle | null;
+  NeverInvent?: string[];
+}
+
+function canCallerReadEntity(
+  provider: IMetadataProvider | undefined,
+  entityName: string,
+  contextUser: UserInfo | null | undefined,
+): boolean {
+  if (!contextUser || !contextUser.ID) {
+    return false;
+  }
+  if (!provider || typeof provider.EntityByName !== 'function') {
+    return true;
+  }
+  const entity: EntityInfo | undefined = provider.EntityByName(entityName);
+  if (!entity) {
+    return true;
+  }
+  return Boolean(entity.GetUserPermisions(contextUser)?.CanRead);
+}
+
+function clonePlainJsonRecord(value: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+}
+
+function clonePlainJsonValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+interface ProjectedResolvedBrandKit {
+  BrandKitID: string;
+  BrandKitName?: string;
+  BrandID: string | null;
+  BrandName: string | null;
+  VersionID: string | null;
+  VersionNumber: number | null;
+  WebTokens?: IBrandWebTokens;
+  AssetSnapshot?: IBrandKitAssetSnapshotItem[];
+  EditorialVoice?: IBrandEditorialVoice;
+  Style?: IBrandVersionStyle | null;
+  NeverInvent?: string[];
+}
+
+function projectEntityShape<T extends object>(
+  provider: IMetadataProvider | undefined,
+  entityInfo: EntityInfo | undefined,
+  obj: T,
+  user: UserInfo,
+): Partial<T> {
+  if (!provider || !entityInfo) {
+    return obj;
+  }
+  const projected = ProjectEntityValuesForUser(provider, entityInfo, obj, user);
+  return projected ?? {};
+}
+
+interface RawBrandKitPayloadShape {
+  WebTokens?: IBrandWebTokens;
+  EditorialVoice?: IBrandEditorialVoice;
   Style: IBrandVersionStyle | null;
   NeverInvent: string[];
+  Configuration?: ResolvedBrandKit['Configuration'];
+}
+
+function projectResolvedBrandKitForUser(
+  resolved: ResolvedBrandKit,
+  provider: IMetadataProvider | undefined,
+  contextUser: UserInfo,
+): ProjectedResolvedBrandKit | null {
+  if (!canCallerReadEntity(provider, 'MJ: Brand Kits', contextUser)) {
+    return null;
+  }
+  const hasEntityLookup = Boolean(provider && typeof provider.EntityByName === 'function');
+  const brandKitsEntity = hasEntityLookup ? provider!.EntityByName('MJ: Brand Kits') : undefined;
+  const brandsEntity = hasEntityLookup ? provider!.EntityByName('MJ: Brands') : undefined;
+  const versionsEntity = hasEntityLookup ? provider!.EntityByName('MJ: Brand Kit Versions') : undefined;
+  const assetsEntity = hasEntityLookup ? provider!.EntityByName('MJ: Brand Kit Assets') : undefined;
+
+  const canReadVersion = !resolved.BrandKitVersion || canCallerReadEntity(provider, 'MJ: Brand Kit Versions', contextUser);
+  const canReadBrand = !resolved.Brand || canCallerReadEntity(provider, 'MJ: Brands', contextUser);
+  const canReadAssets = canCallerReadEntity(provider, 'MJ: Brand Kit Assets', contextUser);
+
+  const projectedKitHeader = projectEntityShape(
+    provider,
+    brandKitsEntity,
+    {
+      ID: resolved.BrandKit.ID,
+      Name: resolved.BrandKit.Name,
+      BrandID: resolved.BrandKit.BrandID ?? null,
+    },
+    contextUser,
+  );
+
+  let brandName: string | null = null;
+  let brandId: string | null =
+    'BrandID' in projectedKitHeader ? (projectedKitHeader.BrandID ?? null) : null;
+  if (canReadBrand && resolved.Brand) {
+    const projectedBrand = projectEntityShape(
+      provider,
+      brandsEntity,
+      { ID: resolved.Brand.ID, Name: resolved.Brand.Name },
+      contextUser,
+    );
+    if ('ID' in projectedBrand && typeof projectedBrand.ID === 'string') {
+      brandId = projectedBrand.ID;
+    }
+    if ('Name' in projectedBrand && typeof projectedBrand.Name === 'string') {
+      brandName = projectedBrand.Name;
+    }
+  }
+
+  let versionId: string | null = null;
+  let versionNumber: number | null = resolved.VersionNumber ?? null;
+  if (canReadVersion && resolved.BrandKitVersion) {
+    const projectedVersionMeta = projectEntityShape(
+      provider,
+      versionsEntity,
+      {
+        ID: resolved.BrandKitVersion.ID,
+        VersionNumber: resolved.VersionNumber,
+      },
+      contextUser,
+    );
+    versionId = typeof projectedVersionMeta.ID === 'string' ? projectedVersionMeta.ID : null;
+    versionNumber = typeof projectedVersionMeta.VersionNumber === 'number' ? projectedVersionMeta.VersionNumber : null;
+  } else if (!canReadVersion) {
+    return null;
+  }
+
+  const rawPayload: RawBrandKitPayloadShape = {
+    WebTokens: resolved.WebTokens ? clonePlainJsonValue(resolved.WebTokens) : undefined,
+    EditorialVoice: resolved.EditorialVoice ? clonePlainJsonValue(resolved.EditorialVoice) : undefined,
+    Style: resolved.Style ? clonePlainJsonValue(resolved.Style) : null,
+    NeverInvent: Array.isArray(resolved.NeverInvent) ? [...resolved.NeverInvent] : [],
+    Configuration: resolved.Configuration ? clonePlainJsonValue(resolved.Configuration) : undefined,
+  };
+
+  let projectedPayload: Partial<RawBrandKitPayloadShape> = projectEntityShape(
+    provider,
+    brandKitsEntity,
+    rawPayload,
+    contextUser,
+  );
+  if (resolved.BrandKitVersion) {
+    projectedPayload = projectEntityShape(
+      provider,
+      versionsEntity,
+      projectedPayload,
+      contextUser,
+    );
+    if (!('Configuration' in projectedPayload)) {
+      delete projectedPayload.WebTokens;
+      delete projectedPayload.EditorialVoice;
+      delete projectedPayload.Style;
+      delete projectedPayload.NeverInvent;
+    }
+  }
+
+  let projectedAssets: IBrandKitAssetSnapshotItem[] | undefined;
+  if (canReadAssets) {
+    const versionAssetsAllowed = projectEntityShape(
+      provider,
+      versionsEntity,
+      { AssetSnapshot: resolved.AssetSnapshot },
+      contextUser,
+    );
+    if ('AssetSnapshot' in versionAssetsAllowed && Array.isArray(versionAssetsAllowed.AssetSnapshot)) {
+      projectedAssets = versionAssetsAllowed.AssetSnapshot.map((item) => {
+        const cleanItem = clonePlainJsonValue(item);
+        const projectedItem = projectEntityShape(provider, assetsEntity, cleanItem, contextUser);
+        return projectedItem as IBrandKitAssetSnapshotItem;
+      });
+    }
+  }
+
+  return {
+    BrandKitID: typeof projectedKitHeader.ID === 'string' ? projectedKitHeader.ID : resolved.BrandKit.ID,
+    BrandKitName: typeof projectedKitHeader.Name === 'string' ? projectedKitHeader.Name : undefined,
+    BrandID: brandId,
+    BrandName: brandName,
+    VersionID: versionId,
+    VersionNumber: versionNumber,
+    WebTokens: isPlainObjectRecord(projectedPayload.WebTokens) ? projectedPayload.WebTokens : undefined,
+    AssetSnapshot: projectedAssets,
+    EditorialVoice: isPlainObjectRecord(projectedPayload.EditorialVoice)
+      ? projectedPayload.EditorialVoice
+      : undefined,
+    Style: isPlainObjectRecord(projectedPayload.Style)
+      ? projectedPayload.Style
+      : 'Style' in projectedPayload
+        ? null
+        : undefined,
+    NeverInvent: Array.isArray(projectedPayload.NeverInvent) ? projectedPayload.NeverInvent : undefined,
+  };
 }
 
 function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -3110,7 +3433,7 @@ function findPrimaryLogoUrl(assets: readonly IBrandKitAssetSnapshotItem[]): stri
   return undefined;
 }
 
-function findPaletteColor(style: IBrandVersionStyle | null, roleName: string): string | undefined {
+function findPaletteColor(style: IBrandVersionStyle | null | undefined, roleName: string): string | undefined {
   if (!style?.Palette) {
     return undefined;
   }
@@ -3119,43 +3442,55 @@ function findPaletteColor(style: IBrandVersionStyle | null, roleName: string): s
   return typeof match?.Value === 'string' && match.Value.trim().length > 0 ? match.Value.trim() : undefined;
 }
 
-function mergeBrandKitIntoSenderContext(target: Record<string, unknown>, resolved: ResolvedBrandKit): void {
+function mergeBrandKitIntoSenderContext(target: Record<string, unknown>, resolved: ProjectedResolvedBrandKit): void {
   const existingWebTokens = isPlainObjectRecord(target['WebTokens']) ? target['WebTokens'] : {};
   const existingEditorialVoice = isPlainObjectRecord(target['EditorialVoice']) ? target['EditorialVoice'] : {};
 
-  const mergedWebTokens: IBrandWebTokens = {
-    ...(existingWebTokens as IBrandWebTokens),
-    ...(resolved.WebTokens ?? {}),
-  };
-  const mergedEditorialVoice: IBrandEditorialVoice = {
-    ...(existingEditorialVoice as IBrandEditorialVoice),
-    ...(resolved.EditorialVoice ?? {}),
-  };
-  const assetSnapshot = resolved.AssetSnapshot.map((item) => ({ ...item }));
+  const mergedWebTokens = resolved.WebTokens
+    ? ({ ...(existingWebTokens as IBrandWebTokens), ...resolved.WebTokens } as IBrandWebTokens)
+    : undefined;
+  const mergedEditorialVoice = resolved.EditorialVoice
+    ? ({ ...(existingEditorialVoice as IBrandEditorialVoice), ...resolved.EditorialVoice } as IBrandEditorialVoice)
+    : undefined;
+  const assetSnapshot = resolved.AssetSnapshot ? resolved.AssetSnapshot.map((item) => ({ ...item })) : undefined;
 
   const brandKitContext: SenderBrandKitTemplateContext = {
-    BrandKitID: resolved.BrandKit.ID,
-    BrandKitName: resolved.BrandKit.Name,
-    BrandID: resolved.Brand?.ID ?? resolved.BrandKit.BrandID ?? null,
-    BrandName: resolved.Brand?.Name ?? null,
-    VersionID: resolved.BrandKitVersion?.ID ?? null,
+    BrandKitID: resolved.BrandKitID,
+    BrandID: resolved.BrandID,
+    BrandName: resolved.BrandName,
+    VersionID: resolved.VersionID,
     VersionNumber: resolved.VersionNumber,
-    WebTokens: mergedWebTokens,
-    AssetSnapshot: assetSnapshot,
-    EditorialVoice: mergedEditorialVoice,
-    Style: resolved.Style,
-    NeverInvent: [...resolved.NeverInvent],
   };
+  if (resolved.BrandKitName !== undefined) {
+    brandKitContext.BrandKitName = resolved.BrandKitName;
+  }
+  if (mergedWebTokens !== undefined) {
+    brandKitContext.WebTokens = mergedWebTokens;
+    target['WebTokens'] = mergedWebTokens;
+  }
+  if (assetSnapshot !== undefined) {
+    brandKitContext.AssetSnapshot = assetSnapshot;
+    target['AssetSnapshot'] = assetSnapshot;
+  }
+  if (mergedEditorialVoice !== undefined) {
+    brandKitContext.EditorialVoice = mergedEditorialVoice;
+    target['EditorialVoice'] = mergedEditorialVoice;
+  }
+  if (resolved.Style !== undefined) {
+    brandKitContext.Style = resolved.Style;
+  }
+  if (resolved.NeverInvent !== undefined) {
+    brandKitContext.NeverInvent = [...resolved.NeverInvent];
+    target['NeverInvent'] = [...resolved.NeverInvent];
+  }
 
   target['BrandKit'] = brandKitContext;
-  target['WebTokens'] = mergedWebTokens;
-  target['AssetSnapshot'] = assetSnapshot;
-  target['EditorialVoice'] = mergedEditorialVoice;
-  target['NeverInvent'] = [...resolved.NeverInvent];
 
-  const logoUrl = findPrimaryLogoUrl(assetSnapshot);
-  if (logoUrl) {
-    target['LogoURL'] = logoUrl;
+  if (assetSnapshot) {
+    const logoUrl = findPrimaryLogoUrl(assetSnapshot);
+    if (logoUrl) {
+      target['LogoURL'] = logoUrl;
+    }
   }
   const primaryColor = findPaletteColor(resolved.Style, 'primary');
   if (primaryColor) {
