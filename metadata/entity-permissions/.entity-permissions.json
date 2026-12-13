@@ -66,10 +66,10 @@
       "CanCreate": true,
       "CanUpdate": true,
       "CanDelete": true,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID",
-      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Rows by UserID"
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Magic Link: Own Non-Anonymous Rows by UserID"
     },
     "primaryKey": {
       "ID": "BFD5321D-B170-432F-945B-223A92EA35E2"
