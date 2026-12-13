@@ -276,7 +276,9 @@ export function CreateCompressionAndEtagMiddleware(
             if (passthrough) {
                 return true;
             }
-            if (res.headersSent) {
+            // Range offsets and lengths describe the selected bytes. Re-encoding a
+            // slice here would make them inconsistent with the body on the wire.
+            if (res.headersSent || res.statusCode === 206 || res.getHeader('Content-Range') != null) {
                 return true;
             }
             const resContentType = String(res.getHeader('Content-Type') ?? '');
