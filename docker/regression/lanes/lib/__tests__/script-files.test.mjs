@@ -48,6 +48,11 @@ describe('SetScriptReference', () => {
         expect(text.split('\n').length).toBe(WITH.split('\n').length);
     });
 
+    it('inserts literal dollar sequences without regex replacement expansion', () => {
+        const text = SetScriptReference(WITH, 'regression/scripts/$&-cost.json');
+        expect(JSON.parse(text).fields.Configuration.ReplayScript).toBe('@file:regression/scripts/$&-cost.json');
+    });
+
     it('gives valid JSON when Configuration is empty', () => {
         const text = SetScriptReference('{\n  "fields": {\n    "Configuration": {},\n    "Status": "Active"\n  }\n}\n', 'regression/scripts/a.json');
         expect(JSON.parse(text).fields.Configuration).toEqual({ ReplayScript: '@file:regression/scripts/a.json' });

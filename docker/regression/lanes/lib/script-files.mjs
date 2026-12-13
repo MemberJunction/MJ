@@ -31,7 +31,7 @@ function closingBrace(text, open) {
 /** Sets `Configuration.ReplayScript` of a test file to `@file:<ref>`. */
 export function SetScriptReference(text, ref) {
     const entry = `"ReplayScript": "${FILE_PREFIX}${ref}"`;
-    if (REFERENCE.test(text)) return text.replace(REFERENCE, entry);
+    if (REFERENCE.test(text)) return text.replace(REFERENCE, () => entry);
     const key = /^([ \t]*)"Configuration": \{/m.exec(text);
     if (!key) throw new Error('The test file has no Configuration object');
     const indent = key[1];

@@ -82,7 +82,7 @@ async function seedConversations(email) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conversations-'));
     const file = path.join(dir, 'conversations.json');
     const fixture = fs.readFileSync(CONVERSATION_FIXTURE, 'utf8')
-        .replace(/(@lookup:MJ: Users\.Email=)[^"]+/g, `$1${email}`);
+        .replace(/(@lookup:MJ: Users\.Email=)[^"]+/g, (_match, prefix) => `${prefix}${email}`);
     fs.writeFileSync(file, fixture);
     const code = await runScript('seed-conversations.cjs', { CONVERSATION_FIXTURE: file });
     if (code !== 0) {
