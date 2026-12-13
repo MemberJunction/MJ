@@ -23,6 +23,7 @@
 "@memberjunction/server-bootstrap-lite": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-bootstrap-lite": minor
+"@memberjunction/ui-primitives-core": minor
 ---
 
 Add the Guided Tours framework primitive (Phases 0–3) and extract `@memberjunction/graph` as a standalone zero-dependency graph engine.

@@ -90,6 +90,12 @@ function requireDefined<T>(value: T | undefined | null, message: string): T {
     return value;
 }
 
+function assertToursEntitiesPresent(ctx: IntegrationCheckContext): void {
+    if (!ctx.Provider.EntityByName('MJ: Tours')) {
+        throw new Error('Entity MJ: Tours not found in metadata');
+    }
+}
+
 function wrapAsUiRoleUser(ctx: IntegrationCheckContext, baseUser: UserInfo, uiRole: RoleInfo): UserInfo {
     return new UserInfo(ctx.Provider, {
         ID: baseUser.ID,
@@ -249,6 +255,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT1`,
         Name: 'GT1: seeded Guided Tours metadata, step types, learning paths, and default Sage flag exist',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const [toursRes, stepsRes, stepTypesRes, pathsRes, sageCfgRes] = await rv.RunViews(
                 [
@@ -295,6 +302,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT2`,
         Name: 'GT2: Tour + Step CRUD and TourPublisherService canonical SHA-256 snapshotting (v1 -> unchanged -> v2)',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const modalStepTypeId = requireDefined(state.ModalStepTypeId, 'GT1 must populate Modal step type ID.');
             const spotlightStepTypeId = requireDefined(state.SpotlightStepTypeId, 'GT1 must populate Spotlight step type ID.');
 
@@ -385,6 +393,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT3`,
         Name: 'GT3: MJTourVersionEntityServer enforces immutability and blocks deleting referenced versions',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const version1Id = requireDefined(state.Version1Id, 'GT2 must create v1.');
             const version2Id = requireDefined(state.Version2Id, 'GT2 must create v2.');
 
@@ -404,6 +413,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT4`,
         Name: 'GT4: Tours.RecordEvents persists TourRun + TourRunStep for UI-role users and blocks cross-user updates',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const publishedTourKey = requireDefined(state.PublishedTourKey, 'GT2 must create active published tour.');
             const version2Id = requireDefined(state.Version2Id, 'GT2 must create v2.');
             const { UserA, UserB } = await ensureTwoUiPrincipals(ctx);
@@ -505,6 +515,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT5`,
         Name: 'GT5: Tours.RecordEvents rejects synthetic non-UUID TourVersionId and auto-snapshots v1',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const modalStepTypeId = requireDefined(state.ModalStepTypeId, 'GT1 must populate Modal step type ID.');
             const { UserA } = await ensureTwoUiPrincipals(ctx);
 
@@ -575,6 +586,7 @@ export const GuidedToursChecks: NamedCheck[] = [
         Id: `${BUNDLE}.GT6`,
         Name: 'GT6: Tours.ClaimGuestRuns re-attributes anonymous VisitorKey runs to authenticated user and rejects guests',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            assertToursEntitiesPresent(ctx);
             const publishedTourId = requireDefined(state.PublishedTourId, 'GT2 must create published tour.');
             const version2Id = requireDefined(state.Version2Id, 'GT2 must create v2.');
             const { UserA } = await ensureTwoUiPrincipals(ctx);

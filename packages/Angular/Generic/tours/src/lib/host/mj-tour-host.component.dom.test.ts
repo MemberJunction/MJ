@@ -226,7 +226,8 @@ describe('MJTourHostComponent', () => {
 
     // Bridge Highlight returns { Success: false } when anchor is not visible (never undefined)
     const store = GetGlobalObjectStore();
-    const bridge = store['___MJ_TOUR_REALTIME_BRIDGE'] as
+    expect(store).not.toBeNull();
+    const bridge = store?.['___MJ_TOUR_REALTIME_BRIDGE'] as
       | { Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }> }
       | undefined;
     expect(bridge).toBeDefined();
