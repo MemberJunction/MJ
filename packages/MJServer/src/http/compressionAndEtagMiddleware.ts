@@ -452,9 +452,10 @@ export function CreateCompressionAndEtagMiddleware(
             encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
             cb?: (error: Error | null | undefined) => void,
         ): boolean => {
-            if (pendingEnd) {
-                const afterEnd = typeof encodingOrCb === 'function' ? encodingOrCb : undefined;
-                queueMicrotask(() => (afterEnd ?? cb)?.(new Error('write after end')));
+            const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+            if (res.destroyed || res.writableEnded || pendingEnd) {
+                chunks.length = 0;
+                if (callback) queueMicrotask(() => callback(new Error(res.destroyed ? 'response destroyed' : 'write after end')));
                 return false;
             }
             if (shouldPassthroughNow()) {
@@ -467,7 +468,6 @@ export function CreateCompressionAndEtagMiddleware(
                 const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
                 chunks.push(toBufferChunk(chunk, enc));
             }
-            const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
             if (callback) {
                 callback(null);
             }
@@ -486,6 +486,15 @@ export function CreateCompressionAndEtagMiddleware(
                         ? encodingOrCb
                         : cb;
 
+            // A slow resolver can complete after a disconnect without having sent
+            // headers. Drop its input before buffering, hashing or reserving a codec.
+            if (res.destroyed || res.writableEnded) {
+                chunks.length = 0;
+                if (res.writableEnded) return originalEnd(callback);
+                const failed: ((error: Error) => void) | undefined = callback;
+                if (failed) queueMicrotask(() => failed(new Error('response destroyed')));
+                return res;
+            }
             if (pendingEnd) {
                 if (callback) res.once('finish', callback);
                 return res;

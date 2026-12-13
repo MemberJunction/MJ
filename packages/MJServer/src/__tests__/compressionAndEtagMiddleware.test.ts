@@ -49,6 +49,7 @@ describe('Response compression over HTTP', () => {
     let closed: string[];
     let callbacks: string[];
     let received: string[];
+    let delayed: express.Response | undefined;
 
     beforeEach(() => {
         codec.Jobs.length = 0;
@@ -60,6 +61,7 @@ describe('Response compression over HTTP', () => {
         closed = [];
         callbacks = [];
         received = [];
+        delayed = undefined;
     });
 
     afterEach(async () => {
@@ -89,6 +91,10 @@ describe('Response compression over HTTP', () => {
             if (path.startsWith('/custom')) res.setHeader('ETag', 'W/"route-local-revision"');
             const body = path === '/small' ? JSON.stringify({ data: large.slice(0, 2048) }) : payload(path);
             res.write(body.slice(0, 10));
+            if (path === '/abandoned') {
+                delayed = res;
+                return;
+            }
             res.end(body.slice(10), () => callbacks.push(path));
             if (path === '/twice') res.end(() => callbacks.push('second'));
         });
@@ -122,6 +128,33 @@ describe('Response compression over HTTP', () => {
             return { status: res.statusCode, body: decoded.toString(), etag: res.headers.etag, timing: String(res.headers['server-timing']).split(',')[0] };
         });
     }
+
+    it('skips late writes, ETag and compression when the client has already gone away', async () => {
+        await listen({ maxConcurrent: 0 });
+        const abort = new AbortController();
+        const pending = expect(request('/abandoned', 'br', undefined, abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() => expect(delayed).toBeDefined());
+        abort.abort();
+        await pending;
+        await vi.waitFor(() => expect(closed).toContain('/abandoned'));
+
+        const response = delayed;
+        if (!response) throw new Error('Expected an abandoned response');
+        expect(response.destroyed).toBe(true);
+        expect(response.headersSent).toBe(false);
+        const written = vi.fn();
+        const ended = vi.fn();
+        const accepted = response.write(large, written);
+        response.end(large, ended);
+        await Promise.resolve();
+
+        expect(codec.SyncLevels).toEqual([]);
+        expect(codec.Starts).toBe(0);
+        expect(response.getHeader('ETag')).toBeUndefined();
+        expect(accepted).toBe(false);
+        expect(written).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+        expect(ended).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    });
 
     it('shares exact bodies and preserves independent callbacks, gzip and conditional reads', async () => {
         await listen();

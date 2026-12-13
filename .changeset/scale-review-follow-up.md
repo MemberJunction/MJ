@@ -3,13 +3,16 @@
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-entity-viewer": patch
+"@memberjunction/ng-gantt": patch
 "@memberjunction/ng-list-management": patch
 "@memberjunction/predictive-studio": patch
 "@memberjunction/record-set-processor-base": patch
 "@memberjunction/server": patch
 ---
 
-Preserve each HTTP request’s timing context during shared compression. Share one input reservation per distinct response, stream oversized responses when a worker is free, and reduce compression effort when both budgets fill. Starting or stopping diagnostics no longer cancels dataset loads.
+Preserve each HTTP request’s timing context during shared compression. Share one input reservation per distinct response, stream oversized responses when a worker is free, and reduce compression effort when both budgets fill. Discard late responses for disconnected clients before hashing or compressing them. Starting or stopping diagnostics no longer cancels dataset loads.
+
+Avoid initializing the Gantt chart after its view has been destroyed.
 
 Limit list membership reads to the current user’s lists for the selected entity. Batch large selections, reuse list counts, and allow retry after a failed lookup. Detect the Add All limit in one read.
 
