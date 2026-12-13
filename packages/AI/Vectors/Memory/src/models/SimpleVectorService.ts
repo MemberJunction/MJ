@@ -36,6 +36,17 @@ export const DEFAULT_SILHOUETTE_SAMPLE_SIZE = 2500; // Bounds silhouette evaluat
 export const MIN_SILHOUETTE_SAMPLE_SIZE = 2; // Lower bound ensuring at least 2 points can be sampled across clusters
 /** Hard upper ceiling on silhouette sample size to prevent O(n^2) CPU exhaustion from caller overrides. */
 export const MAX_SILHOUETTE_SAMPLE_SIZE = 10_000; // Upper safety bound preventing runaway pairwise computation
+/** Default minimum K evaluated by SuggestK when MinK is omitted. */
+export const DEFAULT_SUGGEST_K_MIN = 2; // Minimum meaningful partition count for multi-cluster evaluation
+/** Default maximum K evaluated by SuggestK for silhouette and elbow sweeps when MaxK is omitted. */
+export const DEFAULT_SUGGEST_K_MAX = 10; // Conservative sweep ceiling keeping K-selection fast on interactive runs
+/** Default maximum cluster count for X-means splitting when MaxK is omitted. */
+export const DEFAULT_XMEANS_MAX_K = 25; // Conservative upper bound preventing over-splitting noisy corpora and excess naming cost
+/** Hard upper safety ceiling on X-means cluster count. */
+export const MAX_XMEANS_MAX_K = 50; // Hard ceiling preventing unbounded recursive cluster proliferation
+/** Minimum number of points required in each child cluster during an X-means binary split. */
+export const MIN_XMEANS_CLUSTER_SIZE = 3; // Floor ensuring split children represent real clusters rather than outliers
+const MIN_BIC_VARIANCE_FLOOR = 1e-12; // Numerical stability floor preventing log(0) when cluster points coincide
 
 /**
  * Clamps an optional silhouette sample size to `[MIN_SILHOUETTE_SAMPLE_SIZE, MAX_SILHOUETTE_SAMPLE_SIZE]`,
@@ -53,6 +64,11 @@ export function ClampSilhouetteSampleSize(sampleSize?: number): number {
 }
 
 /**
+ * Strategy used by {@link SimpleVectorService.SuggestK} to choose the optimal cluster count K.
+ */
+export type KSuggestionStrategy = 'silhouette' | 'xmeans' | 'elbow';
+
+/**
  * Options controlling determinism and silhouette sampling for clustering and evaluation calls.
  */
 export interface ClusteringRunOptions {
@@ -60,6 +76,42 @@ export interface ClusteringRunOptions {
   Seed?: number;
   /** Optional maximum number of points sampled during silhouette evaluation (clamped to `[2, 10000]`, default `2500`). */
   SilhouetteSampleSize?: number;
+  /** When true, records per-stage cluster and silhouette execution timings on `ClusterMetadata`. */
+  CollectTimings?: boolean;
+}
+
+/**
+ * Options for {@link SimpleVectorService.SuggestK}.
+ */
+export interface VectorSuggestKOptions extends ClusteringRunOptions {
+  /** K-selection strategy (`'silhouette'` default, `'xmeans'`, or `'elbow'`). */
+  Strategy?: KSuggestionStrategy;
+  /** Minimum candidate K to evaluate (default `2` for silhouette/elbow, `1` for xmeans). */
+  MinK?: number;
+  /** Maximum candidate K to evaluate (default `10` for silhouette/elbow, `25` for xmeans). */
+  MaxK?: number;
+  /** Distance metric used during candidate clustering and scoring (default `'euclidean'`). */
+  Metric?: DistanceMetric;
+  /** Maximum number of vectors sampled during K selection (clamped to `[2, 10000]`, default `2500`). */
+  SampleSize?: number;
+  /** Minimum members required per child cluster for X-means binary splits (default `3`). */
+  MinClusterSize?: number;
+}
+
+/**
+ * Options for {@link SimpleVectorService.XMeansCluster}.
+ */
+export interface XMeansOptions extends ClusteringRunOptions {
+  /** Minimum number of clusters to retain (default `1`). */
+  MinK?: number;
+  /** Maximum number of clusters allowed (default `25`, capped at `50`). */
+  MaxK?: number;
+  /** Maximum K-Means iterations per split and final refinement (default `100`). */
+  MaxIterations?: number;
+  /** Convergence tolerance for K-Means iterations (default `0.0001`). */
+  Tolerance?: number;
+  /** Minimum members required in each child cluster for a split to be accepted (default `3`). */
+  MinClusterSize?: number;
 }
 
 /**
@@ -141,6 +193,10 @@ export interface ClusterMetadata {
   silhouetteSampled?: boolean;
   /** Number of points evaluated when computing the silhouette score */
   silhouetteSampleSize?: number;
+  /** Elapsed clustering algorithm time excluding silhouette scoring (ms), populated when `CollectTimings` is true */
+  clusterDurationMs?: number;
+  /** Elapsed silhouette scoring time (ms), populated when `CollectTimings` is true */
+  silhouetteDurationMs?: number;
 }
 
 /**
@@ -263,8 +319,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
   public static RunClusterJob(job: VectorClusterJob): VectorClusterJobResult {
     const service = SimpleVectorService.FromRowsView(job.Snapshot, job.Snapshot.Precision, job.Candidates);
     const runOptions: ClusteringRunOptions | undefined =
-      job.Seed !== undefined || job.SilhouetteSampleSize !== undefined
-        ? { Seed: job.Seed, SilhouetteSampleSize: job.SilhouetteSampleSize }
+      job.Seed !== undefined || job.SilhouetteSampleSize !== undefined || job.CollectTimings !== undefined
+        ? { Seed: job.Seed, SilhouetteSampleSize: job.SilhouetteSampleSize, CollectTimings: job.CollectTimings }
         : undefined;
     const result = job.Algorithm === 'kmeans'
       ? service.KMeansCluster(job.K ?? 1, job.MaxIterations ?? 100, job.Metric, job.Tolerance ?? 0.0001, runOptions)
@@ -1483,6 +1539,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       throw new Error(`Invalid k: ${k}. Must be between 1 and ${this.store.Size}`);
     }
 
+    const clusterStart = options?.CollectTimings ? performance.now() : 0;
     // Non-empty: the k check above rejects an empty store.
     const rows = this.store.LiveRows();
     const scorer = this.createScorer(metric);
@@ -1522,7 +1579,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       metric,
       iterations,
       scorer,
-      options
+      options,
+      clusterStart
     );
   }
 
@@ -1535,7 +1593,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     metric: DistanceMetric,
     iterations: number,
     scorer: MetricScorer,
-    options?: ClusteringRunOptions
+    options?: ClusteringRunOptions,
+    clusterStart: number = 0
   ): ClusterResult<TMetadata> {
     const clusters = new Map<number, string[]>();
     for (let i = 0; i < k; i++) {
@@ -1554,7 +1613,10 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
 
     const publicCentroids = new Map<number, number[]>();
     centroids.forEach((centroid, id) => publicCentroids.set(id, Array.from(centroid.Values)));
+    const clusterDurationMs = options?.CollectTimings ? performance.now() - clusterStart : undefined;
+    const silStart = options?.CollectTimings ? performance.now() : 0;
     const silhouette = this.ComputeSilhouetteScore({ clusters, centroids: publicCentroids }, metric, options);
+    const silhouetteDurationMs = options?.CollectTimings ? performance.now() - silStart : undefined;
     return {
       clusters,
       centroids: publicCentroids,
@@ -1565,6 +1627,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
         silhouetteScore: silhouette.Score,
         silhouetteSampled: silhouette.Sampled,
         silhouetteSampleSize: silhouette.SampleSize,
+        ...(options?.CollectTimings ? { clusterDurationMs, silhouetteDurationMs } : {}),
       }
     };
   }
@@ -1823,6 +1886,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       throw new Error('MinPoints must be positive');
     }
 
+    const clusterStart = options?.CollectTimings ? performance.now() : 0;
     const rng = options?.Seed !== undefined ? CreateSeededRandom(options.Seed) : undefined;
     // Pre-filter vectors if filter provided
     const rows = filter ? this.filterRows(filter) : this.store.LiveRows();
@@ -1858,9 +1922,12 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
 
     // Remove outliers that were later added to clusters
     const finalOutliers = outliers.filter(row => !clustered[row]).map(row => this.store.KeyAt(row) as string);
+    const clusterDurationMs = options?.CollectTimings ? performance.now() - clusterStart : undefined;
+    const silStart = options?.CollectTimings ? performance.now() : 0;
     const silhouette = clusters.size > 0
       ? this.ComputeSilhouetteScore({ clusters, outliers: finalOutliers }, metric, options)
       : undefined;
+    const silhouetteDurationMs = options?.CollectTimings ? performance.now() - silStart : undefined;
 
     return {
       clusters,
@@ -1872,6 +1939,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
           silhouetteSampled: silhouette.Sampled,
           silhouetteSampleSize: silhouette.SampleSize,
         } : {}),
+        ...(options?.CollectTimings ? { clusterDurationMs, silhouetteDurationMs } : {}),
       }
     };
   }
@@ -2444,6 +2512,437 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
   }
 
   /**
+   * Suggests an optimal number of clusters `K` using sampled silhouette scoring
+   * (default), BIC-guided X-means splitting, or the legacy elbow heuristic.
+   *
+   * When dataset size exceeds `SampleSize` (default `2500`), draws a deterministic
+   * bounded sample when `Seed` is supplied so K-selection completes in bounded time.
+   *
+   * @param {VectorSuggestKOptions} [options] - Strategy, K bounds, metric, sample cap, and PRNG seed
+   * @returns {number} Suggested cluster count `K` (at least `1`)
+   * @public
+   * @method
+   */
+  public SuggestK(options?: VectorSuggestKOptions): number {
+    if (options?.Seed !== undefined && !Number.isFinite(options.Seed)) {
+      throw new Error(`Seed must be a finite number, got ${options.Seed}`);
+    }
+    if (this.store.Size <= 2) {
+      return 1;
+    }
+
+    const strategy = options?.Strategy ?? 'silhouette';
+    const metric = options?.Metric ?? 'euclidean';
+    const sampleCap = ClampSilhouetteSampleSize(options?.SampleSize ?? options?.SilhouetteSampleSize);
+
+    if (strategy === 'xmeans') {
+      const result = this.XMeansCluster(metric, {
+        MinK: options?.MinK ?? 1,
+        MaxK: options?.MaxK ?? DEFAULT_XMEANS_MAX_K,
+        Seed: options?.Seed,
+        SilhouetteSampleSize: sampleCap,
+        MinClusterSize: options?.MinClusterSize,
+      });
+      return Math.max(1, result.clusters.size);
+    }
+
+    const minK = Math.max(DEFAULT_SUGGEST_K_MIN, Math.trunc(options?.MinK ?? DEFAULT_SUGGEST_K_MIN));
+    const upper = Math.min(Math.trunc(options?.MaxK ?? DEFAULT_SUGGEST_K_MAX), this.store.Size - 1);
+    if (upper < minK) {
+      return Math.max(1, upper);
+    }
+
+    if (strategy === 'elbow') {
+      const inertias = this.ElbowMethod(minK, upper, metric, { Seed: options?.Seed, SilhouetteSampleSize: sampleCap });
+      return this.pickElbowFromInertias(inertias, minK, upper);
+    }
+
+    return this.suggestKBySilhouette(minK, upper, metric, sampleCap, options?.Seed);
+  }
+
+  /**
+   * Clusters the stored vectors via X-means: starts from `MinK` clusters and
+   * recursively applies BIC-guided binary splitting using spherical covariance
+   * with effective-dimension normalization until no split improves BIC or `MaxK`
+   * is reached.
+   *
+   * @param {DistanceMetric} [metric='euclidean'] - Distance metric used for assignment and silhouette scoring
+   * @param {XMeansOptions} [options] - Optional K bounds, minimum cluster size, PRNG seed, and timing flags
+   * @returns {ClusterResult<TMetadata>} Clustering result with discovered `clusters`, `centroids`, and `metadata`
+   * @public
+   * @method
+   */
+  public XMeansCluster(
+    metric: DistanceMetric = 'euclidean',
+    options?: XMeansOptions
+  ): ClusterResult<TMetadata> {
+    if (options?.Seed !== undefined && !Number.isFinite(options.Seed)) {
+      throw new Error(`Seed must be a finite number, got ${options.Seed}`);
+    }
+    if (this.store.Size === 0) {
+      return {
+        clusters: new Map<number, string[]>(),
+        centroids: new Map<number, number[]>(),
+        metadata: { metric, iterations: 0, inertia: 0, silhouetteScore: 0, silhouetteSampled: false, silhouetteSampleSize: 0 },
+      };
+    }
+
+    const clusterStart = options?.CollectTimings ? performance.now() : 0;
+    const minK = Math.max(1, Math.min(this.store.Size, Math.trunc(options?.MinK ?? 1)));
+    const requestedMaxK = options?.MaxK !== undefined ? Math.trunc(options.MaxK) : DEFAULT_XMEANS_MAX_K;
+    const maxK = Math.max(minK, Math.min(this.store.Size, MAX_XMEANS_MAX_K, requestedMaxK));
+    const minClusterSize = Math.max(2, Math.trunc(options?.MinClusterSize ?? MIN_XMEANS_CLUSTER_SIZE));
+    const maxIterations = options?.MaxIterations ?? 100;
+    const tolerance = options?.Tolerance ?? 0.0001;
+    const rng: RandomGenerator = options?.Seed !== undefined ? CreateSeededRandom(options.Seed) : () => Math.random();
+    const scorer = this.createScorer(metric);
+    const liveRows = this.store.LiveRows();
+    const useUnitVectors = metric === 'cosine' || metric === 'cosine-similarity' || metric === 'dotproduct';
+
+    const splitNodes = this.runXMeansSplitting(liveRows, minK, maxK, minClusterSize, maxIterations, tolerance, scorer, rng, useUnitVectors);
+    return this.finalizeXMeansResult(liveRows, splitNodes, minK, maxIterations, metric, tolerance, scorer, options, clusterStart);
+  }
+
+  /** Evaluates candidate `k` in `[minK, upper]` on a bounded sample and picks the highest silhouette score. */
+  private suggestKBySilhouette(
+    minK: number,
+    upper: number,
+    metric: DistanceMetric,
+    sampleCap: number,
+    seed?: number
+  ): number {
+    const liveRows = this.store.LiveRows();
+    if (!this.hasNonZeroVariance(liveRows)) {
+      return 1;
+    }
+
+    const rng: RandomGenerator = seed !== undefined ? CreateSeededRandom(seed) : () => Math.random();
+    const evalService = this.store.Size > sampleCap ? this.createSampledService(liveRows, sampleCap, rng) : this;
+    const effectiveUpper = Math.min(upper, evalService.Size - 1);
+    if (effectiveUpper < minK) {
+      return Math.max(1, effectiveUpper);
+    }
+
+    let bestK = minK;
+    let bestScore = -Infinity;
+    for (let k = minK; k <= effectiveUpper; k++) {
+      const kSeed = seed !== undefined ? (Math.trunc(seed) + Math.imul(k, 0x9e3779b1)) >>> 0 : undefined;
+      const result = evalService.KMeansCluster(k, 100, metric, 0.0001, {
+        ...(kSeed !== undefined ? { Seed: kSeed } : {}),
+        SilhouetteSampleSize: sampleCap,
+      });
+      const score = result.metadata?.silhouetteScore ?? -Infinity;
+      if (Number.isFinite(score) && score > bestScore) {
+        bestScore = score;
+        bestK = k;
+      }
+    }
+    return bestK;
+  }
+
+  /** Builds a lightweight sampled `SimpleVectorService` of `sampleCap` rows drawn without replacement. */
+  private createSampledService(
+    liveRows: Int32Array,
+    sampleCap: number,
+    rng: RandomGenerator
+  ): SimpleVectorService<TMetadata> {
+    const sampled = new SimpleVectorService<TMetadata>({ Precision: this.store.Precision, Accelerator: new BaseVectorAccelerator() });
+    const count = Math.min(sampleCap, liveRows.length);
+    const pool = Int32Array.from(liveRows);
+    const entries: VectorInputEntry<TMetadata>[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const pick = i + Math.floor(rng() * (pool.length - i));
+      const row = pool[pick];
+      pool[pick] = pool[i];
+      entries[i] = { key: this.store.KeyAt(row) as string, vector: this.store.CopyRow(row) };
+    }
+    sampled.LoadVectors(entries);
+    return sampled;
+  }
+
+  /** Returns true when at least two live rows differ along at least one dimension. */
+  private hasNonZeroVariance(rows: Int32Array): boolean {
+    if (rows.length < 2) return false;
+    const view = this.store.View();
+    const dims = view.Dims;
+    const baseOffset = rows[0] * dims;
+    for (let i = 1; i < rows.length; i++) {
+      const rowOffset = rows[i] * dims;
+      for (let d = 0; d < dims; d++) {
+        if (Math.abs(view.Data[rowOffset + d] - view.Data[baseOffset + d]) > MIN_BIC_VARIANCE_FLOOR) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Picks the elbow K via the largest second difference in inertia. */
+  private pickElbowFromInertias(inertias: Map<number, number>, minK: number, maxK: number): number {
+    const ks: number[] = [];
+    for (let k = minK; k <= maxK; k++) ks.push(k);
+    if (ks.length < 3) return ks[0] ?? minK;
+    let bestK = ks[0];
+    let bestDelta = -Infinity;
+    for (let i = 1; i < ks.length - 1; i++) {
+      const prev = inertias.get(ks[i - 1]) ?? 0;
+      const curr = inertias.get(ks[i]) ?? 0;
+      const next = inertias.get(ks[i + 1]) ?? 0;
+      const secondDiff = prev - 2 * curr + next;
+      if (secondDiff > bestDelta) {
+        bestDelta = secondDiff;
+        bestK = ks[i];
+      }
+    }
+    return bestK;
+  }
+
+  /** Runs greedy priority-based BIC binary splitting from `minK` up to `maxK`. */
+  private runXMeansSplitting(
+    liveRows: Int32Array,
+    minK: number,
+    maxK: number,
+    minClusterSize: number,
+    maxIterations: number,
+    tolerance: number,
+    scorer: MetricScorer,
+    rng: RandomGenerator,
+    useUnitVectors: boolean
+  ): Int32Array[] {
+    interface SplitNode {
+      rows: Int32Array;
+      evaluated: boolean;
+      bestGain: number;
+      left: Int32Array | null;
+      right: Int32Array | null;
+    }
+
+    const initialGroups = this.buildInitialXMeansGroups(liveRows, minK, maxIterations, tolerance, scorer, rng);
+    const nodes: SplitNode[] = initialGroups.map(rows => ({
+      rows,
+      evaluated: false,
+      bestGain: -Infinity,
+      left: null,
+      right: null,
+    }));
+
+    while (nodes.length < maxK) {
+      let winnerIdx = -1;
+      let winnerGain = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!node.evaluated) {
+          node.evaluated = true;
+          const candidate = this.evaluateBinaryBicSplit(node.rows, minClusterSize, scorer, rng, useUnitVectors);
+          if (candidate) {
+            node.bestGain = candidate.Gain;
+            node.left = candidate.Left;
+            node.right = candidate.Right;
+          }
+        }
+        if (node.left && node.right && node.bestGain > winnerGain) {
+          winnerGain = node.bestGain;
+          winnerIdx = i;
+        }
+      }
+      if (winnerIdx < 0) break;
+      const chosen = nodes[winnerIdx];
+      nodes.splice(
+        winnerIdx,
+        1,
+        { rows: chosen.left!, evaluated: false, bestGain: -Infinity, left: null, right: null },
+        { rows: chosen.right!, evaluated: false, bestGain: -Infinity, left: null, right: null }
+      );
+    }
+
+    return nodes.map(n => n.rows);
+  }
+
+  /** Creates initial `minK` row groups (1 group for `minK <= 1`, K-means partition otherwise). */
+  private buildInitialXMeansGroups(
+    liveRows: Int32Array,
+    minK: number,
+    maxIterations: number,
+    tolerance: number,
+    scorer: MetricScorer,
+    rng: RandomGenerator
+  ): Int32Array[] {
+    if (minK <= 1) {
+      return [liveRows];
+    }
+    const centroids = this.initializeKMeansPlusPlus(liveRows, minK, scorer, rng);
+    const assignments = this.iterateKMeans(liveRows, centroids, minK, maxIterations, tolerance, scorer).Assignments;
+    const buckets: number[][] = Array.from({ length: minK }, () => []);
+    for (let i = 0; i < liveRows.length; i++) {
+      buckets[assignments[i]].push(liveRows[i]);
+    }
+    return buckets.filter(b => b.length > 0).map(b => Int32Array.from(b));
+  }
+
+  /** Runs Lloyd refinement starting from pre-initialized `centroids`. */
+  private iterateKMeans(
+    rows: Int32Array,
+    centroids: Map<number, Centroid>,
+    k: number,
+    maxIterations: number,
+    tolerance: number,
+    scorer: MetricScorer
+  ): { Assignments: Int32Array; Centroids: Map<number, Centroid>; Iterations: number } {
+    let assignments: Int32Array | null = null;
+    let iterations = 0;
+    let converged = false;
+    while (iterations < maxIterations && !converged) {
+      const newAssignments = this.assignToNearestCentroid(rows, centroids, scorer);
+      converged = assignments !== null && this.sameAssignments(assignments, newAssignments);
+      assignments = newAssignments;
+      if (!converged) {
+        const newCentroids = this.recomputeCentroids(rows, assignments, k, centroids, scorer);
+        if (this.maxCentroidMovement(centroids, newCentroids, scorer) < tolerance) {
+          converged = true;
+        }
+        centroids.clear();
+        newCentroids.forEach((c, id) => centroids.set(id, c));
+      }
+      iterations++;
+    }
+    return {
+      Assignments: assignments ?? this.assignToNearestCentroid(rows, centroids, scorer),
+      Centroids: centroids,
+      Iterations: iterations,
+    };
+  }
+
+  /** Tests splitting `rows` into 2 sub-clusters (best of 3 K-Means++ restarts) and returns child rows + BIC gain if valid. */
+  private evaluateBinaryBicSplit(
+    rows: Int32Array,
+    minClusterSize: number,
+    scorer: MetricScorer,
+    rng: RandomGenerator,
+    useUnitVectors: boolean
+  ): { Gain: number; Left: Int32Array; Right: Int32Array } | null {
+    if (rows.length < minClusterSize * 2) return null;
+    const parentSse = this.computeSubsetSse(rows, useUnitVectors);
+    if (parentSse <= MIN_BIC_VARIANCE_FLOOR) return null;
+
+    const r = rows.length;
+    const effectiveDims = Math.min(this.store.Dims, Math.max(1, Math.floor(r / 2)));
+    const parentVar = parentSse / Math.max(1, r - 1);
+    // Floor child variance relative to parent variance so tight sub-clusters cannot cause log(0) collapse
+    const varFloor = Math.max(MIN_BIC_VARIANCE_FLOOR, parentVar * 1e-3);
+    const parentLogLik = -(r * effectiveDims / 2) * Math.log(parentVar);
+    const parameterPenalty = ((effectiveDims + 2) / 2) * Math.log(r);
+
+    let best: { Gain: number; Left: Int32Array; Right: Int32Array } | null = null;
+    const splitAttempts = 3;
+    for (let attempt = 0; attempt < splitAttempts; attempt++) {
+      const twoCentroids = this.initializeKMeansPlusPlus(rows, 2, scorer, rng);
+      const { Assignments } = this.iterateKMeans(rows, twoCentroids, 2, 30, 0.0001, scorer);
+      const leftList: number[] = [];
+      const rightList: number[] = [];
+      for (let i = 0; i < r; i++) {
+        if (Assignments[i] === 0) leftList.push(rows[i]);
+        else rightList.push(rows[i]);
+      }
+      if (leftList.length < minClusterSize || rightList.length < minClusterSize) continue;
+
+      const left = Int32Array.from(leftList);
+      const right = Int32Array.from(rightList);
+      const leftVar = Math.max(varFloor, this.computeSubsetSse(left, useUnitVectors) / Math.max(1, left.length - 1));
+      const rightVar = Math.max(varFloor, this.computeSubsetSse(right, useUnitVectors) / Math.max(1, right.length - 1));
+      const childLogLik =
+        (left.length * Math.log(left.length / r) + right.length * Math.log(right.length / r))
+        - (left.length * effectiveDims / 2) * Math.log(leftVar)
+        - (right.length * effectiveDims / 2) * Math.log(rightVar);
+      const gain = childLogLik - parentLogLik - parameterPenalty;
+      if (!best || gain > best.Gain) {
+        best = { Gain: gain, Left: left, Right: right };
+      }
+    }
+    return best;
+  }
+
+  /** Computes sum of squared Euclidean deviations from subset mean (unit-normalized for angular metrics). */
+  private computeSubsetSse(rows: Int32Array, useUnitVectors: boolean): number {
+    const view = this.store.View();
+    const dims = view.Dims;
+    const mean = new Float64Array(dims);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const offset = row * dims;
+      const invNorm = useUnitVectors && view.Norms[row] > 0 ? 1 / Math.sqrt(view.Norms[row]) : 1;
+      for (let d = 0; d < dims; d++) mean[d] += view.Data[offset + d] * invNorm;
+    }
+    for (let d = 0; d < dims; d++) mean[d] /= rows.length;
+
+    let sse = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const offset = row * dims;
+      const invNorm = useUnitVectors && view.Norms[row] > 0 ? 1 / Math.sqrt(view.Norms[row]) : 1;
+      for (let d = 0; d < dims; d++) {
+        const diff = view.Data[offset + d] * invNorm - mean[d];
+        sse += diff * diff;
+      }
+    }
+    return sse;
+  }
+
+  /** Computes centroid of a row subset directly from packed store storage. */
+  private centroidFromRows(rows: Int32Array): Centroid {
+    const view = this.store.View();
+    const dims = view.Dims;
+    const values = new Float64Array(dims);
+    for (let i = 0; i < rows.length; i++) {
+      const offset = rows[i] * dims;
+      for (let d = 0; d < dims; d++) values[d] += view.Data[offset + d];
+    }
+    for (let d = 0; d < dims; d++) values[d] /= rows.length;
+    return { Values: values, NormSq: SumOfSquares(values, 0, dims) };
+  }
+
+  /** Refines discovered X-means clusters globally and builds the final ClusterResult. */
+  private finalizeXMeansResult(
+    liveRows: Int32Array,
+    groups: Int32Array[],
+    minK: number,
+    maxIterations: number,
+    metric: DistanceMetric,
+    tolerance: number,
+    scorer: MetricScorer,
+    options: XMeansOptions | undefined,
+    clusterStart: number
+  ): ClusterResult<TMetadata> {
+    const k = groups.length;
+    const initialCentroids = new Map<number, Centroid>();
+    for (let c = 0; c < k; c++) {
+      initialCentroids.set(c, this.centroidFromRows(groups[c]));
+    }
+    if (k === 1) {
+      const singleAssignments = new Int32Array(liveRows.length);
+      return this.buildKMeansResult(liveRows, singleAssignments, initialCentroids, 1, metric, 1, scorer, options, clusterStart);
+    }
+
+    const refined = this.iterateKMeans(liveRows, initialCentroids, k, maxIterations, tolerance, scorer);
+    const counts = new Int32Array(k);
+    for (let i = 0; i < refined.Assignments.length; i++) counts[refined.Assignments[i]]++;
+    const hasEmpty = counts.some(c => c === 0);
+    if (!hasEmpty || k <= minK) {
+      return this.buildKMeansResult(liveRows, refined.Assignments, refined.Centroids, k, metric, refined.Iterations, scorer, options, clusterStart);
+    }
+
+    // Preserve split assignments if global refinement collapsed a cluster
+    const rowToCluster = new Map<number, number>();
+    groups.forEach((groupRows, cid) => {
+      for (let i = 0; i < groupRows.length; i++) rowToCluster.set(groupRows[i], cid);
+    });
+    const fallbackAssignments = new Int32Array(liveRows.length);
+    const fallbackCentroids = new Map<number, Centroid>();
+    for (let c = 0; c < k; c++) fallbackCentroids.set(c, this.centroidFromRows(groups[c]));
+    for (let i = 0; i < liveRows.length; i++) fallbackAssignments[i] = rowToCluster.get(liveRows[i]) ?? 0;
+    return this.buildKMeansResult(liveRows, fallbackAssignments, fallbackCentroids, k, metric, 1, scorer, options, clusterStart);
+  }
+
+  /**
    * Async form of {@link KMeansCluster} with identical arguments and results.
    * On a server host with a worker-pool accelerator the whole run — including
    * the silhouette score — happens on a worker thread, so a large
@@ -2468,6 +2967,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       Snapshot: this.store.Snapshot(), Candidates: null, Algorithm: 'kmeans',
       Metric: metric, K: k, MaxIterations: maxIterations, Tolerance: tolerance,
       Seed: options?.Seed, SilhouetteSampleSize: options?.SilhouetteSampleSize,
+      CollectTimings: options?.CollectTimings,
     });
     return offloaded
       ? this.clusterResultFromRows(offloaded, keys, metric)
@@ -2501,6 +3001,7 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       Snapshot: this.store.Snapshot(), Candidates: filter ? this.filterRows(filter) : null, Algorithm: 'dbscan',
       Metric: metric, Epsilon: epsilon, MinPoints: minPoints,
       Seed: options?.Seed, SilhouetteSampleSize: options?.SilhouetteSampleSize,
+      CollectTimings: options?.CollectTimings,
     });
     return offloaded
       ? this.clusterResultFromRows(offloaded, keys, metric)
@@ -2521,6 +3022,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
       SilhouetteScore: result.metadata?.silhouetteScore,
       SilhouetteSampled: result.metadata?.silhouetteSampled,
       SilhouetteSampleSize: result.metadata?.silhouetteSampleSize,
+      ...(result.metadata?.clusterDurationMs !== undefined ? { ClusterDurationMs: result.metadata.clusterDurationMs } : {}),
+      ...(result.metadata?.silhouetteDurationMs !== undefined ? { SilhouetteDurationMs: result.metadata.silhouetteDurationMs } : {}),
     };
   }
 
@@ -2552,6 +3055,8 @@ export class SimpleVectorService<TMetadata = Record<string, unknown>> {
     if (result.Inertia !== undefined) mapped.metadata!.inertia = result.Inertia;
     if (result.SilhouetteSampled !== undefined) mapped.metadata!.silhouetteSampled = result.SilhouetteSampled;
     if (result.SilhouetteSampleSize !== undefined) mapped.metadata!.silhouetteSampleSize = result.SilhouetteSampleSize;
+    if (result.ClusterDurationMs !== undefined) mapped.metadata!.clusterDurationMs = result.ClusterDurationMs;
+    if (result.SilhouetteDurationMs !== undefined) mapped.metadata!.silhouetteDurationMs = result.SilhouetteDurationMs;
     return mapped;
   }
 

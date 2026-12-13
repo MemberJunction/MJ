@@ -13,11 +13,19 @@ export {
   ClusterResult,
   ClusterMetadata,
   ClusteringRunOptions,
+  KSuggestionStrategy,
+  VectorSuggestKOptions,
+  XMeansOptions,
   SilhouetteScoreResult,
   ClampSilhouetteSampleSize,
   DEFAULT_SILHOUETTE_SAMPLE_SIZE,
   MIN_SILHOUETTE_SAMPLE_SIZE,
   MAX_SILHOUETTE_SAMPLE_SIZE,
+  DEFAULT_SUGGEST_K_MIN,
+  DEFAULT_SUGGEST_K_MAX,
+  DEFAULT_XMEANS_MAX_K,
+  MAX_XMEANS_MAX_K,
+  MIN_XMEANS_CLUSTER_SIZE,
 } from './models/SimpleVectorService';
 
 export { CreateSeededRandom, RandomGenerator } from './models/SeededRandom';

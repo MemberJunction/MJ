@@ -8,8 +8,8 @@ MemberJunction provides an isomorphic, multi-layer clustering stack spanning low
 
 | Layer | Package | Primary Exports | Responsibilities |
 |---|---|---|---|
-| **Vector Kernel & Clustering Primitives** | `@memberjunction/ai-vectors-memory` | `SimpleVectorService`, `CreateSeededRandom`, `ClampSilhouetteSampleSize`, `BaseVectorAccelerator` | In-memory storage, distance metrics, K-Means (K-Means++), DBSCAN, Elbow Method, sampled silhouette evaluation, worker job dispatching |
-| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
+| **Vector Kernel & Clustering Primitives** | `@memberjunction/ai-vectors-memory` | `SimpleVectorService`, `CreateSeededRandom`, `ClampSilhouetteSampleSize`, `BaseVectorAccelerator` | In-memory storage, distance metrics, K-Means (K-Means++), X-Means BIC splitting, DBSCAN, `SuggestK` (silhouette/xmeans/elbow), sampled silhouette evaluation, worker job dispatching |
+| **Clustering Pipeline & Persistence** | `@memberjunction/clustering-engine` | `ClusteringEngine`, `DimensionalityReducer`, `ClusterConfig`, `ClusterMetrics`, `ClusterStageTimingsMs`, `InMemoryVectorSource`, `EntityDocumentVectorSource` | End-to-end pipeline execution, auto-K selection, per-stage latency telemetry, UMAP/PCA projection, optional LLM naming, `MJ: Cluster Analysis` persistence and reload |
 | **Transport & UI** | `@memberjunction/graphql-dataprovider`, `@memberjunction/ng-clustering` | `GraphQLClusterClient`, `<mj-cluster-scatter>`, `<mj-cluster-config-panel>` | Client-decoupled GraphQL execution and interactive 2D/3D scatter visualization |
 
 For server-side acceleration (worker-thread pools and native backends), `@memberjunction/ai-vectors-memory-server` plugs into `BaseVectorAccelerator` and executes `SimpleVectorService.RunClusterJob(job)` using the same options and deterministic behavior.
@@ -126,6 +126,39 @@ const rerun = await engine.ReloadAndRunAnalysis(analysisID!, source, contextUser
 
 ---
 
-## 5. Worker-Thread Offloading
+## 5. Automatic K Selection (`SuggestK` & X-Means `AutoK`)
+
+Callers no longer need to guess `K` upfront:
+
+- **`ClusteringEngine.SuggestK(vectors, options?)`**: Evaluates candidate `K` values using **sampled silhouette scoring (`Strategy: 'silhouette'`, default)**, BIC-guided X-means (`Strategy: 'xmeans'`), or legacy elbow (`Strategy: 'elbow'`). When `vectors.length` exceeds `SampleSize` (default `2,500`), evaluation runs on a deterministic `Seed`-controlled subset so selection remains bounded in `O(SampleSize²)` time. Positional calls (`SuggestK(vectors, minK, maxK, seed)`) remain supported for backward compatibility.
+- **Omitted `K` / `AutoK: true` in `RunPipeline`**: When `ClusterConfig.K` is omitted, `ClusterConfig.AutoK` is `true`, or `ClusterConfig.Strategy === 'xmeans'`, `ClusteringEngine` automatically discovers cluster boundaries via `SimpleVectorService.XMeansCluster` (or `SuggestK` when `Strategy` is `'silhouette'` or `'elbow'`). X-means uses spherical covariance with effective-dimension normalization so high-dimensional unit embeddings (`d >= 384`) split accurately without over-penalization while respecting a default `MaxK` ceiling (`25`, hard cap `50`) and minimum cluster size (`3`).
+
+```typescript
+const autoConfig: ClusterConfig = {
+    ...DefaultClusterConfig(),
+    K: undefined,
+    AutoK: true,
+    Strategy: 'xmeans',
+    DistanceMetric: 'cosine',
+    Seed: 42,
+};
+const result = await engine.RunPipeline(autoConfig, source, contextUser);
+```
+
+---
+
+## 6. Per-Stage Latency Telemetry & Benchmarks
+
+Every `ClusteringEngine.RunPipeline` invocation records high-resolution `StageTimingsMs` (`FetchMs`, `ClusterMs`, `SilhouetteMs`, `UmapMs`, `NamingMs`, `TotalMs`) on `result.Metrics.StageTimingsMs` and persists them in `MJ: Cluster Analysis.Metrics`.
+
+Run the repeatable benchmark harness to profile all five stages at `n = 500`, `5,000`, and `50,000`:
+
+```bash
+node packages/AI/Clustering/benchmarks/stage-timings.mjs
+```
+
+---
+
+## 7. Worker-Thread Offloading
 
 `SimpleVectorService.KMeansClusterAsync` and `DBSCANClusterAsync` forward `Seed` and `SilhouetteSampleSize` on `VectorClusterJob` to any registered `BaseVectorAccelerator` (such as `WorkerPoolVectorAccelerator` in `@memberjunction/ai-vectors-memory-server`), and `SimpleVectorService.RunClusterJob` returns `SilhouetteSampled` and `SilhouetteSampleSize` on `VectorClusterJobResult` so offloaded worker runs produce the same results and metadata as in-process runs.

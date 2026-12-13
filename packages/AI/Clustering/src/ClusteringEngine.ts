@@ -6,7 +6,8 @@
  * -> reduce dimensions (UMAP / PCA via {@link DimensionalityReducer}) ->
  * optionally name clusters with an LLM (via {@link ClusterNamer}) -> return a
  * {@link ClusterResult}. Also persists results to the `MJ: Cluster Analysis`
- * entity and suggests an optimal K via the elbow method.
+ * entity and suggests an optimal K via sampled silhouette scoring, BIC-guided
+ * X-means, or the elbow method.
  *
  * This engine has NO Angular / DOM coupling and can run on the server or client.
  */
@@ -29,8 +30,10 @@ import {
     ClusterMetrics,
     ClusterPoint,
     ClusterResult,
+    ClusterStageTimingsMs,
     DefaultClusterConfig,
     IClusterVectorSource,
+    SuggestKOptions,
     ToPersistedAlgorithm,
     ToVectorMetric,
 } from './types';
@@ -67,50 +70,107 @@ export class ClusteringEngine {
         vectorSource: IClusterVectorSource,
         contextUser?: UserInfo,
     ): Promise<ClusterResult> {
-        const startTime = Date.now();
+        const pipelineStart = performance.now();
         const effectiveConfig = this.resolveRunConfig(config);
+
+        const fetchStart = performance.now();
         const vectors = await vectorSource.FetchVectors(effectiveConfig);
+        const fetchMs = this.roundMs(performance.now() - fetchStart);
 
         if (vectors.length === 0) {
-            return this.buildEmptyResult(effectiveConfig, Date.now() - startTime);
+            const totalMs = this.roundMs(performance.now() - pipelineStart);
+            return this.buildEmptyResult(effectiveConfig, {
+                FetchMs: fetchMs,
+                ClusterMs: 0,
+                SilhouetteMs: 0,
+                UmapMs: 0,
+                NamingMs: 0,
+                TotalMs: totalMs,
+            });
         }
 
-        const vectorResult = await this.cluster(vectors, effectiveConfig);
+        const { VectorResult, ClusterMs, SilhouetteMs } = await this.executeClusterStage(vectors, effectiveConfig);
+
+        const umapStart = performance.now();
         const projected = effectiveConfig.SkipProjection
             ? new Map<string, number[]>()
             : this.project(vectors, effectiveConfig);
-        const result = this.buildResult(vectors, vectorResult, projected, effectiveConfig, startTime);
+        const umapMs = effectiveConfig.SkipProjection ? 0 : this.roundMs(performance.now() - umapStart);
 
+        const result = this.buildResult(vectors, VectorResult, projected, effectiveConfig);
+
+        const namingStart = performance.now();
         if (effectiveConfig.NameClusters) {
             await this.namer.NameClusters(result.Clusters, result.Points, contextUser);
         }
+        const namingMs = effectiveConfig.NameClusters ? this.roundMs(performance.now() - namingStart) : 0;
+        const totalMs = this.roundMs(performance.now() - pipelineStart);
+
+        result.Metrics.ComputationTimeMs = Math.round(totalMs);
+        result.Metrics.StageTimingsMs = {
+            FetchMs: fetchMs,
+            ClusterMs,
+            SilhouetteMs,
+            UmapMs: umapMs,
+            NamingMs: namingMs,
+            TotalMs: totalMs,
+        };
 
         return result;
     }
 
     /**
-     * Suggest an optimal number of clusters (K) for the given vectors using the
-     * elbow method (largest second-difference in inertia).
+     * Suggest an optimal number of clusters (K) for the given vectors using
+     * sampled silhouette scoring (default), BIC-guided X-means splitting, or
+     * the legacy elbow method.
+     *
+     * @param vectors Vectors to analyze.
+     * @param options Strategy, K bounds, sample size, metric, and seed options.
+     * @returns The suggested K, or 1 when there are too few vectors.
+     */
+    public SuggestK(vectors: ClusterInputVector[], options?: SuggestKOptions): number;
+    /**
+     * Suggest an optimal number of clusters (K) using positional bounds and optional strategy settings.
      *
      * @param vectors Vectors to analyze.
      * @param minK Minimum K to test (default 2).
      * @param maxK Maximum K to test (default 10, capped at vector count - 1).
-     * @param seed Optional deterministic PRNG seed for reproducible elbow evaluation.
+     * @param seed Optional deterministic PRNG seed for reproducible K evaluation.
+     * @param options Optional strategy, metric, and sample size overrides.
      * @returns The suggested K, or 1 when there are too few vectors.
      */
-    public SuggestK(vectors: ClusterInputVector[], minK = 2, maxK = 10, seed?: number): number {
+    public SuggestK(
+        vectors: ClusterInputVector[],
+        minK?: number,
+        maxK?: number,
+        seed?: number,
+        options?: Omit<SuggestKOptions, 'MinK' | 'MaxK' | 'Seed'>,
+    ): number;
+    public SuggestK(
+        vectors: ClusterInputVector[],
+        minKOrOptions?: number | SuggestKOptions,
+        maxK: number = 10,
+        seed?: number,
+        extraOptions?: Omit<SuggestKOptions, 'MinK' | 'MaxK' | 'Seed'>,
+    ): number {
+        const opts = this.normalizeSuggestKArgs(minKOrOptions, maxK, seed, extraOptions);
+        if (opts.Seed !== undefined && !Number.isFinite(opts.Seed)) {
+            throw new Error(`SuggestK Seed must be a finite number, got ${opts.Seed}`);
+        }
         if (vectors.length <= 2) {
             return 1;
         }
         const svc = this.loadService(vectors);
-        const upper = Math.min(maxK, vectors.length - 1);
-        if (upper < minK) {
-            return Math.max(1, upper);
-        }
-
-        const runOptions: ClusteringRunOptions | undefined = seed !== undefined ? { Seed: seed } : undefined;
-        const inertias = svc.ElbowMethod(minK, upper, 'euclidean', runOptions);
-        return this.pickElbow(inertias, minK, upper);
+        return svc.SuggestK({
+            Strategy: opts.Strategy ?? 'silhouette',
+            MinK: opts.MinK,
+            MaxK: opts.MaxK,
+            Seed: opts.Seed,
+            SampleSize: opts.SampleSize,
+            SilhouetteSampleSize: opts.SampleSize,
+            Metric: opts.DistanceMetric ? ToVectorMetric(opts.DistanceMetric) : 'euclidean',
+            MinClusterSize: opts.MinClusterSize,
+        });
     }
 
     /**
@@ -169,6 +229,31 @@ export class ClusteringEngine {
             return defaults;
         }
         const merged: ClusterConfig = { ...defaults, ...parsed };
+        if (typeof parsed.K === 'number' && Number.isFinite(parsed.K)) {
+            merged.K = parsed.K;
+        } else if (parsed.AutoK === true || parsed.Strategy !== undefined) {
+            delete merged.K;
+        }
+        if (parsed.AutoK !== undefined) {
+            merged.AutoK = Boolean(parsed.AutoK);
+        } else {
+            delete merged.AutoK;
+        }
+        if (parsed.Strategy === 'silhouette' || parsed.Strategy === 'xmeans' || parsed.Strategy === 'elbow') {
+            merged.Strategy = parsed.Strategy;
+        } else {
+            delete merged.Strategy;
+        }
+        if (typeof parsed.MinK === 'number' && Number.isFinite(parsed.MinK)) {
+            merged.MinK = parsed.MinK;
+        } else {
+            delete merged.MinK;
+        }
+        if (typeof parsed.MaxK === 'number' && Number.isFinite(parsed.MaxK)) {
+            merged.MaxK = parsed.MaxK;
+        } else {
+            delete merged.MaxK;
+        }
         if (parsed.Seed !== undefined && Number.isFinite(parsed.Seed)) {
             merged.Seed = parsed.Seed;
         } else {
@@ -192,6 +277,7 @@ export class ClusteringEngine {
      */
     public ParsePersistedMetrics(metricsJson: string | null | undefined): ClusterMetrics {
         const parsed = metricsJson ? SafeJSONParse<Partial<ClusterMetrics>>(metricsJson) : null;
+        const stageTimings = this.parseStageTimings(parsed?.StageTimingsMs);
         return {
             SilhouetteScore: typeof parsed?.SilhouetteScore === 'number' ? parsed.SilhouetteScore : 0,
             SilhouetteSampled: Boolean(parsed?.SilhouetteSampled ?? false),
@@ -199,6 +285,7 @@ export class ClusteringEngine {
             ...(typeof parsed?.Seed === 'number' && Number.isFinite(parsed.Seed) ? { Seed: parsed.Seed } : {}),
             ClusterCount: typeof parsed?.ClusterCount === 'number' ? parsed.ClusterCount : 0,
             ComputationTimeMs: typeof parsed?.ComputationTimeMs === 'number' ? parsed.ComputationTimeMs : 0,
+            ...(stageTimings ? { StageTimingsMs: stageTimings } : {}),
             RecordCount: typeof parsed?.RecordCount === 'number' ? parsed.RecordCount : 0,
             OutlierCount: typeof parsed?.OutlierCount === 'number' ? parsed.OutlierCount : 0,
         };
@@ -283,23 +370,71 @@ export class ClusteringEngine {
     }
 
     /**
-     * Run KMeans or DBSCAN over the supplied vectors. Async so a server host can
-     * run it on a worker thread: clustering (and its silhouette score) is
-     * the heaviest CPU work a request can trigger here.
+     * Run KMeans, X-means auto-K, or DBSCAN over the supplied vectors and capture
+     * separate cluster vs silhouette durations.
      */
-    private cluster(vectors: ClusterInputVector[], config: ClusterConfig): Promise<VectorClusterResult> {
+    private async executeClusterStage(
+        vectors: ClusterInputVector[],
+        config: ClusterConfig,
+    ): Promise<{ VectorResult: VectorClusterResult; ClusterMs: number; SilhouetteMs: number }> {
+        const stageStart = performance.now();
         const svc = this.loadService(vectors);
         const metric = ToVectorMetric(config.DistanceMetric);
-        const runOptions: ClusteringRunOptions | undefined =
-            config.Seed !== undefined || config.SilhouetteSampleSize !== undefined
-                ? { Seed: config.Seed, SilhouetteSampleSize: config.SilhouetteSampleSize }
-                : undefined;
+        const runOptions: ClusteringRunOptions = {
+            ...(config.Seed !== undefined ? { Seed: config.Seed } : {}),
+            ...(config.SilhouetteSampleSize !== undefined ? { SilhouetteSampleSize: config.SilhouetteSampleSize } : {}),
+            CollectTimings: true,
+        };
 
+        let vectorResult: VectorClusterResult;
         if (config.Algorithm === 'dbscan') {
-            return svc.DBSCANClusterAsync(config.Epsilon, config.MinPoints, metric, undefined, runOptions);
+            vectorResult = await svc.DBSCANClusterAsync(config.Epsilon, config.MinPoints, metric, undefined, runOptions);
+        } else if (this.shouldUseAutoK(config)) {
+            vectorResult = await this.runAutoKMeans(svc, config, metric, runOptions);
+        } else {
+            const k = Math.min(Math.max(1, config.K ?? 1), vectors.length);
+            vectorResult = await svc.KMeansClusterAsync(k, 100, metric, 0.0001, runOptions);
         }
-        const k = Math.min(Math.max(1, config.K), vectors.length);
-        return svc.KMeansClusterAsync(k, 100, metric, 0.0001, runOptions);
+
+        const totalStageMs = Math.max(0, performance.now() - stageStart);
+        const silhouetteMs = this.roundMs(vectorResult.metadata?.silhouetteDurationMs ?? 0);
+        const clusterMs = this.roundMs(Math.max(0, totalStageMs - silhouetteMs));
+        return { VectorResult: vectorResult, ClusterMs: clusterMs, SilhouetteMs: silhouetteMs };
+    }
+
+    /** Returns true when K-Means should auto-select K (K omitted, AutoK enabled, or Strategy === 'xmeans'). */
+    private shouldUseAutoK(config: ClusterConfig): boolean {
+        return config.K === undefined || config.AutoK === true || config.Strategy === 'xmeans';
+    }
+
+    /** Executes automatic K selection (X-means by default, or silhouette/elbow when specified). */
+    private runAutoKMeans(
+        svc: SimpleVectorService,
+        config: ClusterConfig,
+        metric: ReturnType<typeof ToVectorMetric>,
+        runOptions: ClusteringRunOptions,
+    ): Promise<VectorClusterResult> {
+        if (config.Strategy === 'silhouette' || config.Strategy === 'elbow') {
+            const k = svc.SuggestK({
+                Strategy: config.Strategy,
+                MinK: config.MinK,
+                MaxK: config.MaxK,
+                Seed: config.Seed,
+                SampleSize: config.SilhouetteSampleSize,
+                SilhouetteSampleSize: config.SilhouetteSampleSize,
+                Metric: metric,
+            });
+            return svc.KMeansClusterAsync(Math.min(Math.max(1, k), svc.Size), 100, metric, 0.0001, runOptions);
+        }
+        return Promise.resolve(
+            svc.XMeansCluster(metric, {
+                MinK: config.MinK,
+                MaxK: config.MaxK,
+                Seed: config.Seed,
+                SilhouetteSampleSize: config.SilhouetteSampleSize,
+                CollectTimings: true,
+            }),
+        );
     }
 
     /** Project the vectors to 2D/3D coordinates. */
@@ -333,13 +468,12 @@ export class ClusteringEngine {
         vectorResult: VectorClusterResult,
         projected: Map<string, number[]>,
         config: ClusterConfig,
-        startTime: number,
     ): ClusterResult {
         const keyToCluster = this.buildAssignmentMap(vectorResult);
         const dimensions = config.Dimensions ?? 2;
         const points = vectors.map((v) => this.buildPoint(v, projected, keyToCluster, dimensions));
         const clusters = this.buildClusterInfos(vectorResult);
-        const metrics = this.buildMetrics(vectors, vectorResult, clusters, startTime, config);
+        const metrics = this.buildMetrics(vectors, vectorResult, clusters, config);
 
         return { Points: points, Clusters: clusters, Metrics: metrics, Config: config };
     }
@@ -400,7 +534,6 @@ export class ClusteringEngine {
         vectors: ClusterInputVector[],
         vectorResult: VectorClusterResult,
         clusters: ClusterInfo[],
-        startTime: number,
         config: ClusterConfig,
     ): ClusterMetrics {
         const metrics: ClusterMetrics = {
@@ -408,7 +541,7 @@ export class ClusteringEngine {
             SilhouetteSampled: vectorResult.metadata?.silhouetteSampled ?? false,
             SilhouetteSampleSize: vectorResult.metadata?.silhouetteSampleSize ?? vectors.length,
             ClusterCount: clusters.length,
-            ComputationTimeMs: Date.now() - startTime,
+            ComputationTimeMs: 0,
             RecordCount: vectors.length,
             OutlierCount: vectorResult.outliers?.length ?? 0,
         };
@@ -419,7 +552,7 @@ export class ClusteringEngine {
     }
 
     /** Build an empty result when there are no vectors to cluster. */
-    private buildEmptyResult(config: ClusterConfig, elapsedMs: number): ClusterResult {
+    private buildEmptyResult(config: ClusterConfig, stageTimings: ClusterStageTimingsMs): ClusterResult {
         return {
             Points: [],
             Clusters: [],
@@ -429,7 +562,8 @@ export class ClusteringEngine {
                 SilhouetteSampleSize: 0,
                 ...(config.Seed !== undefined ? { Seed: config.Seed } : {}),
                 ClusterCount: 0,
-                ComputationTimeMs: elapsedMs,
+                ComputationTimeMs: Math.round(stageTimings.TotalMs),
+                StageTimingsMs: stageTimings,
                 RecordCount: 0,
                 OutlierCount: 0,
             },
@@ -438,32 +572,58 @@ export class ClusteringEngine {
     }
 
     // ================================================================
-    // Elbow selection
+    // Helpers
     // ================================================================
 
-    /** Pick the elbow K via the largest second difference in inertia. */
-    private pickElbow(inertias: Map<number, number>, minK: number, maxK: number): number {
-        const ks: number[] = [];
-        for (let k = minK; k <= maxK; k++) {
-            ks.push(k);
+    /** Normalize positional or options-object SuggestK arguments into a single options bag. */
+    private normalizeSuggestKArgs(
+        minKOrOptions?: number | SuggestKOptions,
+        maxK: number = 10,
+        seed?: number,
+        extraOptions?: Omit<SuggestKOptions, 'MinK' | 'MaxK' | 'Seed'>,
+    ): SuggestKOptions {
+        if (typeof minKOrOptions === 'object' && minKOrOptions !== null) {
+            return minKOrOptions;
         }
-        if (ks.length < 3) {
-            return ks[0] ?? minK;
-        }
+        return {
+            ...extraOptions,
+            MinK: typeof minKOrOptions === 'number' ? minKOrOptions : 2,
+            MaxK: maxK,
+            Seed: seed,
+        };
+    }
 
-        let bestK = ks[0];
-        let bestDelta = -Infinity;
-        for (let i = 1; i < ks.length - 1; i++) {
-            const prev = inertias.get(ks[i - 1]) ?? 0;
-            const curr = inertias.get(ks[i]) ?? 0;
-            const next = inertias.get(ks[i + 1]) ?? 0;
-            const secondDiff = prev - 2 * curr + next;
-            if (secondDiff > bestDelta) {
-                bestDelta = secondDiff;
-                bestK = ks[i];
-            }
+    /** Parse optional StageTimingsMs from persisted Metrics JSON. */
+    private parseStageTimings(
+        raw: Partial<ClusterStageTimingsMs> | ClusterStageTimingsMs | null | undefined,
+    ): ClusterStageTimingsMs | undefined {
+        if (!raw || typeof raw !== 'object') {
+            return undefined;
         }
-        return bestK;
+        const values = [
+            raw.FetchMs,
+            raw.ClusterMs,
+            raw.SilhouetteMs,
+            raw.UmapMs,
+            raw.NamingMs,
+            raw.TotalMs,
+        ];
+        if (!values.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+            return undefined;
+        }
+        return {
+            FetchMs: raw.FetchMs!,
+            ClusterMs: raw.ClusterMs!,
+            SilhouetteMs: raw.SilhouetteMs!,
+            UmapMs: raw.UmapMs!,
+            NamingMs: raw.NamingMs!,
+            TotalMs: raw.TotalMs!,
+        };
+    }
+
+    /** Round a high-resolution millisecond duration to 3 decimal places (>= 0). */
+    private roundMs(ms: number): number {
+        return Math.max(0, Math.round(ms * 1000) / 1000);
     }
 
     // ================================================================
@@ -479,6 +639,7 @@ export class ClusteringEngine {
     ): void {
         const persistedConfig: ClusterConfig = {
             ...config,
+            ...(config.K === undefined && config.Algorithm === 'kmeans' ? { AutoK: true } : {}),
             ...(result.Config.Seed !== undefined ? { Seed: result.Config.Seed } : {}),
             ...(result.Config.SilhouetteSampleSize !== undefined
                 ? { SilhouetteSampleSize: result.Config.SilhouetteSampleSize }

@@ -12,6 +12,27 @@ import { DistanceMetric } from '@memberjunction/ai-vectors-memory';
 /** Supported clustering algorithms exposed by the engine. */
 export type ClusterAlgorithm = 'kmeans' | 'dbscan';
 
+/** Strategy used for automatic cluster count selection. */
+export type ClusterKStrategy = 'silhouette' | 'xmeans' | 'elbow';
+
+/** Options for {@link ClusteringEngine.SuggestK}. */
+export interface SuggestKOptions {
+    /** Strategy used to pick K (`'silhouette'` default, `'xmeans'`, or `'elbow'`). */
+    Strategy?: ClusterKStrategy;
+    /** Minimum K to consider (default `2` for silhouette/elbow, `1` for xmeans). */
+    MinK?: number;
+    /** Maximum K to consider (default `10` for silhouette/elbow, `25` for xmeans). */
+    MaxK?: number;
+    /** Optional deterministic PRNG seed for reproducible K selection. */
+    Seed?: number;
+    /** Optional bounded sample size for silhouette evaluation / K selection (clamped to `[2, 10000]`). */
+    SampleSize?: number;
+    /** Distance metric used during candidate clustering and scoring (default `'euclidean'`). */
+    DistanceMetric?: ClusterDistanceMetric;
+    /** Minimum members required per child cluster for X-means binary splits (default `3`). */
+    MinClusterSize?: number;
+}
+
 /**
  * Distance metric accepted by the engine config. This is a subset of the
  * metrics supported by {@link SimpleVectorService}; all values here are valid
@@ -61,8 +82,16 @@ export interface ClusterConfig {
     ColorBy?: 'cluster' | 'entity';
     /** Clustering algorithm to use. */
     Algorithm: ClusterAlgorithm;
-    /** Number of clusters for K-Means (ignored for DBSCAN). */
-    K: number;
+    /** Number of clusters for K-Means (omit or set `AutoK: true` for automatic selection; ignored for DBSCAN). */
+    K?: number;
+    /** When true (or when `K` is omitted / `Strategy === 'xmeans'`), automatically determines K using BIC-guided X-means or `Strategy`. */
+    AutoK?: boolean;
+    /** Strategy for automatic K selection when `K` is omitted or `AutoK` is enabled (`'xmeans'` default for RunPipeline, or `'silhouette'` / `'elbow'`). */
+    Strategy?: ClusterKStrategy;
+    /** Optional lower bound on cluster count when `AutoK` is enabled. */
+    MinK?: number;
+    /** Optional upper bound on cluster count when `AutoK` is enabled. */
+    MaxK?: number;
     /** Epsilon neighbourhood radius for DBSCAN (ignored for K-Means). */
     Epsilon: number;
     /** Minimum points to form a dense region in DBSCAN (ignored for K-Means). */
@@ -119,6 +148,22 @@ export interface ClusterInfo {
     IsUserEdited: boolean;
 }
 
+/** Per-stage latency telemetry (in milliseconds) recorded during {@link ClusteringEngine.RunPipeline}. */
+export interface ClusterStageTimingsMs {
+    /** Time spent fetching vectors from {@link IClusterVectorSource} (ms). */
+    FetchMs: number;
+    /** Time spent running the clustering algorithm excluding silhouette evaluation (ms). */
+    ClusterMs: number;
+    /** Time spent computing the silhouette score (ms). */
+    SilhouetteMs: number;
+    /** Time spent in 2D/3D dimensionality reduction (`0` when `SkipProjection` is true) (ms). */
+    UmapMs: number;
+    /** Time spent in optional LLM cluster naming (`0` when `NameClusters` is falsy) (ms). */
+    NamingMs: number;
+    /** Total end-to-end `RunPipeline` wall-clock time (ms). */
+    TotalMs: number;
+}
+
 /** Quality + performance metrics for a clustering run. */
 export interface ClusterMetrics {
     /** Silhouette score ranging from -1 (poor) to 1 (excellent). */
@@ -133,6 +178,8 @@ export interface ClusterMetrics {
     ClusterCount: number;
     /** Wall-clock computation time in milliseconds. */
     ComputationTimeMs: number;
+    /** Per-stage latency breakdown in milliseconds across fetch, cluster, silhouette, UMAP, naming, and total run time. */
+    StageTimingsMs?: ClusterStageTimingsMs;
     /** Total records that were processed. */
     RecordCount: number;
     /** Number of outlier points (DBSCAN only; 0 for K-Means). */

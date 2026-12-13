@@ -65,6 +65,8 @@ export interface VectorClusterJob {
   Seed?: number;
   /** Optional maximum sample size for silhouette scoring */
   SilhouetteSampleSize?: number;
+  /** When true, records cluster and silhouette stage timings on the result */
+  CollectTimings?: boolean;
 }
 
 /** A clustering result expressed in snapshot rows rather than keys. */
@@ -77,6 +79,8 @@ export interface VectorClusterJobResult {
   SilhouetteScore?: number;
   SilhouetteSampled?: boolean;
   SilhouetteSampleSize?: number;
+  ClusterDurationMs?: number;
+  SilhouetteDurationMs?: number;
 }
 
 /**

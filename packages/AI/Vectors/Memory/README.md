@@ -26,8 +26,9 @@ graph TD
 
         subgraph Clustering["Clustering"]
             KM["K-Means (K-Means++)"]
+            XM["X-Means (BIC Splitting)"]
             DBS["DBSCAN"]
-            EM["Elbow Method"]
+            SK["SuggestK (Silhouette / Elbow / X-Means)"]
         end
 
         subgraph Evaluation["Evaluation"]
@@ -103,7 +104,9 @@ classDiagram
         +Similarity(key1, key2) number
         +CalculateDistance(a, b, metric?) number
         +KMeansCluster(k, maxIter?, metric?, tolerance?, options?) ClusterResult
+        +XMeansCluster(metric?, options?) ClusterResult
         +DBSCANCluster(epsilon, minPoints, metric?, filter?, options?) ClusterResult
+        +SuggestK(options?) number
         +ElbowMethod(minK, maxK, metric?, options?) Map
         +SilhouetteScore(result, metric?, options?) number
         +ComputeSilhouetteScore(result, metric?, options?) SilhouetteScoreResult
@@ -278,11 +281,28 @@ const rng = CreateSeededRandom(42);
 const sample = rng(); // deterministic value in [0, 1)
 ```
 
-### Elbow Method
+### Automatic K Selection (`SuggestK` and `XMeansCluster`)
 
-Find the optimal number of clusters by testing a range of K values.
+Find the optimal number of clusters automatically using sampled silhouette evaluation (`Strategy: 'silhouette'`, default), BIC-guided recursive binary splitting (`Strategy: 'xmeans'`), or the legacy elbow heuristic (`Strategy: 'elbow'`):
 
 ```typescript
+// Sampled silhouette K-selection (default)
+const bestK = service.SuggestK({
+    Strategy: 'silhouette',
+    MinK: 2,
+    MaxK: 10,
+    SampleSize: 2500,
+    Seed: 42,
+});
+
+// BIC-guided X-means recursive splitting without specifying K
+const xmeansResult = service.XMeansCluster('cosine', {
+    MinK: 1,
+    MaxK: 25,
+    Seed: 42,
+});
+
+// Legacy elbow method
 const elbowData = service.ElbowMethod(2, 10, 'euclidean', { Seed: 42 });
 elbowData.forEach((inertia, k) => {
     console.log(`k=${k}: inertia=${inertia.toFixed(2)}`);
