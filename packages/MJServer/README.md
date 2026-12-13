@@ -804,8 +804,10 @@ module.exports = {
 ```
 
 - `asyncMinBytes` is the size of the uncompressed response at which to start offloading work. It does not change the 1 KiB threshold for compression itself.
-- `maxConcurrent` controls active compression jobs. Set it to zero to restore synchronous compression.
-- `maxPendingBytes` counts active and queued input bytes, including every subscriber to a shared job. When a response would exceed the budget, it uses synchronous compression with the same encoding. The budget excludes request objects, zlib working memory, socket buffers and the separate 32 MiB cache of compressed responses.
+- `maxConcurrent` limits active asynchronous jobs, including overflow streams. Set it to zero to restore synchronous compression at the usual quality.
+- `maxPendingBytes` counts distinct input bytes reserved by buffered jobs. Subscribers to the same job share one reservation. Each response completes in the original caller’s async context. For buffered responses the `compress` entry in `Server-Timing` includes time in the queue.
+- If a distinct body cannot fit and a worker is free, the middleware streams compressed output without a fixed content length or a cache entry. When the workers and byte budget are both saturated, Brotli and gzip use synchronous level 1 to avoid adding an unbounded backlog. This can still delay requests and increase wire bytes.
+- The byte budget excludes streams, request objects, native codec memory, socket buffers and the separate 32 MiB cache of compressed responses. An overflow stream holds its input until the encoder consumes it. Size the worker count and request limits accordingly.
 
 Measure small and large request latency separately at a fixed arrival rate. Track event-loop delay, worker CPU, resident memory, compressed bytes and SQL pool wait. A saturated worker pool can increase the time to finish large responses. Each additional API process has its own queues and caches even when the deployment uses Redis. Streaming drivers flush file headers before piping, and byte ranges bypass compression.
 
