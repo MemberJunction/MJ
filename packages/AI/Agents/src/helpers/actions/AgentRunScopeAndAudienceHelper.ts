@@ -229,6 +229,9 @@ export class AgentRunScopeAndAudienceHelper {
         policy: BaseAgentActionPolicyHelper,
         params: ExecuteAgentParams
     ): string | null {
+        if (params.SideQuestionContext?.ReadOnlyMode) {
+            return 'a read-only side question';
+        }
         if (IsUntrustedExternalSenderRun(params)) {
             return 'a run originating from an unverified external sender';
         }
@@ -287,7 +290,8 @@ export class AgentRunScopeAndAudienceHelper {
             !params.conversationDetailId ||
             !Array.isArray(params.handoffChain) ||
             isUnscopedGuest ||
-            IsUntrustedExternalSenderRun(params)
+            IsUntrustedExternalSenderRun(params) ||
+            Boolean(params.SideQuestionContext?.ReadOnlyMode)
         );
     }
 
@@ -296,10 +300,14 @@ export class AgentRunScopeAndAudienceHelper {
         policy: BaseAgentActionPolicyHelper,
         params: ExecuteAgentParams
     ): PromptWithholding {
+        const callerContext = ctx.Hooks.RunAudienceAddsReader(params);
+        const readOnlyMode = Boolean(params.SideQuestionContext?.ReadOnlyMode);
         return {
             TaskGraphs: this.RunWithholdsTaskGraphs(ctx, policy, params),
             Handoff: this.RunWithholdsHandoff(params),
-            CallerContext: ctx.Hooks.RunAudienceAddsReader(params),
+            CallerContext: callerContext,
+            ClientTools: callerContext || readOnlyMode,
+            ReadOnlyMode: readOnlyMode,
         };
     }
 
@@ -307,14 +315,15 @@ export class AgentRunScopeAndAudienceHelper {
         ctx: AgentRunContext,
         agent: MJAIAgentEntityExtended,
         extraData: Record<string, unknown> | undefined,
-        withhold: boolean
+        withholdCallerContext: boolean,
+        withholdClientTools: boolean = withholdCallerContext
     ): { clientToolDetails: string; appContext: string } {
-        if (withhold) {
-            return { clientToolDetails: '', appContext: '' };
-        }
         return {
-            clientToolDetails: ctx.ContextAssembler.BuildClientToolPromptSection(agent, extraData),
-            appContext: ctx.ContextAssembler.BuildAppContextSection(extraData),
+            clientToolDetails:
+                withholdCallerContext || withholdClientTools
+                    ? ''
+                    : ctx.ContextAssembler.BuildClientToolPromptSection(agent, extraData),
+            appContext: withholdCallerContext ? '' : ctx.ContextAssembler.BuildAppContextSection(extraData),
         };
     }
 
@@ -323,6 +332,15 @@ export class AgentRunScopeAndAudienceHelper {
         params: ExecuteAgentParams,
         previousDecision: BaseAgentNextStep
     ): BaseAgentNextStep | null {
+        if (params.SideQuestionContext?.ReadOnlyMode) {
+            return {
+                step: 'Failed',
+                terminate: true,
+                errorMessage: 'Client tools are not available during a read-only Side Question run.',
+                previousPayload: previousDecision.previousPayload,
+                newPayload: previousDecision.newPayload || previousDecision.previousPayload,
+            };
+        }
         if (!ctx.Hooks.RunAudienceAddsReader(params)) {
             return null;
         }

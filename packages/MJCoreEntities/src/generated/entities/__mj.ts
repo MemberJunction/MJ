@@ -37676,6 +37676,16 @@ export interface MJActionEntity_IActionConfiguration {
     disallowWhenTainted?: boolean;
 
     /**
+     * Explicit read-only classification for execution modes that forbid state mutations or outbound
+     * side effects (such as Conversation Side Questions):
+     *
+     *  - `true`: action only reads/queries/computes and is allowed in read-only mode.
+     *  - `false`: action mutates durable state or produces outbound side effects and is blocked in read-only mode.
+     *  - omitted: falls back to `sideEffectLevel`, `disallowWhenTainted`, integration `Verb`, and `BaseAgent.IsActionAllowedInReadOnlyMode`.
+     */
+    isReadOnly?: boolean;
+
+    /**
      * Default number of agent turns before this action's result expires from conversation context.
      * `0` expires immediately after the next turn; `N` expires after `N` turns; `undefined` means
      * results do not expire unless overridden on `AIAgentAction` or `ExecuteAgentParams.messageExpirationOverride`.
@@ -39352,6 +39362,20 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: ParentBranchID
+    * * Display Name: Parent Branch
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get ParentBranchID(): string | null {
+        return this.Get('ParentBranchID');
+    }
+    set ParentBranchID(value: string | null) {
+        this.Set('ParentBranchID', value);
     }
 }
 
@@ -46990,6 +47014,20 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: ParentBranchID
+    * * Display Name: Parent Branch ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get ParentBranchID(): string | null {
+        return this.Get('ParentBranchID');
+    }
+    set ParentBranchID(value: string | null) {
+        this.Set('ParentBranchID', value);
     }
 
     /**
@@ -65604,6 +65642,20 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
 
     /**
+    * * Field Name: ParentBranchID
+    * * Display Name: Parent Branch
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)
+    * * Description: Optional ConversationBranch ID on the parent conversation identifying which fork path a child side-question thread is scoped to. NULL means the parent conversation's Main trunk.
+    */
+    get ParentBranchID(): string | null {
+        return this.Get('ParentBranchID');
+    }
+    set ParentBranchID(value: string | null) {
+        this.Set('ParentBranchID', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -65718,6 +65770,15 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     get Parent(): string | null {
         return this.Get('Parent');
+    }
+
+    /**
+    * * Field Name: ParentBranch
+    * * Display Name: Parent Branch Name
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ParentBranch(): string | null {
+        return this.Get('ParentBranch');
     }
 
     /**
@@ -86152,6 +86213,20 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     */
     get LinkedRecordUUID(): string | null {
         return this.Get('LinkedRecordUUID');
+    }
+
+    /**
+    * * Field Name: ParentBranchID
+    * * Display Name: Parent Branch
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)
+    * * IS-A Source: Inherited from MJ: Conversations
+    */
+    get ParentBranchID(): string | null {
+        return this.Get('ParentBranchID');
+    }
+    set ParentBranchID(value: string | null) {
+        this.Set('ParentBranchID', value);
     }
 
     /**

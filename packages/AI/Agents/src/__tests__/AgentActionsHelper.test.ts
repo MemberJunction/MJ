@@ -701,6 +701,8 @@ describe('AgentActionPolicyHelper & AgentActionsHelper (Slice s8)', () => {
             TaskGraphs: true,
             Handoff: true,
             CallerContext: true,
+            ClientTools: true,
+            ReadOnlyMode: false,
         });
 
         expect(policy.WithoutTaskGraphs(ctx, { enableTaskGraphs: true, includeResponseTypeDefinition: { tasks: true, chat: true } })).toEqual({

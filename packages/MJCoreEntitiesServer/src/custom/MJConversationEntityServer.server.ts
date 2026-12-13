@@ -717,7 +717,7 @@ function checkSideQuestionParentLink(entity: MJConversationEntity): ValidationEr
     const typeField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('TypeID') : undefined;
     const wasSideQuestion = isSideQuestionTypeId(provider, (typeField?.OldValue as string | null | undefined) ?? entity.TypeID);
     const isNowSideQuestion = isSideQuestionTypeId(provider, entity.TypeID);
-    if (wasSideQuestion !== isNowSideQuestion || (wasSideQuestion && IsSetByTransactionVariable(entity, ['TypeID']))) {
+    if (wasSideQuestion !== isNowSideQuestion || (wasSideQuestion && IsSetByTransactionVariableInISAChain(entity, ['TypeID']))) {
         return new ValidationErrorInfo(
             'TypeID',
             'A saved conversation cannot be converted into or out of a side-question thread.',
@@ -730,7 +730,7 @@ function checkSideQuestionParentLink(entity: MJConversationEntity): ValidationEr
     }
     const dirtyParent = entity.GetFieldByName('ParentID')?.Dirty;
     const dirtyBranch = entity.GetFieldByName('ParentBranchID')?.Dirty;
-    if (!dirtyParent && !dirtyBranch && !IsSetByTransactionVariable(entity, ['ParentID', 'ParentBranchID'])) {
+    if (!dirtyParent && !dirtyBranch && !IsSetByTransactionVariableInISAChain(entity, ['ParentID', 'ParentBranchID'])) {
         return null;
     }
     return new ValidationErrorInfo(

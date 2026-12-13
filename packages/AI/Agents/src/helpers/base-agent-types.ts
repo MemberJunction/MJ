@@ -387,6 +387,10 @@ export interface PromptWithholding {
     Handoff: boolean;
     /** The caller's browser and view are not: no client tools, no app context (an audience). */
     CallerContext: boolean;
+    /** Client tools are withheld (audience run OR read-only Side Question run). */
+    ClientTools: boolean;
+    /** Mutating/outbound actions are withheld from the action catalog (read-only Side Question run). */
+    ReadOnlyMode: boolean;
 }
 
 /** The run's validated scope as memory, retrieval and scoped prompt configuration take it. */

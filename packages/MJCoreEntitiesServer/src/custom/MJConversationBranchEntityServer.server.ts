@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     IEntityDataProvider,
     IMetadataProvider,
@@ -17,6 +18,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { MarkInternalConversationSecurityQuery } from './ConversationReadSecurityHook';
+import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 class BranchDeleteRollbackError extends Error {
     constructor() {
@@ -39,6 +41,17 @@ function toMetadataProvider(provider: IEntityDataProvider | null | undefined): I
  */
 @RegisterClass(BaseEntity, 'MJ: Conversation Branches')
 export class MJConversationBranchEntityServer extends MJConversationBranchEntityExtended {
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
+            return false;
+        }
+        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Branches');
+    }
+
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         try {
             return await RunInEntityTransaction(
