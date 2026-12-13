@@ -33,6 +33,7 @@ import {
     DEFAULT_LARGE_SCALE_THRESHOLD,
     DefaultClusterConfig,
     IClusterVectorSource,
+    RemoteEMeansConfig,
     SuggestKOptions,
     ToPersistedAlgorithm,
     ToVectorMetric,
@@ -46,6 +47,7 @@ import {
     IN_PROCESS_CLUSTER_DRIVER_KEY,
     LoadInProcessClusterDriver,
 } from './drivers/InProcessClusterDriver';
+import { LoadRemoteEMeansClusterDriver } from './drivers/RemoteEMeansClusterDriver';
 import { DimensionalityReducer } from './DimensionalityReducer';
 import { ClusterNamer } from './ClusterNamer';
 
@@ -153,6 +155,7 @@ export class ClusteringEngine {
      */
     public ResolveDriver(config: ClusterConfig, vectorCount: number): BaseClusterAlgorithm {
         LoadInProcessClusterDriver();
+        LoadRemoteEMeansClusterDriver();
         this.validateDriverResolutionInputs(config, vectorCount);
 
         const explicitKey = config.DriverKey?.trim();
@@ -352,6 +355,12 @@ export class ClusteringEngine {
             merged.MaxVectors = parsed.MaxVectors;
         } else {
             delete merged.MaxVectors;
+        }
+        const sanitizedDriverOpts = this.sanitizeDriverOptions(parsed.DriverOptions);
+        if (sanitizedDriverOpts) {
+            merged.DriverOptions = sanitizedDriverOpts;
+        } else {
+            delete merged.DriverOptions;
         }
         return merged;
     }
@@ -570,7 +579,7 @@ export class ClusteringEngine {
             return null;
         }
         const driver = this.instantiateRegisteredDriver(reg.Key ?? preferredKey);
-        if (!this.hasVectorCapacity(driver, vectorCount) || !this.isDriverCompatible(driver, config)) {
+        if (!driver.IsConfigured(config) || !this.hasVectorCapacity(driver, vectorCount) || !this.isDriverCompatible(driver, config)) {
             return null;
         }
         return driver;
@@ -598,7 +607,7 @@ export class ClusteringEngine {
                 continue;
             }
             const driver = this.instantiateRegisteredDriver(winningReg.Key ?? rawReg.Key!);
-            if (this.isLargeScaleCandidate(driver, threshold, vectorCount) && this.isDriverCompatible(driver, config)) {
+            if (driver.IsConfigured(config) && this.isLargeScaleCandidate(driver, threshold, vectorCount) && this.isDriverCompatible(driver, config)) {
                 candidates.push({ Driver: driver, Registration: winningReg });
             }
         }
@@ -924,17 +933,75 @@ export class ClusteringEngine {
         return Math.max(0, Math.round(ms * 1000) / 1000);
     }
 
+    /**
+     * Strip secret fields (`ApiKey`, embedded URL credentials) from {@link RemoteEMeansConfig}
+     * before persisting or reloading `ClusterConfig` JSON.
+     */
+    private sanitizeDriverOptions(options: RemoteEMeansConfig | undefined): RemoteEMeansConfig | undefined {
+        if (!options || typeof options !== 'object') {
+            return undefined;
+        }
+        const cleaned: RemoteEMeansConfig = {};
+        if (typeof options.ServiceUrl === 'string' && options.ServiceUrl.trim().length > 0) {
+            cleaned.ServiceUrl = this.stripUrlCredentials(options.ServiceUrl.trim());
+        }
+        if (typeof options.AuthHeaderName === 'string' && options.AuthHeaderName.trim().length > 0) {
+            cleaned.AuthHeaderName = options.AuthHeaderName.trim();
+        }
+        if (typeof options.TimeoutMs === 'number' && Number.isFinite(options.TimeoutMs) && options.TimeoutMs > 0) {
+            cleaned.TimeoutMs = options.TimeoutMs;
+        }
+        if (typeof options.BatchSize === 'number' && Number.isFinite(options.BatchSize) && options.BatchSize >= 1) {
+            cleaned.BatchSize = Math.trunc(options.BatchSize);
+        }
+        if (typeof options.MaxRetries === 'number' && Number.isFinite(options.MaxRetries) && options.MaxRetries >= 0) {
+            cleaned.MaxRetries = Math.trunc(options.MaxRetries);
+        }
+        if (typeof options.Epochs === 'number' && Number.isFinite(options.Epochs) && options.Epochs > 0) {
+            cleaned.Epochs = options.Epochs;
+        }
+        if (options.BatchLaw === 'auto' || options.BatchLaw === 'quality' || options.BatchLaw === 'throughput') {
+            cleaned.BatchLaw = options.BatchLaw;
+        }
+        if (typeof options.BinaryUpload === 'boolean') {
+            cleaned.BinaryUpload = options.BinaryUpload;
+        }
+        if (typeof options.AllowServiceUrlOverride === 'boolean') {
+            cleaned.AllowServiceUrlOverride = options.AllowServiceUrlOverride;
+        }
+        if (Array.isArray(options.AllowedHosts)) {
+            const validHosts = options.AllowedHosts.filter((h): h is string => typeof h === 'string' && h.trim().length > 0);
+            if (validHosts.length > 0) {
+                cleaned.AllowedHosts = validHosts;
+            }
+        }
+        return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+    }
+
+    /** Strip embedded `user:pass@` credentials from a URL string if present. */
+    private stripUrlCredentials(rawUrl: string): string {
+        try {
+            const parsed = new URL(rawUrl);
+            parsed.username = '';
+            parsed.password = '';
+            return parsed.toString().replace(/\/+$/, '');
+        } catch {
+            return rawUrl;
+        }
+    }
+
     // ================================================================
     // Persistence
     // ================================================================
 
-    /** Populate an analysis entity from a result + config. */
+    /** Populate an analysis entity from a result + config, redacting secret runtime driver options. */
     private populateAnalysis(
         analysis: MJClusterAnalysisEntity,
         result: ClusterResult,
         config: ClusterConfig,
         owner: { Name: string; UserID: string },
     ): void {
+        const sanitizedDriverOpts = this.sanitizeDriverOptions(config.DriverOptions);
         const persistedConfig: ClusterConfig = {
             ...config,
             ...(config.K === undefined && config.Algorithm === 'kmeans' ? { AutoK: true } : {}),
@@ -943,6 +1010,11 @@ export class ClusteringEngine {
                 ? { SilhouetteSampleSize: result.Config.SilhouetteSampleSize }
                 : {}),
         };
+        if (sanitizedDriverOpts) {
+            persistedConfig.DriverOptions = sanitizedDriverOpts;
+        } else {
+            delete persistedConfig.DriverOptions;
+        }
         analysis.Name = owner.Name;
         analysis.UserID = owner.UserID;
         if (persistedConfig.EntityID) {

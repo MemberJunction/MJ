@@ -178,6 +178,20 @@ export abstract class BaseClusterAlgorithm implements IClusterAlgorithmDriver {
   }
 
   /**
+   * Returns `true` when this driver has all required runtime configuration (such as an
+   * external endpoint URL) to accept automatic threshold routing for the given {@link ClusterConfig}.
+   *
+   * Remote drivers whose external endpoint is optional override this to return `false` when
+   * unconfigured so {@link ClusteringEngine.ResolveDriver} falls back cleanly to `'InProcess'`
+   * during automatic routing while explicit `DriverKey` requests still surface configuration errors.
+   *
+   * @param _config Optional clustering configuration for per-call options inspection.
+   */
+  public IsConfigured(_config?: ClusterConfig): boolean {
+    return true;
+  }
+
+  /**
    * Optional incremental streaming entry point implemented by drivers whose
    * {@link SupportsStreaming} capability is `true`.
    *

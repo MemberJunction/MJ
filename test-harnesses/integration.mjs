@@ -17,6 +17,7 @@ import { runClusterAutoKAndTimingsCheck } from '../packages/IntegrationTests/che
 import { runClusterDriverContractCheck } from '../packages/IntegrationTests/checks/cluster-driver-contract.check.mjs';
 import { runClusteringDriverSelectionCheck } from '../packages/IntegrationTests/checks/clustering-driver-selection.check.mjs';
 import { runStreamingVectorSourceCheck } from '../packages/IntegrationTests/checks/streaming-vector-source.check.mjs';
+import { runRemoteEMeansDriverCheck } from '../packages/IntegrationTests/checks/remote-emeans-driver.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -29,6 +30,7 @@ const CHECKS = {
     'cluster-driver-contract': runClusterDriverContractCheck,
     'clustering-driver-selection': runClusteringDriverSelectionCheck,
     'streaming-vector-source': runStreamingVectorSourceCheck,
+    'remote-emeans-driver': runRemoteEMeansDriverCheck,
 };
 
 function parseArgs(argv) {

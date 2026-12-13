@@ -32,18 +32,34 @@ export {
   VectorClusterMetadata,
 } from './drivers/BaseClusterAlgorithm';
 export { InProcessClusterDriver, IN_PROCESS_CLUSTER_DRIVER_KEY, LoadInProcessClusterDriver } from './drivers/InProcessClusterDriver';
+export {
+  RemoteEMeansClusterDriver,
+  RemoteEMeansError,
+  RemoteEMeansErrorCode,
+  REMOTE_EMEANS_CLUSTER_DRIVER_KEY,
+  MJ_EMEANS_SERVICE_URL_ENV,
+  MJ_EMEANS_API_KEY_ENV,
+  MJ_EMEANS_ALLOWED_HOSTS_ENV,
+  DEFAULT_EMEANS_TIMEOUT_MS,
+  DEFAULT_EMEANS_BATCH_SIZE,
+  DEFAULT_EMEANS_MAX_RETRIES,
+  DEFAULT_EMEANS_EPOCHS,
+  LoadRemoteEMeansClusterDriver,
+} from './drivers/RemoteEMeansClusterDriver';
 export * from './canon/CanonReviewRequestClusterer';
 export * from './canon/CanonStewardGovernance';
 export * from './canon/CanonNearDuplicateConceptFinder';
 
 import { LoadInProcessClusterDriver } from './drivers/InProcessClusterDriver';
+import { LoadRemoteEMeansClusterDriver } from './drivers/RemoteEMeansClusterDriver';
 
 /**
- * Ensures built-in clustering algorithm drivers (including {@link InProcessClusterDriver})
- * are loaded and registered with `MJGlobal.Instance.ClassFactory`.
+ * Ensures built-in clustering algorithm drivers (including {@link InProcessClusterDriver}
+ * and {@link RemoteEMeansClusterDriver}) are loaded and registered with `MJGlobal.Instance.ClassFactory`.
  */
 export function EnsureClusterDriversRegistered(): void {
   LoadInProcessClusterDriver();
+  LoadRemoteEMeansClusterDriver();
 }
 
 EnsureClusterDriversRegistered();
