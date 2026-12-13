@@ -1867,7 +1867,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   });
 
   // Negotiated Brotli (`br`) / gzip compression + content-hash ETag/304 + bounded pre-compressed buffer cache.
-  app.use(CreateCompressionAndEtagMiddleware());
+  app.use(CreateCompressionAndEtagMiddleware(SharedPrecompressedResponseCache, configInfo.responseCompression));
 
   // Health check — before every middleware contribution and the auth middleware, so cloud platform
   // probes never generate auth noise. Every core route mounts under MJAPI_BASE_PATH (see apiRoot.ts).

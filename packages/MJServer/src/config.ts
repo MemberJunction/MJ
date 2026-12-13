@@ -1454,6 +1454,12 @@ const configInfoSchema = z.object({
    *   `StartTaskGraphDispatcher`, `StartWorkQueueHost`, `SessionJanitor`, reconcilers).
    */
   serverRole: z.enum(['all', 'api', 'worker']).optional().default('all'),
+  /** Per-server async HTTP compression. Zero concurrency restores fully synchronous compression. */
+  responseCompression: z.object({
+    asyncMinBytes: z.number().int().positive().optional(),
+    maxConcurrent: z.number().int().nonnegative().optional(),
+    maxPendingBytes: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 export type { ServerRole };

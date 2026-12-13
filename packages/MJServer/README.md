@@ -787,6 +787,28 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
+#### Tuning large response compression
+
+Large Brotli and gzip cache misses use Node's asynchronous zlib workers. Cache hits, conditional 304s and small responses stay on the immediate path. The queue groups identical JSON bytes by their computed digest and encoding. A validator supplied by a route is still honored for conditional requests. Two routes that happen to use the same validator cannot substitute their compressed bodies for each other.
+
+The optional `responseCompression` section of `mj.config.cjs` controls each API process independently. The defaults below leave room in Node's default worker pool for other tasks.
+
+```js
+module.exports = {
+  responseCompression: {
+    asyncMinBytes: 128 * 1024,
+    maxConcurrent: 2,
+    maxPendingBytes: 16 * 1024 * 1024,
+  },
+}
+```
+
+- `asyncMinBytes` is the size of the uncompressed response at which to start offloading work. It does not change the 1 KiB threshold for compression itself.
+- `maxConcurrent` controls active compression jobs. Set it to zero to restore synchronous compression.
+- `maxPendingBytes` counts active and queued input bytes, including every subscriber to a shared job. When a response would exceed the budget, it uses synchronous compression with the same encoding. The budget excludes request objects, zlib working memory, socket buffers and the separate 32 MiB cache of compressed responses.
+
+Measure small and large request latency separately at a fixed arrival rate. Track event-loop delay, worker CPU, resident memory, compressed bytes and SQL pool wait. A saturated worker pool can increase the time to finish large responses. Each additional API process has its own queues and caches even when the deployment uses Redis. Streaming drivers flush file headers before piping, and byte ranges bypass compression.
+
 ### WebSocket Subscriptions
 
 Real-time updates are supported via WebSocket at the same path as the GraphQL endpoint:
