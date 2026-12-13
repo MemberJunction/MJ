@@ -118,6 +118,7 @@ async function openRealPlatformHarness(cfg) {
       ),
     );
     assert.equal(ok, true, `PostgreSQLDataProvider.Config failed for ${cfg.database}`);
+    provider.EnableRLSSessionStamping = true;
     Metadata.Provider = provider;
     if (!provider.Entities?.some((e) => e.Name === 'MJ: Meetings')) {
       await provider.Refresh();
@@ -128,8 +129,26 @@ async function openRealPlatformHarness(cfg) {
       provider,
       previousMetadataProvider: Metadata.Provider,
       async query(sqlText, params = []) {
-        const res = await pool.query(sqlText, params);
-        return res.rows ?? [];
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query(
+            `SELECT set_config('mj.user_id', $1, true), set_config('mj.role_ids', $2, true)`,
+            [SYSTEM_USER_FALLBACK_ID, SYSTEM_ROLE_ID],
+          );
+          const res = await client.query(sqlText, params);
+          await client.query('COMMIT');
+          return res.rows ?? [];
+        } catch (err) {
+          try {
+            await client.query('ROLLBACK');
+          } catch {
+            // Ignore rollback error
+          }
+          throw err;
+        } finally {
+          client.release();
+        }
       },
       async verifyKernelRlsInRollbackTx(meetingId, personas) {
         const client = await pool.connect();
@@ -222,6 +241,7 @@ async function openRealPlatformHarness(cfg) {
     new SQLServerProviderConfigData(pool, cfg.coreSchema, 3600, undefined, undefined, true),
   );
   assert.equal(ok, true, `SQLServerDataProvider.Config failed for ${cfg.database}`);
+  provider.EnableRLSSessionStamping = true;
   Metadata.Provider = provider;
   if (!provider.Entities?.some((e) => e.Name === 'MJ: Meetings')) {
     await provider.Refresh();
@@ -232,33 +252,82 @@ async function openRealPlatformHarness(cfg) {
     provider,
     previousMetadataProvider: Metadata.Provider,
     async query(sqlText, params = []) {
-      const request = pool.request();
-      let idx = 0;
-      const boundSql = sqlText.replace(/\$\d+|\?/g, () => {
-        const name = `p${idx}`;
-        const val = params[idx];
-        idx += 1;
-        request.input(name, val === undefined ? null : val);
-        return `@${name}`;
-      });
-      const res = await request.query(boundSql);
-      if (res.recordsets && res.recordsets.length > 0) {
-        return res.recordsets[res.recordsets.length - 1] ?? [];
+      const tx = new mssql.Transaction(pool);
+      await tx.begin();
+      try {
+        const setReq = new mssql.Request(tx);
+        setReq.input('uid', mssql.NVarChar(100), SYSTEM_USER_FALLBACK_ID);
+        setReq.input('rids', mssql.NVarChar(200), SYSTEM_ROLE_ID);
+        await setReq.query(`
+          EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
+          EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
+        `);
+
+        const request = new mssql.Request(tx);
+        let idx = 0;
+        const boundSql = sqlText.replace(/\$\d+|\?/g, () => {
+          const name = `p${idx}`;
+          const val = params[idx];
+          idx += 1;
+          request.input(name, val === undefined ? null : val);
+          return `@${name}`;
+        });
+        const res = await request.query(boundSql);
+
+        await new mssql.Request(tx).query(`
+          EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+          EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+        `);
+        await tx.commit();
+        if (res.recordsets && res.recordsets.length > 0) {
+          return res.recordsets[res.recordsets.length - 1] ?? [];
+        }
+        return res.recordset ?? [];
+      } catch (err) {
+        try {
+          await new mssql.Request(tx).query(`
+            EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+            EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+          `);
+        } catch {
+          // Ignore reset error
+        }
+        try {
+          await tx.rollback();
+        } catch {
+          // Ignore rollback error
+        }
+        throw err;
       }
-      return res.recordset ?? [];
     },
     async verifyKernelRlsInRollbackTx(meetingId, personas) {
       const tx = new mssql.Transaction(pool);
       await tx.begin();
+      let impersonated = false;
       try {
-        await new mssql.Request(tx).query(`
-          IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_it_rls_probe')
-            CREATE USER [mj_it_rls_probe] WITHOUT LOGIN;
-          GRANT SELECT ON [${cfg.coreSchema}].[Meeting] TO [mj_it_rls_probe];
-          GRANT SELECT ON [${cfg.coreSchema}].[MeetingParticipant] TO [mj_it_rls_probe];
-          GRANT SELECT ON [${cfg.coreSchema}].[MeetingWaitingRoomEntry] TO [mj_it_rls_probe];
-          EXECUTE AS USER = N'mj_it_rls_probe';
+        const permCheck = await new mssql.Request(tx).query(`
+          SELECT
+            HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY USER') AS can_create_user,
+            ISNULL(IS_MEMBER(N'mj_rls_bypass'), 0) AS is_bypass;
         `);
+        const { can_create_user, is_bypass } = permCheck.recordset[0];
+        if (can_create_user === 1) {
+          await new mssql.Request(tx).query(`
+            IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_it_rls_probe')
+              CREATE USER [mj_it_rls_probe] WITHOUT LOGIN;
+            GRANT SELECT ON [${cfg.coreSchema}].[Meeting] TO [mj_it_rls_probe];
+            GRANT SELECT ON [${cfg.coreSchema}].[MeetingParticipant] TO [mj_it_rls_probe];
+            GRANT SELECT ON [${cfg.coreSchema}].[MeetingWaitingRoomEntry] TO [mj_it_rls_probe];
+            EXECUTE AS USER = N'mj_it_rls_probe';
+          `);
+          impersonated = true;
+        } else {
+          assert.equal(
+            is_bypass,
+            0,
+            'SQL Server login cannot impersonate mj_it_rls_probe and is a member of mj_rls_bypass',
+          );
+        }
 
         for (const p of personas) {
           const req = new mssql.Request(tx);
@@ -269,11 +338,13 @@ async function openRealPlatformHarness(cfg) {
             EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
             EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
             SELECT
+              ISNULL(IS_MEMBER(N'mj_rls_bypass'), 0) AS is_bypass,
               (SELECT COUNT(*) FROM [${cfg.coreSchema}].[Meeting] WHERE [ID] = @mtgId) AS m_cnt,
               (SELECT COUNT(*) FROM [${cfg.coreSchema}].[MeetingParticipant] WHERE [MeetingID] = @mtgId) AS mp_cnt,
               (SELECT COUNT(*) FROM [${cfg.coreSchema}].[MeetingWaitingRoomEntry] WHERE [MeetingID] = @mtgId) AS wr_cnt;
           `);
           const row = res.recordset[0];
+          assert.equal(row.is_bypass, 0, 'SQL Server kernel RLS probe must execute outside mj_rls_bypass');
           assert.equal(row.m_cnt, p.expectedMeetings, `SQL Server native RLS Meeting count mismatch for ${p.label}`);
           assert.equal(
             row.mp_cnt,
@@ -287,13 +358,29 @@ async function openRealPlatformHarness(cfg) {
           );
         }
 
-        await new mssql.Request(tx).query('REVERT;');
+        if (impersonated) {
+          await new mssql.Request(tx).query('REVERT;');
+        }
+        await new mssql.Request(tx).query(`
+          EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+          EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+        `);
         await tx.rollback();
       } catch (err) {
+        if (impersonated) {
+          try {
+            await new mssql.Request(tx).query('REVERT;');
+          } catch {
+            // May already be outside EXECUTE AS
+          }
+        }
         try {
-          await new mssql.Request(tx).query('REVERT;');
+          await new mssql.Request(tx).query(`
+            EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+            EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+          `);
         } catch {
-          // May already be outside EXECUTE AS
+          // Ignore reset error
         }
         try {
           await tx.rollback();
@@ -538,7 +625,7 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
       joinCode,
       systemUserOverride: sysUser,
     });
-    assert.equal(preview.Success, true);
+    assert.equal(preview.Success, true, `ResolveGuestMeetingPreviewOp failed: ${preview.ErrorCode} ${preview.ErrorMessage}`);
     assert.equal(preview.RequiresPasscode, true);
     assert.equal(preview.WaitingRoomEnabled, true);
     assert.equal(preview.ScreenSharePolicy, 'HostOnly');
@@ -568,7 +655,7 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
       { JoinCode: joinCode, Passcode: 'audit-9482', DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
       { clientIp: '203.0.113.77', systemUserOverride: sysUser },
     );
-    assert.equal(admittedSession.Success, true);
+    assert.equal(admittedSession.Success, true, `StartGuestMeetingSessionOp failed: ${admittedSession.ErrorCode} ${admittedSession.ErrorMessage}`);
     assert.equal(admittedSession.RequiresWaitingRoom, true);
     assert.equal(admittedSession.LiveKitToken, undefined);
 
@@ -582,7 +669,7 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
       { MeetingID: meetingId, DisplayName: 'Dr. Elena Rostova', GuestEmail: 'elena@vanguard-ext.test' },
       { magicLinkScopes: guestScope, systemUserOverride: sysUser },
     );
-    assert.equal(wrReq.Success, true);
+    assert.equal(wrReq.Success, true, `RequestWaitingRoomAdmissionOp failed: ${wrReq.ErrorCode} ${wrReq.ErrorMessage}`);
     assert.equal(wrReq.Status, 'Waiting');
     assert.equal(wrReq.LiveKitToken, undefined);
     createdIds.waitingRoom.push(wrReq.EntryID);
@@ -609,8 +696,8 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
       AdmitWaitingRoomEntryOp(harness.provider, hostUser, { EntryID: wrReq.EntryID }, sysUser),
       AdmitWaitingRoomEntryOp(harness.provider, hostUser, { EntryID: wrReq.EntryID }, sysUser),
     ]);
-    assert.equal(admit1.Success, true);
-    assert.equal(admit2.Success, true);
+    assert.equal(admit1.Success, true, `admit1 failed: ${admit1.ErrorMessage}`);
+    assert.equal(admit2.Success, true, `admit2 failed: ${admit2.ErrorMessage}`);
 
     const livePoll = await PollGuestAdmissionStatusOp(
       harness.provider,
@@ -671,10 +758,9 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
  */
 export async function runGuestWaitingRoomSimulationCheck(dialect = 'postgresql') {
   require('../../MJServer/node_modules/reflect-metadata');
-  const { PasscodeRateLimiter, HashMeetingPasscode, VerifyMeetingPasscode } = await import(
+  const { PasscodeRateLimiter, HashMeetingPasscode, VerifyMeetingPasscode, HasMeetingResourceScope } = await import(
     '../../MJServer/dist/resolvers/meetings/meetingSecurityHelpers.js'
   );
-  const { HasMeetingResourceScope } = await import('../../MJServer/dist/resolvers/meetings/guestMeetingOperations.js');
 
   const simDb = createInMemoryGuestRlsDb(dialect);
   try {
