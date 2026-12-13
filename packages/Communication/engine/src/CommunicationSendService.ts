@@ -41,6 +41,14 @@ import type {
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
+import {
+  BrandKitEngine,
+  type IBrandEditorialVoice,
+  type IBrandKitAssetSnapshotItem,
+  type IBrandVersionStyle,
+  type IBrandWebTokens,
+  type ResolvedBrandKit,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
@@ -1444,11 +1452,53 @@ export class CommunicationSendService {
     return chain;
   }
 
+  /**
+   * Resolves the merged template context for `senderID` (walking parent senders, linked
+   * `BrandKitID` snapshots, `TemplateContext` JSON, and sender-type driver extensions).
+   */
+  public async ResolveSenderTemplateContext(
+    senderID: string | undefined,
+    contextUser: UserInfo,
+  ): Promise<Record<string, unknown>> {
+    const sender = await this.resolveSender(senderID, contextUser);
+    if (!sender) {
+      return {};
+    }
+    const chain = await this.loadSenderAncestry(sender, contextUser);
+    return this.resolveSenderTemplateContext(chain, contextUser);
+  }
+
   private async resolveSenderTemplateContext(
     chain: MJCommunicationSenderEntity[],
     contextUser: UserInfo,
   ): Promise<Record<string, unknown>> {
-    const cacheKey = chain[0].ID.toLowerCase();
+    const hasLinkedBrandKit = chain.some((s) => Boolean(s.BrandKitID));
+    if (hasLinkedBrandKit) {
+      const bkEngine = BrandKitEngine.Instance;
+      const provider = CommunicationEngineBase.Instance.ProviderToUse;
+      if (!bkEngine.Loaded && bkEngine.BrandKits.length === 0 && bkEngine.BrandKitVersions.length === 0 && provider) {
+        try {
+          await bkEngine.Config(false, contextUser, provider);
+        } catch (err) {
+          LogError(
+            `CommunicationSendService: failed loading BrandKitEngine for sender template context: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+
+    let versionTags = 'no-bk';
+    if (hasLinkedBrandKit) {
+      const kitsById = IndexByUUID(BrandKitEngine.Instance.BrandKits);
+      versionTags = chain
+        .filter((s) => Boolean(s.BrandKitID))
+        .map((s) => {
+          const kit = kitsById.Get(s.BrandKitID!);
+          return `${s.BrandKitID!.toLowerCase()}:${kit?.CurrentPublishedVersionID?.toLowerCase() ?? 'live'}`;
+        })
+        .join('|');
+    }
+    const cacheKey = `${chain[0].ID.toLowerCase()}::${versionTags}`;
     const cached = this.senderTemplateCtxCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value;
@@ -1457,6 +1507,12 @@ export class CommunicationSendService {
     const merged: Record<string, unknown> = {};
     for (let i = chain.length - 1; i >= 0; i--) {
       const s = chain[i];
+      if (s.BrandKitID) {
+        const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: s.BrandKitID });
+        if (resolved) {
+          mergeBrandKitIntoSenderContext(merged, resolved);
+        }
+      }
       if (s.TemplateContext) {
         try {
           Object.assign(merged, JSON.parse(s.TemplateContext) as Record<string, unknown>);
@@ -3021,6 +3077,93 @@ function parseCorrelationData(raw: string | null | undefined): Record<string, un
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Typed BrandKit projection injected into outbound `Sender` template context. */
+export interface SenderBrandKitTemplateContext {
+  BrandKitID: string;
+  BrandKitName: string;
+  BrandID: string | null;
+  BrandName: string | null;
+  VersionID: string | null;
+  VersionNumber: number | null;
+  WebTokens: IBrandWebTokens;
+  AssetSnapshot: IBrandKitAssetSnapshotItem[];
+  EditorialVoice: IBrandEditorialVoice;
+  Style: IBrandVersionStyle | null;
+  NeverInvent: string[];
+}
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function findPrimaryLogoUrl(assets: readonly IBrandKitAssetSnapshotItem[]): string | undefined {
+  const ordered = [...assets].sort((a, b) => (a.IsPrimary === b.IsPrimary ? 0 : a.IsPrimary ? -1 : 1));
+  for (const asset of ordered) {
+    const type = asset.AssetType?.trim().toLowerCase();
+    if ((type === 'logomark' || type === 'logo') && typeof asset.PublicURL === 'string' && asset.PublicURL.trim().length > 0) {
+      return asset.PublicURL.trim();
+    }
+  }
+  return undefined;
+}
+
+function findPaletteColor(style: IBrandVersionStyle | null, roleName: string): string | undefined {
+  if (!style?.Palette) {
+    return undefined;
+  }
+  const target = roleName.toLowerCase();
+  const match = style.Palette.find((c) => c.Name?.trim().toLowerCase() === target);
+  return typeof match?.Value === 'string' && match.Value.trim().length > 0 ? match.Value.trim() : undefined;
+}
+
+function mergeBrandKitIntoSenderContext(target: Record<string, unknown>, resolved: ResolvedBrandKit): void {
+  const existingWebTokens = isPlainObjectRecord(target['WebTokens']) ? target['WebTokens'] : {};
+  const existingEditorialVoice = isPlainObjectRecord(target['EditorialVoice']) ? target['EditorialVoice'] : {};
+
+  const mergedWebTokens: IBrandWebTokens = {
+    ...(existingWebTokens as IBrandWebTokens),
+    ...(resolved.WebTokens ?? {}),
+  };
+  const mergedEditorialVoice: IBrandEditorialVoice = {
+    ...(existingEditorialVoice as IBrandEditorialVoice),
+    ...(resolved.EditorialVoice ?? {}),
+  };
+  const assetSnapshot = resolved.AssetSnapshot.map((item) => ({ ...item }));
+
+  const brandKitContext: SenderBrandKitTemplateContext = {
+    BrandKitID: resolved.BrandKit.ID,
+    BrandKitName: resolved.BrandKit.Name,
+    BrandID: resolved.Brand?.ID ?? resolved.BrandKit.BrandID ?? null,
+    BrandName: resolved.Brand?.Name ?? null,
+    VersionID: resolved.BrandKitVersion?.ID ?? null,
+    VersionNumber: resolved.VersionNumber,
+    WebTokens: mergedWebTokens,
+    AssetSnapshot: assetSnapshot,
+    EditorialVoice: mergedEditorialVoice,
+    Style: resolved.Style,
+    NeverInvent: [...resolved.NeverInvent],
+  };
+
+  target['BrandKit'] = brandKitContext;
+  target['WebTokens'] = mergedWebTokens;
+  target['AssetSnapshot'] = assetSnapshot;
+  target['EditorialVoice'] = mergedEditorialVoice;
+  target['NeverInvent'] = [...resolved.NeverInvent];
+
+  const logoUrl = findPrimaryLogoUrl(assetSnapshot);
+  if (logoUrl) {
+    target['LogoURL'] = logoUrl;
+  }
+  const primaryColor = findPaletteColor(resolved.Style, 'primary');
+  if (primaryColor) {
+    target['PrimaryColor'] = primaryColor;
+  }
+  const accentColor = findPaletteColor(resolved.Style, 'accent');
+  if (accentColor) {
+    target['AccentColor'] = accentColor;
   }
 }
 

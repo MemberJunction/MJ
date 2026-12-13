@@ -1,0 +1,425 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CommunicationEngineBase,
+  Message,
+  type SendingEnvelope,
+} from '@memberjunction/communication-types';
+import { BrandKitEngine, type ResolvedBrandKit } from '@memberjunction/core-entities';
+import { TemplateEngineServer } from '@memberjunction/templates';
+import { UUIDsEqual } from '@memberjunction/global';
+import { CommunicationSendService } from '../CommunicationSendService';
+import { CommunicationEngine } from '../Engine';
+import {
+  ENTITY,
+  IDS,
+  InstallCommsEngine,
+  type InstalledEngine,
+  SeedEndpoint,
+  SeedPrincipal,
+  SeedSender,
+} from './helpers/CommsDispatchHarness';
+import { FakeCommsDb } from './helpers/FakeCommsDb';
+
+const PARENT_BRAND_KIT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb0001';
+const CHILD_BRAND_KIT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb0002';
+const PARENT_VERSION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccc0001';
+const CHILD_VERSION_1_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccc0002';
+const CHILD_VERSION_2_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccc0003';
+const PARENT_BRAND_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddd0001';
+const CHILD_BRAND_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddd0002';
+
+function makeResolvedBrandKit(overrides: {
+  brandKitId: string;
+  brandKitName: string;
+  brandId: string;
+  brandName: string;
+  versionId: string;
+  versionNumber: number;
+  primaryColor: string;
+  accentColor: string;
+  borderRadiusPx: number;
+  buttonStyle: 'rounded' | 'pill' | 'square';
+  density: 'compact' | 'comfortable' | 'spacious';
+  toneTraits: string[];
+  logoUrl: string;
+}): ResolvedBrandKit {
+  return {
+    Brand: { ID: overrides.brandId, Name: overrides.brandName } as ResolvedBrandKit['Brand'],
+    BrandKit: { ID: overrides.brandKitId, Name: overrides.brandKitName, BrandID: overrides.brandId } as ResolvedBrandKit['BrandKit'],
+    BrandKitVersion: { ID: overrides.versionId, VersionNumber: overrides.versionNumber } as ResolvedBrandKit['BrandKitVersion'],
+    IsPinnedVersion: false,
+    VersionNumber: overrides.versionNumber,
+    Configuration: {
+      Style: {
+        Palette: [
+          { Name: 'Primary', Value: overrides.primaryColor },
+          { Name: 'Accent', Value: overrides.accentColor },
+        ],
+        Typography: [{ Role: 'Body', FontFamily: 'Plus Jakarta Sans, sans-serif' }],
+      },
+      EditorialVoice: {
+        ToneTraits: overrides.toneTraits,
+        VoiceDescription: `${overrides.brandName} editorial voice`,
+      },
+      WebTokens: {
+        BorderRadiusPx: overrides.borderRadiusPx,
+        ButtonStyle: overrides.buttonStyle,
+        Density: overrides.density,
+      },
+      NeverInvent: [`Never invent ${overrides.brandName} metrics`],
+    },
+    Style: {
+      Palette: [
+        { Name: 'Primary', Value: overrides.primaryColor },
+        { Name: 'Accent', Value: overrides.accentColor },
+      ],
+      Typography: [{ Role: 'Body', FontFamily: 'Plus Jakarta Sans, sans-serif' }],
+    },
+    Voice: null,
+    EditorialVoice: {
+      ToneTraits: overrides.toneTraits,
+      VoiceDescription: `${overrides.brandName} editorial voice`,
+    },
+    GenerationPolicy: {
+      AllowGeneratedImages: true,
+      AllowGeneratedVideo: true,
+      AllowSyntheticPeople: false,
+      AvoidSubjects: [],
+    },
+    NeverInvent: [`Never invent ${overrides.brandName} metrics`],
+    WebTokens: {
+      BorderRadiusPx: overrides.borderRadiusPx,
+      ButtonStyle: overrides.buttonStyle,
+      Density: overrides.density,
+    },
+    CanonConceptRefs: [],
+    AssetSnapshot: [
+      {
+        AssetID: `asset-${overrides.versionId}`,
+        FileID: `file-${overrides.versionId}`,
+        Name: `${overrides.brandName} Mark`,
+        AssetType: 'LogoMark',
+        IsPrimary: true,
+        PublicURL: overrides.logoUrl,
+        AltText: `${overrides.brandName} Logo`,
+      },
+    ],
+  };
+}
+
+describe('CommunicationSender BrandKit inheritance', () => {
+  let db: FakeCommsDb;
+  let service: CommunicationSendService;
+  let users: InstalledEngine;
+
+  beforeEach(() => {
+    db = new FakeCommsDb();
+    service = new CommunicationSendService();
+    users = InstallCommsEngine(db);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('automatically merges BrandKit WebTokens, AssetSnapshot, and EditorialVoice into SenderTemplateContext when CommunicationSender.BrandKitID is linked', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ FooterText: 'Unsubscribe anytime' }),
+    });
+    const ep = SeedEndpoint(db, 'alice@example.com');
+    SeedPrincipal(db, ep, 'contact-1');
+
+    const childKit = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Acme Newsletter Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Acme Weekly',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#2563EB',
+      accentColor: '#38BDF8',
+      borderRadiusPx: 10,
+      buttonStyle: 'pill',
+      density: 'comfortable',
+      toneTraits: ['Crisp', 'Helpful'],
+      logoUrl: 'https://cdn.example.com/acme-weekly.svg',
+    });
+
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([
+      { ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: CHILD_VERSION_1_ID } as never,
+    ]);
+    const resolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(childKit);
+
+    const envelope: SendingEnvelope = {
+      SenderID: IDS.Sender,
+      ChannelID: IDS.ChannelEmail,
+      MessageClass: 'Operational',
+    };
+
+    const eligibility = await service.EvaluateEligibility(
+      { Envelope: envelope, Recipients: [{ Endpoint: { Address: 'alice@example.com' } }] },
+      users.CallerUser,
+    );
+
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(UUIDsEqual(resolveSpy.mock.calls[0][0].brandKitId, CHILD_BRAND_KIT_ID)).toBe(true);
+    expect(eligibility.Sendable).toHaveLength(1);
+    const senderCtx = eligibility.Sendable[0].SenderTemplateContext!;
+    expect(senderCtx['FooterText']).toBe('Unsubscribe anytime');
+    expect(senderCtx['LogoURL']).toBe('https://cdn.example.com/acme-weekly.svg');
+    expect(senderCtx['PrimaryColor']).toBe('#2563EB');
+    expect(senderCtx['AccentColor']).toBe('#38BDF8');
+    expect(senderCtx['WebTokens']).toEqual({
+      BorderRadiusPx: 10,
+      ButtonStyle: 'pill',
+      Density: 'comfortable',
+    });
+    expect(senderCtx['EditorialVoice']).toEqual({
+      ToneTraits: ['Crisp', 'Helpful'],
+      VoiceDescription: 'Acme Weekly editorial voice',
+    });
+    expect(senderCtx['AssetSnapshot']).toEqual(childKit.AssetSnapshot);
+    expect(senderCtx['BrandKit']).toMatchObject({
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      BrandKitName: 'Acme Newsletter Kit',
+      VersionID: CHILD_VERSION_1_ID,
+      VersionNumber: 1,
+    });
+  });
+
+  it('inherits parent sender BrandKit and overlays child BrandKit and explicit TemplateContext overrides', async () => {
+    SeedSender(db, {
+      ID: IDS.ParentSender,
+      ParentSenderID: null,
+      BrandKitID: PARENT_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ FooterText: 'Acme Inc.', SupportEmail: 'help@acme.test' }),
+    });
+    SeedSender(db, {
+      ID: IDS.Sender,
+      ParentSenderID: IDS.ParentSender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: JSON.stringify({ PrimaryColor: '#111827' }),
+    });
+
+    const parentKit = makeResolvedBrandKit({
+      brandKitId: PARENT_BRAND_KIT_ID,
+      brandKitName: 'Acme Parent Kit',
+      brandId: PARENT_BRAND_ID,
+      brandName: 'Acme Corp',
+      versionId: PARENT_VERSION_ID,
+      versionNumber: 3,
+      primaryColor: '#0076B6',
+      accentColor: '#5CC0ED',
+      borderRadiusPx: 8,
+      buttonStyle: 'rounded',
+      density: 'spacious',
+      toneTraits: ['Authoritative'],
+      logoUrl: 'https://cdn.example.com/parent-logo.svg',
+    });
+    const childKit = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Acme SubBrand Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Acme Labs',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#7C3AED',
+      accentColor: '#F472B6',
+      borderRadiusPx: 16,
+      buttonStyle: 'pill',
+      density: 'compact',
+      toneTraits: ['Experimental'],
+      logoUrl: 'https://cdn.example.com/labs-logo.svg',
+    });
+
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([
+      { ID: PARENT_BRAND_KIT_ID, CurrentPublishedVersionID: PARENT_VERSION_ID } as never,
+      { ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: CHILD_VERSION_1_ID } as never,
+    ]);
+    vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation(async ({ brandKitId }) => {
+      if (UUIDsEqual(brandKitId, PARENT_BRAND_KIT_ID)) return parentKit;
+      if (UUIDsEqual(brandKitId, CHILD_BRAND_KIT_ID)) return childKit;
+      return null;
+    });
+
+    const merged = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+
+    // Parent TemplateContext retained, Child TemplateContext overrides Child BrandKit PrimaryColor,
+    // Child BrandKit overrides Parent BrandKit WebTokens/AssetSnapshot/EditorialVoice
+    expect(merged['FooterText']).toBe('Acme Inc.');
+    expect(merged['SupportEmail']).toBe('help@acme.test');
+    expect(merged['PrimaryColor']).toBe('#111827');
+    expect(merged['AccentColor']).toBe('#F472B6');
+    expect(merged['LogoURL']).toBe('https://cdn.example.com/labs-logo.svg');
+    expect(merged['WebTokens']).toEqual({
+      BorderRadiusPx: 16,
+      ButtonStyle: 'pill',
+      Density: 'compact',
+    });
+    expect(merged['EditorialVoice']).toEqual({
+      ToneTraits: ['Experimental'],
+      VoiceDescription: 'Acme Labs editorial voice',
+    });
+  });
+
+  it('refreshes SenderTemplateContext automatically when BrandKit.CurrentPublishedVersionID advances', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: null,
+    });
+
+    let activeVersionId = CHILD_VERSION_1_ID;
+    const v1 = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Acme Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Acme',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#111111',
+      accentColor: '#222222',
+      borderRadiusPx: 4,
+      buttonStyle: 'square',
+      density: 'compact',
+      toneTraits: ['Formal'],
+      logoUrl: 'https://cdn.example.com/v1.svg',
+    });
+    const v2 = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Acme Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Acme',
+      versionId: CHILD_VERSION_2_ID,
+      versionNumber: 2,
+      primaryColor: '#999999',
+      accentColor: '#AAAAAA',
+      borderRadiusPx: 12,
+      buttonStyle: 'pill',
+      density: 'spacious',
+      toneTraits: ['Playful'],
+      logoUrl: 'https://cdn.example.com/v2.svg',
+    });
+
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockImplementation(() => [
+      { ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: activeVersionId } as never,
+    ]);
+    vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockImplementation(async () =>
+      activeVersionId === CHILD_VERSION_1_ID ? v1 : v2,
+    );
+
+    const ctx1 = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(ctx1['PrimaryColor']).toBe('#111111');
+    expect((ctx1['BrandKit'] as { VersionNumber: number }).VersionNumber).toBe(1);
+
+    // Publish v2 without manually clearing CommunicationSendService caches
+    activeVersionId = CHILD_VERSION_2_ID;
+    const ctx2 = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(ctx2['PrimaryColor']).toBe('#999999');
+    expect((ctx2['BrandKit'] as { VersionNumber: number }).VersionNumber).toBe(2);
+    expect(ctx2['LogoURL']).toBe('https://cdn.example.com/v2.svg');
+  });
+
+  it('injects BrandKit Sender metadata into TemplateEngineServer.RenderTemplate when CommunicationEngine.SendSingleMessage renders a template with SenderID', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: CHILD_BRAND_KIT_ID,
+      TemplateContext: null,
+    });
+
+    const resolvedKit = makeResolvedBrandKit({
+      brandKitId: CHILD_BRAND_KIT_ID,
+      brandKitName: 'Acme Kit',
+      brandId: CHILD_BRAND_ID,
+      brandName: 'Acme',
+      versionId: CHILD_VERSION_1_ID,
+      versionNumber: 1,
+      primaryColor: '#0076B6',
+      accentColor: '#5CC0ED',
+      borderRadiusPx: 8,
+      buttonStyle: 'rounded',
+      density: 'comfortable',
+      toneTraits: ['Direct'],
+      logoUrl: 'https://cdn.example.com/acme.svg',
+    });
+
+    vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([
+      { ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: CHILD_VERSION_1_ID } as never,
+    ]);
+    vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit').mockResolvedValue(resolvedKit);
+
+    const providerEntity = {
+      ID: IDS.Provider,
+      Name: 'Test Email Provider',
+      MessageTypes: [{ ID: IDS.ProviderMessageType, Name: 'Email', CommunicationBaseMessageTypeID: IDS.ChannelEmail }],
+    };
+    const fakeProvider = {
+      SendSingleMessage: vi.fn().mockResolvedValue({ Success: true, Error: '', ProviderMessageID: 'pm-1' }),
+    };
+
+    const base = CommunicationEngineBase.Instance;
+    vi.spyOn(base, 'Loaded', 'get').mockReturnValue(true);
+    vi.spyOn(base, 'Providers', 'get').mockReturnValue([providerEntity as never]);
+    vi.spyOn(base, 'SenderTypes', 'get').mockReturnValue([]);
+    vi.spyOn(base, 'StartLog').mockResolvedValue({
+      ID: 'log-1',
+      Save: vi.fn().mockResolvedValue(true),
+      LatestResult: { CompleteMessage: '' },
+    } as never);
+
+    vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue();
+    const renderSpy = vi.spyOn(TemplateEngineServer.Instance, 'RenderTemplate').mockResolvedValue({
+      Success: true,
+      Output: 'Rendered with BrandKit',
+      Message: '',
+    });
+
+    vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue(fakeProvider as never);
+    vi.spyOn(CommunicationEngine.Instance, 'ResolveSenderTemplateContext').mockImplementation((senderId, user) =>
+      service.ResolveSenderTemplateContext(senderId, user ?? users.CallerUser),
+    );
+
+    const msg = new Message();
+    msg.From = 'news@acme.test';
+    msg.To = 'reader@example.com';
+    msg.Subject = 'Hello';
+    msg.BodyTemplate = {
+      GetHighestPriorityContent: (type: string) => (type === 'Text' ? { TemplateText: 'Hi {{Sender.LogoURL}}' } : null),
+    } as never;
+    msg.ContextData = { SenderID: IDS.Sender, FirstName: 'Alice' };
+
+    const result = await CommunicationEngine.Instance.SendSingleMessage(
+      'Test Email Provider',
+      'Email',
+      msg,
+      undefined,
+      true,
+      undefined,
+      users.CallerUser,
+    );
+
+    expect(result.Success).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    const passedContext = renderSpy.mock.calls[0][2] as Record<string, unknown>;
+    expect(passedContext['FirstName']).toBe('Alice');
+    const sender = passedContext['Sender'] as Record<string, unknown>;
+    expect(sender['WebTokens']).toEqual(resolvedKit.WebTokens);
+    expect(sender['AssetSnapshot']).toEqual(resolvedKit.AssetSnapshot);
+    expect(sender['EditorialVoice']).toEqual(resolvedKit.EditorialVoice);
+  });
+
+  it('does not invoke BrandKitEngine when CommunicationSender.BrandKitID is null', async () => {
+    SeedSender(db, {
+      ID: IDS.Sender,
+      BrandKitID: null,
+      TemplateContext: JSON.stringify({ BrandName: 'Plain Sender' }),
+    });
+    const resolveSpy = vi.spyOn(BrandKitEngine.Instance, 'ResolveBrandKit');
+
+    const ctx = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(ctx).toEqual({ BrandName: 'Plain Sender' });
+  });
+});
