@@ -1,5 +1,6 @@
 ---
 "@memberjunction/content-autotagging": patch
+"@memberjunction/core": patch
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-entity-viewer": patch
@@ -11,6 +12,8 @@
 ---
 
 Preserve each HTTP request’s timing context during shared compression. Share one input reservation per distinct response, stream oversized responses when a worker is free, and reduce compression effort when both budgets fill. Discard late responses for disconnected clients before hashing or compressing them. Starting or stopping diagnostics no longer cancels dataset loads.
+
+Reuse columnar JSON for repeated reads of the same protected, frozen result. Check date values on reuse and charge retained payloads against a per-process allowance. Set `cacheSettings.columnarMemoMB` to zero to disable reuse.
 
 Avoid initializing the Gantt chart after its view has been destroyed.
 

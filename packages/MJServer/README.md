@@ -787,6 +787,12 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
+#### Reusing columnar view results
+
+For repeated columnar responses, MJAPI can reuse the JSON tuple string when the **same frozen result array** reaches the serializer again. Field protection runs first on every read. The second read checks eligibility and the third can reuse the encoding. A different projection, refreshed array or new mapping will miss. The server always recomputes primary key positions and returns a fresh column list. It checks timestamps on each hit because JavaScript dates can change even when frozen. Binary, sparse, accessor-backed and nested values take the ordinary encoding path.
+
+Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. This allowance is in addition to the row and compression caches. A weak key lets the entry expire with its rows. On reaching the budget the server discards the memo and starts over. The allowance covers estimated strings, column and date bookkeeping, so measure actual process memory separately.
+
 #### Tuning large response compression
 
 Large Brotli and gzip cache misses use Node's asynchronous zlib workers. Cache hits, conditional 304s and small responses stay on the immediate path. The queue groups identical JSON bytes by their computed digest and encoding. A validator supplied by a route is still honored for conditional requests. Two routes that happen to use the same validator cannot substitute their compressed bodies for each other.

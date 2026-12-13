@@ -76,6 +76,7 @@ import {
   ClearRegisteredBroadcastExcludedEntities,
 } from './broadcast/broadcastExclusionRegistry.js';
 import {
+  ConfigureColumnarMemo,
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
@@ -1508,6 +1509,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // silent entirely across the API restart the pipeline performs on itself. Registered AFTER the
   // publish hook above so the first RSU event also reaches live subscribers.
   RegisterRSUProgressBridge();
+
+  ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
 
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config
