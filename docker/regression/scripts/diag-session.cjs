@@ -134,7 +134,13 @@ async function finish(sessionsFile, failuresDir) {
 })().catch((err) => {
     console.error(`Diagnostics sessions: ${err.message}`);
     const sessionsFile = process.argv[3];
-    if (process.argv[2] === 'start' && sessionsFile && !fs.existsSync(sessionsFile)) {
-        fs.writeFileSync(sessionsFile, JSON.stringify({ sessions: [], error: err.message }, null, 2) + '\n');
+    if (process.argv[2] === 'start' && sessionsFile) {
+        try {
+            fs.writeFileSync(sessionsFile, JSON.stringify({ sessions: [], error: err.message }, null, 2) + '\n', { flag: 'wx' });
+        } catch (writeErr) {
+            if (writeErr.code !== 'EEXIST') {
+                console.error(`Diagnostics sessions: failed to write fallback file: ${writeErr.message}`);
+            }
+        }
     }
 });

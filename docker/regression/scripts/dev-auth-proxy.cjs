@@ -19,10 +19,15 @@ const API = { host: '127.0.0.1', port: parseInt(process.env.GRAPHQL_PORT || '400
 const EMAIL_SUFFIX = (process.env.DEV_AUTH_EMAIL_SUFFIX || '@regression.test').toLowerCase();
 const LISTEN_PORT = 4200;
 
-function devLogin(req, res) {
+function forwardDevTokenRequest(req, res) {
+    req.resume();
+    if (req.method !== 'POST') {
+        res.writeHead(405, { 'content-type': 'text/plain', allow: 'POST' });
+        res.end('Method Not Allowed');
+        return;
+    }
     const header = req.headers['x-mj-dev-user'];
     const email = String(Array.isArray(header) ? header[0] : header || '').trim();
-    req.resume();
     if (!email.toLowerCase().endsWith(EMAIL_SUFFIX)) {
         res.writeHead(403, { 'content-type': 'text/plain' });
         res.end(`dev login needs an X-MJ-Dev-User header with an email that ends in ${EMAIL_SUFFIX}`);
@@ -42,17 +47,23 @@ function devLogin(req, res) {
     out.end(body);
 }
 
-const server = http.createServer((req, res) => {
-    if (req.method === 'POST' && req.url.split('?')[0] === '/api/auth/dev-login') {
-        devLogin(req, res);
-        return;
-    }
+function proxyToExplorer(req, res) {
     const out = http.request({ ...EXPLORER, path: req.url, method: req.method, headers: req.headers }, (r) => {
         res.writeHead(r.statusCode, r.headers);
         r.pipe(res);
     });
     out.on('error', (e) => { res.writeHead(502); res.end(e.message); });
     req.pipe(out);
+}
+
+const ROUTES = new Map([
+    ['/api/auth/dev-login', forwardDevTokenRequest],
+]);
+
+const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const handler = ROUTES.get(pathname) || proxyToExplorer;
+    handler(req, res);
 });
 
 server.on('upgrade', (req, socket, head) => {

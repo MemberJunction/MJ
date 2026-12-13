@@ -138740,7 +138740,7 @@ export type MJTestEntity_IReplayScriptActionMethod =
     | 'goForward'
     | 'refresh';
 
-/** Only the fields relevant to {@link IReplayScriptAction.Method} are populated. */
+/** Only the fields relevant to {@link MJTestEntity_IReplayScriptAction.Method} are populated. */
 export interface MJTestEntity_IReplayScriptAction {
     Method: MJTestEntity_IReplayScriptActionMethod;
     /** Target for click / type / select / hover / scroll actions. */
