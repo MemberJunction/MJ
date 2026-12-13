@@ -107,6 +107,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
           >
             <option value="Everyone">Everyone can share</option>
             <option value="HostOnly">Host only can share</option>
+            <option value="Disabled">Disabled (Nobody can share)</option>
           </select>
 
           <button
@@ -449,6 +450,10 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   @Input() public RemoveAndBanHandler?: LiveKitServerMuteHandler;
   /** Server-backed Lock / Unlock meeting toggle actuator. */
   @Input() public LockMeetingHandler?: (nextState: 'Unlocked' | 'Locked') => Promise<void>;
+  /** Server-backed ScreenSharePolicy updater (`Everyone` | `HostOnly` | `Disabled`). */
+  @Input() public SharePolicyHandler?: (policy: LiveKitSharePolicy) => Promise<void>;
+  /** Server-backed per-participant screen-share permission updater (`SetParticipantScreenSharePermission`). */
+  @Input() public ParticipantSharePermissionHandler?: (targetIdentity: string, canShare: boolean) => Promise<void>;
 
   /** Fires whenever local or remote participant hand-raise state changes. */
   @Output() public HandRaiseChanged = new EventEmitter<LiveKitHandRaiseChangeEvent>();
@@ -553,16 +558,37 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly`). */
+  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly` | `Disabled`) and syncing server policy. */
   public async OnHostSharePolicyChange(event: Event): Promise<void> {
-    if (!this.CanModerate || !this.Controller) {
+    if (!this.CanModerate) {
       return;
     }
     const raw = (event.target as HTMLSelectElement).value;
-    const policy: LiveKitSharePolicy = raw === 'HostOnly' ? 'HostOnly' : 'Everyone';
+    const policy: LiveKitSharePolicy = raw === 'Disabled' ? 'Disabled' : raw === 'HostOnly' ? 'HostOnly' : 'Everyone';
     this.SharePolicy = policy;
-    await this.Controller.SetSharePolicy?.(policy);
+    if (this.SharePolicyHandler) {
+      try {
+        await this.SharePolicyHandler(policy);
+      } catch (err) {
+        this.reportError(err instanceof Error ? err.message : 'Unable to update screen-share policy.');
+      }
+    }
+    await this.Controller?.SetSharePolicy?.(policy);
     this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  }
+
+  /** Host action updating an individual participant's LiveKit & database screen-share permission. */
+  public async SetParticipantScreenShare(identity: string, canShare: boolean): Promise<void> {
+    if (!this.CanModerate || !this.ParticipantSharePermissionHandler) {
+      return;
+    }
+    try {
+      await this.ParticipantSharePermissionHandler(identity, canShare);
+      this.ErrorMessage = null;
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : 'Unable to update participant screen-share permission.');
+    }
     this.cdr.markForCheck();
   }
 

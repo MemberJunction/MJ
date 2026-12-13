@@ -228,9 +228,9 @@ export interface AgentInRoom {
         [ServerUrl]="serverUrl"
         [Token]="token"
         [DisplayName]="resolvedDisplayName"
-        [AutoConnect]="true"
-        [StartWithMicrophone]="StartWithMicrophone"
-        [StartWithCamera]="StartWithCamera"
+        [AutoConnect]="CanAutoConnectRoom"
+        [StartWithMicrophone]="CanAutoConnectRoom && StartWithMicrophone"
+        [StartWithCamera]="CanAutoConnectRoom && StartWithCamera"
         [PreferredMicrophoneDeviceId]="PreferredMicrophoneDeviceId"
         [PreferredCameraDeviceId]="PreferredCameraDeviceId"
         [PreferredSpeakerDeviceId]="PreferredSpeakerDeviceId"
@@ -246,7 +246,7 @@ export interface AgentInRoom {
         [ShowParticipantsPanel]="ShowParticipantsPanel"
         [EnableMicrophoneControl]="EnableMicrophoneControl"
         [EnableCameraControl]="EnableCameraControl"
-        [EnableScreenShareControl]="EnableScreenShareControl"
+        [EnableScreenShareControl]="EnableScreenShareControl && CanLocalShareScreen"
         [EnableDeviceSettings]="EnableDeviceSettings"
         [EnableLeaveControl]="EnableLeaveControl"
         [EnablePinning]="EnablePinning"
@@ -432,6 +432,7 @@ export interface AgentInRoom {
             >
               <option value="Everyone">Share: Everyone</option>
               <option value="HostOnly">Share: Host only</option>
+              <option value="Disabled">Share: Disabled</option>
             </select>
 
             @if (EnableAnnotations) {
@@ -657,6 +658,8 @@ export interface AgentInRoom {
               [PromoteCoHostHandler]="PromoteCoHostHandler"
               [RemoveAndBanHandler]="RemoveAndBanHandler"
               [LockMeetingHandler]="LockMeetingHandler"
+              [SharePolicyHandler]="UpdateSharePolicyHandler"
+              [ParticipantSharePermissionHandler]="SetParticipantSharePermissionHandler"
               (WaitingRoomPanelRequested)="ToggleWaitingRoomPanel()"
             ></mj-livekit-meeting-controls>
           </div>
@@ -1170,6 +1173,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Optional collision-safe JoinCode used to build standalone `/meet/:code` copy links. */
   @Input() public JoinCode: string | null = null;
+  /** Optional explicit Explorer base URL or subpath (e.g. `/explorer/`) used when constructing `/meet/:code` invite links. */
+  @Input() public ExplorerBaseUrl: string | null = null;
+  /** Optional pre-issued external invitation link (for example a scoped Magic Link redemption URL) returned by `InviteUrl`. */
+  @Input() public ExternalInviteUrl: string | null = null;
   /** Meeting recording policy controlling blocking consent prompts and chime notice. */
   @Input() public RecordingPolicy: RecordingPolicyMode | string = 'Allowed';
   /** Optional pre-minted LiveKit Server URL (used by external guests post-Waiting-Room admission). */
@@ -1191,6 +1198,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   public RecordingConsentVisible = false;
   public RecordingConsentChimePlayed = false;
+  public RecordingConsentAcceptedForRoom = false;
+  public RecordingConsentDeclinedForRoom = false;
   public UnmutePromptFrom: string | null = null;
   public ShowModerationPanel = false;
   public ShowWaitingRoomPanel = false;
@@ -1702,6 +1711,20 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   private cachedSharerIdentity: string | null = null;
   private cachedSharerMediaParticipant: MediaParticipant | null = null;
 
+  /** True when blocking recording consent has either been accepted or is not required before joining the room. */
+  public get CanAutoConnectRoom(): boolean {
+    if (this.Mode === 'preview') {
+      return true;
+    }
+    if (this.RecordingConsentVisible || this.RecordingConsentDeclinedForRoom) {
+      return false;
+    }
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
+    const identity = this.LocalParticipantIdentity || 'local';
+    const needsConsent = this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, this.IsRecording, room, identity);
+    return !needsConsent || this.RecordingConsentAcceptedForRoom;
+  }
+
   /** Effective host flag combining `[IsHost]` input and room role metadata. */
   public get EffectiveIsHost(): boolean {
     return this.IsHost || this.CurrentState?.Local?.Role === 'host';
@@ -1966,6 +1989,14 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         ) {
           this.UnmutePromptFrom = mod.RequestedBy || 'The host';
           this.cdr.markForCheck();
+        } else if (mod.Action === 'RecordingStarted') {
+          this.IsRecording = true;
+          this.RecordingConsentAcceptedForRoom = false;
+          void this.evaluateRecordingConsent(true);
+        } else if (mod.Action === 'RecordingStopped') {
+          this.IsRecording = false;
+          this.RecordingConsentVisible = false;
+          this.cdr.markForCheck();
         }
       } catch {
         // Ignore malformed moderation packet
@@ -2082,18 +2113,55 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.cdr.markForCheck();
   }
 
-  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly`). */
+  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly` | `Disabled`) and syncing server policy. */
   public async OnSharePolicyChange(event: Event): Promise<void> {
-    if (!this.EffectiveIsHost) {
+    if (!this.EffectiveCanModerate) {
       return;
     }
     const value = (event.target as HTMLSelectElement).value;
-    const policy: LiveKitSharePolicy = value === 'HostOnly' ? 'HostOnly' : 'Everyone';
+    const policy: LiveKitSharePolicy = value === 'Disabled' ? 'Disabled' : value === 'HostOnly' ? 'HostOnly' : 'Everyone';
     this.SharePolicy = policy;
+    if (this.MeetingID) {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      await client.UpdateMeetingScreenSharePolicy({ MeetingID: this.MeetingID, ScreenSharePolicy: policy });
+    }
     await this.roomComponent?.Controller?.SetSharePolicy?.(policy);
     this.SharePolicyChanged.emit(policy);
     this.cdr.markForCheck();
   }
+
+  /** Server-backed room-wide ScreenSharePolicy updater passed to `<mj-livekit-meeting-controls>`. */
+  public readonly UpdateSharePolicyHandler = async (policy: LiveKitSharePolicy): Promise<void> => {
+    this.SharePolicy = policy;
+    if (this.MeetingID) {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      const res = await client.UpdateMeetingScreenSharePolicy({ MeetingID: this.MeetingID, ScreenSharePolicy: policy });
+      if (!res.Success) {
+        throw new Error(res.ErrorMessage || 'Failed to update screen-share policy.');
+      }
+    }
+    this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  };
+
+  /** Server-backed individual participant screen-share permission updater passed to `<mj-livekit-meeting-controls>`. */
+  public readonly SetParticipantSharePermissionHandler = async (
+    targetIdentity: string,
+    canShare: boolean,
+  ): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to update participant screen-share permissions.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.SetParticipantScreenSharePermission({
+      MeetingID: this.MeetingID,
+      TargetIdentity: targetIdentity,
+      CanShareScreen: canShare,
+    });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to update participant screen-share permission.');
+    }
+  };
 
   /** Host action updating `AllowAnnotations` over `mj.roomState` and `mj.annotate`. */
   public async OnAllowAnnotationsChange(allow: boolean): Promise<void> {
@@ -2286,12 +2354,16 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.Token = this.PreMintedToken;
         this.ResolvedRoomName = this.RoomName ?? this.ResolvedRoomName;
         this.ResolvedDisplayName = this.DisplayName;
+        await this.evaluateRecordingConsent(this.IsRecording);
         return;
       }
       const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.ResolvedDisplayName = this.DisplayName;
       const connect = this.Mode === 'agent' ? this.startAgentSession(client) : this.joinRoom(client);
       await this.withTimeout(connect, this.ConnectTimeoutMs);
+      if (this.ServerUrl && this.Token) {
+        await this.evaluateRecordingConsent(this.IsRecording);
+      }
     } catch (err) {
       this.fail(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2512,8 +2584,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Handles LiveKit connection completion and evaluates blocking recording consent requirements. */
   public OnRoomConnected(state: LiveKitRoomState): void {
     this.Connected.emit(state);
-    void this.evaluateRecordingConsent(false);
     this.syncHostModerationSession(true);
+    if (!this.RecordingConsentAcceptedForRoom) {
+      void this.evaluateRecordingConsent(this.IsRecording);
+    }
   }
 
   /** Server-backed participant audio mute actuator for `<mj-livekit-meeting-controls>`. */
@@ -2730,51 +2804,83 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.cdr.markForCheck();
   }
 
-  /** Evaluates blocking recording consent modal + audio chime requirement before allowing recording to proceed. */
+  /** Evaluates blocking recording consent modal + audio chime requirement before allowing connecting/recording to proceed. */
   private async evaluateRecordingConsent(isActiveRecording: boolean): Promise<boolean> {
-    const room = this.ResolvedRoomName ?? '';
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
     const identity = this.LocalParticipantIdentity || 'local';
     if (!this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, isActiveRecording, room, identity)) {
       return true;
     }
-    this.RecordingConsentChimePlayed = await this.recordingPolicyService.PlayConsentChime();
     this.RecordingConsentVisible = true;
+    this.cdr.markForCheck();
+    this.RecordingConsentChimePlayed = await this.recordingPolicyService.PlayConsentChime();
     this.cdr.markForCheck();
     return false;
   }
 
-  /** Records user recording consent and resumes any deferred recording start action. */
+  /** Records user recording consent, connects deferred LiveKit room if awaiting join, and resumes recording start if pending. */
   public async OnRecordingConsentAccepted(): Promise<void> {
-    const room = this.ResolvedRoomName ?? '';
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
     const identity = this.LocalParticipantIdentity || 'local';
     this.recordingPolicyService.AcceptConsent(room, identity);
+    this.RecordingConsentAcceptedForRoom = true;
+    this.RecordingConsentDeclinedForRoom = false;
     this.RecordingConsentVisible = false;
     const resumeRecording = this.pendingRecordingStartAfterConsent;
     this.pendingRecordingStartAfterConsent = false;
     this.cdr.markForCheck();
+    if (this.roomComponent && !this.roomComponent.IsConnected && this.ServerUrl && this.Token) {
+      await this.roomComponent.Connect();
+      if (this.StartWithMicrophone) {
+        await this.roomComponent.Controller?.SetMicrophoneEnabled(true);
+      }
+      if (this.StartWithCamera) {
+        await this.roomComponent.Controller?.SetCameraEnabled(true);
+      }
+    }
     if (resumeRecording) {
       await this.startRecordingAfterConsent();
     }
   }
 
-  /** Records consent decline and disconnects cleanly from the recorded room. */
+  /** Records consent decline, blocks deferred connection, and disconnects cleanly from the recorded room. */
   public async OnRecordingConsentDeclined(): Promise<void> {
-    const room = this.ResolvedRoomName ?? '';
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
     const identity = this.LocalParticipantIdentity || 'local';
     this.recordingPolicyService.DeclineConsent(room, identity);
+    this.RecordingConsentDeclinedForRoom = true;
+    this.RecordingConsentAcceptedForRoom = false;
     this.RecordingConsentVisible = false;
     this.pendingRecordingStartAfterConsent = false;
+    if (this.roomComponent?.IsConnected) {
+      await this.roomComponent.Leave();
+    } else {
+      this.ServerUrl = null;
+      this.Token = null;
+      this.Disconnected.emit({ Reason: 'client-initiated' });
+    }
     this.cdr.markForCheck();
-    await this.roomComponent?.Leave();
   }
 
   /**
-   * Builds the shareable invite URL for THIS room: prefers standalone `/meet/:code` when {@link JoinCode}
-   * is present, otherwise appends `room=<roomName>` query parameter to the current page URL.
+   * Builds the shareable invite URL for THIS room: uses explicit {@link ExternalInviteUrl} when provided,
+   * otherwise builds a base-path-aware `/meet/:code` URL when {@link JoinCode} is present, or appends `room=<roomName>`.
    */
   public get InviteUrl(): string {
+    if (this.ExternalInviteUrl?.trim()) {
+      return this.ExternalInviteUrl.trim();
+    }
     if (this.JoinCode?.trim()) {
-      return new URL(`/meet/${encodeURIComponent(this.JoinCode.trim())}`, window.location.origin).toString();
+      const code = encodeURIComponent(this.JoinCode.trim());
+      const baseCandidate = this.ExplorerBaseUrl?.trim() || (typeof document !== 'undefined' ? document.querySelector('base')?.getAttribute('href') : null);
+      if (baseCandidate) {
+        const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost';
+        const normalizedBase = baseCandidate.startsWith('http://') || baseCandidate.startsWith('https://')
+          ? (baseCandidate.endsWith('/') ? baseCandidate : `${baseCandidate}/`)
+          : new URL(baseCandidate.endsWith('/') ? baseCandidate : `${baseCandidate}/`, origin).toString();
+        return new URL(`meet/${code}`, normalizedBase).toString();
+      }
+      return new URL(`/meet/${code}`, window.location.origin).toString();
     }
     const url = new URL(window.location.href);
     url.searchParams.set('room', this.ResolvedRoomName ?? '');
@@ -2923,6 +3029,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (result.Success) {
       this.IsRecording = true;
       this.currentEgressId = result.EgressID;
+      void this.roomComponent?.Controller?.SendData?.(
+        JSON.stringify({ Version: 1, Action: 'RecordingStarted', RequestedBy: this.ResolvedDisplayName || 'The host' }),
+        LIVEKIT_MODERATION_TOPIC,
+      );
     } else {
       this.fail(result.ErrorMessage ?? 'Failed to start recording.');
     }

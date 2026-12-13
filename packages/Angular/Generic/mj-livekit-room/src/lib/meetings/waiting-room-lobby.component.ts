@@ -388,16 +388,24 @@ export class MJWaitingRoomLobbyComponent implements OnInit, OnChanges, OnDestroy
   public SendingMessage = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollingInFlight = false;
+  private pollGeneration = 0;
+  private destroyed = false;
 
   public ngOnInit(): void {
     this.syncPolling();
   }
 
-  public ngOnChanges(_changes: SimpleChanges): void {
+  public ngOnChanges(changes: SimpleChanges): void {
+    if (changes['EntryID'] || changes['SessionNonce']) {
+      this.pollGeneration++;
+      this.pollingInFlight = false;
+    }
     this.syncPolling();
   }
 
   public ngOnDestroy(): void {
+    this.destroyed = true;
+    this.pollGeneration++;
     this.stopPolling();
   }
 
@@ -409,9 +417,15 @@ export class MJWaitingRoomLobbyComponent implements OnInit, OnChanges, OnDestroy
     if (this.pollingInFlight) {
       return;
     }
+    const pollEntryId = this.EntryID;
+    const pollNonce = this.SessionNonce;
+    const generation = this.pollGeneration;
     this.pollingInFlight = true;
     try {
-      const result = await this.PollStatusHandler(this.EntryID, this.SessionNonce);
+      const result = await this.PollStatusHandler(pollEntryId, pollNonce);
+      if (this.destroyed || generation !== this.pollGeneration || this.EntryID !== pollEntryId || this.SessionNonce !== pollNonce) {
+        return;
+      }
       if (result.LobbyMessages) {
         this.LobbyMessages = result.LobbyMessages;
       }
@@ -430,7 +444,9 @@ export class MJWaitingRoomLobbyComponent implements OnInit, OnChanges, OnDestroy
       }
       this.cdr?.markForCheck();
     } finally {
-      this.pollingInFlight = false;
+      if (generation === this.pollGeneration) {
+        this.pollingInFlight = false;
+      }
     }
   }
 

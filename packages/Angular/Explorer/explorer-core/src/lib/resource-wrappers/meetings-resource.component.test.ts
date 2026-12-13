@@ -4,13 +4,15 @@ import { ResourceData } from '@memberjunction/core-entities';
 
 const mockGetMeeting = vi.fn();
 const mockStartMeeting = vi.fn();
+const mockCreateMeetingGuestInvite = vi.fn();
 const mockMarkForCheck = vi.fn();
 
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
+  Input: () => () => undefined,
   OnInit: class {},
   inject: vi.fn(() => ({ markForCheck: mockMarkForCheck })),
-  ChangeDetectorRef: class {},
+  ChangeDetectorRef: class ChangeDetectorRef {},
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
@@ -40,6 +42,7 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
     GraphQLMeetingClient: class {
       GetMeeting = mockGetMeeting;
       StartMeeting = mockStartMeeting;
+      CreateMeetingGuestInvite = mockCreateMeetingGuestInvite;
     },
   };
 });
@@ -331,5 +334,70 @@ describe('MeetingsResource', () => {
     expect(resource.IsPrimaryHost).toBe(false);
     expect(resource.IsCoHost).toBe(false);
     expect(resource.IsHostOrCoHost).toBe(false);
+  });
+
+  it('forwards ScreenSharePolicy values (Everyone, HostOnly, Disabled) and mirrors room updates', () => {
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'Everyone' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('Everyone');
+
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'HostOnly' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('HostOnly');
+
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'Disabled' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('Disabled');
+
+    resource.OnRoomSharePolicyChanged('HostOnly');
+    expect(resource.ActiveMeeting.ScreenSharePolicy).toBe('HostOnly');
+  });
+
+  it('binds InvitePeopleRequested to CreateMeetingGuestInvite and exposes the redemption URL', async () => {
+    resource.ActiveMeeting = sampleMeeting;
+    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
+      Success: true,
+      InviteID: 'inv-1',
+      RedemptionUrl: 'https://meet.example.com/invite/abc',
+    });
+
+    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
+    expect(mockCreateMeetingGuestInvite).toHaveBeenCalledWith({ MeetingID: sampleMeeting.ID });
+    expect(resource.GeneratedInviteUrl).toBe('https://meet.example.com/invite/abc');
+    expect(resource.InviteNotice).toContain('https://meet.example.com/invite/abc');
+    expect(resource.InviteError).toBeNull();
+
+    // Switching back to a meeting list/join resets any stale invite link
+    resource.OnLiveRoomLeft();
+    expect(resource.GeneratedInviteUrl).toBeNull();
+    expect(resource.InviteNotice).toBeNull();
+  });
+
+  it('surfaces errors cleanly when CreateMeetingGuestInvite fails', async () => {
+    resource.ActiveMeeting = sampleMeeting;
+    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
+      Success: false,
+      ErrorMessage: 'Guest invitations are disabled.',
+    });
+
+    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
+    expect(resource.GeneratedInviteUrl).toBeNull();
+    expect(resource.InviteError).toBe('Guest invitations are disabled.');
+  });
+
+  it('forwards non-root ExplorerBaseUrl and <base href> for subpath invite URL generation', () => {
+    const subpathResource = new MeetingsResource();
+    subpathResource.ExplorerBaseUrl = '/apps/explorer/';
+    expect(subpathResource.ConfiguredExplorerBaseUrl).toBe('/apps/explorer/');
+
+    subpathResource.ExplorerBaseUrl = '/';
+    expect(subpathResource.ConfiguredExplorerBaseUrl).toBeNull();
+
+    vi.stubGlobal('document', {
+      querySelector: () => ({ getAttribute: () => '/sub/portal/' }),
+    });
+    try {
+      const domBaseResource = new MeetingsResource();
+      expect(domBaseResource.ConfiguredExplorerBaseUrl).toBe('/sub/portal/');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

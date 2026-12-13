@@ -1,3 +1,4 @@
+import { APP_BASE_HREF } from '@angular/common';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,10 @@ import { BehaviorSubject } from 'rxjs';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
-import { PublicMeetingGuestComponent } from './public-meeting-guest.component';
+import {
+  GUEST_MEETING_ENDPOINT_CONFIG,
+  PublicMeetingGuestComponent,
+} from './public-meeting-guest.component';
 
 @Component({
   selector: 'mj-livekit-agent-room',
@@ -28,6 +32,7 @@ class StubLiveKitAgentRoomComponent {
   @Input() public EnableInvite = false;
   @Input() public EnableEndForAll = false;
   @Input() public IsHost = false;
+  @Input() public InitialSharePolicy = 'Everyone';
   @Output() public Disconnected = new EventEmitter<void>();
 }
 
@@ -172,5 +177,208 @@ describe('PublicMeetingGuestComponent (/meet/:code & /guest/meet)', () => {
     expect(/#[0-9a-fA-F]{3,8}\b/.test(src)).toBe(false);
     expect(/\brgba?\s*\(/.test(src)).toBe(false);
     expect(/\bhsla?\s*\(/.test(src)).toBe(false);
+  });
+
+  it('uses the admission policy when recording changed during waiting', async () => {
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.Phase = 'waiting-room';
+    c.Preview = { Success: true, RecordingPolicy: 'Allowed' };
+    await c.OnWaitingRoomAdmitted({
+      Success: true,
+      Status: 'Admitted',
+      RecordingPolicy: 'Automatic',
+      RoomName: 'r',
+      LiveKitToken: 'fixture',
+      ParticipantIdentity: 'guest-1',
+    });
+    expect(c.PendingDirectConsentVisible).toBe(true);
+    expect(c.Phase).toBe('waiting-room');
+  });
+
+  it('ignores a stale meeting preview', async () => {
+    const replies: Array<() => void> = [];
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.MeetingExecutor = {
+      ExecuteGQL: (_query, vars) =>
+        new Promise((resolveReply) =>
+          replies.push(() =>
+            resolveReply({
+              ResolveGuestMeetingPreview: {
+                Success: true,
+                JoinCode: vars?.joinCode,
+              },
+            }),
+          ),
+        ),
+    };
+    c.JoinCode = 'FIRST1';
+    const first = c.LoadPreview();
+    c.JoinCode = 'SECOND2';
+    const second = c.LoadPreview();
+    replies[1]();
+    await second;
+    replies[0]();
+    await first;
+    expect(c.JoinCode).toBe('SECOND2');
+  });
+
+  it('ignores stale waiting-room poll responses after switching to a new WaitingRoomEntryID', async () => {
+    let releasePoll!: () => void;
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.WaitingRoomEntryID = 'entry-old';
+    c.WaitingRoomSessionNonce = 'nonce-old';
+    c.MeetingExecutor = {
+      ExecuteGQL: () =>
+        new Promise((resolveReply) => {
+          releasePoll = () =>
+            resolveReply({
+              PollGuestAdmissionStatus: { Success: true, EntryID: 'entry-old', Status: 'Denied', DecisionNote: 'old denial' },
+            });
+        }),
+    };
+
+    const stalePollPromise = c.PollAdmissionBound('entry-old', 'nonce-old');
+    c.WaitingRoomEntryID = 'entry-new';
+    c.WaitingRoomSessionNonce = 'nonce-new';
+    releasePoll();
+    const res = await stalePollPromise;
+    expect(res.Success).toBe(false);
+    expect(res.ErrorCode).toBe('STALE_WAITING_ROOM_POLL');
+  });
+
+  it('forwards ScreenSharePolicy (Disabled / HostOnly) and authoritative AdmittedRecordingPolicy into the guest room', () => {
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.Preview = { Success: true, RecordingPolicy: 'Allowed', ScreenSharePolicy: 'Disabled' };
+    c.AdmittedRecordingPolicy = 'Automatic';
+    expect(c.EffectiveSharePolicy).toBe('Disabled');
+    expect(c.EffectiveRecordingPolicy).toBe('Automatic');
+
+    c.Preview = { Success: true, RecordingPolicy: 'Allowed', ScreenSharePolicy: 'HostOnly' };
+    expect(c.EffectiveSharePolicy).toBe('HostOnly');
+  });
+
+  it('resolves standalone GraphQL endpoint from GUEST_MEETING_ENDPOINT_CONFIG separate origin', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      json: async () => ({ data: { ResolveGuestMeetingPreview: { Success: true, JoinCode: 'CODE1' } } }),
+    })) as unknown as typeof fetch;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const fOrigin = RenderComponentFixture(PublicMeetingGuestComponent, {
+        providers: [
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: new BehaviorSubject(convertToParamMap({})),
+              queryParamMap: new BehaviorSubject(convertToParamMap({})),
+            },
+          },
+          { provide: GUEST_MEETING_ENDPOINT_CONFIG, useValue: { GRAPHQL_URI: 'https://api.partner.example/graphql' } },
+        ],
+      });
+      fOrigin.componentInstance.JoinCode = 'CODE1';
+      await fOrigin.componentInstance.LoadPreview();
+      expect((fetchSpy as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe('https://api.partner.example/graphql');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resolves standalone GraphQL endpoint from GUEST_MEETING_ENDPOINT_CONFIG custom path', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      json: async () => ({ data: { ResolveGuestMeetingPreview: { Success: true, JoinCode: 'CODE1' } } }),
+    })) as unknown as typeof fetch;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const fCustomPath = RenderComponentFixture(PublicMeetingGuestComponent, {
+        providers: [
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: new BehaviorSubject(convertToParamMap({})),
+              queryParamMap: new BehaviorSubject(convertToParamMap({})),
+            },
+          },
+          { provide: GUEST_MEETING_ENDPOINT_CONFIG, useValue: { GRAPHQL_PATH: '/api/v2/graphql' } },
+        ],
+      });
+      fCustomPath.componentInstance.JoinCode = 'CODE1';
+      await fCustomPath.componentInstance.LoadPreview();
+      expect(String((fetchSpy as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[0])).toMatch(/\/api\/v2\/graphql$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resolves standalone GraphQL endpoint relative to non-root APP_BASE_HREF fallback', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      json: async () => ({ data: { ResolveGuestMeetingPreview: { Success: true, JoinCode: 'CODE1' } } }),
+    })) as unknown as typeof fetch;
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const fSubpath = RenderComponentFixture(PublicMeetingGuestComponent, {
+        providers: [
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: new BehaviorSubject(convertToParamMap({})),
+              queryParamMap: new BehaviorSubject(convertToParamMap({})),
+            },
+          },
+          { provide: APP_BASE_HREF, useValue: '/explorer-subpath/' },
+        ],
+      });
+      fSubpath.componentInstance.JoinCode = 'CODE1';
+      await fSubpath.componentInstance.LoadPreview();
+      expect(String((fetchSpy as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[0])).toMatch(/\/explorer-subpath\/graphql$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

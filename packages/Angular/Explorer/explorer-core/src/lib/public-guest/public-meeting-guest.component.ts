@@ -2,15 +2,16 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  InjectionToken,
   Input,
   OnDestroy,
   OnInit,
   inject,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { APP_BASE_HREF, CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
-import type { Subscription } from 'rxjs';
+import { combineLatest, of, type Subscription } from 'rxjs';
 import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
@@ -31,8 +32,16 @@ import {
 
 /** Optional runtime configuration token resolved when running outside authenticated Explorer shell. */
 export interface GuestMeetingEndpointConfig {
+  /** Absolute or origin-relative GraphQL endpoint URL (matching `MJ_ENVIRONMENT.GRAPHQL_URI`). */
   GRAPHQL_URI?: string;
+  /** Optional relative GraphQL path override (for example `/api/graphql`). */
+  GRAPHQL_PATH?: string;
 }
+
+/** Angular DI token providing Explorer's runtime GraphQL endpoint coordinates to unauthenticated guest routes. */
+export const GUEST_MEETING_ENDPOINT_CONFIG = new InjectionToken<GuestMeetingEndpointConfig>(
+  'GUEST_MEETING_ENDPOINT_CONFIG',
+);
 
 /** UI phases of the standalone external guest meeting page (`/meet/:code` and `/guest/meet`). */
 export type PublicGuestMeetingPhase = 'loading' | 'error' | 'join-form' | 'waiting-room' | 'live';
@@ -204,7 +213,8 @@ const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
                 [Title]="Preview?.Title || 'Meeting'"
                 [DisplayName]="DisplayName"
                 [JoinCode]="JoinCode"
-                [RecordingPolicy]="Preview?.RecordingPolicy || 'Allowed'"
+                [RecordingPolicy]="EffectiveRecordingPolicy"
+                [InitialSharePolicy]="EffectiveSharePolicy"
                 [PreMintedServerUrl]="LiveKitServerUrl"
                 [PreMintedToken]="LiveKitToken"
                 [EnableInvite]="false"
@@ -220,7 +230,7 @@ const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
       <mj-recording-consent-modal
         [Visible]="PendingDirectConsentVisible"
         [MeetingTitle]="Preview?.Title || 'Meeting'"
-        [RecordingPolicy]="Preview?.RecordingPolicy || 'Allowed'"
+        [RecordingPolicy]="EffectiveRecordingPolicy"
         [ChimePlayed]="PendingConsentChimePlayed"
         (Accepted)="OnDirectConsentAccepted()"
         (Declined)="OnDirectConsentDeclined()"
@@ -368,6 +378,8 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute, { optional: true });
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly recordingPolicyService = inject(RecordingPolicyService);
+  private readonly endpointConfig = inject(GUEST_MEETING_ENDPOINT_CONFIG, { optional: true });
+  private readonly appBaseHref = inject(APP_BASE_HREF, { optional: true });
 
   /** Explicit GraphQL provider override (forwarded to `<mj-livekit-agent-room>`). */
   @Input() public Provider?: GraphQLDataProvider;
@@ -402,11 +414,34 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   public PendingDirectConsentVisible = false;
   public PendingConsentChimePlayed = false;
+  /** Authoritative recording policy received on waiting-room admission or session start. */
+  public AdmittedRecordingPolicy: string | null = null;
   private deferredAdmittedPayload: WaitingRoomAdmissionResult | null = null;
 
   private guestSessionToken: string | null = null;
   private activeMeetingID: string | null = null;
+  private previewRequestSeq = 0;
+  private joinRequestSeq = 0;
+  private destroyed = false;
+  private lastRouteKey: string | null = null;
   private readonly subs: Subscription[] = [];
+
+  /** Effective recording policy prioritizing authoritative admission/session state over pre-join preview. */
+  public get EffectiveRecordingPolicy(): string {
+    return this.AdmittedRecordingPolicy || this.Preview?.RecordingPolicy || 'Allowed';
+  }
+
+  /** Effective screen-share policy forwarded into the mounted guest room controls. */
+  public get EffectiveSharePolicy(): 'Everyone' | 'HostOnly' | 'Disabled' {
+    const raw = (this.Preview?.ScreenSharePolicy || '').trim().toLowerCase();
+    if (raw === 'hostonly') {
+      return 'HostOnly';
+    }
+    if (raw === 'disabled') {
+      return 'Disabled';
+    }
+    return 'Everyone';
+  }
 
   /** Resolved {@link GraphQLDataProvider} forwarded to `<mj-livekit-agent-room>` when available. */
   public get EffectiveProvider(): GraphQLDataProvider | null {
@@ -430,7 +465,15 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     sessionNonce: string,
   ): Promise<WaitingRoomAdmissionResult> => {
     const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
-    return client.PollGuestAdmissionStatus({ EntryID: entryID, SessionNonce: sessionNonce });
+    const result = await client.PollGuestAdmissionStatus({ EntryID: entryID, SessionNonce: sessionNonce });
+    if (this.destroyed || entryID !== this.WaitingRoomEntryID || sessionNonce !== this.WaitingRoomSessionNonce) {
+      return {
+        Success: false,
+        ErrorCode: 'STALE_WAITING_ROOM_POLL',
+        EntryID: entryID,
+      };
+    }
+    return result;
   };
 
   public readonly SendLobbyMessageBound = async (
@@ -447,47 +490,69 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   public ngOnInit(): void {
     this.guestSessionToken = this.readTokenFromFragmentOrStorage();
-    if (this.route?.paramMap) {
-      this.subs.push(
-        this.route.paramMap.subscribe((params) => {
-          const code = params.get('code')?.trim();
-          if (code) {
-            this.JoinCode = code;
-            void this.LoadPreview();
-          }
-        }),
-      );
+    if (!this.route?.paramMap && !this.route?.queryParamMap) {
+      void this.LoadPreview();
+      return;
     }
-    if (this.route?.queryParamMap) {
-      this.subs.push(
-        this.route.queryParamMap.subscribe((qparams) => {
-          const mlError = qparams.get('mlError')?.trim();
-          if (mlError) {
-            this.Phase = 'error';
-            this.ErrorTitle = 'Invitation Link Error';
-            this.ErrorMessage = `The meeting invitation link could not be redeemed (${mlError}).`;
-            this.cdr.markForCheck();
-            return;
-          }
-          const codeQ = qparams.get('code')?.trim();
-          const mtgQ = qparams.get('meetingId')?.trim();
-          if (codeQ && !this.JoinCode) {
-            this.JoinCode = codeQ;
+
+    const param$ = this.route?.paramMap ?? of(null);
+    const query$ = this.route?.queryParamMap ?? of(null);
+
+    this.subs.push(
+      combineLatest([param$, query$]).subscribe(([params, qparams]) => {
+        const mlError = qparams?.get('mlError')?.trim();
+        if (mlError) {
+          this.previewRequestSeq++;
+          this.joinRequestSeq++;
+          this.resetMeetingState();
+          this.Phase = 'error';
+          this.ErrorTitle = 'Invitation Link Error';
+          this.ErrorMessage = `The meeting invitation link could not be redeemed (${mlError}).`;
+          this.cdr.markForCheck();
+          return;
+        }
+
+        const code = params?.get('code')?.trim() ?? null;
+        const codeQ = qparams?.get('code')?.trim() ?? null;
+        const mtgQ = qparams?.get('meetingId')?.trim() ?? null;
+        const qToken = qparams?.get('token')?.trim() ?? null;
+        if (qToken) {
+          this.guestSessionToken = qToken;
+        }
+
+        const resolvedCode = code ?? codeQ ?? null;
+        const routeKey = `${resolvedCode ?? ''}::${mtgQ ?? ''}::${qToken ?? ''}`;
+        const isSameRoute = routeKey === this.lastRouteKey;
+        const hadPreviousRoute = this.lastRouteKey !== null;
+        this.lastRouteKey = routeKey;
+        if (isSameRoute) {
+          return;
+        }
+
+        if (hadPreviousRoute) {
+          this.resetMeetingState();
+          this.JoinCode = resolvedCode;
+          this.activeMeetingID = mtgQ;
+        } else {
+          if (resolvedCode) {
+            this.JoinCode = resolvedCode;
           }
           if (mtgQ) {
             this.activeMeetingID = mtgQ;
           }
-          if (this.JoinCode || this.activeMeetingID) {
-            void this.LoadPreview();
-          }
-        }),
-      );
-    } else {
-      void this.LoadPreview();
-    }
+        }
+
+        if (this.JoinCode || this.activeMeetingID || hadPreviousRoute) {
+          void this.LoadPreview();
+        }
+      }),
+    );
   }
 
   public ngOnDestroy(): void {
+    this.destroyed = true;
+    this.previewRequestSeq++;
+    this.joinRequestSeq++;
     for (const s of this.subs) {
       s.unsubscribe();
     }
@@ -507,17 +572,30 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   /** Loads public guest-safe meeting preview without exposing sensitive room fields. */
   public async LoadPreview(): Promise<void> {
+    const requestSeq = ++this.previewRequestSeq;
+    const requestedJoinCode = this.JoinCode?.trim() || undefined;
+    const requestedMeetingID = this.activeMeetingID?.trim() || undefined;
+
     this.Phase = 'loading';
     this.FormError = '';
+    this.Preview = null;
+    this.AdmittedRecordingPolicy = null;
     this.cdr.markForCheck();
 
     try {
       const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
       const preview = await client.ResolveGuestMeetingPreview({
-        joinCode: this.JoinCode ?? undefined,
-        meetingID: this.activeMeetingID ?? undefined,
+        joinCode: requestedJoinCode,
+        meetingID: requestedMeetingID,
       });
+
+      const currentJoinCode = this.JoinCode?.trim() || undefined;
+      if (this.destroyed || requestSeq !== this.previewRequestSeq || currentJoinCode !== requestedJoinCode) {
+        return;
+      }
+
       if (!preview.Success) {
+        this.Preview = null;
         this.Phase = 'error';
         this.ErrorTitle = 'Unable to Join Meeting';
         this.ErrorMessage = preview.ErrorMessage || 'Meeting not found or unavailable.';
@@ -534,6 +612,10 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
       this.Phase = 'join-form';
       this.cdr.markForCheck();
     } catch (err) {
+      const currentJoinCode = this.JoinCode?.trim() || undefined;
+      if (this.destroyed || requestSeq !== this.previewRequestSeq || currentJoinCode !== requestedJoinCode) {
+        return;
+      }
       this.Phase = 'error';
       this.ErrorTitle = 'Unable to Load Meeting';
       this.ErrorMessage = err instanceof Error ? err.message : String(err);
@@ -551,6 +633,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
     this.Submitting = true;
     this.FormError = '';
+    const joinSeq = ++this.joinRequestSeq;
     this.cdr.markForCheck();
 
     try {
@@ -561,6 +644,10 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
         GuestEmail: this.GuestEmail.trim() || undefined,
         Passcode: this.Passcode.trim() || undefined,
       });
+
+      if (this.destroyed || joinSeq !== this.joinRequestSeq) {
+        return;
+      }
 
       if (!session.Success) {
         this.FormError = session.RetryAfterSeconds
@@ -590,6 +677,9 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
           DisplayName: displayName,
           GuestEmail: this.GuestEmail.trim() || undefined,
         });
+        if (this.destroyed || joinSeq !== this.joinRequestSeq) {
+          return;
+        }
         if (!reqRes.Success || !reqRes.EntryID || !reqRes.SessionNonce) {
           this.FormError = reqRes.ErrorMessage || 'Could not enter waiting room.';
           return;
@@ -612,6 +702,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
         RoomName: session.RoomName,
         LiveKitToken: session.LiveKitToken,
         ParticipantIdentity: session.ParticipantIdentity,
+        RecordingPolicy: this.Preview?.RecordingPolicy,
       });
     } finally {
       this.Submitting = false;
@@ -621,6 +712,9 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   /** Transitions from Pre-JWT Waiting Room into the room ONLY after admission emits a scoped LiveKit JWT. */
   public async OnWaitingRoomAdmitted(result: WaitingRoomAdmissionResult): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
     await this.enterRoomWithConsentCheck(result);
   }
 
@@ -632,11 +726,33 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   public ResetToJoinForm(): void {
     this.Phase = 'join-form';
+    this.resetTransientMeetingState();
+    this.cdr.markForCheck();
+  }
+
+  private resetMeetingState(): void {
+    this.joinRequestSeq++;
+    this.Preview = null;
+    this.ErrorMessage = '';
+    this.FormError = '';
+    this.Passcode = '';
+    this.activeMeetingID = null;
+    this.resetTransientMeetingState();
+  }
+
+  private resetTransientMeetingState(): void {
     this.WaitingRoomEntryID = '';
     this.WaitingRoomSessionNonce = '';
+    this.WaitingRoomStatus = 'Waiting';
+    this.WaitingRoomDecisionNote = null;
+    this.WaitingRoomLobbyMessages = [];
     this.LiveKitToken = null;
     this.LiveRoomName = null;
-    this.cdr.markForCheck();
+    this.LiveKitServerUrl = null;
+    this.PendingDirectConsentVisible = false;
+    this.PendingConsentChimePlayed = false;
+    this.deferredAdmittedPayload = null;
+    this.AdmittedRecordingPolicy = null;
   }
 
   public OnRoomDisconnected(): void {
@@ -648,6 +764,9 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     this.deferredAdmittedPayload = null;
     this.PendingDirectConsentVisible = false;
     if (payload?.RoomName && payload.LiveKitToken) {
+      if (payload.RecordingPolicy) {
+        this.AdmittedRecordingPolicy = payload.RecordingPolicy;
+      }
       this.recordingPolicyService.AcceptConsent(
         payload.RoomName,
         payload.ParticipantIdentity || this.DisplayName || 'guest',
@@ -671,10 +790,11 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   }
 
   private async enterRoomWithConsentCheck(result: WaitingRoomAdmissionResult): Promise<void> {
-    if (!result.RoomName || !result.LiveKitToken) {
+    if (this.destroyed || !result.RoomName || !result.LiveKitToken) {
       return;
     }
-    const policy = this.Preview?.RecordingPolicy || result.RecordingPolicy || 'Allowed';
+    const policy = result.RecordingPolicy || this.Preview?.RecordingPolicy || 'Allowed';
+    this.AdmittedRecordingPolicy = policy;
     const identity = result.ParticipantIdentity || this.DisplayName || 'guest';
     if (this.recordingPolicyService.RequiresBlockingConsent(policy, false, result.RoomName, identity)) {
       this.deferredAdmittedPayload = result;
@@ -719,12 +839,45 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     if (GraphQLDataProvider.Instance?.ConfigData?.URL?.trim()) {
       return GraphQLDataProvider.Instance.ConfigData.URL.trim();
     }
+    const configuredUri = this.endpointConfig?.GRAPHQL_URI?.trim();
+    if (configuredUri) {
+      return configuredUri;
+    }
+    const configuredPath = this.endpointConfig?.GRAPHQL_PATH?.trim();
+    if (configuredPath) {
+      const normalizedPath = configuredPath.startsWith('/') ? configuredPath : `/${configuredPath}`;
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        return `${window.location.origin}${normalizedPath}`;
+      }
+      return normalizedPath;
+    }
     if (typeof window !== 'undefined' && window.location?.origin) {
-      return window.location.port === '4201' || window.location.port === '4200'
-        ? `${DEFAULT_LOCAL_GRAPHQL_ORIGIN}/`
-        : `${window.location.origin}/graphql`;
+      if (window.location.port === '4201' || window.location.port === '4200') {
+        return `${DEFAULT_LOCAL_GRAPHQL_ORIGIN}/`;
+      }
+      const basePath = this.resolveConfiguredBasePath();
+      return `${window.location.origin}${basePath}/graphql`;
     }
     return `${DEFAULT_LOCAL_GRAPHQL_ORIGIN}/`;
+  }
+
+  private resolveConfiguredBasePath(): string {
+    const rawHref =
+      this.appBaseHref?.trim() ||
+      (typeof document !== 'undefined' ? document.querySelector('base')?.getAttribute('href')?.trim() : '') ||
+      '/';
+    try {
+      const parsed = rawHref.startsWith('http://') || rawHref.startsWith('https://')
+        ? new URL(rawHref).pathname
+        : rawHref;
+      const cleaned = parsed.replace(/\/+$/, '');
+      if (!cleaned || cleaned === '/') {
+        return '';
+      }
+      return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+    } catch {
+      return '';
+    }
   }
 
   private buildStandaloneFetchAdapter(): GraphQLMeetingExecutor {

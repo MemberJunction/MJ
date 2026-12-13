@@ -250,6 +250,25 @@ describe('MJLiveKitRoomComponent: the saved layout (DOM)', () => {
     expect(room.PipRects.get('bo')).toEqual(BOX);
   });
 
+  it('does not connect an Automatic meeting before consent', async () => {
+    const controller = fakeController();
+    const f = renderComponentFixture(MJLiveKitRoomComponent, {
+      providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
+      inputs: {
+        Mode: 'join',
+        RoomName: 'consent-room',
+        RecordingPolicy: 'Automatic',
+        PreMintedServerUrl: 'wss://example.test',
+        PreMintedToken: 'fixture',
+        ShowPreJoin: false,
+      },
+    });
+    await f.whenStable();
+    f.detectChanges();
+    expect(controller.Connect).not.toHaveBeenCalled();
+    expect(f.componentInstance.RecordingConsentVisible).toBe(true);
+  });
+
   it("saves the room's moves under the meeting room's key when the user moves a tile", () => {
     const f = render();
     roomOf(f).MoveTile('bo', 'pip');
@@ -1382,12 +1401,12 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
             UserID: 'u-cohost',
             Role: 'CoHost',
             CanShareScreen: true,
-            RSVPStatus: 'Accepted',
+            InviteStatus: 'Accepted',
           },
         ]);
       const muteAllSpy = vi
         .spyOn(GraphQLMeetingClient.prototype, 'HostMuteAll')
-        .mockResolvedValue({ Success: true });
+        .mockResolvedValue({ Success: true, MutedIdentities: [] });
       const lockSpy = vi
         .spyOn(GraphQLMeetingClient.prototype, 'LockMeeting')
         .mockResolvedValue({
@@ -1396,7 +1415,8 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
             ID: 'mtg-mod-1',
             Title: 'Host Mod Call',
             HostUserID: 'u-host',
-            Status: 'Active',
+            RoomName: 'mj-mtg-mod-1',
+            Status: 'Live',
             LockState: 'Locked',
             AccessPolicy: 'Open',
             WaitingRoomEnabled: true,
@@ -1405,6 +1425,8 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
             ScreenSharePolicy: 'Everyone',
             RecordingPolicy: 'Off',
             AllowPhoneDialIn: false,
+            CreatedAt: '2026-12-01T00:00:00Z',
+            UpdatedAt: '2026-12-01T00:00:00Z',
           },
         });
 
@@ -1477,9 +1499,8 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       const waitingEntry = {
         ID: 'entry-1',
         MeetingID: 'mtg-wait-1',
-        DisplayName: 'Guest Jamie',
-        Email: 'jamie@example.com',
-        ClientFingerprintHash: 'fp-1',
+        GuestDisplayName: 'Guest Jamie',
+        GuestEmail: 'jamie@example.com',
         Status: 'Waiting' as const,
         RequestedAt: new Date().toISOString(),
         LobbyMessages: [],
@@ -1491,7 +1512,7 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
         .mockResolvedValue({ Success: true });
       const admitAllSpy = vi
         .spyOn(GraphQLMeetingClient.prototype, 'AdmitAllWaitingRoom')
-        .mockResolvedValue({ Success: true });
+        .mockResolvedValue([waitingEntry]);
       const denySpy = vi
         .spyOn(GraphQLMeetingClient.prototype, 'DenyWaitingRoomEntry')
         .mockResolvedValue({ Success: true });
@@ -1533,6 +1554,123 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       banBtn.click();
       await settle(hostFixture);
       expect(denySpy).toHaveBeenCalledWith({ EntryID: 'entry-1', Ban: true, Note: undefined });
+    });
+
+    it('declines blocking recording consent on Automatic policy without calling Connect', async () => {
+      const controller = fakeController({ Status: 'idle' });
+      const declinedSpy = vi.fn();
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
+        inputs: {
+          Mode: 'join',
+          RoomName: 'consent-decline-room',
+          RecordingPolicy: 'Automatic',
+          PreMintedServerUrl: 'wss://example.test',
+          PreMintedToken: 'fixture',
+          ShowPreJoin: false,
+        },
+      });
+      f.componentInstance.Disconnected.subscribe(declinedSpy);
+      await settle(f);
+
+      expect(controller.Connect).not.toHaveBeenCalled();
+      expect(f.componentInstance.RecordingConsentVisible).toBe(true);
+
+      await f.componentInstance.OnRecordingConsentDeclined();
+      expect(controller.Connect).not.toHaveBeenCalled();
+      expect(f.componentInstance.RecordingConsentVisible).toBe(false);
+      expect(f.componentInstance.RecordingConsentDeclinedForRoom).toBe(true);
+      expect(declinedSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('supports Disabled ScreenSharePolicy and invokes server-backed SetParticipantScreenSharePermission', async () => {
+      const updatePolicySpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'UpdateMeetingScreenSharePolicy')
+        .mockResolvedValue({ Success: true });
+      const permSpy = vi
+        .spyOn(GraphQLMeetingClient.prototype, 'SetParticipantScreenSharePermission')
+        .mockResolvedValue({ Success: true });
+
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-share-1',
+          MeetingID: 'mtg-share-1',
+          IsHost: true,
+          EnableHostModeration: true,
+          InitialSharePolicy: 'Disabled',
+        },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentInstance.ResolvedRoomName = 'mj-mtg-share-1';
+      await settle(f);
+
+      expect(f.componentInstance.SharePolicy).toBe('Disabled');
+      expect(f.componentInstance.CanLocalShareScreen).toBe(false);
+
+      await f.componentInstance.UpdateSharePolicyHandler('HostOnly');
+      await settle(f);
+      expect(updatePolicySpy).toHaveBeenCalledWith({ MeetingID: 'mtg-share-1', ScreenSharePolicy: 'HostOnly' });
+
+      await f.componentInstance.SetParticipantSharePermissionHandler('user-att-1', true);
+      await settle(f);
+      expect(permSpy).toHaveBeenCalledWith({
+        MeetingID: 'mtg-share-1',
+        TargetIdentity: 'user-att-1',
+        CanShareScreen: true,
+      });
+    });
+
+    it('builds InviteUrl relative to non-root ExplorerBaseUrl when JoinCode is set', () => {
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-subpath',
+          JoinCode: 'SUB1234567',
+          ExplorerBaseUrl: '/apps/explorer/',
+        },
+      });
+      expect(f.componentInstance.InviteUrl).toMatch(/\/apps\/explorer\/meet\/SUB1234567$/);
+    });
+
+    it('shows blocking recording consent and disconnects on decline when RecordingStarted is broadcast mid-call', async () => {
+      const controller = fakeController({ Status: 'connected', RoomName: 'mj-mtg-midrec' });
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-midrec',
+          RecordingPolicy: 'Allowed',
+        },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentInstance.ResolvedRoomName = 'mj-mtg-midrec';
+      f.detectChanges();
+      await settle(f);
+
+      const text = JSON.stringify({ Version: 1, Action: 'RecordingStarted', RequestedBy: 'Host' });
+      f.componentInstance.OnRoomDataReceived({
+        Topic: 'mj.moderation',
+        Text: text,
+        Bytes: new TextEncoder().encode(text),
+        FromIdentity: 'user-host',
+        FromDisplayName: 'Host',
+        ReceivedAt: Date.now(),
+      });
+      await settle(f);
+
+      expect(f.componentInstance.IsRecording).toBe(true);
+      expect(f.componentInstance.RecordingConsentVisible).toBe(true);
+
+      await f.componentInstance.OnRecordingConsentDeclined();
+      expect(controller.Disconnect).toHaveBeenCalled();
     });
   });
 });
