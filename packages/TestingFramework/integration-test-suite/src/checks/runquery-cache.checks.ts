@@ -1,5 +1,5 @@
 /**
- * runquery-cache.checks.ts — the 'runquery-cache' bundle (Q1–Q21) + its fixtures.
+ * runquery-cache.checks.ts — the 'runquery-cache' bundle (Q1–Q23) + its fixtures.
  *
  * PORTED VERBATIM from packages/MJServer/integration-test-scripts/runquery-cache-tests.ts.
  * Unlike the cache suites, this bundle needs self-contained fixtures: one Query
@@ -876,7 +876,7 @@ export const RunQueryCacheChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-cache.Q22',
-        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, no-user TTL close, and ambient permission check',
+        Name: 'Q22: BREAK ATTEMPT (#7528) — cross-table view CacheLocal isolation, ambient user, and no-user TTL close',
         Fn: async (ctx): Promise<void> => {
             const { Category } = requireFixtures(ctx);
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
@@ -904,8 +904,6 @@ export const RunQueryCacheChecks: NamedCheck[] = [
             }
 
             let scopesQuery: MJQueryEntity | undefined;
-            let permQuery: MJQueryEntity | undefined;
-            let bridge: MJQueryEntityEntity | undefined;
             try {
                 // 1. Unprotected entity base view joining an RLS-protected table (vwAPIKeyScopes -> APIKey):
                 // Query-declared entities have no RLS filters themselves, so CacheLocal MUST still split per caller.
@@ -954,55 +952,83 @@ export const RunQueryCacheChecks: NamedCheck[] = [
                     }
                 }
                 Assert(unstampedRes.CacheHit !== true, 'SECURITY (#7528): unstamped RunQuery (RunWithoutUser) hit a warmed CacheLocal slot!');
-
-                // 2. Ambient-user permission parity (ResolveExecutionUser in ValidateQueryForExecution):
-                // A query over an entity that noGrant cannot read must be denied when executed under RunWithUser(noGrant) with contextUser omitted.
-                const noGrant = await loadNoGrantUser(ctx);
-                if (noGrant) {
-                    const settingsEntity = md.EntityByName('MJ: User Settings');
-                    Assert(!!settingsEntity, "Q22: entity 'MJ: User Settings' must exist");
-                    permQuery = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', user1);
-                    permQuery.Name = `CacheTest AmbientPerm ${Date.now()}`;
-                    permQuery.CategoryID = Category.ID;
-                    permQuery.SQL = `SELECT COUNT(*) AS SettingCount FROM ${schema}.vwUserSettings WHERE Setting LIKE '${RUNQUERY_SETTING_PREFIX}%'`;
-                    permQuery.Status = 'Approved';
-                    Assert(await permQuery.Save(FixtureQuerySaveOptions()), `Q22 permQuery save failed: ${permQuery.LatestResult?.CompleteMessage}`);
-
-                    bridge = await md.GetEntityObject<MJQueryEntityEntity>('MJ: Query Entities', user1);
-                    bridge.QueryID = permQuery.ID;
-                    bridge.EntityID = settingsEntity!.ID;
-                    Assert(await bridge.Save(), `Q22 bridge save failed: ${bridge.LatestResult?.CompleteMessage}`);
-
-                    await QueryEngine.Instance.Config(true, user1);
-                    await ctx.Provider.Refresh();
-                    await Sleep(DEFINITION_SETTLE_MS);
-
-                    const adminWarm = await RLSSessionContext.Instance.RunWithUser(user1, () => rq.RunQuery({ QueryID: permQuery!.ID, CacheLocal: true }));
-                    Assert(adminWarm.Success, `Q22 adminWarm failed: ${adminWarm.ErrorMessage}`);
-
-                    let ambientDenied: RunQueryResult | undefined;
-                    let threw = false;
-                    try {
-                        ambientDenied = await RLSSessionContext.Instance.RunWithUser(noGrant, () => rq.RunQuery({ QueryID: permQuery!.ID, CacheLocal: true }));
-                    } catch {
-                        threw = true;
-                    }
-                    if (!threw) {
-                        Assert(ambientDenied!.CacheHit !== true, 'SECURITY (#7528): ambient noGrant user served cached slot');
-                        AssertEqual(ambientDenied!.Success, false, 'SECURITY (#7528): ambient noGrant user bypassed ValidateQueryForExecution via CurrentUser');
-                    }
-                }
             } finally {
                 if (gdpProvider && prevStamping !== undefined) {
                     gdpProvider.EnableRLSSessionStamping = prevStamping;
                 }
-                await deleteQuietly(bridge);
-                await deleteQuietly(permQuery);
                 await deleteQuietly(scopesQuery);
+            }
+        }
+    },
+    {
+        Id: 'runquery-cache.Q23',
+        Name: 'Q23: BREAK ATTEMPT (#7528) — an AMBIENT user (no explicit contextUser) gets the same permission check as an explicit one',
+        Fn: async (ctx): Promise<void> => {
+            // Q12's wedge, run under RLSSessionContext.RunWithUser with contextUser omitted: the
+            // permission check must resolve the ambient user, not fall back to the provider's
+            // CurrentUser (the authorized context user), or the role-less user runs the query.
+            const noGrant = await loadNoGrantUser(ctx);
+            if (!noGrant) {
+                SkipCheck(`seeded role-less user '${NOGRANT_EMAIL}' not found (or has roles, which invalidates the fixture). Seed with: npx mj sync push --dir=metadata-optional/integration-test`);
+            }
+            const { Category } = requireFixtures(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const rq = new RunQuery();
+            const settingsEntity = md.EntityByName('MJ: User Settings');
+            Assert(!!settingsEntity, "entity 'MJ: User Settings' must exist");
+
+            let query: MJQueryEntity | undefined;
+            let bridge: MJQueryEntityEntity | undefined;
+            try {
+                query = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                query.Name = `CacheTest AmbientPerm ${Date.now()}`;
+                query.CategoryID = Category.ID;
+                query.SQL = `SELECT COUNT(*) AS SettingCount FROM ${ctx.Schema ?? '__mj'}.vwUserSettings WHERE Setting LIKE '${RUNQUERY_SETTING_PREFIX}%'`;
+                query.Status = 'Approved';
+                Assert(await query.Save(FixtureQuerySaveOptions()), `ambient perm query save failed: ${query.LatestResult?.CompleteMessage}`);
+
+                bridge = await md.GetEntityObject<MJQueryEntityEntity>('MJ: Query Entities', ctx.User);
+                bridge.QueryID = query.ID;
+                bridge.EntityID = settingsEntity!.ID;
+                Assert(await bridge.Save(), `query-entity bridge save failed: ${bridge.LatestResult?.CompleteMessage}`);
+
+                await QueryEngine.Instance.Config(true, ctx.User);
+                await ctx.Provider.Refresh();
+                await Sleep(DEFINITION_SETTLE_MS);
+                const engineQ = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, query!.ID));
+                Assert(!!engineQ, 'ambient perm query must resolve in the QueryEngine after refresh');
+                AssertEqual(engineQ!.UserCanRun(noGrant).canRun, false, 'precondition: the role-less user must be denied (entity CanRead)');
+                AssertEqual(engineQ!.UserCanRun(ctx.User).canRun, true, 'precondition: the context user must be fully authorized');
+
+                const warm = await RLSSessionContext.Instance.RunWithUser(ctx.User, () => rq.RunQuery({ QueryID: query!.ID, CacheLocal: true }));
+                Assert(warm.Success, `ambient authorized run failed: ${warm.ErrorMessage}`);
+
+                const deniedMessage = await ambientRunQueryErrorMessage(rq, noGrant!, query.ID);
+                Assert(
+                    /does not exist or you do not have permission to run it/.test(deniedMessage),
+                    `SECURITY (#7528): the ambient role-less user must get the permission refusal, got: ${deniedMessage || '(success)'}`
+                );
+            } finally {
+                await deleteQuietly(bridge);
+                await deleteQuietly(query);
             }
         }
     }
 ];
+
+/**
+ * Runs a CacheLocal query as an ambient user with contextUser omitted and returns the refusal
+ * message, whether it came back as a failed result or a thrown error. A served result (a cache
+ * hit or a success) returns an empty string so the caller's assertion fails.
+ */
+async function ambientRunQueryErrorMessage(rq: RunQuery, user: UserInfo, queryID: string): Promise<string> {
+    try {
+        const result = await RLSSessionContext.Instance.RunWithUser(user, () => rq.RunQuery({ QueryID: queryID, CacheLocal: true }));
+        return result.Success || result.CacheHit === true ? '' : (result.ErrorMessage ?? '');
+    } catch (error: unknown) {
+        return error instanceof Error ? error.message : String(error);
+    }
+}
 
 for (const check of RunQueryCacheChecks) {
     IntegrationCheckRegistry.Instance.Register(check);
