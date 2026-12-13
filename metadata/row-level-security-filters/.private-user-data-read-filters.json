@@ -1,0 +1,46 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own Diagnostic Session Chunks",
+      "Description": "Limits MJ: Diagnostic Session Chunks to the chunks of diagnostic sessions the current user created. The chunk has no user column, so the filter goes through DiagnosticSessionID to the parent session. Attached to the UI role's read permission on the entity.",
+      "FilterText": "[DiagnosticSessionID] IN (SELECT [ds].[ID] FROM [__mj].[DiagnosticSession] [ds] WHERE [ds].[CreatedByUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"DiagnosticSessionID\\\" IN (SELECT ds.\\\"ID\\\" FROM \\\"__mj\\\".\\\"DiagnosticSession\\\" ds WHERE ds.\\\"CreatedByUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "3B6242B3-541A-41C7-98D4-CC24ECF92503"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Agent Run Medias",
+      "Description": "Limits MJ: AI Agent Run Medias to the media of agent runs the current user owns. The media has no user column, so the filter goes through AgentRunID, the same shape as UI: Own AI Agent Run Steps. Attached to the UI role's read, create, and update permissions on the entity.",
+      "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] WHERE [ar].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar WHERE ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "409D24AB-CB08-4241-B033-B0ABE103515F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Prompt Run Medias",
+      "Description": "Limits MJ: AI Prompt Run Medias to the media of prompt runs that are prompt steps of agent runs the current user owns, the same rule as UI: Own AI Prompt Runs. Attached to the UI role's read permission on the entity.",
+      "FilterText": "[PromptRunID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] [ars] INNER JOIN [__mj].[AIAgentRun] [ar] ON [ar].[ID] = [ars].[AgentRunID] WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [ar].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"PromptRunID\\\" IN (SELECT ars.\\\"TargetLogID\\\" FROM \\\"__mj\\\".\\\"AIAgentRunStep\\\" ars INNER JOIN \\\"__mj\\\".\\\"AIAgentRun\\\" ar ON ar.\\\"ID\\\" = ars.\\\"AgentRunID\\\" WHERE ars.\\\"StepType\\\" = 'Prompt' AND ars.\\\"TargetLogID\\\" IS NOT NULL AND ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "DD05A1D8-46F6-4B43-A730-AE5552A655AE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Or Shared AI Agent Examples",
+      "Description": "Limits MJ: AI Agent Examples to the current user's own examples and to shared examples (UserID is NULL). Attached to the UI role's read permission on the entity.",
+      "FilterText": "([UserID] IS NULL OR [UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" IS NULL OR \\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "94026104-293E-4036-AA82-22D75EEAEFE5"
+    }
+  }
+]

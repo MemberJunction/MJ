@@ -184,6 +184,13 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             if (options.Signal?.aborted) {
                 return this.stopped(ctx);
             }
+            if (options.OnBeforeBatch) {
+                const preVerdict = await this.safeBeforeBatch(options.OnBeforeBatch, counts.Processed);
+                if (preVerdict && !preVerdict.Continue) {
+                    ctx.setErrorMessage(preVerdict.Reason ? `Auto-paused: ${preVerdict.Reason}` : 'Auto-paused: pre-batch gate refused');
+                    return 'Paused';
+                }
+            }
             const wave = await this.readWave(ctx, waveSize);
             if (wave.Batches.length === 0) {
                 return 'Completed';
@@ -529,6 +536,20 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
         const detail = reason instanceof Error ? reason.message : reason != null ? String(reason) : 'stop signal';
         ctx.setErrorMessage(`Stopped: ${detail}`);
         return 'Paused';
+    }
+
+    /** Invokes the pre-batch gate hook, failing closed (pausing the run) if the hook throws. */
+    private async safeBeforeBatch(
+        hook: NonNullable<RecordSetProcessOptions['OnBeforeBatch']>,
+        processed: number,
+    ): Promise<{ Continue: boolean; Reason?: string } | null> {
+        try {
+            return await hook(processed);
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            LogError(`RecordSetProcessor: OnBeforeBatch hook threw (failing closed): ${msg}`);
+            return { Continue: false, Reason: `Pre-batch hook failed: ${msg}` };
+        }
     }
 
     /** Invokes the budget-gate hook, treating a thrown hook as non-fatal (continue). */

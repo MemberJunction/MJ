@@ -1745,6 +1745,78 @@ describe('MJUserViewEntityExtended WhereClause regeneration', () => {
         await view.UpdateWhereClause(true);
         expect(view.GenerateCalls).toHaveLength(1);
     });
+
+    it('Save() regenerates unverified caller-supplied SmartFilterWhereClause and only trusts server-verified previews (F4)', async () => {
+        // 1. Unverified caller-supplied SQL on NEW record MUST trigger AI regeneration (fail-closed)
+        const unverifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        unverifiedNew.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedNew.Save()).toBe(true);
+        expect(unverifiedNew.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedNew.WhereClause).toBe("Status = 'Active'");
+
+        // 2. Unverified caller-supplied SQL on EXISTING record MUST trigger AI regeneration
+        const unverifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        const unverifiedFields = (unverifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        unverifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        unverifiedExisting.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedExisting.Save()).toBe(true);
+        expect(unverifiedExisting.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedExisting.WhereClause).toBe("Status = 'Active'");
+
+        // 3. Server-verified precomputed SmartFilterWhereClause preserves SQL without redundant AI call
+        const verifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        Object.defineProperty(verifiedNew, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedNew.Save()).toBe(true);
+        expect(verifiedNew.GenerateCalls).toEqual([]);
+        expect(verifiedNew.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+
+        const verifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        const verifiedFields = (verifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        verifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        Object.defineProperty(verifiedExisting, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedExisting.Save()).toBe(true);
+        expect(verifiedExisting.GenerateCalls).toEqual([]);
+        expect(verifiedExisting.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+    });
+
+    it('UpdateWhereClause() unconditionally clears SmartFilterWhereClause when SmartFilterEnabled is false (F4 2-step smuggling defense)', async () => {
+        // Step 1: unsaved record with SmartFilterEnabled=false, non-empty SmartFilterPrompt, and smuggled SmartFilterWhereClause
+        const disabledUnsaved = makeSmartView({
+            isSaved: false,
+            smartEnabled: false,
+            prompt: 'x',
+            existingSmartWhere: 'Salary > 100000',
+        });
+        await disabledUnsaved.UpdateWhereClause();
+        expect(disabledUnsaved.SmartFilterWhereClause).toBe('');
+        expect(disabledUnsaved.SmartFilterExplanation).toBe('');
+    });
 });
 
 describe('MJUserViewEntityExtended.Validate: Properties', () => {

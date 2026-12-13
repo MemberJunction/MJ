@@ -159,6 +159,63 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "DelegateEntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional host MJ entity name whose record governs this artifact's permissions (sets DelegateEntityID; must be paired with DelegateRecordID, requires a registered IArtifactPermissionDelegate or 'MJ: Artifacts' parent for non-system callers, and requires update access on the host record).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AC2648D0-F4CE-44AC-A59A-4EE78381EBBC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DelegateRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional host record primary key paired with DelegateEntityName (sets DelegateRecordID).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "773ED76D-4440-4811-8649-973C4CC25FEB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkToRecord",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true alongside DelegateEntityName and DelegateRecordID, also links the created artifact to the host record in MJ: Record Artifacts.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AA020ABC-741C-48F1-B67C-831863BF9DBE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkRole",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Record Artifacts Role when LinkToRecord is true (defaults to 'General').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "81EBF3C9-FDF6-43A4-A4B5-0D24E6923BC6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "ArtifactID",
             "Type": "Output",
             "ValueType": "Scalar",
@@ -280,6 +337,20 @@
           "sync": {
             "lastModified": "2026-11-15T22:21:14.455Z",
             "checksum": "d6274f5818c88c3700fa010f8223c57d0e409da07b34c26572c218b18d241a8c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecordArtifactID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Created or reused MJ: Record Artifacts ID when LinkToRecord is true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5BD3A1D7-1BFA-4C28-A7A2-A695FF6EDBD4"
           }
         }
       ],

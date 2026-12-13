@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT237 - User Views, Data Explorer and Viewing Core Platform Seams",
+    "Description": "Verifies PR #7533 end-to-end against live database metadata and engines: pluggable MJ: View Types & ViewTypeRegistryCore, consolidated Explorer apps & UserInfoEngine preference persistence, FLS pill suppression & FieldSecuritySQLGate, Query Builder Create/List/Update User View CoreActions with dry-run fail-closed validation, ViewerQueryPlanner live columnar RunView & aggregates + GridEditSessionCore, and shipped viewing ComponentSpecs & pure-TS utilities.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 6 deterministic User Views & Data Explorer platform checks (UVP1-UVP6) pass cleanly."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "user-views-platform"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "2731A606-7DBF-4A12-84FD-1D45733FE642"
+  }
+}

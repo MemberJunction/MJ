@@ -281,6 +281,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         }
         const ref = this.contentHost.createComponent(reg.SubClass as Type<BaseResourceComponent>);
         const instance = ref.instance as BaseResourceComponent;
+        instance.ParentTabId = this.getTabId();
         if (this.Data) instance.Data = this.Data;
         return ref;
     }

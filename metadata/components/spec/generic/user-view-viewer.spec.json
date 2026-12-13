@@ -1,0 +1,144 @@
+{
+  "name": "UserViewViewer",
+  "title": "User View Viewer",
+  "description": "@file:../../descriptions/generic/user-view-viewer.md",
+  "type": "report",
+  "language": "tsx",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/user-view-viewer.md",
+  "technicalDesign": "@file:../../technical-design/generic/user-view-viewer.md",
+  "dataRequirements": {
+    "mode": "views",
+    "description": "Resolves and executes declared MJ: User Views via utilities.views and delegates projection rendering to EntityDataGrid",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [
+    {
+      "name": "viewId",
+      "type": "string",
+      "description": "Optional saved MJ: User Views ID to load and render",
+      "required": false
+    },
+    {
+      "name": "viewName",
+      "type": "string",
+      "description": "Optional saved MJ: User Views Name to resolve when viewId is omitted",
+      "required": false
+    },
+    {
+      "name": "entityName",
+      "type": "string",
+      "description": "Entity name scoping view resolution and view switcher list",
+      "required": false
+    },
+    {
+      "name": "viewMode",
+      "type": "'grid' | 'cards' | 'kanban' | 'pivot'",
+      "description": "Initial display projection mode (default 'grid')",
+      "required": false,
+      "defaultValue": "grid"
+    },
+    {
+      "name": "showViewSwitcher",
+      "type": "boolean",
+      "description": "Show dropdown to switch among accessible saved views for the entity",
+      "required": false,
+      "defaultValue": true
+    },
+    {
+      "name": "showFilterPills",
+      "type": "boolean",
+      "description": "Display active saved-view filter pills above the results",
+      "required": false,
+      "defaultValue": true
+    },
+    {
+      "name": "showOpenInExplorer",
+      "type": "boolean",
+      "description": "Show button invoking callbacks.OpenUserView when host supports opening views",
+      "required": false,
+      "defaultValue": true
+    },
+    {
+      "name": "extraFilter",
+      "type": "string",
+      "description": "Optional additional SQL WHERE filter applied alongside the saved view filter",
+      "required": false
+    },
+    {
+      "name": "pageSize",
+      "type": "number",
+      "description": "Records per page",
+      "required": false,
+      "defaultValue": 20
+    },
+    {
+      "name": "kanbanGroupByField",
+      "type": "string",
+      "description": "Optional field name used when viewMode is 'kanban'",
+      "required": false
+    },
+    {
+      "name": "pivotConfig",
+      "type": "object",
+      "description": "Optional pivot configuration { rowFields, columnFields } used when viewMode is 'pivot'",
+      "required": false
+    }
+  ],
+  "events": [
+    {
+      "name": "viewChanged",
+      "description": "Fired when a saved view is loaded or switched",
+      "parameters": [
+        {
+          "name": "viewInfo",
+          "type": "{ viewId: string, viewName: string, entityName: string }",
+          "description": "Resolved view metadata summary"
+        }
+      ]
+    },
+    {
+      "name": "viewModeChanged",
+      "description": "Fired when the user switches between grid, cards, kanban, and pivot modes",
+      "parameters": [
+        {
+          "name": "event",
+          "type": "{ viewMode: 'grid' | 'cards' | 'kanban' | 'pivot' }",
+          "description": "Newly selected mode"
+        }
+      ]
+    },
+    {
+      "name": "rowClick",
+      "description": "Fired when a record is clicked",
+      "parameters": [
+        {
+          "name": "event",
+          "type": "{ record: object, cancel: boolean }",
+          "description": "Clicked record event"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "EntityDataGrid",
+      "namespace": "Generic/UI/Table",
+      "location": "registry",
+      "language": "tsx",
+      "description": "Entity data grid handling saved-view execution, caching, filter pills, and multi-mode rendering"
+    },
+    {
+      "name": "ViewingQueryHelpers",
+      "namespace": "Generic/Viewing",
+      "location": "registry",
+      "language": "ts",
+      "type": "utility",
+      "description": "Pure-TS display mode normalizer and view metadata helpers"
+    }
+  ],
+  "code": "@file:../../code/generic/user-view-viewer.tsx",
+  "exampleUsage": "<UserViewViewer viewName=\"Open Deals\" entityName=\"Deals\" viewMode=\"kanban\" showFilterPills={true} />"
+}

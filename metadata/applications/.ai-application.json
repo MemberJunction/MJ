@@ -50,6 +50,13 @@
         "isDefault": false
       },
       {
+        "Label": "Feedback",
+        "Icon": "fa-solid fa-comment-dots",
+        "ResourceType": "Custom",
+        "DriverClass": "ConversationFeedbackResource",
+        "isDefault": false
+      },
+      {
         "Label": "Analytics",
         "Icon": "fa-solid fa-chart-line",
         "ResourceType": "Custom",

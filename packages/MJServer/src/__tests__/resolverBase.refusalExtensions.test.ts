@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { BaseEntityResult } from '@memberjunction/core';
+import { BaseEntityResult, IsUniqueViolation, ReadConstraintViolation } from '@memberjunction/core';
 import { DeserializeValidationErrors, ValidationErrorInfo, ValidationErrorType } from '@memberjunction/global';
 import { RefusalExtensions } from '../generic/refusalExtensions';
 
@@ -75,6 +75,25 @@ describe('RefusalExtensions', () => {
         // both come from the same result, and the prose must remain a superset of the structured text.
         expect(result.CompleteMessage).toContain('No such Tag exists.');
         expect(RefusalExtensions('SAVE_ENTITY_ERROR', 'MJ: Tag Scopes', result).validationErrors?.[0].Message).toBe('No such Tag exists.');
+    });
+
+    it('carries the typed constraint violation of a key refusal, which survives JSON for the browser', () => {
+        const duplicate = new BaseEntityResult();
+        duplicate.Success = false;
+        duplicate.Message = 'A Theme with this Name already exists.';
+        duplicate.ConstraintViolation = { Kind: 'unique', EntityName: 'MJ: Themes', FieldNames: ['Name'], RelatedEntityName: null };
+        const ext = RefusalExtensions('CREATE_ENTITY_ERROR', 'MJ: Themes', duplicate);
+        const onTheWire = JSON.parse(JSON.stringify(ext));
+        expect(IsUniqueViolation({ ConstraintViolation: ReadConstraintViolation(onTheWire.constraintViolation) })).toBe(true);
+        expect(onTheWire.constraintViolation).toEqual({ Kind: 'unique', EntityName: 'MJ: Themes', FieldNames: ['Name'], RelatedEntityName: null });
+    });
+
+    it('omits constraintViolation for any other failure', () => {
+        const dbFailure = new BaseEntityResult();
+        dbFailure.Success = false;
+        dbFailure.Message = 'Timeout expired while saving.';
+        dbFailure.ConstraintViolation = null;
+        expect('constraintViolation' in RefusalExtensions('SAVE_ENTITY_ERROR', 'Widgets', dbFailure)).toBe(false);
     });
 });
 

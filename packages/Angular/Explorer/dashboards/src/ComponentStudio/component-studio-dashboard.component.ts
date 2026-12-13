@@ -210,8 +210,19 @@ export class ComponentStudioDashboardComponent extends BaseDashboard implements 
   async ngAfterViewInit() {
     this.initDashboard();
 
-    // Subscribe to state changes for change detection
+    // Subscribe to state changes for change detection & URL query-param sync
     this.State.StateChanged.pipe(takeUntil(this.destroy$)).subscribe(() => {
+      const selectedId = this.State.SelectedComponent
+        ? this.State.GetComponentId(this.State.SelectedComponent)
+        : null;
+      if (selectedId !== this.lastSyncedComponentId || this.State.ActiveTab !== this.lastSyncedActiveTab) {
+        this.lastSyncedComponentId = selectedId;
+        this.lastSyncedActiveTab = this.State.ActiveTab;
+        this.UpdateQueryParams({
+          componentId: selectedId,
+          tab: selectedId && this.State.ActiveTab > 0 ? String(this.State.ActiveTab) : null,
+        });
+      }
       this.cdr.detectChanges();
     });
 
@@ -222,7 +233,38 @@ export class ComponentStudioDashboardComponent extends BaseDashboard implements 
 
     this.loadUserPreferences();
     await this.State.LoadComponents();
+    await this.applyQueryParams(this.GetQueryParams());
     this.NotifyLoadComplete();
+  }
+
+  private lastSyncedComponentId: string | null = null;
+  private lastSyncedActiveTab = 0;
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    void this.applyQueryParams(params);
+  }
+
+  private async applyQueryParams(params: Record<string, string>): Promise<void> {
+    const componentId = params['componentId'] || null;
+    const rawTab = Number(params['tab']);
+    if (Number.isFinite(rawTab) && rawTab >= 0) {
+      this.State.ActiveTab = rawTab;
+    }
+    if (!componentId) {
+      if (this.State.SelectedComponent) {
+        this.State.StopComponent();
+      }
+      return;
+    }
+    const currentId = this.State.SelectedComponent
+      ? this.State.GetComponentId(this.State.SelectedComponent)
+      : null;
+    if (currentId !== componentId) {
+      const target = this.State.AllComponents.find((c) => this.State.GetComponentId(c) === componentId);
+      if (target) {
+        await this.State.RunComponent(target);
+      }
+    }
   }
 
   ngOnDestroy(): void {

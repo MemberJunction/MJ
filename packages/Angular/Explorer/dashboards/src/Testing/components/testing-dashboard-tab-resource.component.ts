@@ -58,13 +58,31 @@ export class TestingDashboardTabResourceComponent extends BaseResourceComponent 
 
   ngOnInit(): void {
     super.ngOnInit();
+    this.applyQueryParams(this.GetQueryParams());
     this.TestingDialogService.PanelStateChanged$.pipe(
       takeUntil(this.destroy$)
     ).subscribe(() => {
+      this.UpdateQueryParams({
+        testId: this.TestingDialogService.IsPanelOpen ? (this.TestingDialogService.PanelOptions?.testId ?? null) : null,
+        suiteId: this.TestingDialogService.IsPanelOpen ? (this.TestingDialogService.PanelOptions?.suiteId ?? null) : null,
+      });
       this.cdr.detectChanges();
     });
 
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.cdr.markForCheck();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (params['testId']) {
+      this.TestingDialogService.OpenTestPanel(params['testId']);
+    } else if (params['suiteId']) {
+      this.TestingDialogService.OpenSuitePanel(params['suiteId']);
+    }
   }
 
   ngOnDestroy(): void {

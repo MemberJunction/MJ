@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T162 - Data Explorer Filter Pills and Record Inspector Drawer",
+    "Description": "Exercises the Data Explorer deep-link route, split-pane workspace, visual filter pill bar, filter builder dialog, AI Smart Filter bar, and tabbed record inspector drawer.",
+    "InputDefinition": "{\n  \"goal\": \"You open directly at Data Explorer deep-linked to MJ: AI Agents. Wait patiently for the workspace grid and navigation rail to load. Open the Filter Builder (Add Filter button), add a structured filter condition where Status equals Active, and apply it so a removable filter pill appears in the Filter Pill Bar. Verify the AI Smart Filter input bar is visible in the toolbar. Click the first row in the data grid to open the Tabbed Record Inspector Drawer on the right, then click through its Comments, History, and Tags tabs before returning to Summary. Do not save changes to any record. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\\\\?entity=MJ%3A%20AI%20Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer opens deep-linked to MJ: AI Agents with the split-pane navigation rail and data grid rendered\",\n    \"A removable filter pill for Status equals Active is displayed in the Filter Pill Bar and the AI Smart Filter bar is visible\",\n    \"The Tabbed Record Inspector Drawer is open for the selected AI Agent record showing Summary, Comments, History, and Tags tabs\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/data-explorer\\?entity=MJ%3A%20AI%20Agents"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,user-views,filters,inspector",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "94936A6E-D3F7-47BE-B9B6-F144B0DB2B4D"
+  }
+}

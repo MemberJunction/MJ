@@ -30,24 +30,24 @@ import { ActivityIndicatorConfig } from '../../models/notification.model';
       border-radius: 12px;
       font-size: 11px;
       font-weight: 500;
-      color: #666;
-      background: #F4F4F4;
+      color: var(--mj-text-secondary);
+      background: var(--mj-bg-surface-sunken);
       transition: all 150ms ease;
     }
 
     .activity-agent {
-      background: #EFF6FF;
-      color: #0076B6;
+      background: var(--mj-status-info-bg);
+      color: var(--mj-brand-primary);
     }
 
     .activity-processing {
-      background: #FEF3C7;
-      color: #D97706;
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
     }
 
     .activity-typing {
-      background: #F3F4F6;
-      color: #6B7280;
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-muted);
     }
 
     .activity-dots {

@@ -56,10 +56,21 @@
 
   <!-- Split View: Run List + Detail Panel -->
   @if (!IsLoading && FilteredRuns.length > 0) {
-    <div class="split-view">
+    <mj-split-pane
+      class="split-view"
+      Direction="horizontal"
+      PrimaryPane="second"
+      [PrimarySize]="DetailPanelWidth"
+      [DefaultSize]="400"
+      [MinSize]="280"
+      [MaxSize]="640"
+      [Collapsed]="!(SelectedRunID && GetSelectedRun())"
+      [Collapsible]="true"
+      AriaLabel="Resize activity run detail panel"
+      (ResizeEnd)="OnDetailResizeEnd($event)">
 
       <!-- Left panel: Run list -->
-      <div class="run-list-panel">
+      <div paneFirst class="run-list-panel">
         @for (run of FilteredRuns; track run.ID) {
           <!-- Run row → accordion panel. The title slot carries the run's status +
                integration + meta columns; the accordion toggle reveals the entity
@@ -184,6 +195,7 @@
       </div>
 
       <!-- Right panel: Detail -->
+      <div paneSecond class="detail-pane-host">
       @if (SelectedRunID && GetSelectedRun()) {
         <div class="detail-panel">
           <div class="detail-header">
@@ -312,8 +324,9 @@
           </div>
         </div>
       }
+      </div>
 
-    </div>
+    </mj-split-pane>
   }
 
 </div>

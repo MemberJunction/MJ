@@ -16,6 +16,7 @@ vi.mock('@memberjunction/actions', () => ({
 vi.mock('@memberjunction/core', () => ({
     Metadata: class {},
     UserInfo: class {},
+    LogError: vi.fn(),
     RunView: class {
         RunView = mockRunView;
         static FromMetadataProvider() {
@@ -201,5 +202,25 @@ describe('QueryScheduledJobsAction', () => {
         expect(result.ResultCode).toBe('VALIDATION_ERROR');
         expect(result.Message).toContain('Active, Disabled, Expired, Paused, Pending');
         expect(mockRunView).not.toHaveBeenCalled();
+    });
+
+    it('refuses a JobTypeID that is not a valid UUID or job type before any filter is built', async () => {
+        mockRunView.mockResolvedValue({ Success: true, Results: [] });
+        const marker = "' OR '1'='1";
+
+        const result = await action.Run(makeParams([{ Name: 'JobTypeID', Value: `aaaaaaaa-0000-0000-0000-000000000001${marker}` }]));
+
+        const filters = mockRunView.mock.calls.map((c) => String((c[0] as { ExtraFilter?: string }).ExtraFilter ?? ''));
+        expect(filters.filter((f) => f.includes(marker))).toEqual([]);
+        expect(result.Success).toBe(false);
+    });
+
+    it('does not return the data provider error text when the query fails', async () => {
+        mockRunView.mockResolvedValue({ Success: false, ErrorMessage: 'provider-detail-marker' });
+
+        const result = await action.Run(makeParams([]));
+
+        expect(result.Success).toBe(false);
+        expect(result.Message).not.toContain('provider-detail-marker');
     });
 });

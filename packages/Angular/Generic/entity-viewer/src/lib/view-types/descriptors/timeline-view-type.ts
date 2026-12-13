@@ -3,6 +3,7 @@ import { EntityInfo, EntityFieldTSType, IMetadataProvider } from '@memberjunctio
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
 import { TimelineViewRendererComponent } from '../renderers/timeline-view-renderer.component';
+import { TimelineViewPropSheetComponent } from '../renderers/timeline-view-prop-sheet.component';
 
 /**
  * Timeline view type — plots records along a chronological axis. Available only for
@@ -19,6 +20,8 @@ export class TimelineViewType extends BaseViewTypeDescriptor {
   readonly DisplayName = 'Timeline';
   readonly Icon = 'fa-solid fa-timeline';
   readonly RendererComponent: Type<unknown> = TimelineViewRendererComponent;
+  override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> =
+    TimelineViewPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo, _provider?: IMetadataProvider): boolean {
     if (!entity) {

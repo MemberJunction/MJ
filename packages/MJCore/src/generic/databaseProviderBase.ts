@@ -11,11 +11,11 @@ import { EntityTransactionScope } from "./entityTransactionScope";
 import { LogError } from "./logging";
 import { LocalCacheManager } from "./localCacheManager";
 import { AssertClientInputWritableForUser } from "./entityValueFieldSecurity";
-import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
+import { ApplyCallerSafeWriteFailure } from "./constraintViolationMessages";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString, ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, IsEncryptedSentinel } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
@@ -845,6 +845,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
             const bDiff = this.isFieldDifferent(f, oldData[key], newData[key]);
             if (bDiff) {
+                if (f.Encrypt) {
+                    // An encrypted field is recorded as changed, never with its clear text.
+                    changes[key] = { field: key, oldValue: this.maskEncryptedValue(oldData[key]), newValue: this.maskEncryptedValue(newData[key]) };
+                    continue;
+                }
                 if (f.IsBinaryFieldType) {
                     // A binary value (base64, possibly megabytes) is recorded by size, not content:
                     // the record snapshot (FullRecordJSON) keeps the bytes for restore, so the diff
@@ -858,6 +863,31 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
         }
         return changes;
+    }
+
+    /** The value an encrypted field carries in a Record Change: the sentinel (null and undefined pass through). */
+    private maskEncryptedValue(value: unknown): unknown {
+        return value === null || value === undefined ? value : ENCRYPTED_SENTINEL;
+    }
+
+    /**
+     * A copy of a record snapshot in which every encrypted field holds either its stored
+     * ciphertext or the sentinel, or `data` itself when the entity has no encrypted fields.
+     * Ciphertext stays so that a restore from the snapshot gives the value back.
+     */
+    protected MaskEncryptedFieldsInSnapshot(data: Record<string, unknown> | null, entityInfo: EntityInfo): Record<string, unknown> | null {
+        const encrypted = entityInfo.EncryptedFields;
+        if (!data || encrypted.length === 0) return data;
+        const masked = { ...data };
+        for (const f of encrypted) {
+            if (f.Name in masked && !this.isCiphertext(masked[f.Name])) masked[f.Name] = this.maskEncryptedValue(masked[f.Name]);
+        }
+        return masked;
+    }
+
+    /** True for a value in the stored encrypted format (the sentinel is not ciphertext). */
+    private isCiphertext(value: unknown): boolean {
+        return typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER) && !IsEncryptedSentinel(value);
     }
 
     /** The diff entry for a binary field: its size, never its base64 (null and undefined pass through). */
@@ -2678,11 +2708,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 entityResult.Success = false;
                                 if (!entityResult.Message) {
                                     // The group's failure carries the database message of whichever
-                                    // item failed, so it gets the same redaction as a direct save.
-                                    entityResult.Message =
-                                        transactionResult instanceof Error
-                                            ? SaveErrorMessageForUser(transactionResult.message, entity.EntityInfo, user)
-                                            : 'Transaction Failed';
+                                    // item failed, so it gets the same treatment as a direct save.
+                                    // TransactionGroupBase.Submit() logs the original.
+                                    if (transactionResult instanceof Error) {
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'save', true);
+                                    } else {
+                                        entityResult.Message = 'Transaction Failed';
+                                    }
                                 }
                             }
                         },
@@ -2848,11 +2880,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
             resumeRefresh();
             entityResult.EndedAt = new Date();
-            // A constraint error can echo column values, including the stored value of a column
-            // this user may not read (a unique index spanning it). The caller gets the message
-            // without them. logSaveFailure writes the original to the server log, except for a
-            // duplicate key, which it logs as one line without the key values.
-            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
+            // The caller gets the failure without the executed SQL (and, under field-level
+            // security, without echoed constraint values). logSaveFailure writes the original to
+            // the server log, except for a duplicate key, which it logs as one line without the
+            // key values.
+            this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'save');
             this.logSaveFailure(e, entity);
             throw e;
         } finally {
@@ -3002,10 +3034,12 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             } else {
                                 entityResult.Success = false;
                                 if (!entityResult.Message) {
-                                    entityResult.Message =
-                                        transactionResult instanceof Error
-                                            ? SaveErrorMessageForUser(transactionResult.message, entity.EntityInfo, user)
-                                            : 'Transaction failed to commit';
+                                    // TransactionGroupBase.Submit() logs the original.
+                                    if (transactionResult instanceof Error) {
+                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
+                                    } else {
+                                        entityResult.Message = 'Transaction failed to commit';
+                                    }
                                 }
                             }
                         },
@@ -3047,8 +3081,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         } catch (e) {
             LogError(e);
             // A delete's SQL writes the full record to the audit trail, and a constraint error can
-            // echo stored values, so the caller gets the same redaction as a failed save.
-            entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
+            // echo stored values, so the caller gets the same treatment as a failed save.
+            this.setCallerSafeWriteFailure(entityResult, e, entity, user, 'delete');
             entityResult.Success = false;
             entityResult.EndedAt = new Date();
             return false;
@@ -3057,6 +3091,31 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 entity.RaiseReadyForTransaction();
             }
         }
+    }
+
+    /**
+     * Records a failed save or delete on `entityResult` in the form its caller may see: never the
+     * executed SQL, a plain sentence for a unique-key or foreign-key violation (with the key's
+     * fields in `Errors`, so a form can highlight them, and the typed `ConstraintViolation` for
+     * code that reacts to it), and the database's own message otherwise. `sharedFailure` marks a
+     * transaction group's error, which every item of the group receives. The caller is
+     * responsible for logging the original error.
+     */
+    private setCallerSafeWriteFailure(
+        entityResult: BaseEntityResult,
+        error: unknown,
+        entity: BaseEntity,
+        user: UserInfo,
+        operation: 'save' | 'delete',
+        sharedFailure = false,
+    ): void {
+        ApplyCallerSafeWriteFailure(entityResult, error, {
+            EntityInfo: entity.EntityInfo,
+            User: user,
+            Operation: operation,
+            Entities: this.Entities ?? [],
+            SharedFailure: sharedFailure,
+        });
     }
 
     /**************************************************************************/
@@ -3469,7 +3528,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
         let fullRecordJSON = '';
         if (!skipFullRecordJSON) {
-            const dataForFullJSON = newData ?? oldData;
+            const dataForFullJSON = this.MaskEncryptedFieldsInSnapshot(newData ?? oldData, entityInfo);
             fullRecordJSON = JSON.stringify(this.EscapeQuotesInProperties(dataForFullJSON, quoteToEscape));
         }
         const changesJSON = changes !== null ? JSON.stringify(changes) : '';
