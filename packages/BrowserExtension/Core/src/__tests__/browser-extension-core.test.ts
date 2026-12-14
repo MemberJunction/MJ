@@ -431,6 +431,47 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(capture).not.toHaveBeenCalled();
         });
 
+        it('invalidates in-flight visual frame captures when perception is downgraded or disabled even if restored mid-capture', async () => {
+            const channel = new LocalBrowserChannel();
+            let releaseShot!: (frame: string) => void;
+            const capture = vi.fn(
+                () =>
+                    new Promise<string>((resolve) => {
+                        releaseShot = resolve;
+                    })
+            );
+            channel.SetAdapter(
+                new ContentScriptBrowserAdapter({
+                    DomBridge: new InPageContentScriptExecutor({ Document: document, Window: window }),
+                    CaptureVisibleTab: capture,
+                })
+            );
+            channel.ApplyExposure({ User: 'pixels' });
+            channel.SetSupportPermissionPolicy({ UserRequestedLevel: 'ActSupervised', OrgCeilingLevel: null });
+
+            // Case A: Mid-capture downgrade to 'state' followed by restore back to 'pixels'
+            const pendingExposureFrame = channel.GetLatestFrame();
+            await Promise.resolve();
+            channel.ApplyExposure({ User: 'state' });
+            channel.ApplyExposure({ User: 'pixels' });
+            releaseShot('stale-frame-exposure');
+            expect(await pendingExposureFrame).toBeNull();
+
+            // Case B: Mid-capture support disable followed by restore back to 'ActSupervised'
+            const pendingSupportFrame = channel.GetLatestFrame();
+            await Promise.resolve();
+            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'Disabled' });
+            channel.SetManagedPolicy(null);
+            releaseShot('stale-frame-support');
+            expect(await pendingSupportFrame).toBeNull();
+
+            // Subsequent fresh capture succeeds normally
+            const nextFrame = channel.GetLatestFrame();
+            await Promise.resolve();
+            releaseShot('fresh-frame');
+            expect(await nextFrame).toBe('fresh-frame');
+        });
+
         it('preserves a newer handoff when an older warm resume finishes', async () => {
             const c = ExtensionSessionHandoffCoordinator.Instance;
             c.Reset();

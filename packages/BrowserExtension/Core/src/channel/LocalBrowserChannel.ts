@@ -28,6 +28,7 @@ import {
     REALTIME_CHANNEL_CONTRACT_VERSION,
     type RealtimeChannelActor,
     type RealtimeChannelDescriptor,
+    type RealtimeChannelExposure,
 } from '@memberjunction/ai-core-plus';
 import type { IChannelFrameProvider } from '@memberjunction/ai-realtime-client';
 import { RegisterClass } from '@memberjunction/global';
@@ -353,6 +354,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     private managedPolicy: EnterpriseManagedPolicy | null = null;
     private lastExposureSettings: ChannelExposureSettings | null = null;
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+    private visualCaptureGeneration = 0;
+
+    private static readonly exposureRank: Readonly<Record<RealtimeChannelExposure, number>> = {
+        none: 0,
+        state: 1,
+        pixels: 2,
+    };
 
     public override get ChannelName(): string {
         return 'LocalBrowser';
@@ -392,6 +400,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     }
 
     /**
+     * Returns the currently attached Guided Playbook step executor, if any.
+     */
+    public GetPlaybookExecutor(): IPlaybookStepExecutor | null {
+        return this.playbookExecutor;
+    }
+
+    /**
      * Registers or clears the zero-DOM, zero-pixel {@link PreActSupervisorHook} invoked before
      * every verb in {@link ApplyVerb}.
      */
@@ -407,6 +422,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         UserRequestedLevel?: SupportPermissionLevel;
         OrgCeilingLevel?: SupportPermissionLevel | null;
     }): void {
+        const prevPermission = this.GetEffectiveSupportPermission();
         if (policy.UserRequestedLevel !== undefined) {
             this.userRequestedSupportPermission = SupportPermissionLadder.NormalizeLevel(
                 policy.UserRequestedLevel,
@@ -419,6 +435,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                     ? null
                     : SupportPermissionLadder.NormalizeLevel(policy.OrgCeilingLevel, 'Disabled');
         }
+        const nextPermission = this.GetEffectiveSupportPermission();
+        if (
+            nextPermission === 'Disabled' ||
+            SupportPermissionLadder.RankOf(nextPermission) < SupportPermissionLadder.RankOf(prevPermission)
+        ) {
+            this.visualCaptureGeneration += 1;
+        }
     }
 
     /**
@@ -426,6 +449,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * MDM `LockedExposureCeiling`.
      */
     public override ApplyExposure(settings: ChannelExposureSettings): void {
+        const prevExposure = this.Exposure;
         this.lastExposureSettings = {
             Policy: settings.Policy,
             User: settings.User,
@@ -449,6 +473,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             User: clampedUser,
             Reasons: settings.Reasons,
         });
+        const nextExposure = this.Exposure;
+        if (
+            nextExposure === 'none' ||
+            LocalBrowserChannel.exposureRank[nextExposure] < LocalBrowserChannel.exposureRank[prevExposure]
+        ) {
+            this.visualCaptureGeneration += 1;
+        }
     }
 
     /**
@@ -458,6 +489,8 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * `SetManagedPolicy(null)` cleanly restores non-MDM permission ceilings.
      */
     public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
+        const prevPermission = this.GetEffectiveSupportPermission();
+        const prevExposure = this.Exposure;
         if (policy) {
             const sanitized: EnterpriseManagedPolicy = { ...policy };
             if (policy.LockedSupportPermissionCeiling !== undefined && policy.LockedSupportPermissionCeiling !== null) {
@@ -491,6 +524,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             });
         } else {
             super.ApplyExposure({});
+        }
+        const nextPermission = this.GetEffectiveSupportPermission();
+        const nextExposure = this.Exposure;
+        if (
+            nextPermission === 'Disabled' ||
+            SupportPermissionLadder.RankOf(nextPermission) < SupportPermissionLadder.RankOf(prevPermission) ||
+            nextExposure === 'none' ||
+            LocalBrowserChannel.exposureRank[nextExposure] < LocalBrowserChannel.exposureRank[prevExposure]
+        ) {
+            this.visualCaptureGeneration += 1;
         }
     }
 
@@ -560,6 +603,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * Updates the cached page snapshot and notifies the realtime session of state change & visual frame change.
      */
     public async UpdatePageSnapshot(snapshot: BrowserPageStateSnapshot, isNavigation = false): Promise<void> {
+        if (this.Exposure === 'none' || this.GetEffectiveSupportPermission() === 'Disabled') {
+            this.ClearPageSnapshot();
+            return;
+        }
         this.lastPageState = snapshot;
         if (isNavigation) {
             this.lastBraidedContext = null;
@@ -582,6 +629,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * Clears any cached page snapshot and braided context (e.g. when exposure transitions to `'none'`).
      */
     public ClearPageSnapshot(): void {
+        this.visualCaptureGeneration += 1;
         this.lastPageState = null;
         this.lastBraidedContext = null;
     }
@@ -657,14 +705,25 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
     /**
      * Produces the latest visible tab screenshot as a base64 JPEG for `ChannelInboundVideoBridge` /
-     * `VideoSourceArbiter` when `Exposure === 'pixels'`.
+     * `VideoSourceArbiter` when `Exposure === 'pixels'` and support permission is not `'Disabled'`.
      */
     public async GetLatestFrame(): Promise<string | null> {
-        if (this.Exposure !== 'pixels' || !this.adapter) {
+        const captureGen = this.visualCaptureGeneration;
+        if (
+            this.Exposure !== 'pixels' ||
+            this.GetEffectiveSupportPermission() === 'Disabled' ||
+            !this.adapter
+        ) {
             return null;
         }
         const shot = await this.adapter.CaptureScreenshot();
-        if (!shot.Success || !shot.Data?.Base64Jpeg) {
+        if (
+            captureGen !== this.visualCaptureGeneration ||
+            this.Exposure !== 'pixels' ||
+            this.GetEffectiveSupportPermission() === 'Disabled' ||
+            !shot.Success ||
+            !shot.Data?.Base64Jpeg
+        ) {
             return null;
         }
         return shot.Data.Base64Jpeg;
