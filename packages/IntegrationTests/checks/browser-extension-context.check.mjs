@@ -409,6 +409,52 @@ export async function runBrowserExtensionContextCheck(dbOverride = null) {
         assert.equal(refusedClick.Success, false);
         assert.equal(refusedClick.ErrorCode, 'support_permission_mutating_blocked');
         assert.equal(SupportPermissionLadder.EvaluateVerb('FillInput', 'SeeOnly', { ApprovedByUser: true }).Allowed, false);
+
+        // Fail-closed MDM ceilings & rejection of untrusted agent self-approval in ActWithApproval mode
+        const craftedCascade = cascade.Resolve({
+            UserRequestedSupportPermission: 'crafted-bypass',
+            ManagedPolicy: { LockedSupportPermissionCeiling: 'Disabled' },
+        });
+        assert.equal(craftedCascade.EffectiveSupportPermission, 'Disabled');
+        const malformedMdm = cascade.Resolve({
+            UserRequestedSupportPermission: 'ActSupervised',
+            UserRequestedExposure: 'pixels',
+            ManagedPolicy: {
+                LockedSupportPermissionCeiling: 'DISABLED',
+                LockedExposureCeiling: 'NONE',
+            },
+        });
+        assert.equal(malformedMdm.EffectiveSupportPermission, 'Disabled');
+        assert.equal(malformedMdm.EffectiveExposure, 'none');
+
+        const approvalChannel = new LocalBrowserChannel();
+        approvalChannel.SetSupportPermissionPolicy({
+            UserRequestedLevel: 'ActWithApproval',
+            OrgCeilingLevel: 'ActWithApproval',
+        });
+        let agentClickExecuted = false;
+        approvalChannel.SetAdapter({
+            BackendMode: 'content-script',
+            Navigate: async (url) => ({ Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            GetPageState: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            ClickElement: async () => {
+                agentClickExecuted = true;
+                return { Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+            },
+            FillInput: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            Scroll: async () => ({ Success: true, Data: { ScrollX: 0, ScrollY: 0 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            HighlightElement: async () => ({ Success: true, Data: { HighlightId: 'h1' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            ClearHighlights: async () => ({ Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            WaitForUserAction: async () => ({ Success: true, Data: { Completed: true, TriggeredBy: 'user' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            CaptureScreenshot: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            DetachDebugger: async () => {},
+        });
+        const selfApprovalRaw = await approvalChannel.ApplyAgentTool(
+            'ClickElement',
+            JSON.stringify({ selector: '#confirm', approvedByUser: true })
+        );
+        assert.equal(JSON.parse(selfApprovalRaw).success, false);
+        assert.equal(agentClickExecuted, false);
         recordAssertion('mdm-ladder-supervisor-and-brand-schema-verified');
 
         // 7. Verify Playwright-free @memberjunction/computer-use/browser-probe exports after merge
