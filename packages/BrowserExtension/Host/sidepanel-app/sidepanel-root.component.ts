@@ -62,6 +62,7 @@ import {
 } from '@memberjunction/ng-browser-extension';
 import {
   BrowserControlBackendMode,
+  type BrowserExecutionGuard,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
   ControlModeCascade,
@@ -3374,14 +3375,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const executionSeq = ++this.playbookExecutionSeq;
+    const expectedTabId = this.ActiveTabId;
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
     this.pendingPlaybookStepKey = stepKey;
 
     const isExecutionValid = (): boolean =>
       executionSeq === this.playbookExecutionSeq &&
+      startTabActivatedEpoch === this.tabActivatedEpoch &&
+      (expectedTabId === null || this.ActiveTabId === expectedTabId) &&
       !this.isPerceptionSuppressed() &&
       this.SelectedPlaybook?.Id === playbook.Id &&
       this.SelectedPlaybook.Steps[event.StepIndex]?.StepId === step.StepId &&
       this.ActivePlaybookStepIndex === event.StepIndex;
+
+    const executionGuard: BrowserExecutionGuard = {
+      IsCancelled: () => !isExecutionValid(),
+      ExpectedTabId: expectedTabId ?? undefined,
+    };
 
     try {
       let receipt: { Success: boolean; Error?: string } = {
@@ -3410,7 +3420,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             ActionKind: step.WaitForActionKind ?? 'click',
             Selector: step.TargetSelector,
             UrlPattern: step.ExpectedUrlPattern,
+            ExecutionGuard: executionGuard,
           });
+          if (!isExecutionValid() || waitRes.ErrorCode === 'operation_superseded') {
+            return;
+          }
           receipt = waitRes.Success
             ? { Success: true }
             : { Success: false, Error: waitRes.ErrorMessage ?? 'Manual step confirmation failed.' };
@@ -3444,7 +3458,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           if (policyDenial) {
             receipt = { Success: false, Error: policyDenial.Error };
           } else {
-            const outcome = await executor.ExecuteStepById(playbook.Id, step.StepId);
+            const outcome = await executor.ExecuteStepById(playbook.Id, step.StepId, {
+              ExecutionGuard: executionGuard,
+            });
+            if (!isExecutionValid()) {
+              return;
+            }
             receipt = outcome.Success
               ? { Success: true }
               : { Success: false, Error: outcome.ErrorMessage ?? `Playbook step "${step.Title}" failed.` };
@@ -3463,7 +3482,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             },
             'user',
             undefined,
-            () => !isExecutionValid()
+            () => !isExecutionValid(),
+            executionGuard
           );
           if (!isExecutionValid() || verbRes.ErrorCode === 'operation_superseded') {
             return;
@@ -3624,10 +3644,36 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.ControlBackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script';
     const adapter: IBrowserControlAdapter = {
       BackendMode: this.ControlBackendMode,
-      Navigate: async (url) => {
+      Navigate: async (url, executionGuard) => {
+        if (this.isDispatchGuardBlocked(null, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Navigate was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
         const chromeApi = this.getChromeApi();
-        if (chromeApi?.tabs && this.ActiveTabId) {
-          await chromeApi.tabs.update(this.ActiveTabId, { url });
+        if (!chromeApi?.tabs) {
+          return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        }
+        let targetTabId = this.ActiveTabId;
+        if (!targetTabId) {
+          const resolved = await this.resolveCurrentWindowActiveWebTabTarget();
+          targetTabId = resolved?.TabId ?? null;
+        }
+        if (this.isDispatchGuardBlocked(targetTabId, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Navigate was superseded or tab changed before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        if (targetTabId) {
+          await chromeApi.tabs.update(targetTabId, { url });
           return { Success: true, Data: { Url: url }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
         }
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
@@ -3673,12 +3719,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
       ClickElement: async (req) => {
-        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>('MJ_CS_CLICK_ELEMENT', {
-          Index: req.Index,
-          Selector: req.Selector,
-        });
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'ClickElement was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+          'MJ_CS_CLICK_ELEMENT',
+          {
+            Index: req.Index,
+            Selector: req.Selector,
+          },
+          req.ExecutionGuard
+        );
         return {
           Success: Boolean(res?.Success),
+          ErrorCode: this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard) ? 'operation_superseded' : undefined,
           ErrorMessage: res?.ErrorMessage,
           Data: res?.Success ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
           BackendUsed: activeConcreteBackend(),
@@ -3686,15 +3746,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         };
       },
       FillInput: async (req) => {
-        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>('MJ_CS_FILL_INPUT', {
-          Selector: req.Selector,
-          Index: req.Index,
-          Value: req.Value,
-          ClearFirst: req.ClearFirst,
-          PressEnter: req.PressEnter,
-        });
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'FillInput was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+          'MJ_CS_FILL_INPUT',
+          {
+            Selector: req.Selector,
+            Index: req.Index,
+            Value: req.Value,
+            ClearFirst: req.ClearFirst,
+            PressEnter: req.PressEnter,
+          },
+          req.ExecutionGuard
+        );
         return {
           Success: Boolean(res?.Success),
+          ErrorCode: this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard) ? 'operation_superseded' : undefined,
           ErrorMessage: res?.ErrorMessage,
           Data: res?.Success ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
           BackendUsed: activeConcreteBackend(),
@@ -3702,11 +3776,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         };
       },
       Scroll: async (req) => {
-        const res = await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_SCROLL', {
-          Direction: req.Direction,
-          AmountPx: req.AmountPx,
-          Selector: req.Selector,
-        });
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Scroll was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{ Success?: boolean }>(
+          'MJ_CS_SCROLL',
+          {
+            Direction: req.Direction,
+            AmountPx: req.AmountPx,
+            Selector: req.Selector,
+          },
+          req.ExecutionGuard
+        );
         return {
           Success: Boolean(res?.Success),
           Data: { ScrollX: 0, ScrollY: 0 },
@@ -3715,6 +3802,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         };
       },
       HighlightElement: async (req) => {
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'HighlightElement was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
         const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
           'MJ_CS_HIGHLIGHT_ELEMENT',
           {
@@ -3722,7 +3818,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Selector: req.Selector,
             StepBadge: req.StepBadge,
             Label: req.Label,
-          }
+          },
+          req.ExecutionGuard
         );
         return {
           Success: Boolean(res?.Success),
@@ -3732,16 +3829,40 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           EscalatedToDebugger: false,
         };
       },
-      ClearHighlights: async () => {
-        await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_CLEAR_HIGHLIGHTS', {});
+      ClearHighlights: async (highlightId, executionGuard) => {
+        if (this.isDispatchGuardBlocked(null, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'ClearHighlights was superseded or cancelled before dispatch.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        await this.sendToActiveTab<{ Success?: boolean }>(
+          'MJ_CS_CLEAR_HIGHLIGHTS',
+          { HighlightId: highlightId },
+          executionGuard
+        );
         return { Success: true, Data: { ClearedCount: 1 }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
-      WaitForUserAction: async () => ({
-        Success: true,
-        Data: { Completed: true, TriggeredBy: 'user' },
-        BackendUsed: activeConcreteBackend(),
-        EscalatedToDebugger: false,
-      }),
+      WaitForUserAction: async (req) => {
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'WaitForUserAction was superseded or cancelled.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        return {
+          Success: true,
+          Data: { Completed: true, TriggeredBy: 'user' },
+          BackendUsed: activeConcreteBackend(),
+          EscalatedToDebugger: false,
+        };
+      },
       CaptureScreenshot: async () => ({
         Success: false,
         ErrorMessage: 'Screenshot capture handled via active tab capture',
@@ -5955,14 +6076,35 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return { TabId: targetTab.id, TabUrl: targetTab.url };
   }
 
+  private isDispatchGuardBlocked(
+    tabId: number | null,
+    executionGuard?: BrowserExecutionGuard
+  ): boolean {
+    if (!executionGuard) {
+      return false;
+    }
+    if (executionGuard.IsCancelled?.()) {
+      return true;
+    }
+    if (
+      executionGuard.ExpectedTabId !== undefined &&
+      ((tabId !== null && tabId !== executionGuard.ExpectedTabId) ||
+        (this.ActiveTabId !== null && this.ActiveTabId !== executionGuard.ExpectedTabId))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   private async sendMessageToTab<TResponse>(
     tabId: number,
     tabUrl: string | undefined,
     type: string,
-    payload: Record<string, string | number | boolean | undefined>
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
   ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
     const chromeApi = this.getChromeApi();
-    if (!chromeApi?.tabs) {
+    if (!chromeApi?.tabs || this.isDispatchGuardBlocked(tabId, executionGuard)) {
       return { TabId: null, TabUrl: null, Response: null };
     }
 
@@ -5974,12 +6116,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
       return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
     } catch {
-      if (chromeApi.scripting && tabUrl && /^https?:\/\//.test(tabUrl)) {
+      if (
+        !this.isDispatchGuardBlocked(tabId, executionGuard) &&
+        chromeApi.scripting &&
+        tabUrl &&
+        /^https?:\/\//.test(tabUrl)
+      ) {
         try {
           await chromeApi.scripting.executeScript({
             target: { tabId },
             files: ['content-script.js'],
           });
+          // Recheck cancellation and tab identity after async content-script reinjection before sending command
+          if (this.isDispatchGuardBlocked(tabId, executionGuard)) {
+            return { TabId: null, TabUrl: null, Response: null };
+          }
           const response = await chromeApi.tabs.sendMessage<TResponse>(
             tabId,
             { Type: type, Payload: payload },
@@ -5996,21 +6147,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async sendToActiveTabWithMeta<TResponse>(
     type: string,
-    payload: Record<string, string | number | boolean | undefined>
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
   ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
-    const target = await this.resolveCurrentWindowActiveWebTabTarget();
-    if (!target) {
+    if (this.isDispatchGuardBlocked(null, executionGuard)) {
       return { TabId: null, TabUrl: null, Response: null };
     }
-    return this.sendMessageToTab<TResponse>(target.TabId, target.TabUrl, type, payload);
+    const target = await this.resolveCurrentWindowActiveWebTabTarget();
+    if (!target || this.isDispatchGuardBlocked(target.TabId, executionGuard)) {
+      return { TabId: null, TabUrl: null, Response: null };
+    }
+    return this.sendMessageToTab<TResponse>(target.TabId, target.TabUrl, type, payload, executionGuard);
   }
 
   private async sendToActiveTab<TResponse>(
     type: string,
-    payload: Record<string, string | number | boolean | undefined>
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
   ): Promise<TResponse | null> {
-    const result = await this.sendToActiveTabWithMeta<TResponse>(type, payload);
-    if (result.TabId !== null) {
+    const result = await this.sendToActiveTabWithMeta<TResponse>(type, payload, executionGuard);
+    if (result.TabId !== null && !this.isDispatchGuardBlocked(result.TabId, executionGuard)) {
       this.ActiveTabId = result.TabId;
     }
     return result.Response;

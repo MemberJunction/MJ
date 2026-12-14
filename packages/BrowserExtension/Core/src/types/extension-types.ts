@@ -238,6 +238,17 @@ export interface BrowserPageStateSnapshot {
 export type BrowserCoachMarkCalloutPosition = 'top' | 'bottom' | 'left' | 'right' | 'auto';
 
 /**
+ * Execution cancellation and tab-identity guard carried through playbook runner,
+ * channel, and browser control adapter to verify a step is still valid right before dispatch.
+ */
+export interface BrowserExecutionGuard {
+    /** Returns `true` when the in-flight execution has been superseded or cancelled. */
+    IsCancelled?: () => boolean;
+    /** Original browser tab ID captured when execution started; dispatch aborts if active tab diverges. */
+    ExpectedTabId?: number;
+}
+
+/**
  * Request to draw a Shadow-DOM Coach-Mark Spotlight ring and floating instruction card on the page.
  */
 export interface BrowserCoachMarkRequest {
@@ -257,6 +268,8 @@ export interface BrowserCoachMarkRequest {
     CalloutPosition?: BrowserCoachMarkCalloutPosition;
     /** Optional brand accent color override. */
     AccentColor?: string;
+    /** Optional execution cancellation and original-tab guard checked right before dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -279,6 +292,8 @@ export interface BrowserClickRequest {
     ExpectedFingerprint?: Partial<TraceTarget>;
     /** When `true`, requests hardware-trusted (`isTrusted: true`) CDP dispatch in `'auto'` mode. */
     RequireTrustedInput?: boolean;
+    /** Optional execution cancellation and original-tab guard checked right before dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -299,6 +314,8 @@ export interface BrowserFillInputRequest {
     ExpectedFingerprint?: Partial<TraceTarget>;
     /** When `true`, requests hardware-trusted (`isTrusted: true`) CDP key dispatch in `'auto'` mode. */
     RequireTrustedInput?: boolean;
+    /** Optional execution cancellation and original-tab guard checked right before dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -308,6 +325,8 @@ export interface BrowserScrollRequest {
     Direction: 'up' | 'down' | 'left' | 'right';
     AmountPx?: number;
     Selector?: string;
+    /** Optional execution cancellation and original-tab guard checked right before dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -318,6 +337,8 @@ export interface BrowserWaitForActionRequest {
     Selector?: string;
     UrlPattern?: string;
     TimeoutMs?: number;
+    /** Optional execution cancellation and original-tab guard checked right before dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -338,7 +359,10 @@ export interface BrowserOperationResult<TData = Record<string, unknown>> {
  */
 export interface IBrowserControlAdapter {
     readonly BackendMode: BrowserControlBackendMode;
-    Navigate(url: string): Promise<BrowserOperationResult<{ Url: string }>>;
+    Navigate(
+        url: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ Url: string }>>;
     GetPageState(): Promise<BrowserOperationResult<BrowserPageStateSnapshot>>;
     ClickElement(request: BrowserClickRequest): Promise<BrowserOperationResult<{
         ClickedIndex?: number;
@@ -357,7 +381,10 @@ export interface IBrowserControlAdapter {
     HighlightElement(request: BrowserCoachMarkRequest): Promise<BrowserOperationResult<{
         HighlightId: string;
     }>>;
-    ClearHighlights(highlightId?: string): Promise<BrowserOperationResult<{
+    ClearHighlights(
+        highlightId?: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{
         ClearedCount: number;
     }>>;
     WaitForUserAction(request: BrowserWaitForActionRequest): Promise<BrowserOperationResult<{

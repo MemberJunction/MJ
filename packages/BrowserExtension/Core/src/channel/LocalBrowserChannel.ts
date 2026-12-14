@@ -40,6 +40,7 @@ import {
 import type {
     BraidedPageContextPayload,
     BrowserCoachMarkCalloutPosition,
+    BrowserExecutionGuard,
     BrowserPageStateSnapshot,
     BrowserPlaybookStepOutcome,
     EnterpriseManagedPolicy,
@@ -55,10 +56,22 @@ import {
 import { SupportPermissionLadder } from '../security/SupportPermissionLadder.js';
 
 /**
+ * Options passed to {@link IPlaybookStepExecutor.ExecuteStepById} and {@link GuidedPlaybookRunner.ExecuteStep}.
+ */
+export interface PlaybookStepExecutionOptions {
+    /** Execution cancellation and original-tab guard carried down to browser adapter dispatch. */
+    ExecutionGuard?: BrowserExecutionGuard;
+}
+
+/**
  * Optional callback interface for running a playbook step from `LocalBrowserChannel`.
  */
 export interface IPlaybookStepExecutor {
-    ExecuteStepById(playbookId: string, stepId: string): Promise<BrowserPlaybookStepOutcome>;
+    ExecuteStepById(
+        playbookId: string,
+        stepId: string,
+        options?: PlaybookStepExecutionOptions
+    ): Promise<BrowserPlaybookStepOutcome>;
 }
 
 /**
@@ -820,9 +833,19 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         args: JSONObject,
         actor: RealtimeChannelActor,
         _instanceId?: string,
-        isSuperseded?: () => boolean
+        isSuperseded?: () => boolean,
+        executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        if (isSuperseded?.()) {
+        const isCancelled = (): boolean => Boolean(isSuperseded?.() || executionGuard?.IsCancelled?.());
+        const effectiveGuard: BrowserExecutionGuard | undefined =
+            isSuperseded || executionGuard
+                ? {
+                      IsCancelled: isCancelled,
+                      ExpectedTabId: executionGuard?.ExpectedTabId,
+                  }
+                : undefined;
+
+        if (isCancelled()) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -850,7 +873,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             return policyDenial;
         }
 
-        if (isSuperseded?.()) {
+        if (isCancelled()) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -891,7 +914,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
         switch (verb) {
             case 'Navigate':
-                return this.handleNavigate(args, actor);
+                return this.handleNavigate(args, actor, effectiveGuard);
             case 'GetPageContext':
                 return this.handleGetPageContext(args);
             case 'GetPageText':
@@ -899,17 +922,17 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             case 'DescribePage':
                 return this.handleDescribePage(args);
             case 'ClickElement':
-                return this.handleClickElement(args, actor);
+                return this.handleClickElement(args, actor, effectiveGuard);
             case 'FillInput':
-                return this.handleFillInput(args, actor);
+                return this.handleFillInput(args, actor, effectiveGuard);
             case 'HighlightElement':
-                return this.handleHighlightElement(args);
+                return this.handleHighlightElement(args, effectiveGuard);
             case 'ClearHighlights':
-                return this.handleClearHighlights(args);
+                return this.handleClearHighlights(args, effectiveGuard);
             case 'WaitForUserAction':
-                return this.handleWaitForUserAction(args);
+                return this.handleWaitForUserAction(args, effectiveGuard);
             case 'RunPlaybookStep':
-                return this.handleRunPlaybookStep(args);
+                return this.handleRunPlaybookStep(args, effectiveGuard);
             default:
                 return {
                     Success: false,
@@ -925,7 +948,8 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
     private async handleNavigate(
         args: JSONObject,
-        actor: RealtimeChannelActor
+        actor: RealtimeChannelActor,
+        executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
         const url = typeof args['url'] === 'string' ? args['url'].trim() : '';
         if (!url) {
@@ -936,7 +960,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             };
         }
 
-        const res = await this.adapter!.Navigate(url);
+        const res = await this.adapter!.Navigate(url, executionGuard);
         if (!res.Success) {
             return {
                 Success: false,
@@ -1080,7 +1104,8 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
     private async handleClickElement(
         args: JSONObject,
-        actor: RealtimeChannelActor
+        actor: RealtimeChannelActor,
+        executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
         if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
             return {
@@ -1096,6 +1121,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             X: typeof args['x'] === 'number' ? args['x'] : undefined,
             Y: typeof args['y'] === 'number' ? args['y'] : undefined,
             RequireTrustedInput: args['requireTrustedInput'] === true,
+            ExecutionGuard: executionGuard,
         });
 
         if (!res.Success) {
@@ -1127,7 +1153,8 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
     private async handleFillInput(
         args: JSONObject,
-        actor: RealtimeChannelActor
+        actor: RealtimeChannelActor,
+        executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
         if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
             return {
@@ -1145,6 +1172,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             ClearFirst: typeof args['clearFirst'] === 'boolean' ? args['clearFirst'] : true,
             PressEnter: args['pressEnter'] === true,
             RequireTrustedInput: args['requireTrustedInput'] === true,
+            ExecutionGuard: executionGuard,
         });
 
         if (!res.Success) {
@@ -1174,7 +1202,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleHighlightElement(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleHighlightElement(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const label = typeof args['label'] === 'string' ? args['label'] : '';
         const calloutPos = (typeof args['calloutPosition'] === 'string'
             ? args['calloutPosition']
@@ -1186,6 +1217,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             Label: label,
             StepBadge: typeof args['stepBadge'] === 'string' ? args['stepBadge'] : undefined,
             CalloutPosition: calloutPos,
+            ExecutionGuard: executionGuard,
         });
 
         if (!res.Success || !res.Data) {
@@ -1209,9 +1241,12 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleClearHighlights(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleClearHighlights(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const highlightId = typeof args['highlightId'] === 'string' ? args['highlightId'] : undefined;
-        const res = await this.adapter!.ClearHighlights(highlightId);
+        const res = await this.adapter!.ClearHighlights(highlightId, executionGuard);
         if (!res.Success) {
             return {
                 Success: false,
@@ -1227,7 +1262,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleWaitForUserAction(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleWaitForUserAction(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const actionKind = (typeof args['actionKind'] === 'string' ? args['actionKind'] : 'click') as
             | 'click'
             | 'input'
@@ -1239,6 +1277,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             Selector: typeof args['selector'] === 'string' ? args['selector'] : undefined,
             UrlPattern: typeof args['urlPattern'] === 'string' ? args['urlPattern'] : undefined,
             TimeoutMs: typeof args['timeoutMs'] === 'number' ? args['timeoutMs'] : undefined,
+            ExecutionGuard: executionGuard,
         });
 
         if (!res.Success || !res.Data) {
@@ -1265,7 +1304,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleRunPlaybookStep(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleRunPlaybookStep(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         if (!this.playbookExecutor) {
             return {
                 Success: false,
@@ -1277,7 +1319,9 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         const playbookId = typeof args['playbookId'] === 'string' ? args['playbookId'] : '';
         const stepId = typeof args['stepId'] === 'string' ? args['stepId'] : '';
 
-        const outcome = await this.playbookExecutor.ExecuteStepById(playbookId, stepId);
+        const outcome = await this.playbookExecutor.ExecuteStepById(playbookId, stepId, {
+            ExecutionGuard: executionGuard,
+        });
         this.EmitChannelEvent('playbook_step_completed', {
             playbookId,
             stepId,

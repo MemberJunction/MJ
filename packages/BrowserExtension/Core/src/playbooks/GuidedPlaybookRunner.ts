@@ -23,7 +23,10 @@ import type {
     BrowserPlaybookStepOutcome,
     IBrowserControlAdapter,
 } from '../types/extension-types.js';
-import type { IPlaybookStepExecutor } from '../channel/LocalBrowserChannel.js';
+import type {
+    IPlaybookStepExecutor,
+    PlaybookStepExecutionOptions,
+} from '../channel/LocalBrowserChannel.js';
 import { ModelBlindSecretVaultPipe } from './ModelBlindSecretVaultPipe.js';
 import { REFERENCE_BROWSER_PLAYBOOKS } from './ReferencePlaybooks.js';
 
@@ -103,7 +106,8 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
      */
     public async ExecuteStepById(
         playbookId: string,
-        stepId: string
+        stepId: string,
+        options?: PlaybookStepExecutionOptions
     ): Promise<BrowserPlaybookStepOutcome> {
         const playbook = this.playbooks.get(playbookId);
         if (!playbook) {
@@ -129,7 +133,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
             };
         }
 
-        return this.ExecuteStep(playbook, playbook.Steps[stepIndex], stepIndex + 1);
+        return this.ExecuteStep(playbook, playbook.Steps[stepIndex], stepIndex + 1, options);
     }
 
     /**
@@ -138,8 +142,23 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
     public async ExecuteStep(
         playbook: BrowserPlaybookDefinition,
         step: BrowserPlaybookStep,
-        stepNumber = 1
+        stepNumber = 1,
+        options?: PlaybookStepExecutionOptions
     ): Promise<BrowserPlaybookStepOutcome> {
+        const executionGuard = options?.ExecutionGuard;
+        const isCancelled = (): boolean => Boolean(executionGuard?.IsCancelled?.());
+
+        if (isCancelled()) {
+            return {
+                StepId: step.StepId,
+                Kind: step.Kind,
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                ErrorMessage: `Playbook step "${step.Title}" was superseded or cancelled.`,
+            };
+        }
+
         // Enforce Pre-Execution Confirmation Gate on DOM-mutating steps
         if (this.requiresConfirmation(step.Kind) && !this.autoApproveDomMutations && this.confirmationGate) {
             const approved = await this.confirmationGate(playbook, step);
@@ -151,6 +170,16 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     BackendUsed: 'content-script',
                     EscalatedToDebugger: false,
                     ErrorMessage: `User declined execution of step "${step.Title}".`,
+                };
+            }
+            if (isCancelled()) {
+                return {
+                    StepId: step.StepId,
+                    Kind: step.Kind,
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorMessage: `Playbook step "${step.Title}" was superseded or cancelled during confirmation.`,
                 };
             }
         }
@@ -168,7 +197,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                         ErrorMessage: 'Navigate step requires NavigateUrl or playbook StartUrl.',
                     };
                 }
-                const res = await this.adapter.Navigate(url);
+                const res = await this.adapter.Navigate(url, executionGuard);
                 return {
                     StepId: step.StepId,
                     Kind: step.Kind,
@@ -185,6 +214,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     Label: step.Instruction,
                     StepBadge: `Step ${stepNumber} of ${playbook.Steps.length}`,
                     CalloutPosition: step.CalloutPosition ?? 'auto',
+                    ExecutionGuard: executionGuard,
                 });
                 return {
                     StepId: step.StepId,
@@ -201,6 +231,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     ActionKind: step.WaitForActionKind ?? 'click',
                     Selector: step.TargetSelector,
                     UrlPattern: step.ExpectedUrlPattern,
+                    ExecutionGuard: executionGuard,
                 });
                 return {
                     StepId: step.StepId,
@@ -217,6 +248,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     Selector: step.TargetSelector,
                     ExpectedFingerprint: step.ExpectedFingerprint,
                     RequireTrustedInput: step.RequireTrustedInput,
+                    ExecutionGuard: executionGuard,
                 });
                 return {
                     StepId: step.StepId,
@@ -235,6 +267,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     Value: step.InputValue ?? '',
                     ExpectedFingerprint: step.ExpectedFingerprint,
                     RequireTrustedInput: step.RequireTrustedInput,
+                    ExecutionGuard: executionGuard,
                 });
                 return {
                     StepId: step.StepId,
@@ -248,6 +281,16 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
             }
 
             case 'CopySecretToMJVault': {
+                if (isCancelled()) {
+                    return {
+                        StepId: step.StepId,
+                        Kind: step.Kind,
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorMessage: `Playbook step "${step.Title}" was superseded or cancelled.`,
+                    };
+                }
                 if (!this.secretVaultPipe) {
                     return {
                         StepId: step.StepId,

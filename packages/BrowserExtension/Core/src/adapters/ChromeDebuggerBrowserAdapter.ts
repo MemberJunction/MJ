@@ -24,6 +24,7 @@ import {
 import type {
     BrowserClickRequest,
     BrowserCoachMarkRequest,
+    BrowserExecutionGuard,
     BrowserFillInputRequest,
     BrowserOperationResult,
     BrowserPageStateSnapshot,
@@ -140,7 +141,13 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     /**
      * Navigates the active tab via CDP `Page.navigate`.
      */
-    public async Navigate(url: string): Promise<BrowserOperationResult<{ Url: string }>> {
+    public async Navigate(
+        url: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ Url: string }>> {
+        if (this.isGuardBlocked(null, executionGuard)) {
+            return this.cancelledResult('Navigate');
+        }
         if (this.guard.IsDomainBlocked(url)) {
             return {
                 Success: false,
@@ -152,7 +159,13 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         }
 
         const tabId = await this.getActiveTabId();
+        if (this.isGuardBlocked(tabId, executionGuard)) {
+            return this.cancelledResult('Navigate');
+        }
         return this.withDebuggerSession(tabId, async () => {
+            if (this.isGuardBlocked(tabId, executionGuard)) {
+                return this.cancelledResult('Navigate');
+            }
             await this.debuggerTransport.SendCommand(tabId, 'Page.enable');
             await this.debuggerTransport.SendCommand(tabId, 'Page.navigate', { url });
             return {
@@ -300,9 +313,18 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
+        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+            return this.cancelledResult('ClickElement');
+        }
         const tabId = await this.getActiveTabId();
+        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            return this.cancelledResult('ClickElement');
+        }
         return this.withDebuggerSession(tabId, async () => {
             const coords = await this.resolveTargetCoordinates(tabId, request);
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('ClickElement');
+            }
             if (!coords) {
                 return {
                     Success: false,
@@ -360,13 +382,22 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
+        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+            return this.cancelledResult('FillInput');
+        }
         const tabId = await this.getActiveTabId();
+        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            return this.cancelledResult('FillInput');
+        }
         return this.withDebuggerSession(tabId, async () => {
             const coords = await this.resolveTargetCoordinates(tabId, {
                 Index: request.Index,
                 Selector: request.Selector,
                 ExpectedFingerprint: request.ExpectedFingerprint,
             });
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('FillInput');
+            }
 
             if (!coords) {
                 return {
@@ -449,8 +480,17 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         ScrollX: number;
         ScrollY: number;
     }>> {
+        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+            return this.cancelledResult('Scroll');
+        }
         const tabId = await this.getActiveTabId();
+        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            return this.cancelledResult('Scroll');
+        }
         return this.withDebuggerSession(tabId, async () => {
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('Scroll');
+            }
             const amount = request.AmountPx ?? 500;
             let deltaX = 0;
             let deltaY = 0;
@@ -496,13 +536,22 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     public async HighlightElement(request: BrowserCoachMarkRequest): Promise<BrowserOperationResult<{
         HighlightId: string;
     }>> {
+        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+            return this.cancelledResult('HighlightElement');
+        }
         if (this.domBridge) {
             return this.domBridge.HighlightElement(request);
         }
 
         const tabId = await this.getActiveTabId();
+        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            return this.cancelledResult('HighlightElement');
+        }
         const highlightId = request.HighlightId ?? `mj-cdp-coach-${Date.now()}`;
         return this.withDebuggerSession(tabId, async () => {
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('HighlightElement');
+            }
             await this.debuggerTransport.SendCommand(tabId, 'Runtime.evaluate', {
                 expression: `(function() {
                     window.__mjLastCdpCoachMark = ${JSON.stringify({ ...request, HighlightId: highlightId })};
@@ -520,7 +569,13 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     /**
      * Clears active Coach-Mark Spotlight overlays.
      */
-    public async ClearHighlights(highlightId?: string): Promise<BrowserOperationResult<{ ClearedCount: number }>> {
+    public async ClearHighlights(
+        highlightId?: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ ClearedCount: number }>> {
+        if (this.isGuardBlocked(null, executionGuard)) {
+            return this.cancelledResult('ClearHighlights');
+        }
         if (this.domBridge) {
             return this.domBridge.ClearHighlights(highlightId);
         }
@@ -539,6 +594,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         Completed: boolean;
         TriggeredBy: string;
     }>> {
+        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+            return this.cancelledResult('WaitForUserAction');
+        }
         if (this.domBridge) {
             return this.domBridge.WaitForUserAction(request);
         }
@@ -613,6 +671,26 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     // ──────────────────────────────────────────────────────────────────────────
     // Private helpers
     // ──────────────────────────────────────────────────────────────────────────
+
+    private isGuardBlocked(tabId: number | null, guard?: BrowserExecutionGuard): boolean {
+        if (guard?.IsCancelled?.()) {
+            return true;
+        }
+        if (guard?.ExpectedTabId !== undefined && tabId !== null && tabId !== guard.ExpectedTabId) {
+            return true;
+        }
+        return false;
+    }
+
+    private cancelledResult<TData>(operation: string): BrowserOperationResult<TData> {
+        return {
+            Success: false,
+            BackendUsed: 'debugger-cdp',
+            EscalatedToDebugger: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: `${operation} was superseded or cancelled before CDP dispatch.`,
+        };
+    }
 
     private async withDebuggerSession<TData>(
         tabId: number,

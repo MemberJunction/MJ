@@ -15,6 +15,7 @@
 import type {
     BrowserClickRequest,
     BrowserCoachMarkRequest,
+    BrowserExecutionGuard,
     BrowserFillInputRequest,
     BrowserOperationResult,
     BrowserPageStateSnapshot,
@@ -58,9 +59,15 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     }
 
     /**
-     * Navigates the active tab after checking {@link SensitivePageGuard}.
+     * Navigates the active tab after checking {@link SensitivePageGuard} and any {@link BrowserExecutionGuard}.
      */
-    public async Navigate(url: string): Promise<BrowserOperationResult<{ Url: string }>> {
+    public async Navigate(
+        url: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ Url: string }>> {
+        if (executionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('Navigate');
+        }
         if (this.guard.IsDomainBlocked(url)) {
             return {
                 Success: false,
@@ -72,6 +79,9 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         }
 
         if (this.navigateTab) {
+            if (executionGuard?.IsCancelled?.()) {
+                return this.cancelledResult('Navigate');
+            }
             await this.navigateTab(url);
         }
 
@@ -114,6 +124,9 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
+        if (request.ExecutionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('ClickElement');
+        }
         return this.domBridge.ClickElement(request);
     }
 
@@ -125,6 +138,9 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
+        if (request.ExecutionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('FillInput');
+        }
         return this.domBridge.FillInput(request);
     }
 
@@ -135,6 +151,9 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         ScrollX: number;
         ScrollY: number;
     }>> {
+        if (request.ExecutionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('Scroll');
+        }
         return this.domBridge.Scroll(request);
     }
 
@@ -144,15 +163,24 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     public async HighlightElement(request: BrowserCoachMarkRequest): Promise<BrowserOperationResult<{
         HighlightId: string;
     }>> {
+        if (request.ExecutionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('HighlightElement');
+        }
         return this.domBridge.HighlightElement(request);
     }
 
     /**
      * Clears active Coach-Mark Spotlight overlays.
      */
-    public async ClearHighlights(highlightId?: string): Promise<BrowserOperationResult<{
+    public async ClearHighlights(
+        highlightId?: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{
         ClearedCount: number;
     }>> {
+        if (executionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('ClearHighlights');
+        }
         return this.domBridge.ClearHighlights(highlightId);
     }
 
@@ -163,6 +191,9 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Completed: boolean;
         TriggeredBy: string;
     }>> {
+        if (request.ExecutionGuard?.IsCancelled?.()) {
+            return this.cancelledResult('WaitForUserAction');
+        }
         return this.domBridge.WaitForUserAction(request);
     }
 
@@ -197,5 +228,15 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
      */
     public async DetachDebugger(): Promise<void> {
         // Mode 1 never attaches chrome.debugger
+    }
+
+    private cancelledResult<TData>(operation: string): BrowserOperationResult<TData> {
+        return {
+            Success: false,
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: `${operation} was superseded or cancelled before dispatch.`,
+        };
     }
 }

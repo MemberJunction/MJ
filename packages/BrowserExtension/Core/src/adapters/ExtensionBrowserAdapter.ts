@@ -21,6 +21,7 @@ import type {
     BrowserControlBackendMode,
     BrowserControlCascadeInput,
     BrowserControlCascadeResolution,
+    BrowserExecutionGuard,
     BrowserFillInputRequest,
     BrowserOperationResult,
     BrowserPageStateSnapshot,
@@ -96,9 +97,21 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
     /**
      * Navigates the active tab using the active concrete backend.
      */
-    public async Navigate(url: string): Promise<BrowserOperationResult<{ Url: string }>> {
+    public async Navigate(
+        url: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ Url: string }>> {
+        if (executionGuard?.IsCancelled?.()) {
+            return {
+                Success: false,
+                BackendUsed: this.GetActiveConcreteBackend(),
+                EscalatedToDebugger: false,
+                ErrorCode: 'operation_superseded',
+                ErrorMessage: 'Navigate was superseded or cancelled before dispatch.',
+            };
+        }
         const adapter = this.selectPrimaryAdapter();
-        return adapter.Navigate(url);
+        return adapter.Navigate(url, executionGuard);
     }
 
     /**
@@ -144,6 +157,7 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
 
         // In 'auto' mode, if Mode 1 failed and CDP is permitted + available, escalate for this step
         if (
+            !request.ExecutionGuard?.IsCancelled?.() &&
             resolution.ConfiguredMode === 'auto' &&
             resolution.DebuggerPermitted &&
             this.debuggerAdapter
@@ -193,6 +207,7 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
         }
 
         if (
+            !request.ExecutionGuard?.IsCancelled?.() &&
             resolution.ConfiguredMode === 'auto' &&
             resolution.DebuggerPermitted &&
             this.debuggerAdapter
@@ -232,8 +247,11 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
     /**
      * Clears active Coach-Mark Spotlight overlays.
      */
-    public async ClearHighlights(highlightId?: string): Promise<BrowserOperationResult<{ ClearedCount: number }>> {
-        return this.contentScriptAdapter.ClearHighlights(highlightId);
+    public async ClearHighlights(
+        highlightId?: string,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<BrowserOperationResult<{ ClearedCount: number }>> {
+        return this.contentScriptAdapter.ClearHighlights(highlightId, executionGuard);
     }
 
     /**
