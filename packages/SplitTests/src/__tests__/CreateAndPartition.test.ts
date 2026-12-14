@@ -397,4 +397,38 @@ describe('SplitTestEngine.CreateAndPartition', () => {
     expect(provider.GetTableRows('MJ: Lists')).toHaveLength(0);
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(0);
   });
+
+  it('preserves distinct strata for case-sensitive non-UUID primary keys during CreateAndPartition', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+
+    provider.InsertRow('Contacts', { ID: 'Key-Alpha', Name: 'Alpha Upper', Region: 'NA', Tier: 'Enterprise' });
+    provider.InsertRow('Contacts', { ID: 'key-alpha', Name: 'Alpha Lower', Region: 'EMEA', Tier: 'Growth' });
+
+    const res = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Case Sensitive Strata Test',
+        Slug: 'case-sensitive-strata',
+        TargetKind: 'Email',
+        AudienceSource: {
+          Kind: 'adhoc',
+          EntityName: 'Contacts',
+          RecordIDs: ['Key-Alpha', 'key-alpha'],
+        },
+        PartitionStrategy: 'Stratified',
+        StratifyByFields: ['Region', 'Tier'],
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    expect(res.TotalAudienceCount).toBe(2);
+    expect(Object.keys(res.StrataBreakdown).sort()).toEqual([
+      'Region=emea|Tier=growth',
+      'Region=na|Tier=enterprise',
+    ]);
+  });
 });

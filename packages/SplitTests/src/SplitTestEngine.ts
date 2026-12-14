@@ -10,7 +10,6 @@ import {
 } from '@memberjunction/core';
 import {
   MJCommunicationActivityEntity,
-  MJCommunicationLogEntity,
   MJEngagementEventEntity,
   MJSplitTestAssignmentEntity,
   MJSplitTestEntity,
@@ -95,6 +94,34 @@ const DEFAULT_HOLDOUT_VARIANT_KEY = 'holdout';
 const DEFAULT_HOLDOUT_VARIANT_NAME = 'Holdout';
 const LIST_NAME_MAX_LENGTH = 100; // SQL nvarchar(100) column width on MJ: Lists.Name
 const STRATA_BATCH_SIZE = 200; // Batch size for IN(...) predicates when loading stratification fields
+const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface CommsActivityProjection {
+  ID: string;
+  CommunicationLogID: string | null;
+  EventType: MJCommunicationActivityEntity['EventType'];
+  IsMachineEvent: boolean;
+  OccurredAt: Date | string;
+}
+
+interface CommsLogProjection {
+  ID: string;
+  CommunicationRunID: string | null;
+  CommunicationSenderID: string | null;
+  CommunicationProviderID: string | null;
+  EntityID: string | null;
+  RecordID: string | null;
+  CorrelationData: string | null;
+}
+
+interface CommsSendLinkageScope {
+  RunIds: string[];
+  SenderIds: string[];
+  ProviderIds: string[];
+  LogIds: string[];
+  EventTypes: string[];
+  AllGoalsSpecifyRunScope: boolean;
+}
 const MS_PER_HOUR = 60 * 60 * 1000; // Milliseconds per hour for attribution window comparisons
 const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
   'Comms Activity',
@@ -564,8 +591,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       logsById: commsLogsById,
       excludedMachineCount: commsMachineExcluded,
     } = goals.some((g) => g.GoalKind === 'Comms Activity')
-      ? await this.loadHumanCommsActivities(rv, options)
-      : { activities: [], logsById: new UUIDMap<MJCommunicationLogEntity>(), excludedMachineCount: 0 };
+      ? await this.loadHumanCommsActivities(md, rv, splitTest, goals, assignments, now, options)
+      : { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
     const excludedMachineCount = engagementMachineExcluded + commsMachineExcluded;
 
     const assignmentsByVariant = GroupByUUID(assignments, (a) => a.SplitTestVariantID);
@@ -1372,12 +1399,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
       for (const row of res.Results) {
         const compactKey = CompositeKey.FromEntityRecord(entityInfo, row).ToCompactURLSegment();
-        rowByCompactId.set(compactKey.toLowerCase(), row);
+        rowByCompactId.set(this.normalizeRecordIdMapKey(compactKey), row);
       }
     }
 
     return uniqueIds.map((id) => {
-      const row = rowByCompactId.get(id.toLowerCase());
+      const row = rowByCompactId.get(this.normalizeRecordIdMapKey(id));
       const strataValues: Record<string, unknown> = {};
       if (row) {
         for (const field of stratifyFields) {
@@ -1984,73 +2011,265 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async loadHumanCommsActivities(
+    md: IMetadataProvider,
     rv: RunView,
+    splitTest: MJSplitTestEntity,
+    goals: readonly MJSplitTestGoalEntity[],
+    assignments: readonly MJSplitTestAssignmentEntity[],
+    now: Date,
     options: SplitTestExecutionOptions,
   ): Promise<{
-    activities: MJCommunicationActivityEntity[];
-    logsById: UUIDMap<MJCommunicationLogEntity>;
+    activities: CommsActivityProjection[];
+    logsById: UUIDMap<CommsLogProjection>;
     excludedMachineCount: number;
   }> {
-    const [humanRes, machineCountRes] = await rv.RunViews<MJCommunicationActivityEntity>(
-      [
-        {
-          EntityName: 'MJ: Communication Activities',
-          ExtraFilter: 'IsMachineEvent = 0',
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Communication Activities',
-          ExtraFilter: 'IsMachineEvent = 1',
-          ResultType: 'count_only',
-        },
-      ],
-      options.ContextUser,
-    );
-    if (!humanRes.Success) {
-      return { activities: [], logsById: new UUIDMap<MJCommunicationLogEntity>(), excludedMachineCount: 0 };
+    const exposedAssignments = assignments.filter((a) => (a.ExposureCount ?? 0) > 0 && a.RecordID);
+    if (exposedAssignments.length === 0) {
+      return { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
     }
 
-    // Defense-in-depth: strictly exclude machine opens/clicks even if a provider skips SQL IsMachineEvent filtering.
-    const activities: MJCommunicationActivityEntity[] = [];
-    const logIds = new UUIDSet();
+    const scope = this.collectCommsSendLinkageScope(md, splitTest, goals);
+    const logsById = await this.loadScopedCommsLogs(rv, exposedAssignments, scope, options);
+    const uniqueLogIds = Array.from(logsById.Keys());
+    if (uniqueLogIds.length === 0) {
+      return { activities: [], logsById, excludedMachineCount: 0 };
+    }
+
+    const windowMs = (splitTest.AttributionWindowHours ?? DEFAULT_ATTRIBUTION_WINDOW_HOURS) * MS_PER_HOUR;
+    const windowStart = this.resolveCommsWindowStart(splitTest, exposedAssignments, now);
+    const windowEnd = new Date(now.getTime() + windowMs);
+    const timeClause = `OccurredAt >= '${EscapeSQLString(windowStart.toISOString())}' AND OccurredAt <= '${EscapeSQLString(windowEnd.toISOString())}'`;
+    const eventTypeClause =
+      scope.EventTypes.length > 0
+        ? ` AND EventType IN (${scope.EventTypes.map((t) => `'${EscapeSQLString(t)}'`).join(', ')})`
+        : '';
+
+    const activities: CommsActivityProjection[] = [];
+    let sqlMachineCount = 0;
     let inMemoryExcluded = 0;
-    for (const act of humanRes.Results) {
-      if (act.IsMachineEvent) {
-        inMemoryExcluded += 1;
-      } else {
-        activities.push(act);
-        if (act.CommunicationLogID) {
-          logIds.Add(act.CommunicationLogID);
-        }
-      }
-    }
 
-    const logsById = new UUIDMap<MJCommunicationLogEntity>();
-    const uniqueLogIds = Array.from(logIds);
     for (let offset = 0; offset < uniqueLogIds.length; offset += STRATA_BATCH_SIZE) {
       const batch = uniqueLogIds.slice(offset, offset + STRATA_BATCH_SIZE);
       const idList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      const logRes = await rv.RunView<MJCommunicationLogEntity>(
-        {
-          EntityName: 'MJ: Communication Logs',
-          ExtraFilter: `ID IN (${idList})`,
-          ResultType: 'entity_object',
-        },
+      const baseScope = `CommunicationLogID IN (${idList}) AND ${timeClause}${eventTypeClause}`;
+
+      const [humanRes, machineCountRes] = await rv.RunViews<CommsActivityProjection>(
+        [
+          {
+            EntityName: 'MJ: Communication Activities',
+            ExtraFilter: `${baseScope} AND IsMachineEvent = 0`,
+            Fields: ['ID', 'CommunicationLogID', 'EventType', 'IsMachineEvent', 'OccurredAt'],
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Communication Activities',
+            ExtraFilter: `${baseScope} AND IsMachineEvent = 1`,
+            ResultType: 'count_only',
+          },
+        ],
         options.ContextUser,
       );
-      if (logRes.Success) {
-        for (const log of logRes.Results) {
-          logsById.Set(log.ID, log);
+      if (!humanRes.Success) {
+        throw new Error(
+          `Failed to load communication activities for split test '${splitTest.ID}': ${humanRes.ErrorMessage}`,
+        );
+      }
+      if (!machineCountRes.Success) {
+        throw new Error(
+          `Failed to count machine communication activities for split test '${splitTest.ID}': ${machineCountRes.ErrorMessage}`,
+        );
+      }
+
+      sqlMachineCount += machineCountRes.TotalRowCount ?? 0;
+      for (const act of humanRes.Results) {
+        if (act.IsMachineEvent) {
+          inMemoryExcluded += 1;
+        } else {
+          activities.push(act);
         }
       }
     }
 
-    const sqlMachineCount = machineCountRes?.Success ? (machineCountRes.TotalRowCount ?? 0) : 0;
     return {
       activities,
       logsById,
       excludedMachineCount: inMemoryExcluded > 0 ? inMemoryExcluded : sqlMachineCount,
     };
+  }
+
+  private resolveCommsWindowStart(
+    splitTest: MJSplitTestEntity,
+    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    now: Date,
+  ): Date {
+    if (splitTest.StartedAt) {
+      return new Date(splitTest.StartedAt);
+    }
+    let earliestMs = now.getTime();
+    for (const assignment of exposedAssignments) {
+      const ts = assignment.FirstExposedAt ?? assignment.AssignedAt;
+      if (ts) {
+        const ms = new Date(ts).getTime();
+        if (Number.isFinite(ms) && ms < earliestMs) {
+          earliestMs = ms;
+        }
+      }
+    }
+    return new Date(earliestMs);
+  }
+
+  private collectCommsSendLinkageScope(
+    md: IMetadataProvider,
+    splitTest: MJSplitTestEntity,
+    goals: readonly MJSplitTestGoalEntity[],
+  ): CommsSendLinkageScope {
+    const runIds = new UUIDSet();
+    const senderIds = new UUIDSet();
+    const providerIds = new UUIDSet();
+    const logIds = new UUIDSet();
+    const eventTypes = new Set<string>();
+
+    const commRunsEntity = md.EntityByName('MJ: Communication Runs');
+    let hasTestLevelRunScope = false;
+    if (commRunsEntity && splitTest.OwnerEntityID && splitTest.OwnerRecordID && UUIDsEqual(splitTest.OwnerEntityID, commRunsEntity.ID)) {
+      runIds.Add(splitTest.OwnerRecordID);
+      hasTestLevelRunScope = true;
+    }
+
+    const testCustom = this.parseSplitTestConfig(splitTest)?.Custom;
+    if (testCustom) {
+      if (this.extractCustomLinkage(testCustom, runIds, senderIds, providerIds, logIds)) {
+        hasTestLevelRunScope = true;
+      }
+    }
+
+    const commsGoals = goals.filter((g) => g.GoalKind === 'Comms Activity');
+    let allGoalsSpecifyRunScope = commsGoals.length > 0;
+    for (const goal of commsGoals) {
+      const gCfg = this.parseGoalConfig(goal);
+      if (gCfg?.CommsEventType) {
+        eventTypes.add(gCfg.CommsEventType);
+      }
+      const goalHasRunScope = gCfg?.Custom
+        ? this.extractCustomLinkage(gCfg.Custom, runIds, senderIds, providerIds, logIds)
+        : false;
+      if (!goalHasRunScope && !hasTestLevelRunScope) {
+        allGoalsSpecifyRunScope = false;
+      }
+    }
+
+    return {
+      RunIds: Array.from(runIds),
+      SenderIds: Array.from(senderIds),
+      ProviderIds: Array.from(providerIds),
+      LogIds: Array.from(logIds),
+      EventTypes: Array.from(eventTypes),
+      AllGoalsSpecifyRunScope: allGoalsSpecifyRunScope && runIds.Size > 0,
+    };
+  }
+
+  private extractCustomLinkage(
+    custom: Record<string, unknown>,
+    runIds: UUIDSet,
+    senderIds: UUIDSet,
+    providerIds: UUIDSet,
+    logIds: UUIDSet,
+  ): boolean {
+    let foundRun = false;
+    if (typeof custom['CommunicationRunID'] === 'string' && custom['CommunicationRunID'].trim().length > 0) {
+      runIds.Add(custom['CommunicationRunID'].trim());
+      foundRun = true;
+    }
+    if (Array.isArray(custom['CommunicationRunIDs'])) {
+      for (const id of custom['CommunicationRunIDs']) {
+        if (typeof id === 'string' && id.trim().length > 0) {
+          runIds.Add(id.trim());
+          foundRun = true;
+        }
+      }
+    }
+    const variantRunMap = custom['VariantRunIDs'];
+    if (typeof variantRunMap === 'object' && variantRunMap !== null && !Array.isArray(variantRunMap)) {
+      for (const val of Object.values(variantRunMap)) {
+        if (typeof val === 'string' && val.trim().length > 0) {
+          runIds.Add(val.trim());
+          foundRun = true;
+        }
+      }
+    }
+    if (typeof custom['CommunicationSenderID'] === 'string' && custom['CommunicationSenderID'].trim().length > 0) {
+      senderIds.Add(custom['CommunicationSenderID'].trim());
+    }
+    if (typeof custom['CommunicationProviderID'] === 'string' && custom['CommunicationProviderID'].trim().length > 0) {
+      providerIds.Add(custom['CommunicationProviderID'].trim());
+    }
+    if (Array.isArray(custom['CommunicationLogIDs'])) {
+      for (const id of custom['CommunicationLogIDs']) {
+        if (typeof id === 'string' && id.trim().length > 0) {
+          logIds.Add(id.trim());
+        }
+      }
+    }
+    return foundRun;
+  }
+
+  private async loadScopedCommsLogs(
+    rv: RunView,
+    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    scope: CommsSendLinkageScope,
+    options: SplitTestExecutionOptions,
+  ): Promise<UUIDMap<CommsLogProjection>> {
+    const uniqueRecordIds = Array.from(
+      new Set(exposedAssignments.map((a) => a.RecordID).filter((id): id is string => Boolean(id))),
+    );
+    const logsById = new UUIDMap<CommsLogProjection>();
+    if (uniqueRecordIds.length === 0) {
+      return logsById;
+    }
+
+    const extraClauses: string[] = [];
+    if (scope.LogIds.length > 0) {
+      extraClauses.push(`ID IN (${scope.LogIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+    }
+    if (scope.AllGoalsSpecifyRunScope && scope.RunIds.length > 0) {
+      extraClauses.push(`CommunicationRunID IN (${scope.RunIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+    }
+    if (scope.SenderIds.length === 1) {
+      extraClauses.push(`CommunicationSenderID = '${EscapeSQLString(scope.SenderIds[0])}'`);
+    }
+    const suffix = extraClauses.length > 0 ? ` AND ${extraClauses.join(' AND ')}` : '';
+
+    for (let offset = 0; offset < uniqueRecordIds.length; offset += STRATA_BATCH_SIZE) {
+      const batch = uniqueRecordIds.slice(offset, offset + STRATA_BATCH_SIZE);
+      const recordList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const logRes = await rv.RunView<CommsLogProjection>(
+        {
+          EntityName: 'MJ: Communication Logs',
+          ExtraFilter: `RecordID IN (${recordList})${suffix}`,
+          Fields: [
+            'ID',
+            'CommunicationRunID',
+            'CommunicationSenderID',
+            'CommunicationProviderID',
+            'EntityID',
+            'RecordID',
+            'CorrelationData',
+          ],
+          ResultType: 'simple',
+        },
+        options.ContextUser,
+      );
+      if (!logRes.Success) {
+        throw new Error(`Failed to load scoped communication logs: ${logRes.ErrorMessage}`);
+      }
+      for (const log of logRes.Results) {
+        if (log.ID) {
+          logsById.Set(log.ID, log);
+        }
+      }
+    }
+
+    return logsById;
   }
 
   private async buildGoalMetricInputs(
@@ -2061,8 +2280,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     goal: MJSplitTestGoalEntity,
     assignmentsByVariant: UUIDMap<MJSplitTestAssignmentEntity[]>,
     humanEvents: readonly MJEngagementEventEntity[],
-    commsActivities: readonly MJCommunicationActivityEntity[],
-    commsLogsById: UUIDMap<MJCommunicationLogEntity>,
+    commsActivities: readonly CommsActivityProjection[],
+    commsLogsById: UUIDMap<CommsLogProjection>,
     options: SplitTestExecutionOptions,
     manualGoalMetrics?: Record<string, { ConversionsCount: number; ValueSum?: number }>,
   ): Promise<VariantGoalMetricInput[]> {
@@ -2096,6 +2315,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         valueSum = matched.ValueSum;
       } else if (goal.GoalKind === 'Comms Activity') {
         const matched = this.countCommsGoalConversions(
+          splitTest,
+          variant,
           exposedAssignments,
           commsActivities,
           commsLogsById,
@@ -2143,7 +2364,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const exposedByVisitor = new UUIDMap<MJSplitTestAssignmentEntity>();
 
     for (const assignment of exposedAssignments) {
-      exposedBySubject.set(assignment.SubjectKey.toLowerCase(), assignment);
+      exposedBySubject.set(this.normalizeSubjectMapKey(assignment.SubjectKey), assignment);
       if (assignment.VisitorID) {
         exposedByVisitor.Set(assignment.VisitorID, assignment);
       }
@@ -2178,7 +2399,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         }
       }
 
-      convertedSubjects.add(matchedAssignment.SubjectKey.toLowerCase());
+      convertedSubjects.add(this.normalizeSubjectMapKey(matchedAssignment.SubjectKey));
       if (goalConfig?.ValuePropertyPath) {
         valueSum += this.extractNumericProperty(event.Properties, goalConfig.ValuePropertyPath);
       }
@@ -2216,48 +2437,58 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): MJSplitTestAssignmentEntity | undefined {
     if (event.PrincipalRecordID) {
       if (event.PrincipalEntityID) {
-        const principalKey = FormatCanonicalSubjectKey({
-          SubjectKind: 'Principal',
-          EntityID: event.PrincipalEntityID,
-          RecordID: event.PrincipalRecordID,
-        }).toLowerCase();
+        const principalKey = this.normalizeSubjectMapKey(
+          FormatCanonicalSubjectKey({
+            SubjectKind: 'Principal',
+            EntityID: event.PrincipalEntityID,
+            RecordID: event.PrincipalRecordID,
+          }),
+        );
         const byPrincipal = exposedBySubject.get(principalKey);
         if (byPrincipal) {
           return byPrincipal;
         }
-        const userWithEntityKey = FormatCanonicalSubjectKey({
-          SubjectKind: 'User',
-          EntityID: event.PrincipalEntityID,
-          RecordID: event.PrincipalRecordID,
-        }).toLowerCase();
+        const userWithEntityKey = this.normalizeSubjectMapKey(
+          FormatCanonicalSubjectKey({
+            SubjectKind: 'User',
+            EntityID: event.PrincipalEntityID,
+            RecordID: event.PrincipalRecordID,
+          }),
+        );
         const byUserWithEntity = exposedBySubject.get(userWithEntityKey);
         if (byUserWithEntity) {
           return byUserWithEntity;
         }
       }
-      const bareUserKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'User',
-        RecordID: event.PrincipalRecordID,
-      }).toLowerCase();
+      const bareUserKey = this.normalizeSubjectMapKey(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'User',
+          RecordID: event.PrincipalRecordID,
+        }),
+      );
       const byBareUser = exposedBySubject.get(bareUserKey);
       if (byBareUser) {
         return byBareUser;
       }
     }
     if (event.VisitorID) {
-      const visitorKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'Visitor',
-        VisitorID: event.VisitorID,
-      }).toLowerCase();
+      const visitorKey = this.normalizeSubjectMapKey(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'Visitor',
+          VisitorID: event.VisitorID,
+        }),
+      );
       return exposedBySubject.get(visitorKey) ?? exposedByVisitor.Get(event.VisitorID);
     }
     return undefined;
   }
 
   private countCommsGoalConversions(
+    splitTest: MJSplitTestEntity,
+    variant: MJSplitTestVariantEntity,
     exposedAssignments: readonly MJSplitTestAssignmentEntity[],
-    activities: readonly MJCommunicationActivityEntity[],
-    logsById: UUIDMap<MJCommunicationLogEntity>,
+    activities: readonly CommsActivityProjection[],
+    logsById: UUIDMap<CommsLogProjection>,
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
     windowMs: number,
   ): { ConversionsCount: number; ValueSum: number } {
@@ -2266,9 +2497,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
     const exposedBySubject = new Map<string, MJSplitTestAssignmentEntity>();
     for (const assignment of exposedAssignments) {
-      exposedBySubject.set(assignment.SubjectKey.toLowerCase(), assignment);
+      exposedBySubject.set(this.normalizeSubjectMapKey(assignment.SubjectKey), assignment);
     }
 
+    const variantConfig = this.parseVariantConfig(variant);
     const convertedSubjects = new Set<string>();
     for (const act of activities) {
       if (act.IsMachineEvent || act.EventType !== config.CommsEventType || !act.CommunicationLogID) {
@@ -2278,16 +2510,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!log || !log.EntityID || !log.RecordID) {
         continue;
       }
-      const principalKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'Principal',
-        EntityID: log.EntityID,
-        RecordID: log.RecordID,
-      }).toLowerCase();
-      const userKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'User',
-        EntityID: log.EntityID,
-        RecordID: log.RecordID,
-      }).toLowerCase();
+      if (!this.matchesCommsLogScope(log, splitTest, variant, variantConfig, config)) {
+        continue;
+      }
+      const principalKey = this.normalizeSubjectMapKey(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: log.EntityID,
+          RecordID: log.RecordID,
+        }),
+      );
+      const userKey = this.normalizeSubjectMapKey(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'User',
+          EntityID: log.EntityID,
+          RecordID: log.RecordID,
+        }),
+      );
       const matched = exposedBySubject.get(principalKey) ?? exposedBySubject.get(userKey);
       if (!matched) {
         continue;
@@ -2298,12 +2537,102 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           continue;
         }
       }
-      convertedSubjects.add(matched.SubjectKey.toLowerCase());
+      convertedSubjects.add(this.normalizeSubjectMapKey(matched.SubjectKey));
     }
     return {
       ConversionsCount: convertedSubjects.size,
       ValueSum: 0,
     };
+  }
+
+  private matchesCommsLogScope(
+    log: CommsLogProjection,
+    splitTest: MJSplitTestEntity,
+    variant: MJSplitTestVariantEntity,
+    variantConfig: MJSplitTestEntity_ISplitTestVariantConfiguration | null,
+    goalConfig: MJSplitTestEntity_ISplitTestGoalConfiguration,
+  ): boolean {
+    const custom = goalConfig.Custom;
+    const correlation = this.safeParseJson<Record<string, unknown>>(log.CorrelationData);
+
+    // If the log's CorrelationData carries an explicit SplitTestID or SplitTestVariantID, enforce it strictly.
+    if (correlation) {
+      const corrTestId = correlation['SplitTestID'];
+      if (typeof corrTestId === 'string' && corrTestId.trim().length > 0 && !UUIDsEqual(corrTestId, splitTest.ID)) {
+        return false;
+      }
+      const corrVariantId = correlation['SplitTestVariantID'];
+      if (
+        typeof corrVariantId === 'string' &&
+        corrVariantId.trim().length > 0 &&
+        !UUIDsEqual(corrVariantId, variant.ID)
+      ) {
+        return false;
+      }
+      const corrTemplateId = correlation['TemplateID'];
+      const expectedTemplateId =
+        (typeof custom?.['TemplateID'] === 'string' ? custom['TemplateID'] : undefined) ??
+        variantConfig?.TemplateID;
+      if (
+        expectedTemplateId &&
+        typeof corrTemplateId === 'string' &&
+        corrTemplateId.trim().length > 0 &&
+        !UUIDsEqual(corrTemplateId, expectedTemplateId)
+      ) {
+        return false;
+      }
+    }
+
+    if (!custom) {
+      return true;
+    }
+
+    const allowedRunIds: string[] = [];
+    if (typeof custom['CommunicationRunID'] === 'string' && custom['CommunicationRunID'].trim().length > 0) {
+      allowedRunIds.push(custom['CommunicationRunID'].trim());
+    }
+    if (Array.isArray(custom['CommunicationRunIDs'])) {
+      for (const id of custom['CommunicationRunIDs']) {
+        if (typeof id === 'string' && id.trim().length > 0) {
+          allowedRunIds.push(id.trim());
+        }
+      }
+    }
+    const variantRunMap = custom['VariantRunIDs'];
+    if (typeof variantRunMap === 'object' && variantRunMap !== null && !Array.isArray(variantRunMap)) {
+      const perVariantRun =
+        Reflect.get(variantRunMap, variant.VariantKey) ?? Reflect.get(variantRunMap, variant.ID);
+      if (typeof perVariantRun === 'string' && perVariantRun.trim().length > 0) {
+        if (!log.CommunicationRunID || !UUIDsEqual(log.CommunicationRunID, perVariantRun.trim())) {
+          return false;
+        }
+      }
+    }
+    if (allowedRunIds.length > 0) {
+      if (!log.CommunicationRunID || !allowedRunIds.some((id) => UUIDsEqual(id, log.CommunicationRunID!))) {
+        return false;
+      }
+    }
+    if (typeof custom['CommunicationSenderID'] === 'string' && custom['CommunicationSenderID'].trim().length > 0) {
+      if (!log.CommunicationSenderID || !UUIDsEqual(log.CommunicationSenderID, custom['CommunicationSenderID'].trim())) {
+        return false;
+      }
+    }
+    if (typeof custom['CommunicationProviderID'] === 'string' && custom['CommunicationProviderID'].trim().length > 0) {
+      if (
+        !log.CommunicationProviderID ||
+        !UUIDsEqual(log.CommunicationProviderID, custom['CommunicationProviderID'].trim())
+      ) {
+        return false;
+      }
+    }
+    if (Array.isArray(custom['CommunicationLogIDs']) && custom['CommunicationLogIDs'].length > 0) {
+      const allowedLogs = custom['CommunicationLogIDs'].filter((id): id is string => typeof id === 'string');
+      if (allowedLogs.length > 0 && !allowedLogs.some((id) => UUIDsEqual(id, log.ID))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private async countEntityConditionConversions(
@@ -2333,9 +2662,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!matchesEntity) {
         continue;
       }
-      const normalizedRecordId = assignment.RecordID.toLowerCase();
+      const normalizedRecordId = this.normalizeRecordIdMapKey(assignment.RecordID);
       if (!subjectByRecordId.has(normalizedRecordId)) {
-        subjectByRecordId.set(normalizedRecordId, assignment.SubjectKey.toLowerCase());
+        subjectByRecordId.set(normalizedRecordId, this.normalizeSubjectMapKey(assignment.SubjectKey));
         candidateRecordIds.push(assignment.RecordID);
       }
     }
@@ -2363,10 +2692,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         options.ContextUser,
       );
       if (!res.Success) {
-        continue;
+        throw new Error(
+          `Failed to evaluate Entity Condition goal on '${entityInfo.Name}': ${res.ErrorMessage}`,
+        );
       }
       for (const row of res.Results) {
-        const compactKey = CompositeKey.FromEntityRecord(entityInfo, row).ToCompactURLSegment().toLowerCase();
+        const compactKey = this.normalizeRecordIdMapKey(
+          CompositeKey.FromEntityRecord(entityInfo, row).ToCompactURLSegment(),
+        );
         const subjectKey = subjectByRecordId.get(compactKey);
         if (subjectKey) {
           convertedSubjects.add(subjectKey);
@@ -2378,6 +2711,28 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       ConversionsCount: convertedSubjects.size,
       ValueSum: 0,
     };
+  }
+
+  private normalizeRecordIdMapKey(recordId: string): string {
+    return UUID_SEGMENT_PATTERN.test(recordId) ? recordId.toLowerCase() : recordId;
+  }
+
+  private normalizeSubjectMapKey(subjectKey: string): string {
+    if (subjectKey.startsWith('v:')) {
+      return subjectKey.toLowerCase();
+    }
+    if (subjectKey.startsWith('p:') || subjectKey.startsWith('u:')) {
+      const firstColon = subjectKey.indexOf(':');
+      const secondColon = subjectKey.indexOf(':', firstColon + 1);
+      if (secondColon > firstColon) {
+        const entitySegment = subjectKey.slice(firstColon + 1, secondColon);
+        const recordSegment = subjectKey.slice(secondColon + 1);
+        return `${subjectKey.slice(0, firstColon + 1)}${entitySegment.toLowerCase()}:${this.normalizeRecordIdMapKey(recordSegment)}`;
+      }
+      const bareRecord = subjectKey.slice(firstColon + 1);
+      return `${subjectKey.slice(0, firstColon + 1)}${this.normalizeRecordIdMapKey(bareRecord)}`;
+    }
+    return subjectKey;
   }
 
   private extractNumericProperty(rawJson: string | null, propertyPath: string): number {

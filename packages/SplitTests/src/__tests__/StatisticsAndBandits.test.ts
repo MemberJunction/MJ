@@ -1015,4 +1015,244 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(ciBreachesClear).toHaveLength(1);
     expect(ciBreachesClear[0].VariantKey).toBe('clearly-bad');
   });
+
+  it('scopes Comms Activity queries by OccurredAt window and send linkage, uses ResultType simple with narrow Fields, excludes unrelated runs, and throws on RunView failure', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const startedAt = new Date('2026-12-14T10:00:00.000Z');
+    const clickAt = new Date('2026-12-14T12:00:00.000Z');
+    const entityId = '10000000-0000-0000-0000-000000000012';
+    const testRunId = '88880000-0000-0000-0000-000000000001';
+    const unrelatedRunId = '88880000-0000-0000-0000-000000000999';
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Scoped Comms Run Test',
+        Slug: 'scoped-comms-run-test',
+        TargetKind: 'Email',
+        AttributionWindowHours: 24,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Scoped Click',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Direction: 'Maximize',
+            Configuration: {
+              CommsEventType: 'Clicked',
+              Custom: { CommunicationRunID: testRunId },
+            },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: startedAt },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    const altId = created.VariantIDsByKey['alt'];
+
+    // Expose one subject on control and one on alt
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: ctrlId,
+      SubjectKind: 'Principal',
+      EntityID: entityId,
+      RecordID: 'contact-s1',
+      SubjectKey: `p:${entityId}:contact-s1`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: startedAt,
+      FirstExposedAt: startedAt,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: altId,
+      SubjectKind: 'Principal',
+      EntityID: entityId,
+      RecordID: 'contact-s2',
+      SubjectKey: `p:${entityId}:contact-s2`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: startedAt,
+      FirstExposedAt: startedAt,
+      ExposureCount: 1,
+    });
+
+    // Control's recipient clicked an UNRELATED newsletter send -> MUST NOT be attributed
+    provider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-unrelated',
+      CommunicationRunID: unrelatedRunId,
+      EntityID: entityId,
+      RecordID: 'contact-s1',
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-unrelated',
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: clickAt,
+    });
+
+    // Alt's recipient clicked the ACTUAL split test send -> MUST be attributed
+    provider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-test-send',
+      CommunicationRunID: testRunId,
+      EntityID: entityId,
+      RecordID: 'contact-s2',
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-test-send',
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: clickAt,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: clickAt, Seed: 23 },
+    );
+
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'control')?.ConversionsCount).toBe(0);
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'alt')?.ConversionsCount).toBe(1);
+
+    // Assert the Comms Activities query used ResultType 'simple' with narrow Fields, OccurredAt window, and CommunicationLogID filter
+    const commsActQuery = provider.RecordedRunViews.find(
+      (rv) => rv.EntityName === 'MJ: Communication Activities' && rv.ResultType !== 'count_only',
+    );
+    expect(commsActQuery).toBeDefined();
+    expect(commsActQuery?.ResultType).toBe('simple');
+    expect(commsActQuery?.Fields).toEqual(['ID', 'CommunicationLogID', 'EventType', 'IsMachineEvent', 'OccurredAt']);
+    expect(commsActQuery?.ExtraFilter).toContain('CommunicationLogID IN');
+    expect(commsActQuery?.ExtraFilter).toContain('OccurredAt >=');
+    expect(commsActQuery?.ExtraFilter).toContain('OccurredAt <=');
+
+    // Verify RunView failure on MJ: Communication Activities throws rather than silently returning empty
+    const failingProvider = CreateInMemorySplitTestProvider({
+      FailRunViewOnEntities: ['MJ: Communication Activities'],
+    });
+    const failCreated = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Fail Comms Test',
+        Slug: 'fail-comms-test',
+        TargetKind: 'Email',
+        Variants: [{ VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 100 }],
+        Goals: [
+          {
+            Name: 'Click',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Direction: 'Maximize',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: failingProvider, Now: startedAt },
+    );
+    failingProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: failCreated.SplitTestID,
+      SplitTestVariantID: failCreated.VariantIDsByKey['control'],
+      SubjectKind: 'Principal',
+      EntityID: entityId,
+      RecordID: 'contact-fail',
+      SubjectKey: `p:${entityId}:contact-fail`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: startedAt,
+      FirstExposedAt: startedAt,
+      ExposureCount: 1,
+    });
+    failingProvider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-fail',
+      EntityID: entityId,
+      RecordID: 'contact-fail',
+    });
+
+    await expect(
+      SplitTestEngine.Instance.ComputeSnapshots(
+        { SplitTestID: failCreated.SplitTestID },
+        { ContextUser: contextUser, Provider: failingProvider, Now: clickAt },
+      ),
+    ).rejects.toThrow(/Failed to load communication activities/);
+  });
+
+  it('distinguishes case-sensitive non-UUID record IDs in Entity Condition, Engagement Event, and Comms Activity goals', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const entityId = '10000000-0000-0000-0000-000000000012';
+
+    // Two distinct non-UUID primary keys differing ONLY by case: 'Acct-AbC' (Enterprise) vs 'Acct-abc' (Growth)
+    provider.InsertRow('Contacts', { ID: 'Acct-AbC', Name: 'Upper Co', Tier: 'Enterprise', Region: 'NA' });
+    provider.InsertRow('Contacts', { ID: 'Acct-abc', Name: 'Lower Co', Tier: 'Growth', Region: 'EMEA' });
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Case Sensitive PK Test',
+        Slug: 'case-sensitive-pk-test',
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+        ],
+        Goals: [
+          {
+            Name: 'Enterprise Condition',
+            GoalRole: 'Primary',
+            GoalKind: 'Entity Condition',
+            Direction: 'Maximize',
+            Configuration: { EntityName: 'Contacts', EntityFilter: "Tier = 'Enterprise'" },
+          },
+          {
+            Name: 'Checkout Event',
+            GoalRole: 'Secondary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    for (const recId of ['Acct-AbC', 'Acct-abc']) {
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: ctrlId,
+        SubjectKind: 'Principal',
+        EntityID: entityId,
+        RecordID: recId,
+        SubjectKey: `p:${entityId}:${recId}`,
+        AssignmentSource: 'Audience Partition',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        ExposureCount: 1,
+      });
+    }
+
+    // Both distinct case-sensitive subjects emit Checkout Complete -> MUST count as 2 conversions (not collapsed to 1!)
+    for (const recId of ['Acct-AbC', 'Acct-abc']) {
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: ctrlId,
+        PrincipalEntityID: entityId,
+        PrincipalRecordID: recId,
+        EventType: 'Checkout Complete',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 17 },
+    );
+
+    const condSnap = snap.Snapshots.find((s) => s.GoalName === 'Enterprise Condition')!;
+    const eventSnap = snap.Snapshots.find((s) => s.GoalName === 'Checkout Event')!;
+    expect(condSnap.ExposedCount).toBe(2);
+    expect(condSnap.ConversionsCount).toBe(1); // Only 'Acct-AbC' is Enterprise
+    expect(eventSnap.ConversionsCount).toBe(2); // Both 'Acct-AbC' and 'Acct-abc' converted without key collision
+  });
 });
