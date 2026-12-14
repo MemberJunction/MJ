@@ -160,6 +160,17 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         }
     });
 
+    it('rotates normalized copies and encoded bodies together, without displacing entries on an oversize request', () => {
+        const rotated = vi.fn();
+        const memo = new ColumnarMemo(1024, rotated);
+        expect(memo.Reserve(700)).toBe(true);
+        expect(memo.Reserve(1025)).toBe(false);
+        expect(memo.Reserve(324)).toBe(true);
+        expect(rotated).not.toHaveBeenCalled();
+        expect(memo.Reserve(1)).toBe(true);
+        expect(rotated).toHaveBeenCalledTimes(1);
+    });
+
     it('honors a zero budget and retires old entries when a new body fills the allowance', async () => {
         const first = await cacheRows([{ ID: 1 }]);
         const second = await cacheRows([{ ID: 2 }]);

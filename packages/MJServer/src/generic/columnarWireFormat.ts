@@ -1,5 +1,5 @@
 import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
-import { EntityInfo, LocalCacheManager } from '@memberjunction/core';
+import { EntityInfo, LocalCacheManager, ProviderBase } from '@memberjunction/core';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 
@@ -39,7 +39,12 @@ export const MappedViewBody = Symbol('MappedViewBody');
 
 /** Called at server startup. Standalone serializers have no cache or configuration dependency. */
 export function ConfigureColumnarMemo(budgetMiB = 0): void {
-    columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024) : undefined;
+    const configureNormalization = () => {
+        const memo = columnarMemo;
+        ProviderBase.ConfigureColumnarNormalization(memo ? bytes => memo.Reserve(bytes) : undefined);
+    };
+    columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024, configureNormalization) : undefined;
+    configureNormalization();
 }
 
 /**

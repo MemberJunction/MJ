@@ -12,7 +12,7 @@
  * IDENTITY (the server fast path costs nothing), and rows that convert are COPIES (cache-hit rows
  * can be the cache's own objects; writing Dates into them would corrupt the entry).
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { LocalCacheManager } from '../generic/localCacheManager';
 import { StripServerOnlyRunViewParams } from '../views/runView';
 import { ProviderBase } from '../generic/providerBase';
@@ -225,6 +225,8 @@ describe('NormalizeSimpleRowTypes — identity and cache safety', () => {
 });
 
 describe('Read-only columnar normalization', () => {
+    beforeEach(() => ProviderBase.ConfigureColumnarNormalization(() => true));
+    afterEach(() => ProviderBase.ConfigureColumnarNormalization());
     const timestamp = '2026-08-01T00:00:00.000Z';
     const params: RunViewParams = { EntityName: ENTITY, ResultType: 'simple', ReadOnlyColumnarResult: true };
     function read(rows: Array<Record<string, unknown>>, input = params) {
@@ -261,6 +263,24 @@ describe('Read-only columnar normalization', () => {
         expect(Object.isFrozen(read(rows, plain))).toBe(false);
         expect(read(rows, { ...params, EntityName: 'Unresolved' })).toBe(rows);
         expect(read(rows)).toBe(wire);
+    });
+
+    it('charges the converted shape and values once, releases on rotation and bypasses over-budget copies', () => {
+        const rows = [{ ID: 'a', OrderDate: timestamp }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const charges: number[] = [];
+        ProviderBase.ConfigureColumnarNormalization(size => { charges.push(size); return true; });
+        read(rows);
+        expect(charges).toEqual([]);
+        const retained = read(rows);
+        expect(read(rows)).toBe(retained);
+        expect(charges).toHaveLength(1);
+        expect(charges[0]).toBeGreaterThan(0);
+        ProviderBase.ConfigureColumnarNormalization(() => false);
+        expect(read(rows)).not.toBe(retained);
+        expect(read(rows)).not.toBe(read(rows));
+        ProviderBase.ConfigureColumnarNormalization();
+        expect(read(rows)).not.toBe(read(rows));
     });
 
     it('rejects shallow freezes, accessors, nested objects and local-time dates', () => {

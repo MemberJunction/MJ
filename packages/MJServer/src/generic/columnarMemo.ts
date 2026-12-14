@@ -25,7 +25,21 @@ export class ColumnarMemo {
     private mappedEntries = new WeakMap<ResultArray, State>();
     private estimatedBytes = 0;
 
-    constructor(private readonly budgetBytes: number) {}
+    constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
+
+    /** One process allowance covers normalized snapshots, storage and mapped tuples.
+     * Charge collected entries until rotation so no list of strong keys is needed. */
+    public Reserve(bytes: number): boolean {
+        if (bytes > this.budgetBytes) return false;
+        if (this.estimatedBytes + bytes > this.budgetBytes) {
+            this.entries = new WeakMap();
+            this.mappedEntries = new WeakMap();
+            this.estimatedBytes = 0;
+            this.onRotate?.();
+        }
+        this.estimatedBytes += bytes;
+        return true;
+    }
 
     public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
         if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) {
@@ -67,18 +81,11 @@ export class ColumnarMemo {
         }
 
         const size = bytes + dates.length * bytesPerDate;
-        // Charge even collected entries until rotation. This avoids a strong-key LRU
-        // that would pin cached rows after eviction or require GC timing for correctness.
-        if (this.estimatedBytes + size > this.budgetBytes) {
-            this.entries = new WeakMap();
-            this.mappedEntries = new WeakMap();
-            this.estimatedBytes = 0;
-        }
+        if (!this.Reserve(size)) return;
         (mapped ? this.mappedEntries : this.entries).set(rows, {
             Columns: body.Columns.slice(), RowsJSON: body.RowsJSON,
             Dates: dates, Timestamps: dates.map(date => date.getTime())
         });
-        this.estimatedBytes += size;
     }
 
     /** Accept only dense frozen records of scalars and plain dates. Never invoke a getter here. */

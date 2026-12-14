@@ -499,6 +499,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      */
     public static MinRefreshCheckIntervalMs: number = 30000;
 
+    /** @internal The server encoder supplies its per-process budget. Reconfiguration
+     * drops all normalized snapshots. Without a budget, no copies are retained. */
+    public static ConfigureColumnarNormalization(reserve?: (estimatedBytes: number) => boolean): void {
+        FrozenViewNormalization.Configure(reserve);
+    }
+
     /** When the last SUCCESSFUL refresh check's status request completed; 0 = never. */
     private _lastRefreshCheckAt: number = 0;
     /**
