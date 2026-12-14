@@ -8796,7 +8796,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             const merged = this.mergeDatasetItemDelta(cachedDataset, delta, status);
                             // A different replica can answer the delta. Never certify older
                             // or missing rows with the fresher status read from its peer.
-                            if (merged.Results.length === status.EntityUpdateDates.length &&
+                            if (this.DatasetRowCountsMatch(merged, status) &&
                                 this.findStaleDatasetItemCodes(merged, status, localDate).length === 0) {
                                 await this.CacheDataset(datasetName, itemFilters, merged);
                                 return merged;
@@ -8858,8 +8858,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const staleCodes: string[] = [];
         for (const statusEntry of status.EntityUpdateDates ?? []) {
             const matchedCached =
-                (statusEntry.EntityID ? cachedByEntityId.Get(statusEntry.EntityID) : undefined) ??
-                (statusEntry.EntityName ? cachedByEntityName.get(statusEntry.EntityName.trim().toLowerCase()) : undefined);
+                statusEntry.EntityID ? cachedByEntityId.Get(statusEntry.EntityID) :
+                    (statusEntry.EntityName ? cachedByEntityName.get(statusEntry.EntityName.trim().toLowerCase()) : undefined);
             const code = matchedCached?.Code;
             if (!code) {
                 // Status entry is not yet in cached results — cannot delta-fetch without its item code; trigger full fetch.
@@ -9079,7 +9079,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             if (checked.Has(eu.EntityID)) return false;
             checked.Add(eu.EntityID);
             const localEntity = rows.Get(eu.EntityID);
-            if (!localEntity || localEntity.Results?.length !== eu.RowCount ||
+            if (!localEntity || localEntity.Success === false || !Array.isArray(localEntity.Results) ||
+                localEntity.Results.length !== eu.RowCount ||
                 this.datasetItemIsOlder(localEntity.LatestUpdateDate, eu.UpdateDate)) {
                 return false;
             }

@@ -361,6 +361,32 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
         expect(result.LatestUpdateDate).toEqual(edited);
     });
 
+    it('does not certify an old entity ID after merging the delta of another item', async () => {
+        const edited = new Date(CACHED_AT.getTime() + 1);
+        const second = { EntityID: 'roles', EntityName: 'MJ: Roles', Code: 'Roles', Results: [], LatestUpdateDate: edited };
+        class ReplacedProvider extends TestProvider {
+            protected override supportsNativeDatasetItemDelta(): boolean { return true; }
+            public override async GetDatasetItemsByCode(): Promise<DatasetResultType> {
+                return { ...dataset(2, edited), Results: [second] };
+            }
+        }
+        const source = new ReplacedProvider();
+        const held = dataset(2);
+        held.Results[0].EntityID = 'replaced';
+        held.Results[0].LatestUpdateDate = CACHED_AT;
+        held.Results.push({ ...second, LatestUpdateDate: CACHED_AT });
+        await source.CacheDataset(DATASET, null, held);
+        const live = status(2);
+        live.LatestUpdateDate = edited;
+        live.EntityUpdateDates.push({ EntityID: second.EntityID, EntityName: second.EntityName, UpdateDate: edited, RowCount: 0 });
+        source.StatusToReturn = live;
+        source.DatasetToReturn = dataset(2, edited);
+        source.DatasetToReturn.Results.push(second);
+        const result = await source.GetAndCacheDatasetByName(DATASET);
+        expect(result.Results[0].EntityID).toBe(ENTITY_ID);
+        expect(source.DatasetFetchCount).toBe(1);
+    });
+
     it('rejects a removed item even if the remaining item matches', async () => {
         const held = dataset(2);
         held.Results.push({ ...held.Results[0], EntityID: 'removed', Code: 'Removed' });
