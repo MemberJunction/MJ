@@ -4958,24 +4958,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           return;
         }
 
-        // Apply any persisted handoff metadata (such as RunPrivacyMode or ConversationID)
-        // only when no newer live handoff has superseded bootstrap metadata.
-        if (storedItems.handoff && metadataSeq === this.handoffMetadataSeq) {
-          await this.applyHandoffSessionPayload(storedItems.handoff, {
-            fromBootstrap: true,
-            expectedHydrationSeq: hydrationSeq,
-          });
-          if (hydrationSeq !== this.sessionHydrationSeq) {
-            return;
-          }
+        // 2. Restore cached authentication first (when no open MJ Explorer tab provided a live session
+        //    and no persisted handoff carries a fresher token), keeping conversation selection separate
+        //    so any authoritative persisted or live handoff ConversationID is preserved.
+        const persistedHandoff = storedItems.handoff;
+        const handoffActive = Boolean(persistedHandoff && metadataSeq === this.handoffMetadataSeq);
+        const handoffHasFreshToken = Boolean(
+          handoffActive && persistedHandoff?.IdToken && !this.isJwtExpired(persistedHandoff.IdToken)
+        );
+        const handoffHasConversation = Boolean(
+          handoffActive && persistedHandoff?.ConversationID?.trim()
+        );
+
+        if (
+          handoffActive &&
+          (persistedHandoff?.RunPrivacyMode === 'Standard' ||
+            persistedHandoff?.RunPrivacyMode === 'EphemeralPayload')
+        ) {
+          this.RunPrivacyMode = persistedHandoff.RunPrivacyMode;
+          this.browserChannel.SetRunPrivacyMode(persistedHandoff.RunPrivacyMode);
         }
 
-        // 2. If no open MJ Explorer tab provided a live session, fall back to persisted storage
-        //    only when the stored JWT has not expired.
-        if (!syncedFromLiveTab && storedItems.auth?.IdToken) {
+        if (!syncedFromLiveTab && !handoffHasFreshToken && storedItems.auth?.IdToken) {
           if (!this.isJwtExpired(storedItems.auth.IdToken)) {
             const authToApply: PersistedAuthSession =
-              metadataSeq === this.handoffMetadataSeq
+              metadataSeq === this.handoffMetadataSeq && !handoffHasConversation
                 ? storedItems.auth
                 : { ...storedItems.auth, ActiveConversationId: undefined };
             await this.applyAuthenticatedSession(authToApply, {
@@ -4986,6 +4993,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             }
           } else {
             chromeApi.storage.local.remove('mj_ext_auth_session');
+          }
+        }
+
+        // 3. Apply authoritative persisted handoff metadata & conversation afterward,
+        //    only when no newer live handoff has superseded bootstrap metadata.
+        if (persistedHandoff && metadataSeq === this.handoffMetadataSeq) {
+          await this.applyHandoffSessionPayload(persistedHandoff, {
+            fromBootstrap: true,
+            expectedHydrationSeq: hydrationSeq,
+          });
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return;
           }
         }
       }
