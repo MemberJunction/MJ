@@ -5,6 +5,9 @@
  * Strictly adheres to MemberJunction strong-typing and PascalCase naming rules (zero `any` types).
  */
 
+/**
+ * Authenticated session credentials cached in `chrome.storage.local` for Side Panel reload continuity.
+ */
 export interface PersistedAuthSession {
   Provider: string;
   IdToken: string;
@@ -16,6 +19,9 @@ export interface PersistedAuthSession {
   ActiveConversationId?: string;
 }
 
+/**
+ * Host web-portal session state extracted from an open MemberJunction Explorer tab.
+ */
 export interface MjHostSessionExtractResult {
   Success: boolean;
   HasHostSession: boolean;
@@ -29,6 +35,9 @@ export interface MjHostSessionExtractResult {
   UserEmail?: string | null;
 }
 
+/**
+ * Single cross-application facet record card displayed inside the Side Panel context dossier.
+ */
 export interface LiveBraidedFacetItem {
   RecordID: string;
   EntityName: string;
@@ -37,6 +46,9 @@ export interface LiveBraidedFacetItem {
   Badge: string;
 }
 
+/**
+ * Grouped cross-application facet section associated with a matched entity record.
+ */
 export interface LiveBraidedFacetGroup {
   App: string;
   Header: string;
@@ -44,6 +56,9 @@ export interface LiveBraidedFacetGroup {
   Items: LiveBraidedFacetItem[];
 }
 
+/**
+ * Live page context dossier combining DOM-extracted signals with matched backend entity records and facets.
+ */
 export interface LivePageContextDossier {
   EntityType: string;
   RuleName: string;
@@ -61,6 +76,9 @@ export interface LivePageContextDossier {
   Facets: LiveBraidedFacetGroup[];
 }
 
+/**
+ * Normalized OAuth/OIDC provider entry discovered from MJAPI `/auth/providers` or `BrandProfile.OAuthProviders`.
+ */
 export interface DiscoveredAuthProviderCatalogEntry {
   Name: string;
   DisplayName?: string;
@@ -75,14 +93,23 @@ export interface DiscoveredAuthProviderCatalogEntry {
   Authority?: string;
 }
 
+/**
+ * Lightweight conversation message rendered before full `ConversationEngine` metadata hydration completes.
+ */
 export interface SyncedConversationMessage {
   ID: string;
   Role: string;
   Message: string;
 }
 
+/**
+ * Role filter tabs for the interactive DOM elements list in the Side Panel Actions view.
+ */
 export type InteractiveElementRoleFilter = 'all' | 'button' | 'link' | 'input';
 
+/**
+ * Contextual quick action rendered in the Side Panel Context tab for the active web page.
+ */
 export interface ContextualQuickActionItem {
   Id: string;
   Label: string;

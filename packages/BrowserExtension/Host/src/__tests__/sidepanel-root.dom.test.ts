@@ -385,4 +385,24 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             }
         }
     });
+
+    it('enforces declaration-level JSDoc on every exported interface and type in sidepanel-app declarations', () => {
+        const declFiles = [
+            path.resolve(__dirname, '../../sidepanel-app/chrome-extension-ambient.d.ts'),
+            path.resolve(__dirname, '../../sidepanel-app/chrome-extension-types.ts'),
+        ];
+        for (const filePath of declFiles) {
+            const content = fs.readFileSync(filePath, 'utf8');
+            const matches = Array.from(content.matchAll(/export (?:interface|type) ([A-Za-z0-9_]+)/g));
+            expect(matches.length).toBeGreaterThan(0);
+            for (const m of matches) {
+                const idx = m.index ?? 0;
+                const preceding = content.slice(Math.max(0, idx - 400), idx);
+                expect(
+                    /\/\*\*[\s\S]*?\*\/\s*$/.test(preceding),
+                    `Missing declaration-level JSDoc on ${m[1]} in ${path.basename(filePath)}`
+                ).toBe(true);
+            }
+        }
+    });
 });
