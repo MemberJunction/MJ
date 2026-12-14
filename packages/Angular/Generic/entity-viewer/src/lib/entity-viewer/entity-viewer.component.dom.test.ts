@@ -126,8 +126,13 @@ describe('Entity viewer renderer lifetime', () => {
     viewer['dynamicRendererRef']!.destroy();
     expect(second.ObservedOutputs).toBe(0);
     expect(first.ObservedOutputs).toBe(8);
+    expect(viewer['dynamicRendererRef']).toBeNull();
+    const replacement = show(viewer, cards);
+    expect(replacement).not.toBe(second);
+    expect(show(viewer, grid)).toBe(first);
     fixture.destroy();
     expect(first.ObservedOutputs).toBe(0);
+    expect(replacement.ObservedOutputs).toBe(0);
   });
 });
 

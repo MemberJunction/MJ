@@ -2768,7 +2768,18 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // Hidden renderers stay mounted. Once a renderer is destroyed, neither
     // its records nor its outputs should live on until the viewer closes.
     const outputs = new Subscription();
-    ref.onDestroy(() => outputs.unsubscribe());
+    const viewTypeId = option.viewTypeId;
+    ref.onDestroy(() => {
+      outputs.unsubscribe();
+      // Angular can remove the host independently of a context switch.
+      if (this.dynamicRendererCache.Get(viewTypeId)?.ref === ref) {
+        this.dynamicRendererCache.Delete(viewTypeId);
+      }
+      if (this.dynamicRendererRef === ref) {
+        this.dynamicRendererRef = null;
+        this.dynamicInputNames = new Set<string>();
+      }
+    });
     outputs.add(inst.recordSelected?.subscribe(r => this.onDynamicRecordSelected(r)));
     outputs.add(inst.recordOpened?.subscribe(r => this.onDynamicRecordOpened(r)));
     outputs.add(inst.configChanged?.subscribe(cfg =>
