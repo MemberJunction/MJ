@@ -251,7 +251,7 @@
       "@types/react": "19.2.13",
       "@angular/build": "21.2.23",
       "@angular-devkit/build-angular": "21.2.23",
-      "@angular/platform-server": "21.2.22",
+      "@angular/platform-server": "21.2.25",
       "@angular/ssr": "21.2.23",
       "@codemirror/state": "6.7.1",
       "@codemirror/view": "6.43.8",
