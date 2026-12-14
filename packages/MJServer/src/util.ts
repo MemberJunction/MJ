@@ -157,6 +157,13 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
     query: (sql: string, params?: PoolQueryParameters) => Promise<PoolQueryResultRows>; // case-violation-ok-legacy-back-compat: preserves TypeORM-compatible query method contract expected by external callers
   };
 
+  /** Optional per-request lookup. A single-pool deployment normally has no
+   * read-only source. Never substitute a write pool on this path. */
+  export function FindReadOnlyDataSource(dataSources: DataSourceInfo[]): QueryEnabledConnectionPool | null {
+    const source = dataSources.find(ds => ds.type === 'Read-Only');
+    return source ? ExtendConnectionPoolWithQuery(source.dataSource) : null;
+  }
+
   /**
    * Returns the read-only data source if it exists, otherwise returns the read-write data source if options is not provided or if options.allowFallbackToReadWrite is true.
    * @param dataSources 
@@ -164,11 +171,9 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * @returns 
    */
   export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): QueryEnabledConnectionPool {
-    const readOnlyDataSource = dataSources.find((ds) => ds.type === 'Read-Only');
-    if (readOnlyDataSource) {
-      return ExtendConnectionPoolWithQuery(readOnlyDataSource.dataSource);
-    } 
-    else if (!options || options.allowFallbackToReadWrite) {
+    const readOnlyDataSource = FindReadOnlyDataSource(dataSources);
+    if (readOnlyDataSource) return readOnlyDataSource;
+    if (!options || options.allowFallbackToReadWrite) {
       // default behavior for backward compatibility prior to MJ 2.22.3 where we introduced this functionality was to have a single
       // connection, so for back-compatability, if we don't have a read-only data source, we'll fall back to the read-write data source
       const readWriteDataSource = dataSources.find((ds) => ds.type === 'Read-Write');

@@ -2326,6 +2326,7 @@ describe('ConversationEngine', () => {
 
             expect(runViewParamsLog).toHaveLength(2);
             expect(runViewParamsLog[0].MaxRows).toBe(1);
+            expect(runViewParamsLog[0].SkipTotalRowCount).toBe(true);
             expect(runViewParamsLog[0].OrderBy).toBe('Sequence DESC');
             expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
             expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
@@ -2836,6 +2837,7 @@ describe('ConversationEngine', () => {
             const probe = runViewParamsLog[1];
             expect(String(probe.ExtraFilter)).toContain('Sequence < 18');
             expect(probe.MaxRows).toBe(1);
+            expect(probe.SkipTotalRowCount).toBe(true);
             // A probe must never pay for entity hydration.
             expect(probe.ResultType).toBe('simple');
         });
@@ -2907,6 +2909,7 @@ describe('ConversationEngine', () => {
             await engine.LoadDetailWindow({ ConversationID: 'conv-1', PageSize: 10 }, contextUser);
             // Over-read exists because a page of N rows can collapse to ONE session card.
             expect(runViewParamsLog[0].MaxRows).toBe(30);
+            expect(runViewParamsLog[0].SkipTotalRowCount).toBe(true);
         });
 
         it('returns an empty window and does not throw when the row read fails', async () => {
@@ -2960,6 +2963,7 @@ describe('ConversationEngine', () => {
             expect(String(expansion.ExtraFilter)).toContain('Sequence < 18');
             // Bounded so one pathological session cannot drag in the whole conversation.
             expect(expansion.MaxRows).toBe(200);
+            expect(expansion.SkipTotalRowCount).toBe(true);
 
             expect(result.Details.map(d => d.Sequence)).toEqual([16, 17, 18, 19, 20]);
             expect(result.OldestSequence).toBe(16);
