@@ -1153,7 +1153,20 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
     }
 
-    const hasExplicitHoldout = input.Variants.some((v) => v.IsHoldout === true);
+    const holdoutVariants = input.Variants.filter((v) => v.IsHoldout === true);
+    if (holdoutVariants.length > 1) {
+      throw new Error('At most one variant may have IsHoldout set to true.');
+    }
+    const controlVariants = input.Variants.filter((v) => v.IsControl === true);
+    if (controlVariants.length > 1) {
+      throw new Error('At most one variant may have IsControl set to true.');
+    }
+    const activeVariants = input.Variants.filter((v) => v.IsHoldout !== true);
+    if (activeVariants.length === 0) {
+      throw new Error('At least one non-holdout variant is required.');
+    }
+
+    const hasExplicitHoldout = holdoutVariants.length === 1;
     const needsAutoHoldout = !hasExplicitHoldout && (holdoutPct > 0 || (input.HoldoutCount ?? 0) > 0);
     if (needsAutoHoldout && seenKeys.has(DEFAULT_HOLDOUT_VARIANT_KEY)) {
       throw new Error(

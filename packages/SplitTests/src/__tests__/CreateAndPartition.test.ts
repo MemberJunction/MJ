@@ -503,4 +503,85 @@ describe('SplitTestEngine.CreateAndPartition', () => {
     expect(result.TotalAudienceCount).toBe(240);
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(240);
   });
+
+  it('rejects multiple IsHoldout or multiple IsControl variants before persisting any rows and succeeds with single explicit holdout under EnforceUniqueAssignments', async () => {
+    const provider = CreateInMemorySplitTestProvider({ EnforceUniqueAssignments: true });
+    const contextUser = CreateTestContextUser();
+    const audienceIds = Array.from(
+      { length: 20 },
+      (_, i) => `22000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`,
+    );
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Multiple Holdouts',
+          Slug: 'multiple-holdouts',
+          TargetKind: 'Email',
+          HoldoutPct: 20,
+          AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: audienceIds },
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 80 },
+            { VariantKey: 'holdout-a', Name: 'Holdout A', IsHoldout: true, TrafficWeight: 10 },
+            { VariantKey: 'holdout-b', Name: 'Holdout B', IsHoldout: true, TrafficWeight: 10 },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/At most one variant may have IsHoldout/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Multiple Controls',
+          Slug: 'multiple-controls',
+          TargetKind: 'Email',
+          Variants: [
+            { VariantKey: 'control-a', Name: 'Control A', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'control-b', Name: 'Control B', IsControl: true, TrafficWeight: 50 },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/At most one variant may have IsControl/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Holdout Only',
+          Slug: 'holdout-only',
+          TargetKind: 'Email',
+          Variants: [{ VariantKey: 'holdout-a', Name: 'Holdout A', IsHoldout: true, TrafficWeight: 100 }],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/At least one non-holdout variant/);
+
+    expect(provider.GetTableRows('MJ: Split Tests')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Lists')).toHaveLength(0);
+
+    // Single explicit IsHoldout variant partitions cleanly without duplicate assignments or duplicate holdout lists
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Single Explicit Holdout',
+        Slug: 'single-explicit-holdout',
+        TargetKind: 'Email',
+        HoldoutPct: 20,
+        AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: audienceIds },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+          { VariantKey: 'custom-holdout', Name: 'Custom Holdout', IsHoldout: true, TrafficWeight: 20 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    expect(created.HoldoutListID).toBeTruthy();
+    expect(created.HoldoutCount).toBe(4);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(20);
+    // 2 active variant lists + 1 holdout list = 3 lists total
+    expect(provider.GetTableRows('MJ: Lists')).toHaveLength(3);
+  });
 });
