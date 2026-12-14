@@ -8,7 +8,7 @@ On GitHub choose **Download raw file** and open the HTML locally. It works offli
 
 ## Implementation follow-up
 
-See [measured changes, limitations and rollout](implementation.md), [client results](client.md), [telemetry](telemetry.md) and the [implementation evidence kit](MJAPI-implementation-evidence.zip). The original study and its archive below describe the baseline.
+Open the [offline results dashboard](MJ-performance-results.html) for the current snapshot, complexity map and validation status. See [measured changes, limitations and rollout](implementation.md), [client results](client.md), [telemetry](telemetry.md) and the [implementation evidence kit](MJAPI-implementation-evidence.zip). The original study and its archive below describe the baseline.
 
 ## Recommendation
 
