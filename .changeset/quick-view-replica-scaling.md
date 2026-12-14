@@ -8,6 +8,7 @@
 "@memberjunction/geo-maps": patch
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-agents": patch
+"@memberjunction/ng-clustering": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-entity-viewer": patch
 "@memberjunction/ng-kanban": patch
@@ -103,3 +104,5 @@ Reduce preparation time for wide metadata fields when saving to structured-clone
 Index pending reads within a bounded view batch. Recheck live matches before joining an active query and preserve scheduling hooks for custom providers.
 
 Skip unused cache fingerprints and storage metadata on uncached view batches. Preserve callback registration, cache eligibility and post-processing for every result.
+
+Determine scatter plot dimensionality once per drawing pass and sort projected points by precomputed depth. Keep stable ties, custom point styling and in-place edits.
