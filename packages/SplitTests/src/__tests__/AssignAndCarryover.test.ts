@@ -1,0 +1,447 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  BuildCarryoverURL,
+  GenerateCarryoverToken,
+  SetCarryoverTokenSecret,
+  SplitTestEngine,
+  VerifyCarryoverToken,
+  VerifyCarryoverURL,
+} from '../index';
+import {
+  CreateInMemorySplitTestProvider,
+  CreateTestContextUser,
+  TEST_ENTITY_IDS,
+} from './testProviderHelper';
+
+const TEST_SECRET = 'unit-test-hmac-secret-key-2026-meridian';
+
+describe('CarryoverToken (?mj_stg=<groupId>:<variantKey>:<sig>)', () => {
+  afterEach(() => {
+    SetCarryoverTokenSecret(undefined);
+  });
+
+  it('generates and verifies canonical <groupId>:<variantKey>:<sig> tokens', () => {
+    const token = GenerateCarryoverToken('grp-q4', 'roi-angle', { Secret: TEST_SECRET });
+    const parts = token.split(':');
+    expect(parts).toHaveLength(3);
+    expect(parts[0]).toBe('grp-q4');
+    expect(parts[1]).toBe('roi-angle');
+
+    const verified = VerifyCarryoverToken(token, { Secret: TEST_SECRET });
+    expect(verified.Valid).toBe(true);
+    expect(verified.GroupID).toBe('grp-q4');
+    expect(verified.VariantKey).toBe('roi-angle');
+    expect(verified.ExpiresAtMs).toBeNull();
+  });
+
+  it('rejects tampered groupId, tampered variantKey, tampered signature, wrong secret, and malformed strings', () => {
+    const valid = GenerateCarryoverToken('grp-q4', 'roi-angle', { Secret: TEST_SECRET });
+    const [groupId, variantKey, sig] = valid.split(':');
+
+    // Tamper groupId
+    expect(VerifyCarryoverToken(`grp-other:${variantKey}:${sig}`, { Secret: TEST_SECRET })).toMatchObject({
+      Valid: false,
+      ErrorCode: 'INVALID_SIGNATURE',
+    });
+
+    // Tamper variantKey
+    expect(VerifyCarryoverToken(`${groupId}:control:${sig}`, { Secret: TEST_SECRET })).toMatchObject({
+      Valid: false,
+      ErrorCode: 'INVALID_SIGNATURE',
+    });
+
+    // Tamper signature bit
+    const flippedLast = sig.endsWith('A') ? `${sig.slice(0, -1)}B` : `${sig.slice(0, -1)}A`;
+    expect(VerifyCarryoverToken(`${groupId}:${variantKey}:${flippedLast}`, { Secret: TEST_SECRET })).toMatchObject({
+      Valid: false,
+      ErrorCode: 'INVALID_SIGNATURE',
+    });
+
+    // Wrong secret
+    expect(VerifyCarryoverToken(valid, { Secret: 'wrong-secret' })).toMatchObject({
+      Valid: false,
+      ErrorCode: 'INVALID_SIGNATURE',
+    });
+
+    // Malformed strings
+    expect(VerifyCarryoverToken('not-a-valid-token', { Secret: TEST_SECRET }).ErrorCode).toBe('MALFORMED_TOKEN');
+    expect(VerifyCarryoverToken('a:b:c:d', { Secret: TEST_SECRET }).ErrorCode).toBe('MALFORMED_TOKEN');
+  });
+
+  it('enforces TTL expiration and rejects tampered expiration timestamps while keeping 3-part wire format', () => {
+    const t0 = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const token = GenerateCarryoverToken('grp-ttl', 'variant-b', {
+      Secret: TEST_SECRET,
+      TTLHours: 2,
+      NowMs: t0,
+    });
+    expect(token.split(':')).toHaveLength(3);
+
+    // Valid at +1h
+    const ok = VerifyCarryoverToken(token, { Secret: TEST_SECRET, NowMs: t0 + 60 * 60 * 1000 });
+    expect(ok.Valid).toBe(true);
+    expect(ok.VariantKey).toBe('variant-b');
+
+    // Expired at +3h
+    const expired = VerifyCarryoverToken(token, { Secret: TEST_SECRET, NowMs: t0 + 3 * 60 * 60 * 1000 });
+    expect(expired.Valid).toBe(false);
+    expect(expired.ErrorCode).toBe('EXPIRED_TOKEN');
+
+    // Tampered expiration hex
+    const [g, v, expSig] = token.split(':');
+    const [, rawSig] = expSig.split('.');
+    const forgedFutureHex = Math.floor((t0 + 999 * 60 * 60 * 1000) / 1000).toString(16);
+    const tampered = VerifyCarryoverToken(`${g}:${v}:${forgedFutureHex}.${rawSig}`, {
+      Secret: TEST_SECRET,
+      NowMs: t0 + 3 * 60 * 60 * 1000,
+    });
+    expect(tampered.Valid).toBe(false);
+    expect(tampered.ErrorCode).toBe('INVALID_SIGNATURE');
+  });
+
+  it('builds and verifies ?mj_stg= URLs cleanly', () => {
+    const url = BuildCarryoverURL('https://meridian.test/demo?utm_source=email', 'grp-demo', 'variant-b', {
+      Secret: TEST_SECRET,
+    });
+    expect(url).toContain('mj_stg=');
+    const verified = VerifyCarryoverURL(url, { Secret: TEST_SECRET });
+    expect(verified.Valid).toBe(true);
+    expect(verified.GroupID).toBe('grp-demo');
+    expect(verified.VariantKey).toBe('variant-b');
+  });
+});
+
+describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Channel Carryover', () => {
+  afterEach(() => {
+    SetCarryoverTokenSecret(undefined);
+  });
+
+  it('preserves sticky (SplitTestID, SubjectKey) assignment and tracks confirmed non-machine exposures', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:05:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Landing Hero Test',
+        Slug: 'landing-hero-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'bold-cta', Name: 'Bold CTA', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const visitorSubject = { SubjectKind: 'Visitor' as const, VisitorID: '55555555-0000-0000-0000-000000000001' };
+
+    const first = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: visitorSubject },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+    expect(first.WasExisting).toBe(false);
+    expect(first.SubjectKey).toBe('v:55555555-0000-0000-0000-000000000001');
+
+    // Re-calling Assign returns the exact same sticky AssignmentID and VariantID
+    const second = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: visitorSubject },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(second.WasExisting).toBe(true);
+    expect(second.AssignmentID).toBe(first.AssignmentID);
+    expect(second.VariantID).toBe(first.VariantID);
+
+    // RecordExposure skips bot/machine events without incrementing ExposureCount
+    const botExposure = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: first.AssignmentID, IsMachineEvent: true, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+    expect(botExposure.Recorded).toBe(false);
+    expect(botExposure.SkippedAsMachineEvent).toBe(true);
+    expect(botExposure.ExposureCount).toBe(0);
+    expect(botExposure.FirstExposedAt).toBeNull();
+
+    // Human exposure increments ExposureCount and preserves FirstExposedAt across repeated exposures
+    const exp1 = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: first.AssignmentID, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+    expect(exp1.Recorded).toBe(true);
+    expect(exp1.ExposureCount).toBe(1);
+    expect(exp1.FirstExposedAt).toEqual(t0);
+
+    const exp2 = await SplitTestEngine.Instance.RecordExposure(
+      { SplitTestID: created.SplitTestID, Subject: visitorSubject, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(exp2.ExposureCount).toBe(2);
+    expect(exp2.FirstExposedAt).toEqual(t0);
+    expect(exp2.LastExposedAt).toEqual(t1);
+  });
+
+  it('promotes anonymous visitor assignment to principal preserving variant and setting PromotedFromVisitorID', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Checkout Promotion Test',
+        Slug: 'checkout-promotion-test',
+        TargetKind: 'Checkout',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'annual-bundle', Name: 'Annual Bundle', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    const visitorId = '66666666-0000-0000-0000-000000000001';
+    const anonAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    // Same person logs in / submits checkout as a Principal carrying AnonymousVisitorID
+    const promoted = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-promoted-1',
+        },
+        AnonymousVisitorID: visitorId,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    expect(promoted.WasPromoted).toBe(true);
+    expect(promoted.AssignmentID).toBe(anonAssign.AssignmentID);
+    expect(promoted.VariantID).toBe(anonAssign.VariantID);
+    expect(promoted.VariantKey).toBe(anonAssign.VariantKey);
+    expect(promoted.PromotedFromVisitorID).toBe(visitorId);
+    expect(promoted.SubjectKey).toBe(`p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:contact-promoted-1`);
+
+    // Subsequent principal lookups remain sticky
+    const stickyAfter = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-promoted-1',
+        },
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    expect(stickyAfter.WasExisting).toBe(true);
+    expect(stickyAfter.VariantID).toBe(anonAssign.VariantID);
+    expect(stickyAfter.PromotedFromVisitorID).toBe(visitorId);
+  });
+
+  it('carries variant across Email -> Page in the same SplitTestGroup via HMAC ?mj_stg= and rejects tampered tokens', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const groupId = '77777777-0000-0000-0000-000000000001';
+
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Q4 Launch Cross-Channel Group',
+      CohesionKey: 'q4-launch',
+      Status: 'Active',
+      Configuration: JSON.stringify({ CarryoverTokenTTLHours: 48, MissingVariantFallback: 'control' }),
+    });
+
+    const emailTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Q4 Launch Email',
+        Slug: 'q4-launch-email',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'roi-angle', Name: 'ROI Angle', TrafficWeight: 100 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    const pageTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Q4 Launch Landing Page',
+        Slug: 'q4-launch-page',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control Page', IsControl: true, TrafficWeight: 100 },
+          { VariantKey: 'roi-angle', Name: 'ROI Landing Page', TrafficWeight: 0 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    // Email recipient gets assigned roi-angle + receives signed CarryoverToken
+    const emailAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: emailTest.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-email-1',
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, CarryoverSecret: TEST_SECRET },
+    );
+    expect(emailAssign.VariantKey).toBe('roi-angle');
+    expect(emailAssign.CarryoverToken).toBeTruthy();
+    expect(emailAssign.CarryoverToken?.startsWith('q4-launch:roi-angle:')).toBe(true);
+
+    // Anonymous visitor lands on page with valid ?mj_stg= token -> MUST receive roi-angle despite 100% control weight
+    const pageAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pageTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '88888888-0000-0000-0000-000000000001' },
+        CarryoverToken: emailAssign.CarryoverToken,
+      },
+      { ContextUser: contextUser, Provider: provider, CarryoverSecret: TEST_SECRET },
+    );
+    expect(pageAssign.VariantKey).toBe('roi-angle');
+    expect(pageAssign.AssignmentSource).toBe('Group Carryover');
+    expect(pageAssign.CarryoverTokenStatus).toBe('Applied');
+
+    // Another visitor arrives with a TAMPERED token -> rejected, falls back to normal assignment (control)
+    const tamperedToken = `${emailAssign.CarryoverToken}X`;
+    const tamperedAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pageTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '88888888-0000-0000-0000-000000000002' },
+        CarryoverToken: tamperedToken,
+      },
+      { ContextUser: contextUser, Provider: provider, CarryoverSecret: TEST_SECRET },
+    );
+    expect(tamperedAssign.CarryoverTokenStatus).toBe('InvalidSignature');
+    expect(tamperedAssign.VariantKey).toBe('control');
+    expect(tamperedAssign.AssignmentSource).toBe('Hash');
+
+    // And when ThrowOnInvalidCarryoverToken is true, tampered token explicitly throws
+    await expect(
+      SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: pageTest.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: '88888888-0000-0000-0000-000000000003' },
+          CarryoverToken: tamperedToken,
+          ThrowOnInvalidCarryoverToken: true,
+        },
+        { ContextUser: contextUser, Provider: provider, CarryoverSecret: TEST_SECRET },
+      ),
+    ).rejects.toThrow(/INVALID_SIGNATURE/);
+
+    // O(1) DB-backed SplitTestGroupID carryover without a URL token for the same principal
+    const dbCarryover = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pageTest.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-email-1',
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, CarryoverSecret: TEST_SECRET },
+    );
+    expect(dbCarryover.VariantKey).toBe('roi-angle');
+    expect(dbCarryover.AssignmentSource).toBe('Group Carryover');
+    expect(dbCarryover.CarryoverTokenStatus).toBe('Applied');
+  });
+
+  it('bulk-promotes visitor assignments and merges duplicate principal assignments without double-counting', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const visitorId = '66666666-0000-0000-0000-000000000099';
+
+    const testA = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bulk Promote Test A',
+        Slug: 'bulk-promote-test-a',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'v2', Name: 'V2', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    const testB = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bulk Promote Test B',
+        Slug: 'bulk-promote-test-b',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'v2', Name: 'V2', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    // Visitor assigned & exposed on both tests
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: testA.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: testB.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    // Principal ALREADY has an assignment on testB (simulate cross-device login)
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: testB.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-bulk-1',
+        },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    const promoRes = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: visitorId,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: 'contact-bulk-1',
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    expect(promoRes.PromotedCount).toBe(1);
+    expect(promoRes.MergedCount).toBe(1);
+    expect(promoRes.AssignmentIDs).toHaveLength(2);
+
+    // Verify merged testB assignment has combined ExposureCount = 2 and PromotedFromVisitorID set
+    const testBAssignments = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((a) => a['SplitTestID'] === testB.SplitTestID);
+    expect(testBAssignments).toHaveLength(1);
+    expect(testBAssignments[0]['ExposureCount']).toBe(2);
+    expect(testBAssignments[0]['PromotedFromVisitorID']).toBe(visitorId);
+  });
+});
