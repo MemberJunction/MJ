@@ -392,6 +392,24 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
     private async normalizePayloadEvents(
         payload: CommsActivityWorkPayload,
     ): Promise<NormalizedActivityEvent[]> {
+        if (payload.Source === 'provider-webhook' && payload.RawBody) {
+            const parsed: unknown = JSON.parse(payload.RawBody);
+            if (!Array.isArray(parsed)) {
+                return [];
+            }
+            const normalizedEvents: NormalizedActivityEvent[] = [];
+            for (const item of parsed) {
+                if (item && typeof item === 'object' && 'EventType' in item) {
+                    const ev = item as NormalizedActivityEvent;
+                    normalizedEvents.push({
+                        ...ev,
+                        OccurredAt: ev.OccurredAt instanceof Date ? ev.OccurredAt : new Date(ev.OccurredAt),
+                    });
+                }
+            }
+            return normalizedEvents;
+        }
+
         const sgEntity = CommunicationEngine.Instance.Providers.find((p) => p.Name === 'SendGrid');
         if (payload.Source === 'sendgrid-webhook' && payload.RawBody) {
             let events: NormalizedActivityEvent[];

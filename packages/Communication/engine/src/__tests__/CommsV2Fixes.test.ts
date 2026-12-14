@@ -9,6 +9,7 @@
  * (Bug 4 — pluggable /comms/webhooks/:provider router via ApiRoute() — is tested in MJServer's CommsWebhookRouter.test.ts.)
  */
 import { beforeEach, describe, expect, it } from 'vitest';
+import { UUIDsEqual } from '@memberjunction/global';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import {
@@ -287,7 +288,7 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
       expect(prefs).toHaveLength(1);
       expect(prefs[0].State).toBe('Pending');
       expect(prefs[0].OptInMethod).toBe('Double');
-      expect(prefs[0].ConfirmationToken).toBe(res.ConfirmationToken);
+      expect(UUIDsEqual(String(prefs[0].ConfirmationToken), res.ConfirmationToken)).toBe(true);
       expect(prefs[0].ConfirmedAt).toBeNull();
       expect(prefs[0].ConsentText).toBe('I agree to receive the monthly newsletter.');
 

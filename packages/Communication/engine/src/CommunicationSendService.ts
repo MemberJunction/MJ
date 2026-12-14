@@ -19,6 +19,7 @@ import {
   PrincipalMessageContext,
   PrincipalRecordRef,
   ProviderCredentialsBase,
+  RecipientSendTarget,
   ResolvedEndpoint,
   SendableRecipient,
   SendingEnvelope,
@@ -939,20 +940,12 @@ export class CommunicationSendService {
       target: SendableRecipient;
       deferUntil: Date | undefined;
       deferredPayload: MessagePayload;
+      correlationData?: Record<string, unknown>;
     }> = [];
 
     for (let i = 0; i < eligibility.Sendable.length; i++) {
       const target = eligibility.Sendable[i];
-      const rawRecipient = params.Recipients.find((r) => {
-        if (r.Principal && target.Principal) {
-          return PrincipalRecordKey(r.Principal) === PrincipalRecordKey(target.Principal);
-        }
-        if (!r.Principal && !target.Principal && r.Endpoint?.Address) {
-          const norm = NormalizeEndpointAddress(r.Endpoint.Address, params.Envelope.ChannelID);
-          return norm?.NormalizedValue === target.Endpoint.NormalizedValue;
-        }
-        return false;
-      });
+      const rawRecipient = findMatchingRecipient(params.Recipients, target, params.Envelope.ChannelID);
 
       if (target.Decision === 'Deferred' || scheduledInFuture) {
         if (delegatedContext) {
@@ -981,7 +974,12 @@ export class CommunicationSendService {
             ...(rawRecipient?.PayloadOverride?.Headers ?? {}),
           },
         };
-        deferredSaves.push({ target, deferUntil, deferredPayload });
+        deferredSaves.push({
+          target,
+          deferUntil,
+          deferredPayload,
+          correlationData: rawRecipient?.CorrelationData,
+        });
         continue;
       }
 
@@ -999,6 +997,7 @@ export class CommunicationSendService {
         existingLogsByEndpoint,
         undefined,
         delegatedContext,
+        rawRecipient?.CorrelationData,
       );
       if (outcome.Status === 'Sent' || outcome.Status === 'Queued') {
         queuedCount++;
@@ -1013,18 +1012,33 @@ export class CommunicationSendService {
       const batch = deferredSaves.slice(i, i + LOG_BATCH_SIZE);
       const claims = await Promise.all(
         batch.map((item) =>
-          this.claimOrCreateCommunicationLog(
-            params,
-            sender,
-            providerEntity.ID,
-            pmt?.ID,
-            run.ID,
-            item.target,
-            'Pending',
-            contextUser,
-            item.deferredPayload,
-            existingLogsByEndpoint,
-          ),
+          item.correlationData
+            ? this.claimOrCreateCommunicationLog(
+                params,
+                sender,
+                providerEntity.ID,
+                pmt?.ID,
+                run.ID,
+                item.target,
+                'Pending',
+                contextUser,
+                item.deferredPayload,
+                existingLogsByEndpoint,
+                undefined,
+                item.correlationData,
+              )
+            : this.claimOrCreateCommunicationLog(
+                params,
+                sender,
+                providerEntity.ID,
+                pmt?.ID,
+                run.ID,
+                item.target,
+                'Pending',
+                contextUser,
+                item.deferredPayload,
+                existingLogsByEndpoint,
+              ),
         ),
       );
       for (let j = 0; j < batch.length; j++) {
@@ -1083,6 +1097,7 @@ export class CommunicationSendService {
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     preclaimedLog?: MJCommunicationLogEntity,
     delegatedContext?: ResolvedDelegatedSendContext,
+    recipientCorrelationData?: Record<string, unknown>,
   ): Promise<SendRecipientOutcome> {
     const claim = preclaimedLog
       ? { Log: preclaimedLog }
@@ -1098,6 +1113,7 @@ export class CommunicationSendService {
           undefined,
           existingLogsByEndpoint,
           delegatedContext,
+          recipientCorrelationData,
         );
     if (claim.AlreadySent) {
       return {
@@ -1160,6 +1176,12 @@ export class CommunicationSendService {
       // Assert protected compliance elements were not tampered with by hooks
       if (ComputeProtectedElementsHash(snapshot) !== expectedHash) {
         throw new Error('Protected compliance elements failed SHA-256 integrity assertion after PostProcess');
+      }
+
+      if (hookState.CorrelationDataMutations) {
+        const currentCorrelation = parseCorrelationData(log.CorrelationData);
+        const mergedWithHook = mergeCorrelationData(currentCorrelation, hookState.CorrelationDataMutations);
+        log.CorrelationData = mergedWithHook ? JSON.stringify(mergedWithHook) : log.CorrelationData;
       }
 
       const finalPayload = this.finalizePayload(
@@ -1349,6 +1371,7 @@ export class CommunicationSendService {
     CustomHeaders: Record<string, string>;
     SubjectOverride?: string;
     PreviewTextOverride?: string;
+    CorrelationDataMutations?: Record<string, unknown>;
   } {
     const state = {
       HeaderHTML: '',
@@ -1358,6 +1381,7 @@ export class CommunicationSendService {
       CustomHeaders: {} as Record<string, string>,
       SubjectOverride: undefined as string | undefined,
       PreviewTextOverride: undefined as string | undefined,
+      CorrelationDataMutations: undefined as Record<string, unknown> | undefined,
       Context: {} as PrincipalMessageContext,
     };
 
@@ -1390,6 +1414,12 @@ export class CommunicationSendService {
       RequestMutation(mutation) {
         if (mutation.Subject !== undefined) state.SubjectOverride = mutation.Subject;
         if (mutation.PreviewText !== undefined) state.PreviewTextOverride = mutation.PreviewText;
+        if (mutation.CorrelationData !== undefined) {
+          state.CorrelationDataMutations = mergeCorrelationData(
+            state.CorrelationDataMutations,
+            mutation.CorrelationData,
+          );
+        }
       },
     };
 
@@ -2653,6 +2683,7 @@ export class CommunicationSendService {
     deferredPayload?: MessagePayload,
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     delegatedContext?: ResolvedDelegatedSendContext,
+    recipientCorrelationData?: Record<string, unknown>,
   ): Promise<{
     Log?: MJCommunicationLogEntity;
     AlreadySent?: boolean;
@@ -2792,7 +2823,8 @@ export class CommunicationSendService {
     log.MessageDate = new Date();
     log.IsDryRun = Boolean(params.Envelope.DryRun);
     log.DeferredPayload = initialStatus === 'Pending' && deferredPayload ? JSON.stringify(deferredPayload) : null;
-    log.CorrelationData = params.Envelope.CorrelationData ? JSON.stringify(params.Envelope.CorrelationData) : null;
+    const mergedCorrelation = mergeCorrelationData(params.Envelope.CorrelationData, recipientCorrelationData);
+    log.CorrelationData = mergedCorrelation ? JSON.stringify(mergedCorrelation) : null;
     log.ComplianceDecision = JSON.stringify({
       Decision: target.Decision,
       Obligations: target.Obligations,
@@ -3364,7 +3396,7 @@ export class CommunicationSendService {
   }
 
   /**
-   * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= GETUTCDATE()`) created by
+   * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= nowUtc`) created by
    * quiet-hours deferrals or future `Envelope.ScheduledAt`, re-evaluates compliance eligibility,
    * and dispatches each eligible message (or marks Failed / re-defers if still in quiet hours).
    */
@@ -3372,9 +3404,10 @@ export class CommunicationSendService {
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
     batchSize = 50,
+    asOfUtc?: Date,
   ): Promise<{ Processed: number; Sent: number; Failed: number; Redeferred: number }> {
     const bookkeepingUser = CommunicationEngineBase.Instance.ContextUser ?? contextUser;
-    const claimedLogs = await this.claimDueDeferredLogs(batchSize, bookkeepingUser);
+    const claimedLogs = await this.claimDueDeferredLogs(batchSize, bookkeepingUser, asOfUtc);
     if (claimedLogs.length === 0) {
       return { Processed: 0, Sent: 0, Failed: 0, Redeferred: 0 };
     }
@@ -3536,6 +3569,7 @@ export class CommunicationSendService {
     logId: string,
     contextUser: UserInfo,
     reclaimStale = false,
+    asOfUtc?: Date,
   ): Promise<{ Result: 'claimed' | 'already-claimed' | 'failed'; Detail?: string }> {
     const provider = CommunicationEngineBase.Instance.ProviderToUse;
     if (!isSqlCapableProvider(provider)) {
@@ -3543,29 +3577,32 @@ export class CommunicationSendService {
     }
     const schema = provider.MJCoreSchemaName ?? '__mj';
     const isPostgres = provider.PlatformKey === 'postgresql';
+    const nowUtc = asOfUtc ?? new Date();
+    const nowUtcIso = nowUtc.toISOString();
+    const staleCutoffIso = new Date(nowUtc.getTime() - STALE_IN_PROGRESS_MINUTES * 60_000).toISOString();
     try {
       const claimSql = isPostgres
         ? `UPDATE "${schema}"."CommunicationLog"
-           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $3::timestamptz
            WHERE "ID" = $1
              AND ("Status" IN ('Pending', 'Failed')
                   OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
-                      AND "__mj_UpdatedAt" < NOW() - ($3 * INTERVAL '1 minute')))
+                      AND "__mj_UpdatedAt" < $4::timestamptz))
            RETURNING "ID"`
         : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
           // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
           `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
            UPDATE [${schema}].[CommunicationLog]
-           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p2 AS DATETIMEOFFSET(7))
            OUTPUT INSERTED.ID INTO @Claimed
            WHERE ID = @p0
              AND (Status IN ('Pending', 'Failed')
                   OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
-                      AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
+                      AND __mj_UpdatedAt < CAST(@p3 AS DATETIMEOFFSET(7))));
            SELECT ID FROM @Claimed;`;
       const rows = await provider.ExecuteSQL<{ ID: string }>(
         claimSql,
-        [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES],
+        [logId, reclaimStale ? 1 : 0, nowUtcIso, staleCutoffIso],
         { isMutation: true, description: 'CommunicationSendService.tryAtomicClaimLog' },
         contextUser,
       );
@@ -3578,23 +3615,25 @@ export class CommunicationSendService {
   private async claimDueDeferredLogs(
     batchSize: number,
     bookkeepingUser: UserInfo,
+    asOfUtc?: Date,
   ): Promise<MJCommunicationLogEntity[]> {
     const provider = CommunicationEngineBase.Instance.ProviderToUse;
     const rv = this.getRunView();
     if (isSqlCapableProvider(provider)) {
       const schema = provider.MJCoreSchemaName ?? '__mj';
       const isPostgres = provider.PlatformKey === 'postgresql';
+      const nowUtcIso = (asOfUtc ?? new Date()).toISOString();
       const claimDueSql = isPostgres
         ? `WITH "Due" AS (
              SELECT "ID"
              FROM "${schema}"."CommunicationLog"
-             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= NOW() AND "Direction" = 'Sending'
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'
              ORDER BY "ScheduledAt" ASC
              LIMIT $1
              FOR UPDATE
            )
            UPDATE "${schema}"."CommunicationLog" AS target
-           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $2::timestamptz
            FROM "Due"
            WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'
            RETURNING target."ID"`
@@ -3603,18 +3642,18 @@ export class CommunicationSendService {
            WITH Due AS (
              SELECT TOP (@p0) ID
              FROM [${schema}].[CommunicationLog]
-             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'
              ORDER BY ScheduledAt ASC
            )
            UPDATE target
-           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p1 AS DATETIMEOFFSET(7))
            OUTPUT INSERTED.ID INTO @Claimed
            FROM [${schema}].[CommunicationLog] target
            INNER JOIN Due ON target.ID = Due.ID;
            SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,
-        [batchSize],
+        [batchSize, nowUtcIso],
         { isMutation: true, description: 'CommunicationSendService.claimDueDeferredLogs' },
         bookkeepingUser,
       );
@@ -3763,6 +3802,50 @@ function parseDeferredPayload(raw: string | null | undefined): MessagePayload | 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Matches a sendable target back to its original `RecipientSendTarget` entry so per-recipient
+ * overrides (`PayloadOverride`, `CorrelationData`) are preserved for principals, explicit endpoint IDs,
+ * and raw addresses.
+ */
+function findMatchingRecipient(
+  recipients: ReadonlyArray<RecipientSendTarget>,
+  target: SendableRecipient,
+  channelID: string,
+): RecipientSendTarget | undefined {
+  return recipients.find((r) => {
+    if (r.Principal && target.Principal) {
+      return PrincipalRecordKey(r.Principal) === PrincipalRecordKey(target.Principal);
+    }
+    if (r.Endpoint?.CommunicationEndpointID) {
+      return UUIDsEqual(r.Endpoint.CommunicationEndpointID, target.Endpoint.CommunicationEndpointID);
+    }
+    if (!r.Principal && !target.Principal && r.Endpoint?.Address) {
+      const norm = NormalizeEndpointAddress(r.Endpoint.Address, channelID);
+      return norm?.NormalizedValue === target.Endpoint.NormalizedValue;
+    }
+    return false;
+  });
+}
+
+/**
+ * Merges base and override `CorrelationData` objects (override keys win). Returns `undefined`
+ * when both inputs are empty or absent.
+ */
+function mergeCorrelationData(
+  base: Record<string, unknown> | undefined,
+  override: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const hasBase = base && Object.keys(base).length > 0;
+  const hasOverride = override && Object.keys(override).length > 0;
+  if (!hasBase && !hasOverride) {
+    return undefined;
+  }
+  return {
+    ...(hasBase ? base : {}),
+    ...(hasOverride ? override : {}),
+  };
 }
 
 /** Reads a log's caller correlation data back into the object the caller passed. */

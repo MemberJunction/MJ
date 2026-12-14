@@ -1,6 +1,7 @@
 import {
     BaseCommunicationProvider,
     CommunicationEngineBase,
+    ConsentChangeEvent,
     CreateDraftResult,
     EvaluateEligibilityParams,
     EvaluateEligibilityResult,
@@ -20,6 +21,20 @@ import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunctio
 import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
 import { CommunicationDispatchConfig, CommunicationSendService } from "./CommunicationSendService";
+import {
+    BulkImportConsent,
+    InitiateDoubleOptIn,
+    RecordPublicConsent,
+    SyncExternalConsent,
+    type BulkImportConsentParams,
+    type BulkImportConsentResult,
+    type InitiateDoubleOptInParams,
+    type InitiateDoubleOptInResult,
+    type RecordPublicConsentParams,
+    type RecordPublicConsentResult,
+    type SyncExternalConsentOptions,
+    type SyncExternalConsentResult,
+} from "./ConsentService";
 import {
     LOCAL_JSON_COMMUNICATION_PROVIDER_NAME,
     LoadLocalJsonCommunicationProvider,
@@ -97,6 +112,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     public async ProcessDueScheduledLogs(
         contextUser?: UserInfo,
         batchSize = 50,
+        asOfUtc?: Date,
     ): Promise<{ Processed: number; Sent: number; Failed: number; Redeferred: number }> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
@@ -109,6 +125,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             user,
             (name) => this.GetProvider(name),
             batchSize,
+            asOfUtc,
         );
     }
 
@@ -243,6 +260,56 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         );
     }
 
+    /**
+     * Initiates a double opt-in flow: creates or updates a `Pending` principal preference with
+     * `OptInMethod = 'Double'`, issues a random UUIDv4 `ConfirmationToken`, and appends an
+     * immutable `MJ: Communication Consent Audit Logs` entry.
+     */
+    public async InitiateDoubleOptIn(
+        params: InitiateDoubleOptInParams,
+        contextUser?: UserInfo,
+    ): Promise<InitiateDoubleOptInResult> {
+        const user = contextUser ?? this.ContextUser;
+        return InitiateDoubleOptIn(params, user);
+    }
+
+    /**
+     * Records a public self-service consent decision (`'Opted In'` or `'Opted Out'`),
+     * writing an immutable consent audit log entry and notifying registered consent bridges.
+     */
+    public async RecordPublicConsent(
+        params: RecordPublicConsentParams,
+        contextUser?: UserInfo,
+    ): Promise<RecordPublicConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return RecordPublicConsent(params, user);
+    }
+
+    /**
+     * Ingests historical consent records in chronological `ConsentAt` order into
+     * `MJ: Communication Principal Preferences` and `MJ: Communication Consent Audit Logs`.
+     */
+    public async BulkImportConsent(
+        params: BulkImportConsentParams,
+        contextUser?: UserInfo,
+    ): Promise<BulkImportConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return BulkImportConsent(params, user);
+    }
+
+    /**
+     * Synchronizes an external consent change from a registered `BaseCommunicationConsentBridge`
+     * into MJ with timestamp recency enforcement and `OriginBridgeKey` echo-loop prevention.
+     */
+    public async SyncExternalConsent(
+        event: ConsentChangeEvent,
+        contextUser?: UserInfo,
+        options?: SyncExternalConsentOptions,
+    ): Promise<SyncExternalConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return SyncExternalConsent(event, user, options);
+    }
+
     // ── Proxied cached collections (single source of truth: CommunicationEngineBase.Instance) ──
     public get BaseMessageTypes(): MJCommunicationBaseMessageTypeEntity[] { return this.base.BaseMessageTypes; }
     public get Providers(): MJCommunicationProviderEntityExtended[] { return this.base.Providers; }
@@ -323,6 +390,12 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             const messageCopy = new Message(message);
             messageCopy.To = r.To;
             messageCopy.ContextData = r.ContextData;
+            if (r.CorrelationData || message.CorrelationData) {
+                messageCopy.CorrelationData = {
+                    ...(message.CorrelationData ?? {}),
+                    ...(r.CorrelationData ?? {}),
+                };
+            }
             const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
             results.push(result);
         }
@@ -397,6 +470,9 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             else {
                 const log = await this.base.StartLog(processedMessage, run, contextUser);
                 if (log) {
+                    if (message.CorrelationData && Object.keys(message.CorrelationData).length > 0) {
+                        log.CorrelationData = JSON.stringify(message.CorrelationData);
+                    }
                     const effectiveUser = contextUser ?? this.ContextUser;
                     const channelID = message.MessageType?.CommunicationBaseMessageTypeID;
                     const messageClass: MessageClass = message.MessageClass ?? 'Transactional';

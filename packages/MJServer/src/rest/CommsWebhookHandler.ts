@@ -44,11 +44,15 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { CheckSendGridWebhookTimestamp, VerifySendGridWebhookSignature } from '@memberjunction/communication-sendgrid';
 import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import { CommsTrackingEventBuffer, type CommsTrackingEventBufferOptions } from './CommsTrackingEventBuffer.js';
 import { CreateRouteRateLimiter } from './routeRateLimit.js';
 import { CreateCommsInboundHandler } from './CommsInboundHandler.js';
+import {
+    CreateCommsWebhookRouter,
+    type CommsWebhookProviderAdapter,
+    type DynamicWebhookProviderResolution,
+} from '../comms/CommsWebhookRouterCore.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import {
     CommsHostSecurityHeaders,
@@ -86,7 +90,9 @@ export const CONFIRMATION_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
 export interface CommsActivityWorkPayload {
     [key: string]: string | number | boolean | null | Record<string, string> | undefined;
     /** Which route produced the item. */
-    Source: 'sendgrid-webhook' | 'unsubscribe' | 'open-pixel' | 'click-redirect';
+    Source: 'sendgrid-webhook' | 'provider-webhook' | 'unsubscribe' | 'open-pixel' | 'click-redirect';
+    /** Normalized provider slug for webhook items (for example `'sendgrid'`, `'postmark'`, `'twilio'`). */
+    ProviderKey?: string;
     /** ISO 8601 time the request was received. */
     OccurredAt: string;
     /**
@@ -261,6 +267,13 @@ export interface CommsWebhookHandlerOptions {
     PreferenceElementSrc?: string;
     /** Optional CSP nonce generator override for deterministic testing. */
     GenerateNonce?: () => string;
+    /** Optional additional pluggable provider adapters for `/comms/webhooks/:provider`. */
+    WebhookProviders?: CommsWebhookProviderAdapter[];
+    /** Optional override for dynamic provider discovery in `/comms/webhooks/:provider`. */
+    ResolveDynamicWebhookProvider?: (
+        providerKey: string,
+        credentialId?: string,
+    ) => Promise<DynamicWebhookProviderResolution | null>;
 }
 
 /**
@@ -286,10 +299,6 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
             options.TrackingBuffer,
         );
 
-    const webhookLimiter = CreateRouteRateLimiter(
-        'commsWebhooks',
-        MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
-    );
     const trackingLimiter = CreateRouteRateLimiter(
         'commsTracking',
         MergeRouteRateLimit(options.RateLimit, options.TrackingRateLimit),
@@ -307,19 +316,24 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         }),
     );
 
+    // Mount pluggable provider webhooks at /comms/webhooks/:provider(/:credentialId)
+    router.use(
+        '/webhooks',
+        CreateCommsWebhookRouter({
+            ResolveWebhookKey: resolveKey,
+            PublishActivity: publishActivity,
+            NowSeconds: nowSeconds,
+            RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+            Providers: options.WebhookProviders,
+            ResolveDynamicProvider: options.ResolveDynamicWebhookProvider,
+        }),
+    );
+
     // Every response on these routes is either capability-bearing (tokens in the URL or body) or
     // per-recipient, so none of it may be cached. The element bundle overrides this below.
     router.use((_req, res, next) => {
         res.setHeader('Cache-Control', 'no-store');
         next();
-    });
-
-    const rawBodyParser = BodyParser.raw({ type: '*/*', limit: '10mb' });
-    router.post('/webhooks/sendgrid/:credentialId', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
-    });
-    router.post('/webhooks/sendgrid', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
     });
 
     router.get('/unsubscribe', unsubscribeLimiter, async (req, res) => {
@@ -414,122 +428,6 @@ export function MergeRouteRateLimit(
         if (source.maxRequests !== undefined) merged.maxRequests = source.maxRequests;
     }
     return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-async function handleSendGridWebhook(
-    req: express.Request,
-    res: express.Response,
-    resolveKey: (credentialId?: string) => Promise<string | undefined>,
-    publishActivity: (payload: CommsActivityWorkPayload) => Promise<void>,
-    nowSeconds: () => number,
-): Promise<void> {
-    const rawCredId = req.params.credentialId;
-    const credentialId = Array.isArray(rawCredId) ? rawCredId[0] : rawCredId;
-
-    const rawBodyBuf = extractRawBodyBuffer(req);
-    if (!rawBodyBuf || rawBodyBuf.length === 0) {
-        res.status(400).json({ error: 'Empty webhook body' });
-        return;
-    }
-
-    // Everything that can be checked without the key is checked first, so an unsigned or stale
-    // request never reaches the credential store (each read decrypts and writes an audit row).
-    const signature = getHeaderString(req, 'x-twilio-email-event-webhook-signature');
-    const timestamp = getHeaderString(req, 'x-twilio-email-event-webhook-timestamp');
-    if (!signature || !timestamp) {
-        res.status(401).json({ error: 'Missing SendGrid signature or timestamp header' });
-        return;
-    }
-    const timestampCheck = CheckSendGridWebhookTimestamp(timestamp, nowSeconds());
-    if (!timestampCheck.Valid) {
-        res.status(401).json({ error: timestampCheck.Reason ?? 'Invalid webhook timestamp' });
-        return;
-    }
-
-    let verificationKey: string | undefined;
-    try {
-        verificationKey = await resolveKey(credentialId);
-    } catch (ex) {
-        LogError(`[CommsWebhook] Failed to load SendGrid webhook verification key: ${ex instanceof Error ? ex.message : String(ex)}`);
-        res.status(503).json({ error: 'Failed to load webhook verification key' });
-        return;
-    }
-    if (!verificationKey) {
-        res.status(401).json({ error: 'Webhook verification key not configured' });
-        return;
-    }
-
-    const verification = VerifySendGridWebhookSignature(verificationKey, rawBodyBuf, signature, timestamp, nowSeconds());
-    if (!verification.Valid) {
-        res.status(401).json({ error: verification.Reason ?? 'Invalid webhook signature' });
-        return;
-    }
-
-    const rawBodyText = rawBodyBuf.toString('utf8');
-    let parsedArray: unknown;
-    try {
-        parsedArray = JSON.parse(rawBodyText);
-    } catch {
-        parsedArray = null;
-    }
-    if (!Array.isArray(parsedArray)) {
-        res.status(400).json({ error: 'Expected JSON array payload' });
-        return;
-    }
-
-    const MAX_QUEUE_PAYLOAD_BYTES = 180_000;
-    try {
-        const occurredAt = new Date(nowSeconds() * 1000).toISOString();
-        const headers = normalizeHeaders(req.headers);
-        if (Buffer.byteLength(rawBodyText, 'utf8') <= MAX_QUEUE_PAYLOAD_BYTES) {
-            await publishActivity({
-                Source: 'sendgrid-webhook',
-                OccurredAt: occurredAt,
-                ...(credentialId ? { CredentialID: credentialId } : {}),
-                RawBody: rawBodyText,
-                Headers: headers,
-            });
-        } else {
-            const chunks = chunkWebhookArrayByBytes(parsedArray, MAX_QUEUE_PAYLOAD_BYTES);
-            for (const chunkJson of chunks) {
-                await publishActivity({
-                    Source: 'sendgrid-webhook',
-                    OccurredAt: occurredAt,
-                    ...(credentialId ? { CredentialID: credentialId } : {}),
-                    RawBody: chunkJson,
-                    SignatureVerifiedAtIngress: true,
-                    Headers: headers,
-                });
-            }
-        }
-        res.status(202).json({ accepted: true });
-    } catch (ex) {
-        LogError(`[CommsWebhook] Failed to enqueue SendGrid webhook batch: ${ex instanceof Error ? ex.message : String(ex)}`);
-        res.status(503).json({ error: 'Failed to enqueue webhook batch' });
-    }
-}
-
-function chunkWebhookArrayByBytes(events: unknown[], maxBytes: number): string[] {
-    const chunks: string[] = [];
-    let current: unknown[] = [];
-    let currentBytes = 2; // '[]'
-
-    for (const ev of events) {
-        const serialized = JSON.stringify(ev);
-        const itemBytes = Buffer.byteLength(serialized, 'utf8') + (current.length > 0 ? 1 : 0);
-        if (current.length > 0 && currentBytes + itemBytes > maxBytes) {
-            chunks.push(JSON.stringify(current));
-            current = [ev];
-            currentBytes = 2 + Buffer.byteLength(serialized, 'utf8');
-        } else {
-            current.push(ev);
-            currentBytes += itemBytes;
-        }
-    }
-    if (current.length > 0) {
-        chunks.push(JSON.stringify(current));
-    }
-    return chunks;
 }
 
 async function handleUnsubscribe(
