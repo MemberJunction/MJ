@@ -205,7 +205,7 @@
     "prettier": "^3.3.1",
     "syncpack": "^12.3.2",
     "tsc-alias": "^1.8.16",
-    "turbo": "^2.7.3",
+    "turbo": "^2.9.14",
     "typedoc": "~0.28.0",
     "typedoc-plugin-missing-exports": "~4.1.0",
     "typescript": "5.9.3",
