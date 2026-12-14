@@ -1,7 +1,7 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { AssertClientInputWritableForUser, CompositeKey, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
-import { SafeJSONParse, ValuesEqual } from '@memberjunction/global';
+import { AssertClientInputWritableForUser, CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
+import { SafeJSONParse, UUIDsEqual, ValuesEqual } from '@memberjunction/global';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ProjectValuesForCaller } from '../generic/fieldSecurityTransport.js';
@@ -154,6 +154,8 @@ export class TransactionResolver extends ResolverBase {
                 entityObjects.push(await md.GetEntityObject(item.EntityName, user));
             }
             this.AssertNetworkInputWritable(group, entityObjects, user);
+            this.AssertNetworkVariablesLinkNewRecords(group, entityObjects);
+            this.AssertNetworkUseFieldsWritable(group, entityObjects, user);
             this.AddNetworkVariables(group, entityObjects, tg);
 
             for (const [index, item] of group.Items.entries()) {
@@ -273,14 +275,170 @@ export class TransactionResolver extends ResolverBase {
     }
 
     /**
+     * Accepts a network caller's transaction variables only when they link a new record to the
+     * records that refer to it:
+     *
+     * - each `Define` reads a primary key field of an item the group creates;
+     * - each `Use` has a `Define` of the same name;
+     * - each `Use` writes a foreign key field of a different item that the group creates, either a
+     *   direct foreign key to the `Define` item's entity and key field or a polymorphic foreign key
+     *   (`EntityIDFieldName`) whose sibling entity-ID field in the `Use` item's payload matches the
+     *   `Define` item's entity.
+     *
+     * Any other variable refuses the group before any item is saved.
+     */
+    protected AssertNetworkVariablesLinkNewRecords(group: TransactionInputType, entityObjects: BaseEntity[]): void {
+        const variables = group.Variables ?? [];
+        const defines = variables.filter((v) => v.Type === TransactionVariableType.Define);
+        for (const def of defines) {
+            this.assertDefineReadsNewPrimaryKey(def, group, entityObjects);
+        }
+        for (const useVar of variables.filter((v) => v.Type === TransactionVariableType.Use)) {
+            if (group.Items[useVar.ItemIndex]?.OperationType !== TransactionOperationType.Create) {
+                this.refuseVariable(useVar, 'a Use must write an item that the group creates');
+            }
+            const matches = defines.filter((d) => this.sameVariableName(d.Name, useVar.Name));
+            if (matches.length === 0) {
+                this.refuseVariable(useVar, 'it has no Define');
+            }
+            for (const def of matches) {
+                this.assertUseWritesForeignKeyTo(useVar, def, group, entityObjects);
+            }
+        }
+    }
+
+    /** Refuses a `Use` on a field the caller may not set when creating a record. */
+    protected AssertNetworkUseFieldsWritable(group: TransactionInputType, entityObjects: BaseEntity[], user: UserInfo): void {
+        for (const useVar of (group.Variables ?? []).filter((v) => v.Type === TransactionVariableType.Use)) {
+            const entityInfo = entityObjects[useVar.ItemIndex]?.EntityInfo;
+            const field = this.findVariableField(entityObjects[useVar.ItemIndex], useVar);
+            if (!entityInfo || !field) {
+                this.refuseVariable(useVar, 'it names no field of its item');
+            }
+            if (!entityInfo.IsFieldCreatableByUser(field.Name, user)) {
+                this.refuseVariable(useVar, 'the caller may not set this field on create');
+            }
+        }
+    }
+
+    /** Refuses a `Define` that does not read a primary key field of an item the group creates. */
+    private assertDefineReadsNewPrimaryKey(def: TransactionVariableInputType, group: TransactionInputType, entityObjects: BaseEntity[]): void {
+        const item = group.Items[def.ItemIndex];
+        if (!item || item.OperationType !== TransactionOperationType.Create) {
+            this.refuseVariable(def, 'a Define must read an item that the group creates');
+        }
+        const field = this.findVariableField(entityObjects[def.ItemIndex], def);
+        if (!field?.IsPrimaryKey) {
+            this.refuseVariable(def, 'a Define must read a primary key field');
+        }
+    }
+
+    /** Refuses a `Use` that does not write a direct or polymorphic foreign key of another item to the `Define` item's entity. */
+    private assertUseWritesForeignKeyTo(
+        useVar: TransactionVariableInputType,
+        def: TransactionVariableInputType,
+        group: TransactionInputType,
+        entityObjects: BaseEntity[],
+    ): void {
+        if (useVar.ItemIndex === def.ItemIndex) {
+            this.refuseVariable(useVar, 'a Use must write a different item than its Define');
+        }
+        const useEntity = entityObjects[useVar.ItemIndex];
+        const field = this.findVariableField(useEntity, useVar);
+        const defineEntity = entityObjects[def.ItemIndex]?.EntityInfo;
+        const defineField = this.findVariableField(entityObjects[def.ItemIndex], def);
+        if (!field || !defineEntity) {
+            this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity?.Name ?? 'the Define item'}'`);
+        }
+        if (field.RelatedEntityID && UUIDsEqual(field.RelatedEntityID, defineEntity.ID)) {
+            if (field.RelatedEntityFieldName && defineField && field.RelatedEntityFieldName.trim().toLowerCase() !== defineField.Name.trim().toLowerCase()) {
+                this.refuseVariable(useVar, 'a Use must write a foreign key field that relates to the field its Define reads');
+            }
+            return;
+        }
+        if (this.matchesPolymorphicForeignKey(field, useVar, group, useEntity, defineEntity)) {
+            return;
+        }
+        this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity.Name}'`);
+    }
+
+    /**
+     * True when `field` declares a polymorphic foreign key (`EntityIDFieldName`) whose sibling
+     * entity-ID field on the `Use` item carries `defineEntity.ID` in the item's payload and is not
+     * set by another `Use` variable.
+     */
+    private matchesPolymorphicForeignKey(
+        field: EntityFieldInfo,
+        useVar: TransactionVariableInputType,
+        group: TransactionInputType,
+        useEntity: BaseEntity | undefined,
+        defineEntity: EntityInfo,
+    ): boolean {
+        const entityIdFieldName = field.EntityIDFieldName?.trim();
+        if (!entityIdFieldName || !useEntity?.EntityInfo) {
+            return false;
+        }
+        const siblingField = this.findFieldByCodeNameOrName(useEntity.EntityInfo, entityIdFieldName);
+        if (!siblingField) {
+            return false;
+        }
+        const siblingSetByUse = (group.Variables ?? []).some((v) =>
+            v.Type === TransactionVariableType.Use &&
+            v.ItemIndex === useVar.ItemIndex &&
+            this.findVariableField(useEntity, v)?.Name === siblingField.Name
+        );
+        if (siblingSetByUse) {
+            return false;
+        }
+        const payload = SafeJSONParse<Record<string, unknown>>(group.Items[useVar.ItemIndex]?.EntityObjectJSON);
+        if (!payload || typeof payload !== 'object') {
+            return false;
+        }
+        let rawValue: unknown = undefined;
+        for (const [key, value] of Object.entries(payload)) {
+            if (this.findFieldByCodeNameOrName(useEntity.EntityInfo, key)?.Name === siblingField.Name) {
+                rawValue = value;
+            }
+        }
+        return typeof rawValue === 'string' && rawValue.trim().length > 0 && UUIDsEqual(rawValue, defineEntity.ID);
+    }
+
+    /** The entity field a variable names, by name or code name. */
+    private findVariableField(entity: BaseEntity | undefined, variable: TransactionVariableInputType): EntityFieldInfo | undefined {
+        if (!entity?.EntityInfo || !variable.FieldName) {
+            return undefined;
+        }
+        return this.findFieldByCodeNameOrName(entity.EntityInfo, variable.FieldName);
+    }
+
+    /** A field by its code name, else by its name (trimmed, any case). */
+    private findFieldByCodeNameOrName(entityInfo: EntityInfo, key: string): EntityFieldInfo | undefined {
+        return (entityInfo.Fields ?? []).find((f) => f.CodeName === key) ?? entityInfo.FieldByName(key);
+    }
+
+    /** Variable names match the way the transaction group matches them: trimmed, any case. */
+    private sameVariableName(a: string, b: string): boolean {
+        return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    }
+
+    private refuseVariable(variable: TransactionVariableInputType, reason: string): never {
+        throw new Error(`Transaction variable "${variable.Name}" (${variable.Type} on item ${variable.ItemIndex}, field '${variable.FieldName}') was refused: ${reason}.`);
+    }
+
+    /**
      * Adds the network payload's variables to the group, mapping each one's item index to the entity
-     * object built for that item.
+     * object built for that item and its field name to the entity's own field name, which the group
+     * uses to read and write the value.
      */
     protected AddNetworkVariables(group: TransactionInputType, entityObjects: BaseEntity[], tg: TransactionGroupBase): void {
         for (const networkVar of group.Variables ?? []) {
             if (networkVar.ItemIndex >= 0 && networkVar.ItemIndex < entityObjects.length) {
                 const entityObject = entityObjects[networkVar.ItemIndex];
-                tg.AddVariable(new TransactionVariable(networkVar.Name, entityObject, networkVar.FieldName, networkVar.Type));
+                const field = this.findVariableField(entityObject, networkVar);
+                if (!field) {
+                    this.refuseVariable(networkVar, 'it names no field of its item');
+                }
+                tg.AddVariable(new TransactionVariable(networkVar.Name, entityObject, field.Name, networkVar.Type));
             }
             else {
                 throw new Error(`TransactionResolver::ExecuteTransactionGroup --- Error\n\n' + 'Invalid ItemIndex ${networkVar.ItemIndex} in TransactionVariable "${JSON.stringify(networkVar)}"`);
