@@ -12,6 +12,7 @@ import { CreateCompressionAndEtagMiddleware, PrecompressedResponseCache } from '
 const codec = vi.hoisted(() => ({
     Jobs: new Array<(error?: Error) => void>(),
     SyncLevels: new Array<number>(),
+    SyncOutputs: new Array<Buffer>(),
     Starts: 0,
     Hold: false,
     Throw: false,
@@ -22,7 +23,7 @@ vi.mock('node:zlib', async importOriginal => {
         ...real,
         brotliCompressSync(body: Buffer, opts: zlib.BrotliOptions) {
             codec.SyncLevels.push(Number(opts.params?.[real.constants.BROTLI_PARAM_QUALITY]));
-            return real.brotliCompressSync(body, opts);
+            return codec.SyncOutputs.shift() ?? real.brotliCompressSync(body, opts);
         },
         gzipSync(body: Buffer, opts: zlib.ZlibOptions) {
             codec.SyncLevels.push(Number(opts.level));
@@ -55,6 +56,7 @@ describe('Response compression over HTTP', () => {
         codec.Jobs.length = 0;
         codec.Starts = 0;
         codec.SyncLevels.length = 0;
+        codec.SyncOutputs.length = 0;
         codec.Hold = false;
         codec.Throw = false;
         cache = new PrecompressedResponseCache();
@@ -154,6 +156,56 @@ describe('Response compression over HTTP', () => {
         expect(accepted).toBe(false);
         expect(written).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
         expect(ended).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+    });
+
+    it.each([
+        { encoding: 'br', maxConcurrent: 0 },
+        { encoding: 'gzip', maxConcurrent: 0 },
+        { encoding: 'br', maxConcurrent: 1 },
+        { encoding: 'gzip', maxConcurrent: 1 },
+    ])('retains only the encoded bytes for $encoding with maxConcurrent=$maxConcurrent', async ({ encoding, maxConcurrent }) => {
+        await listen({ maxConcurrent, asyncMinBytes: 1 });
+        const first = await request('/small', encoding);
+        const key = `${first.etag}:${encoding}`;
+        const cached = cache.Get(key);
+        expect(cached).toBeDefined();
+        expect(cached!.buffer.byteLength).toBe(cached!.byteLength);
+        expect(cache.TotalBytes).toBe(cached!.byteLength);
+        expect(cache.Size).toBe(1);
+        expect((await request('/small', encoding)).body).toBe(first.body);
+        expect(cache.Get(key)).toBe(cached);
+        expect(await request('/small', encoding, first.etag)).toMatchObject({ status: 304, body: '' });
+        expect(codec.SyncLevels).toHaveLength(maxConcurrent === 0 ? 1 : 0);
+    });
+
+    it.each([0, 7])('keeps exact output and detaches a codec slice at offset %i', async offset => {
+        await listen({ maxConcurrent: 0 });
+        const body = JSON.stringify({ data: large.slice(0, 2048) });
+        const encoded = zlib.brotliCompressSync(Buffer.from(body), {});
+        const result = Buffer.alloc(encoded.length + offset).subarray(offset);
+        encoded.copy(result);
+        codec.SyncOutputs.push(result);
+        const first = await request('/small');
+        const retained = cache.Get(`${first.etag}:br`);
+        expect(retained).toEqual(encoded);
+        expect(retained === result).toBe(offset === 0);
+        expect(retained!.buffer.byteLength).toBe(encoded.length);
+        if (offset) result.fill(0);
+        expect((await request('/small')).body).toBe(body);
+    });
+
+    it('forwards an oversized codec result without copying or admitting it', async () => {
+        await listen({ maxConcurrent: 0 });
+        const result = Buffer.alloc(8 * 1024 * 1024 + 2).subarray(1);
+        const copy = vi.spyOn(result, 'copy');
+        codec.SyncOutputs.push(result);
+        const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+            http.get({ host: '127.0.0.1', port, path: '/small', agent: false, headers: { 'Accept-Encoding': 'br' } },
+                resolve).on('error', reject);
+        });
+        expect((await buffer(response)).byteLength).toBe(result.length);
+        expect(cache.Size).toBe(0);
+        expect(copy).not.toHaveBeenCalled();
     });
 
     it('shares exact bodies and preserves independent callbacks, gzip and conditional reads', async () => {

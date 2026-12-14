@@ -4,6 +4,7 @@
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-agents": patch
+"@memberjunction/ng-conversations": patch
 "@memberjunction/redis-provider": patch
 "@memberjunction/server": patch
 ---
@@ -43,3 +44,7 @@ Send the Redis slot script once per standalone pipeline and use its digest for s
 Apply batched row updates to warm Redis peers in a single ordered pass. Preserve the single-change path, expiration and eviction when a normalized key is ambiguous.
 
 Keep dense rows compact on checked view refreshes between tabs, honor local cache opt-outs and reject incomplete checked batches. Reduce the size of batch view requests while keeping the ordinary result metadata intact.
+
+Retain only the bytes of a compressed HTTP response in the middleware cache. Avoid keeping a full codec allocation alive for each small response while preserving the original encoding, validators and shared cache hits.
+
+Limit conversation search results to the fields used in the panel. Resolve conversation visibility once per search, keep task ownership separate, and skip unused database totals.

@@ -93,6 +93,22 @@ export class PrecompressedResponseCache {
     }
 }
 
+/**
+ * A small zlib result can be a slice of an entire output chunk. Keep only the bytes
+ * we charge to the LRU. Buffer.from can retain a shared slab for small copies.
+ * Only middleware-owned results are compacted, so public Set still stores its input.
+ */
+function cacheCodecOutput(cache: PrecompressedResponseCache, key: string, compressed: Buffer): void {
+    if (compressed.byteLength > MAX_PRECOMPRESSED_ENTRY_BYTES) return;
+    if (compressed.buffer.byteLength === compressed.byteLength) {
+        cache.Set(key, compressed);
+        return;
+    }
+    const retained = Buffer.alloc(compressed.byteLength);
+    compressed.copy(retained);
+    cache.Set(key, retained);
+}
+
 /** Shared process-wide pre-compressed response buffer cache used by {@link CreateCompressionAndEtagMiddleware}. */
 export const SharedPrecompressedResponseCache = new PrecompressedResponseCache();
 
@@ -340,7 +356,7 @@ class ResponseCompressionQueue {
 
     private deliver(job: CompressionJob, error: Error | null, bytes?: Buffer): void {
         if (!error && bytes && job.CacheKey && job.Receivers.some(r => !r.Response.destroyed)) {
-            this.cache.Set(job.CacheKey, bytes);
+            cacheCodecOutput(this.cache, job.CacheKey, bytes);
         }
         for (const receiver of job.Receivers) receiver.Complete(error, bytes);
     }
@@ -577,7 +593,7 @@ export function CreateCompressionAndEtagMiddleware(
                     const compressed = negotiated === 'br'
                         ? brotliCompressSync(body, brotliOptions(body.length, fast ? OVERFLOW_LEVEL : BROTLI_DYNAMIC_QUALITY))
                         : gzipSync(body, { level: fast ? OVERFLOW_LEVEL : GZIP_DEFAULT_LEVEL });
-                    if (key) cache.Set(key, compressed);
+                    if (key) cacheCodecOutput(cache, key, compressed);
                     return finish(compressed);
                 }
             }
