@@ -14,7 +14,6 @@
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "internalChecksFilter": "strict",
   "platformAutomerge": false,
-  "postUpdateOptions": ["pnpmDedupe"],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "description": "Security fixes skip the weekly schedule and the release-age wait, open at once, and raise the declared floor so a consumer cannot keep resolving the vulnerable version. pnpm applies its own release-age wait, so toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates (below) makes the security PR add the fixed version to minimumReleaseAgeExclude in pnpm-workspace.yaml. Tier 1: a person approves.",

@@ -1927,7 +1927,45 @@ app-duplicate-detection-resource {
     cursor: not-allowed;
 }
 
-/* ---- Responsive: Merge Confirm ---- */
+/* ---- Responsive: Mobile Layout & Merge Confirm ---- */
+
+@media (max-width: 768px) {
+    .kh-doc-select {
+        min-width: 0;
+        max-width: 100%;
+        flex: 1 1 180px;
+    }
+
+    .threshold-controls {
+        flex-direction: column;
+        gap: 14px;
+    }
+
+    .reasoning-group {
+        padding-left: 0;
+        padding-top: 12px;
+        border-left: none;
+        border-top: 1px solid var(--mj-border-subtle);
+    }
+
+    .kpi-strip {
+        flex-wrap: wrap;
+    }
+
+    .kpi-card {
+        min-width: calc(50% - 6px);
+    }
+
+    .filter-bar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .comparison-panel {
+        width: 100vw;
+        max-width: 100vw;
+    }
+}
 
 @media (max-width: 600px) {
     .merge-confirm-panel {
