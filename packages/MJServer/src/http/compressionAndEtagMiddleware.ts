@@ -33,6 +33,8 @@ export type NegotiatedEncoding = 'br' | 'gzip' | 'identity';
 // Restrict the native path to the size class exercised by the wide-response
 // replay (68–161 kB). Leave small replies and large transfers on Buffer sends.
 const MIN_NATIVE_BYTES = 64 * 1024;
+// 256 KiB is the first power of two above the largest measured codec
+// result (161 kB). Avoid moving larger unmeasured responses to the JS heap.
 const MAX_NATIVE_BYTES = 256 * 1024;
 const codecInsert = Symbol('middleware-owned compressed output');
 const codecRead = Symbol('read for HTTP');
