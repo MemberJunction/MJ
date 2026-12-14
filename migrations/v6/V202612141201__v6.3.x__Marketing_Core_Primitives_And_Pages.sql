@@ -29533,9 +29533,10 @@ LEFT OUTER JOIN
   ON
     [m].[ResourceTypeID] = MJResourceType_ResourceTypeID.[ID]
 GO
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_UI]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_Integration]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] TO [cdp_Developer], [cdp_Integration];
 
 /* Base View Permissions SQL for MJ: Magic Link Invites */
 -----------------------------------------------------------------
@@ -29547,9 +29548,10 @@ GRANT SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] TO [cdp_UI], [cdp
 -- This file should NOT be edited by hand.
 -----------------------------------------------------------------
 
+REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_UI]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_Developer]
 REVOKE SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] FROM [cdp_Integration]
-GRANT SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
+GRANT SELECT ON [${flyway:defaultSchema}].[vwMagicLinkInvites] TO [cdp_Developer], [cdp_Integration];
 
 /* spCreate SQL for MJ: Magic Link Invites */
 -----------------------------------------------------------------
