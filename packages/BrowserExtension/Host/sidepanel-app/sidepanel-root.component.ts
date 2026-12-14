@@ -2020,6 +2020,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
   private handoffMetadataSeq = 0;
+  private managedPolicyLoadSeq = 0;
   private requestedExposureMode: RealtimeChannelExposure = 'state';
   private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
 
@@ -2162,8 +2163,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async initializeMdmAndSession(): Promise<void> {
     const initSeq = ++this.sessionHydrationSeq;
-    await this.loadManagedPolicyFromChromeStorage();
-    this.applyMdmPolicyPrecedence();
+    const applied = await this.loadManagedPolicyFromChromeStorage();
+    if (applied) {
+      this.applyMdmPolicyPrecedence();
+    }
     if (initSeq !== this.sessionHydrationSeq) {
       this.IsBootstrapped = true;
       this.cdr.markForCheck();
@@ -2174,6 +2177,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public ngOnDestroy(): void {
     this.tabActivatedEpoch += 1;
+    this.managedPolicyLoadSeq += 1;
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
     this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
@@ -3495,14 +3499,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.browserChannel.SetAdapter(adapter);
   }
 
-  private async loadManagedPolicyFromChromeStorage(): Promise<void> {
+  private async loadManagedPolicyFromChromeStorage(): Promise<boolean> {
+    const loadSeq = ++this.managedPolicyLoadSeq;
     const chromeApi = this.getChromeApi();
     if (!chromeApi?.storage?.managed) {
-      return;
+      return true;
     }
     try {
-      const policy = await new Promise<EnterpriseManagedPolicy | null>((resolve) => {
+      const policy = await new Promise<EnterpriseManagedPolicy | null>((resolve, reject) => {
         chromeApi.storage!.managed!.get(null, (items) => {
+          if (chromeApi.runtime?.lastError?.message) {
+            reject(new Error(chromeApi.runtime.lastError.message));
+            return;
+          }
           if (!items || typeof items !== 'object' || Object.keys(items).length === 0) {
             resolve(null);
             return;
@@ -3527,9 +3536,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           resolve(sanitized);
         });
       });
+      if (loadSeq !== this.managedPolicyLoadSeq) {
+        return false;
+      }
       this.ManagedPolicy = policy;
+      return true;
     } catch {
+      if (loadSeq !== this.managedPolicyLoadSeq) {
+        return false;
+      }
       this.ManagedPolicy = null;
+      return true;
     }
   }
 
@@ -4264,7 +4281,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     chromeApi.storage?.onChanged?.addListener((changes, areaName) => {
       if (areaName === 'managed') {
         const prevSuppressed = this.isPerceptionSuppressed();
-        void this.loadManagedPolicyFromChromeStorage().then(() => {
+        void this.loadManagedPolicyFromChromeStorage().then((applied) => {
+          if (!applied) {
+            return;
+          }
           this.applyMdmPolicyPrecedence();
           if (prevSuppressed && !this.isPerceptionSuppressed()) {
             void this.ScanActiveTab();

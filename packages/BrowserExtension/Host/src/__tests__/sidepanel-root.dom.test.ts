@@ -2598,4 +2598,56 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('discards superseded initialization and failure managed-policy callbacks', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const callbacks: Array<(p?: { LockedExposureCeiling?: 'none' | 'state' }) => void> = [];
+        let changed!: (changes: object, area: string) => void;
+        let lastErr: { message?: string } | undefined;
+        vi.stubGlobal('chrome', {
+            runtime: {
+                get lastError() {
+                    return lastErr;
+                },
+            },
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                managed: { get: (_keys: null, cb: (typeof callbacks)[number]) => callbacks.push(cb) },
+                onChanged: { addListener: (cb: typeof changed) => { changed = cb; } },
+            },
+        });
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            const bootPromise = (
+                Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>
+            ).call(panel);
+
+            // Live managed update supersedes initialization read
+            changed({}, 'managed');
+            expect(callbacks).toHaveLength(2);
+
+            // Live update resolves with restrictive policy
+            callbacks[1]({ LockedExposureCeiling: 'none' });
+            await vi.waitFor(() => expect(panel.ExposureMode).toBe('none'));
+
+            // Superseded initialization read fails with runtime.lastError -> must NOT clear ManagedPolicy
+            lastErr = { message: 'Managed storage read failed' };
+            callbacks[0](undefined);
+            lastErr = undefined;
+            await bootPromise;
+
+            expect(panel.ManagedPolicy?.LockedExposureCeiling).toBe('none');
+            expect(panel.ExposureMode).toBe('none');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });
