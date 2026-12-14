@@ -6,14 +6,14 @@ import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 let columnarMemo: ColumnarMemo | undefined;
 const fieldMapper = new FieldMapper();
 
-/** Avoid normalization cache work when this response cannot use the tuple cache. */
+/** Avoid normalization cache work when this response cannot reuse encoded data. */
 export function CanMemoizeMappedView(entity: EntityInfo | undefined): boolean {
     return !!columnarMemo && !!entity?.Fields &&
         !entity.Fields.some(field => field.Encrypt || field.IsBinaryFieldType);
 }
 
 /**
- * Only the columnar view resolver requests this representation. A regular view
+ * The columnar view resolver requests this representation. A regular view
  * renames fields before encoding, whereas cache checks use storage names.
  * Keep the copy and rename inside the encoder so a hit skips both operations.
  * A request that needs API redaction must still take the normal copy/filter path.
@@ -34,6 +34,37 @@ export function PrepareMappedView(
     }, true);
 }
 
+type ViewRow = Record<string, unknown>;
+
+/**
+ * Both wire formats copy and map the same protected result. Defer the work
+ * until the resolver knows the final entity metadata and starts its timer.
+ */
+export function PrepareMappedWireView(rows: readonly ViewRow[], entity: EntityInfo | undefined) {
+    const memo = columnarMemo;
+    const columnar = PrepareMappedView(rows, entity);
+    if (!memo || !columnar) return undefined;
+
+    return {
+        Columnar: columnar,
+        Rows<T extends { Data: string }>(
+            current: EntityInfo | undefined,
+            encode: (mapped: ViewRow[]) => T[],
+            bind: (row: ViewRow, data: string) => T,
+        ): T[] {
+            const serialize = () => encode(rows.map(row => fieldMapper.MapFields({ ...row })!));
+            // A hit reads the current primary keys from the source, which is
+            // equivalent to the mapped copy only for names untouched in both
+            // directions. Preserve alias collisions and missing-key semantics.
+            if (!CanMemoizeMappedView(current) || current?.PrimaryKeys?.some(({ Name }) =>
+                fieldMapper.MapFieldName(Name) !== Name || fieldMapper.ReverseMapFieldName(Name) !== Name)) {
+                return serialize();
+            }
+            return memo.GetOrEncodeRows(rows, serialize, bind);
+        }
+    };
+}
+
 /** Internal transport only. Keep the serializer off the provider's shared result. */
 export const MappedViewBody = Symbol('MappedViewBody');
 
@@ -41,7 +72,7 @@ export const MappedViewBody = Symbol('MappedViewBody');
 export function ConfigureColumnarMemo(budgetMiB = 0): void {
     const configureNormalization = () => {
         const memo = columnarMemo;
-        ProviderBase.ConfigureColumnarNormalization(memo ? bytes => memo.Reserve(bytes) : undefined);
+        ProviderBase.ConfigureColumnarNormalization(memo ? (bytes, rows) => memo.Reserve(bytes, rows) : undefined);
     };
     columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024, configureNormalization) : undefined;
     configureNormalization();

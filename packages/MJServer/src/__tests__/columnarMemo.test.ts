@@ -171,6 +171,24 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         expect(rotated).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the source normalization when its encoded body cannot fit beside it', async () => {
+        const rows = await cacheRows([{ ID: 1 }]);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: 'x'.repeat(220) }));
+        const row = vi.fn(() => [{ Data: 'x'.repeat(220) }]);
+        const rotated = vi.fn();
+        const memo = new ColumnarMemo(1024, rotated);
+        expect(memo.Reserve(700, rows)).toBe(true);
+        for (let i = 0; i < 5; i++) {
+            memo.GetOrEncode(rows, encode, true);
+            memo.GetOrEncodeRows(rows, row, (_, Data) => ({ Data }));
+        }
+        expect(rotated).not.toHaveBeenCalled();
+        expect(encode).toHaveBeenCalledTimes(5);
+        expect(row).toHaveBeenCalledTimes(5);
+        expect(memo.Reserve(325)).toBe(true);
+        expect(rotated).toHaveBeenCalledTimes(1);
+    });
+
     it('honors a zero budget and retires old entries when a new body fills the allowance', async () => {
         const first = await cacheRows([{ ID: 1 }]);
         const second = await cacheRows([{ ID: 2 }]);

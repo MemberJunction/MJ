@@ -5,91 +5,122 @@ export interface EncodedRows {
     readonly RowsJSON: string;
 }
 
-interface Entry extends EncodedRows {
+interface DateSnapshot {
     readonly Dates: Date[];
     readonly Timestamps: number[];
 }
 
 type ResultArray = readonly object[];
-type State = 'seen' | 'bypass' | Entry;
+type State<T> = 'seen' | 'bypass' | (T & DateSnapshot);
+type Row = Record<string, unknown>;
+type RowData = { Data: string[] };
 
 /**
- * Reuse the tuple body only for the exact result array that survived field protection.
+ * Reuse encoded data only for the exact result array that survived field protection.
  * Never look up by query, entity or user. A projection or a cache update creates a new
  * key. Neither the rows nor the caller's metadata are held by a strong key.
  */
 export class ColumnarMemo {
-    private entries = new WeakMap<ResultArray, State>();
+    private entries = new WeakMap<ResultArray, State<EncodedRows>>();
     // A dynamic view maps GraphQL aliases. A cache-check response keeps storage names.
     // The same rows can reach both formats. Keep distinct entries under one byte budget.
-    private mappedEntries = new WeakMap<ResultArray, State>();
+    private mappedEntries = new WeakMap<ResultArray, State<EncodedRows>>();
+    // Legacy rows retain only JSON strings, never caller-owned wrappers or primary keys.
+    private rowEntries?: WeakMap<ResultArray, State<RowData>>;
+    private readonly normalizedRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
 
-    /** One process allowance covers normalized snapshots, storage and mapped tuples.
+    /** One process allowance covers normalized snapshots, tuples and legacy row strings.
      * Charge collected entries until rotation so no list of strong keys is needed. */
-    public Reserve(bytes: number): boolean {
+    public Reserve(bytes: number, normalized?: ResultArray): boolean {
         if (bytes > this.budgetBytes) return false;
         if (this.estimatedBytes + bytes > this.budgetBytes) {
             this.entries = new WeakMap();
             this.mappedEntries = new WeakMap();
+            this.rowEntries = undefined;
             this.estimatedBytes = 0;
             this.onRotate?.();
         }
+        if (normalized) this.normalizedRows.add(normalized);
         this.estimatedBytes += bytes;
         return true;
     }
 
-    public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
-        if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) {
-            return encode();
-        }
-
-        const entries = mapped ? this.mappedEntries : this.entries;
+    /** A single read pays no descriptor walk. A second read can admit the result.
+     * Revalidate Date slots on every hit because Object.freeze permits setTime(). */
+    private lookup<T>(entries: WeakMap<ResultArray, State<T>>, rows: ResultArray): State<T> | undefined {
+        if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) return 'bypass';
         const state = entries.get(rows);
-        if (typeof state === 'object') {
-            // Object.freeze does not prevent setTime(). Stop reusing a mutated result.
-            if (state.Dates.every((date, i) => Object.is(date.getTime(), state.Timestamps[i]))) {
-                return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
-            }
+        if (state === undefined) {
+            entries.set(rows, 'seen');
+        } else if (typeof state === 'object' &&
+            !state.Dates.every((date, i) => Object.is(date.getTime(), state.Timestamps[i]))) {
             entries.set(rows, 'bypass');
-            return encode();
+            return 'bypass';
         }
+        return state;
+    }
+
+    public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
+        const state = this.lookup(mapped ? this.mappedEntries : this.entries, rows);
+        if (typeof state === 'object') {
+            return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
+        }
+        const body = encode();
+        if (state === 'seen') this.admit(rows, body, mapped);
+        return body;
+    }
+
+    /** Only Data is reusable. Recreate each wrapper from current metadata on every hit. */
+    public GetOrEncodeRows<T extends { Data: string }>(
+        rows: readonly Row[], encode: () => T[], bind: (row: Row, data: string) => T
+    ): T[] {
+        const entries = this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
+        const state = this.lookup(entries, rows);
+        if (typeof state === 'object') return rows.map((row, i) => bind(row, state.Data[i]));
 
         const body = encode();
-        if (state === undefined) {
-            // Avoid a second cell walk on one-off reads (including stale client snapshots).
-            entries.set(rows, 'seen');
-        } else if (state === 'seen') {
-            this.admit(rows, body, mapped);
-        }
+        if (state === 'seen') this.admitRows(rows, body);
         return body;
+    }
+
+    private admitRows(rows: ResultArray, body: readonly { Data: string }[]): void {
+        // Allow 48 bytes per reference + string header, and UTF-16 space for each character.
+        const bytes = body.reduce((sum, row) => sum + 48 + 2 * (row.Data?.length ?? 0), 256);
+        const snapshot = this.reserveSnapshot(rows, bytes, true);
+        // Reserve may have rotated the entire allowance, including the row map.
+        const entries = this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
+        entries.set(rows, snapshot ? { ...snapshot, Data: body.map(row => row.Data) } : 'bypass');
     }
 
     private admit(rows: ResultArray, body: EncodedRows, mapped: boolean): void {
         // Estimate UTF-16 storage, column references and fixed entry/array overhead.
         // Each Date also needs a reference and a timestamp, with room for array growth.
         const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
-        const bytesPerDate = 32;
-        const dates = bytes <= this.budgetBytes
-            ? this.collectDates(rows, body.Columns, (this.budgetBytes - bytes) / bytesPerDate, mapped)
-            : null;
-        if (!dates) {
-            (mapped ? this.mappedEntries : this.entries).set(rows, 'bypass');
-            return;
-        }
+        const snapshot = this.reserveSnapshot(rows, bytes, mapped, body.Columns);
+        (mapped ? this.mappedEntries : this.entries).set(rows, snapshot
+            ? { ...snapshot, Columns: body.Columns.slice(), RowsJSON: body.RowsJSON }
+            : 'bypass');
+    }
 
-        const size = bytes + dates.length * bytesPerDate;
-        if (!this.Reserve(size)) return;
-        (mapped ? this.mappedEntries : this.entries).set(rows, {
-            Columns: body.Columns.slice(), RowsJSON: body.RowsJSON,
-            Dates: dates, Timestamps: dates.map(date => date.getTime())
-        });
+    private reserveSnapshot(rows: ResultArray, bytes: number, mapped: boolean, columns?: string[]): DateSnapshot | undefined {
+        // A reference, timestamp and room for array growth per Date.
+        const bytesPerDate = 32;
+        if (bytes > this.budgetBytes) return;
+        const dates = this.collectDates(rows, columns, (this.budgetBytes - bytes) / bytesPerDate, mapped);
+        if (!dates) return;
+        const charge = bytes + dates.length * bytesPerDate;
+        // Rotating away the normalized copy would immediately orphan this body.
+        // Keep the conversion warm and skip the larger encoding until rotation.
+        if (this.estimatedBytes + charge > this.budgetBytes && this.normalizedRows.has(rows)) return;
+        if (!this.Reserve(charge)) return;
+        return { Dates: dates, Timestamps: dates.map(date => date.getTime()) };
     }
 
     /** Accept only dense frozen records of scalars and plain dates. Never invoke a getter here. */
-    private collectDates(rows: ResultArray, columns: string[], dateBudget: number, mapped: boolean): Date[] | null {
+    private collectDates(rows: ResultArray, columns: string[] | undefined, dateBudget: number, mapped: boolean): Date[] | null {
         const dates: Date[] = [];
         for (let i = 0; i < rows.length; i++) {
             const slot = Object.getOwnPropertyDescriptor(rows, i);
@@ -99,11 +130,13 @@ export class ColumnarMemo {
 
             // A mapped name may have moved or overwritten an existing alias. Check the
             // actual source descriptors of every enumerable input, including renamed dates.
-            const keys = mapped ? Object.keys(row) : columns;
-            if (keys.length !== columns.length) return null;
+            const keys = !columns ? Object.getOwnPropertyNames(row) : mapped ? Object.keys(row) : columns;
+            // A legacy hit reads key values from the source. A hidden property would
+            // have been dropped by the spread copy on the ordinary path.
+            if (columns && keys.length !== columns.length) return null;
             for (const column of keys) {
                 const cell = Object.getOwnPropertyDescriptor(row, column);
-                if (!cell || !('value' in cell)) return null;
+                if (!cell || !('value' in cell) || (!columns && !cell.enumerable)) return null;
                 const value = cell.value;
                 if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') continue;
                 // SQL drivers can attach precision metadata (e.g. nanosecondsDelta).

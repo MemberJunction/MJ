@@ -269,12 +269,18 @@ describe('Read-only columnar normalization', () => {
         const rows = [{ ID: 'a', OrderDate: timestamp }];
         LocalCacheManager.FreezeSharedCachePayload({ results: rows });
         const charges: number[] = [];
-        ProviderBase.ConfigureColumnarNormalization(size => { charges.push(size); return true; });
+        const chargedRows: (readonly object[])[] = [];
+        ProviderBase.ConfigureColumnarNormalization((size, converted) => {
+            charges.push(size);
+            chargedRows.push(converted);
+            return true;
+        });
         read(rows);
         expect(charges).toEqual([]);
         const retained = read(rows);
         expect(read(rows)).toBe(retained);
         expect(charges).toHaveLength(1);
+        expect(chargedRows[0]).toBe(retained);
         expect(charges[0]).toBeGreaterThan(0);
         ProviderBase.ConfigureColumnarNormalization(() => false);
         expect(read(rows)).not.toBe(retained);

@@ -88,7 +88,7 @@ import { EncryptionEngine, IsEncryptionKeyUnavailable, ReportEncryptionKeyUnavai
 import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } from './PushStatusResolver.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
-import { CanMemoizeMappedView, MappedViewBody, PrepareMappedView } from './columnarWireFormat.js';
+import { CanMemoizeMappedView, MappedViewBody, PrepareMappedWireView } from './columnarWireFormat.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { Subscription } from 'rxjs';
 
@@ -1174,7 +1174,7 @@ export class ResolverBase {
     return viewInfo;
   }
 
-  async RunViewByNameGeneric(viewInput: RunViewByNameInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareColumnar = false) {
+  async RunViewByNameGeneric(viewInput: RunViewByNameInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareWire = false) {
     try {
       // Log aggregate input for debugging
       if (viewInput.Aggregates?.length) {
@@ -1213,7 +1213,7 @@ export class ResolverBase {
           viewInput.SkipTotalRowCount,
           viewInput.Parameters,
           viewInput.Filter,
-          prepareColumnar
+          prepareWire
         );
       }
       else {
@@ -1226,7 +1226,7 @@ export class ResolverBase {
     }
   }
 
-  async RunViewByIDGeneric(viewInput: RunViewByIDInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareColumnar = false) {
+  async RunViewByIDGeneric(viewInput: RunViewByIDInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareWire = false) {
     try {
       // Log aggregate input for debugging
       if (viewInput.Aggregates?.length) {
@@ -1266,7 +1266,7 @@ export class ResolverBase {
         viewInput.SkipTotalRowCount,
         viewInput.Parameters,
         viewInput.Filter,
-        prepareColumnar
+        prepareWire
       );
     } catch (err) {
       console.log(err);
@@ -1274,7 +1274,7 @@ export class ResolverBase {
     }
   }
 
-  async RunDynamicViewGeneric(viewInput: RunDynamicViewInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareColumnar = false) {
+  async RunDynamicViewGeneric(viewInput: RunDynamicViewInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareWire = false) {
     try {
       // Log aggregate input for debugging
       if (viewInput.Aggregates?.length) {
@@ -1323,7 +1323,7 @@ export class ResolverBase {
         viewInput.SkipTotalRowCount,
         viewInput.Parameters,
         viewInput.Filter,
-        prepareColumnar
+        prepareWire
       );
     } catch (err) {
       console.log(err);
@@ -1335,7 +1335,7 @@ export class ResolverBase {
     viewInputs: (RunViewByNameInput & RunViewByIDInput & RunDynamicViewInput)[],
     provider: DatabaseProviderBase,
     userPayload: UserPayload,
-    prepareColumnar = false
+    prepareWire = false
   ) {
     const md = provider;
     const contextUser = this.GetUserFromPayload(userPayload);
@@ -1423,7 +1423,7 @@ export class ResolverBase {
       }
     }
 
-    return this.RunViewsGenericInternal(params, prepareColumnar ? viewInputs : undefined);
+    return this.RunViewsGenericInternal(params, prepareWire ? viewInputs : undefined);
   }
 
   /**
@@ -1894,7 +1894,7 @@ export class ResolverBase {
     skipTotalRowCount?: boolean,
     parameters?: RunViewParameters,
     filter?: string,
-    prepareColumnar = false
+    prepareWire = false
   ) {
     try {
       if (!viewInfo || !userPayload) return null;
@@ -1989,15 +1989,15 @@ export class ResolverBase {
           Filter: parsedFilter,
           TimeZone: userPayload?.TimeZone,
           PreserveRestrictedApiCiphertext: true,
-          ReadOnlyColumnarResult: prepareColumnar && this.canReuseViewRows(entityInfo),
+          ReadOnlyColumnarResult: prepareWire && this.canReuseViewRows(entityInfo),
         },
         user
       );
 
       // A refresh can replace the metadata while RunView is awaiting the database.
       // Check the current policy, just as ArrayFilterEncryptedFieldsForAPI does.
-      const body = prepareColumnar && result?.Success && result.Results?.length
-        ? this.tryPrepareViewBody(result.Results, md.EntityByName(viewInfo.Entity))
+      const body = prepareWire && result?.Success && result.Results?.length
+        ? this.tryPrepareViewBody(result.Results, md.EntityByName?.(viewInfo.Entity))
         : undefined;
       if (body) {
         const prepared = { ...result, Results: [], [MappedViewBody]: body };
@@ -2172,7 +2172,7 @@ export class ResolverBase {
           Filter: parsedFilter,
           TimeZone: param.userPayload?.TimeZone,
           PreserveRestrictedApiCiphertext: true,
-          ReadOnlyColumnarResult: wireInputs?.[runViewParams.length]?.WireFormat === 'columnar' &&
+          ReadOnlyColumnarResult: !!wireInputs?.[runViewParams.length] &&
             this.canReuseViewRows(md.EntityByName(param.viewInfo.Entity)),
         });
       }
@@ -2185,7 +2185,7 @@ export class ResolverBase {
         const runViewResult = runViewResults[i];
         if (runViewResult?.Success && runViewResult.Results?.length) {
           const entityName = params[i]?.viewInfo?.Entity;
-          if (entityName && wireInputs?.[i]?.WireFormat === 'columnar') {
+          if (entityName && wireInputs?.[i]) {
             const body = this.tryPrepareViewBody(runViewResult.Results, md.EntityByName(entityName));
             if (body) {
               const prepared = { ...runViewResult, Results: [], [MappedViewBody]: body };
@@ -2224,7 +2224,7 @@ export class ResolverBase {
   private tryPrepareViewBody(rows: Record<string, unknown>[], entity: EntityInfo | undefined) {
     // A subclass may apply additional per-request filtering even on an unencrypted entity.
     return this.ArrayFilterEncryptedFieldsForAPI === ResolverBase.prototype.ArrayFilterEncryptedFieldsForAPI
-      ? PrepareMappedView(rows, entity)
+      ? PrepareMappedWireView(rows, entity)
       : undefined;
   }
 

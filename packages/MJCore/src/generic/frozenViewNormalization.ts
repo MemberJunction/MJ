@@ -19,10 +19,10 @@ interface NormalizedSnapshot {
  */
 export class FrozenViewNormalization {
     private static snapshots = new WeakMap<Rows, NormalizedSnapshot | 'seen' | 'bypass'>();
-    private static reserve?: (bytes: number) => boolean;
+    private static reserve?: (bytes: number, normalized: readonly object[]) => boolean;
 
     /** The encoder resets this map when its shared memory allowance rotates. */
-    public static Configure(reserve?: (bytes: number) => boolean): void {
+    public static Configure(reserve?: (bytes: number, normalized: readonly object[]) => boolean): void {
         this.reserve = reserve;
         this.snapshots = new WeakMap();
     }
@@ -48,7 +48,7 @@ export class FrozenViewNormalization {
 
         const shape = JSON.stringify([dateKeys, numberKeys]);
         const measured = this.measureConversion(source, rows);
-        if (!measured || !this.reserve(measured.bytes + 2 * shape.length)) {
+        if (!measured || !this.reserve(measured.bytes + 2 * shape.length, rows)) {
             this.snapshots.set(source, 'bypass');
             return;
         }

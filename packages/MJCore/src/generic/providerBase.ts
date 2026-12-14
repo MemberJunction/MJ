@@ -501,7 +501,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     /** @internal The server encoder supplies its per-process budget. Reconfiguration
      * drops all normalized snapshots. Without a budget, no copies are retained. */
-    public static ConfigureColumnarNormalization(reserve?: (estimatedBytes: number) => boolean): void {
+    public static ConfigureColumnarNormalization(reserve?: (estimatedBytes: number, normalized: readonly object[]) => boolean): void {
         FrozenViewNormalization.Configure(reserve);
     }
 
