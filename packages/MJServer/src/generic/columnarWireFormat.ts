@@ -11,7 +11,7 @@ const fieldMapper = new FieldMapper();
 /** Match Apollo's default JSON encoding including the trailing newline. */
 export function StringifyGraphQLResult(value: FormattedExecutionResult): string {
     const serialize = () => JSON.stringify(value) + '\n';
-    return columnarMemo?.TryStringifyView(rows => ViewResponseSignature(value, rows), serialize) ?? serialize();
+    return columnarMemo?.TryStringifyView((rows, columns) => ViewResponseSignature(value, rows, columns), serialize) ?? serialize();
 }
 
 /** Resolve against current admission and compare the entire final string. */

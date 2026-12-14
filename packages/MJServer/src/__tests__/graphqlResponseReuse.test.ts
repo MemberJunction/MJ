@@ -210,6 +210,57 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         }
     });
 
+    it.each([false, true])('keeps both replies within 12 KiB without retaining the ordered names twice, batch first %s', batchFirst => {
+        // This 81-column view and both final strings fit in 12 KiB. A second
+        // copy of the names in each signature would take the estimate over 16 KiB.
+        ConfigureColumnarMemo(12 / 1024);
+        const keys = Array.from({ length: 81 }, (_, i) => i ? 'Field_name_' + i : 'ID');
+        const wide = [Object.fromEntries(keys.map((key, i) => [key, i]))];
+        LocalCacheManager.FreezeSharedCachePayload({ results: wide });
+        const prepare = PrepareMappedView(wide, info)!;
+        prepare();
+        prepare();
+        const record = { ...prepare(), Success: true, RowCount: 1 };
+        const direct = { data: { RunDynamicView: record } };
+        const batch = { data: { RunViews: [record] } };
+        const inputs = batchFirst ? [batch, direct] : [direct, batch];
+        const retained = inputs.map(input => GraphQLReplyIdentity(StringifyGraphQLResult(input)));
+        expect(retained[0]).toBeDefined();
+        expect(retained[1]).toBeDefined();
+        expect(retained[0]).not.toBe(retained[1]);
+
+        for (const columns of [null, [], keys.slice(1), [...keys].reverse(), [...keys, 'new'], ['id', ...keys.slice(1)]]) {
+            const changed = { ...record, Columns: columns };
+            for (const input of [{ data: { RunDynamicView: changed } }, { data: { RunViews: [changed] } }]) {
+                const text = StringifyGraphQLResult(input);
+                expect(text).toBe(JSON.stringify(input) + '\n');
+                expect(GraphQLReplyIdentity(text)).toBeUndefined();
+            }
+        }
+        // The caller's copy remains mutable and must never change the saved names.
+        record.Columns[1] = 'changed';
+        expect(StringifyGraphQLResult(batch)).toBe(JSON.stringify(batch) + '\n');
+        record.Columns = [...keys];
+        for (const [i, input] of inputs.entries()) {
+            const text = StringifyGraphQLResult(input);
+            expect(text).toBe(JSON.stringify(input) + '\n');
+            expect(GraphQLReplyIdentity(text)).toBe(retained[i]);
+        }
+    });
+
+    it('distinguishes omitted columns from a selected list in the same position', () => {
+        view();
+        view();
+        const { Columns, ...rest } = view();
+        const partial = { data: { RunDynamicView: rest } };
+        const text = StringifyGraphQLResult(partial);
+        expect(GraphQLReplyIdentity(text)).toBeDefined();
+        for (const record of [{ ...rest, Columns }, { ...rest, Columns: null }]) {
+            const value = { data: { RunDynamicView: record } };
+            expect(StringifyGraphQLResult(value)).toBe(JSON.stringify(value) + '\n');
+        }
+    });
+
     it('can miss after another view finishes, never substitute its text, and reprimes after eviction', async () => {
         const original = await query('br');
         for (let i = 0; i < 3; i++) await query('br');

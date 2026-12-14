@@ -129,12 +129,12 @@ export class ColumnarMemo {
 
     /** Only a validated, identical envelope around identical row bytes can
      * reuse text. Borrow spare bytes without rotating or retaining source rows. */
-    public TryStringifyView(signatureFor: (rowsJSON: string) => ViewSignature | undefined, serialize: () => string): string | undefined {
+    public TryStringifyView(signatureFor: (rowsJSON: string, columns: readonly string[]) => ViewSignature | undefined, serialize: () => string): string | undefined {
         const state = this.recentMapped?.deref();
         if (!state) return;
         const replies = this.replies?.get(state);
         if (!replies && this.estimatedBytes + 2 * state.RowsJSON.length > this.budgetBytes) return;
-        const shape = signatureFor(state.RowsJSON);
+        const shape = signatureFor(state.RowsJSON, state.Columns);
         if (!shape) return;
         // Direct GraphQL callers and Explorer's one-item batches can share
         // the exact same source. One must not permanently crowd out the other.

@@ -19,15 +19,17 @@ function scalar(value: unknown): boolean {
     return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
-function simpleField(value: unknown): boolean {
-    if (scalar(value)) return true;
+function simpleField(value: unknown, columns?: readonly string[]): boolean {
+    if (scalar(value)) return !columns;
     if (!value || typeof value !== 'object' || types.isProxy(value) || !Array.isArray(value) ||
         Object.getPrototypeOf(value) !== Array.prototype || 'toJSON' in value) return false;
+    if (columns && value.length !== columns.length) return false;
     // Columns and primary key indices are dense scalar arrays. Avoid sparse
     // arrays and accessors that could change between validation and serialization.
     for (let i = 0; i < value.length; i++) {
         const cell = Object.getOwnPropertyDescriptor(value, i);
         if (!cell || !('value' in cell) || !scalar(cell.value)) return false;
+        if (columns && cell.value !== columns[i]) return false;
     }
     return true;
 }
@@ -47,8 +49,10 @@ export interface ViewSignature {
 }
 
 /** The shape includes every ordered key and its current value, except the
- * one string compared in full. No partial reuse across errors or extensions. */
-export function ViewResponseSignature(result: FormattedExecutionResult, rowsJSON: string): ViewSignature | undefined {
+ * rows and ordered column names checked in full against the same memo entry. */
+export function ViewResponseSignature(
+    result: FormattedExecutionResult, rowsJSON: string, columns: readonly string[]
+): ViewSignature | undefined {
     if (!plain(result) || !Object.prototype.propertyIsEnumerable.call(result, 'data') ||
         Object.keys(result).some(k => k !== 'data' && result[k] !== undefined)) return;
     const data = result.data;
@@ -61,7 +65,14 @@ export function ViewResponseSignature(result: FormattedExecutionResult, rowsJSON
     const view = batch ? onlyBatchItem(data[name]) : data[name];
     if (!plain(view) || !Object.prototype.propertyIsEnumerable.call(view, 'RowsJSON') ||
         view.RowsJSON !== rowsJSON || !Object.prototype.propertyIsEnumerable.call(view, 'Success') ||
-        view.Success !== true || !Object.values(view).every(simpleField)) return;
-    const fields = { ...view, RowsJSON: null };
+        view.Success !== true) return;
+    // Keep the original key position, but do not store another copy of the same
+    // column names in both the single and batch signatures. Omission stays distinct.
+    const fields: typeof view = { ...view, RowsJSON: null };
+    for (const key of Object.keys(fields)) {
+        const isColumns = key === 'Columns';
+        if (!simpleField(fields[key], isColumns ? columns : undefined)) return;
+        if (isColumns) fields[key] = null;
+    }
     return { Text: JSON.stringify({ [name]: batch ? [fields] : fields }), IsBatch: batch };
 }
