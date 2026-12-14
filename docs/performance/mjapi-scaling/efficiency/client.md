@@ -35,6 +35,52 @@ These are medians of 11 alternating warm pairs with scripted GraphQL and a real 
 4. Decode compact replies for each reader. Change a nested property and a total in one response and check that another tab, a duplicate in the same batch and a future warm hit all retain their original values. Preserve the client-side copy at the port boundary.
 5. From the built checkout run `node "$p/client/worker-compare.cjs"`, where `p` points to the extracted kit. Also test text with many escapes and mixed string widths. A single non-Latin value among long ASCII fields can widen the whole tuple string. A separate stress probe found about twice the V8 bytes for that layout. Avoid extrapolating the mixed-row win to arbitrary text.
 
+### When a smaller representation wins
+
+The first version always chose tuples for dense data. Dense text with many escape characters can cost more than the original rows. In `a05e2a7d5a` a size check keeps decoded rows when the encoded text is likely to dominate. Rerun `node "$p/guard16/worker-compare.cjs"` for the expanded comparison. Here are the adverse fixtures, all 500 × 8. Sizes refer to Node's serialized messages.
+
+| Text | Always compact, bytes | Selected, bytes | Selected format |
+|---|---:|---:|---|
+| Quoted values | 1,037,589 | 571,069 | Decoded |
+| Control characters | 3,037,590 | 571,069 | Decoded |
+| Mixed character widths | 1,074,999 | 572,083 | Decoded |
+
+Chrome elapsed time was essentially flat on those three shapes. The two large dense cases still won all 11 pairs in Chrome. The mixed case took 3.30 → 1.75 ms and the numeric case took 2.90 → 1.00 ms. This is a heuristic. Different combinations of short keys, short numbers and wide strings can still send more bytes. The selected format must preserve decode validation and the owned result for every caller.
+
+### Warm browser storage
+
+For a repeated storage read, the worker can use the native send as the caller snapshot. Check both the wrapped sender and the underlying method on every send. A decorated port, non-native implementation or a payload that cannot be cloned by the platform still needs the defensive copy. Never expose the cached object to an arbitrary sender.
+
+| Warm fixture | Eager copy, ms | Native snapshot, ms | Pairs won |
+|---|---:|---:|---:|
+| One 100 × 10 value | 0.152 | 0.088 | 7/7 |
+| One 1,000 × 36 value | 3.530 | 1.779 | 7/7 |
+| Two 500 × 36 values | 3.545 | 1.762 | 7/7 |
+
+Run `node "$p/guard16/storage.mjs"`. These are Node thread CPU medians with a real channel and an in-memory backing store. The replay mutates a nested object and a Date on the receiving side and checks another read. The measured path excludes physical IndexedDB access and page rendering.
+
+## IndexedDB and ten readers
+
+**Medium complexity, high impact on large shared values.** A worker used to compare sampled hashes on every write and retain a signature after eviction. A 128-byte value changed at offset 1 from 0 to 42. Chrome reported 42 in worker RAM and 0 in IndexedDB before the fix. Both locations now contain 42. This is a storage correctness issue even on an otherwise fast device.
+
+| Chrome 159, 1,000 rows × 36 columns | Earlier, ms | Updated, ms | Reduction | Matched storage work |
+|---|---:|---:|---:|---|
+| Identical write | 13.60 | 3.97 | 71% | No physical writes |
+| Changed write | 14.63 | 4.13 | 72% | One physical write per call |
+| Cold read | 5.13 | 2.50 | 51% | One physical read per call |
+| Ten concurrent cold readers | 24.70 | 9.60 | 61% | One physical read and nine waiters |
+
+Every row won nine of nine alternating pairs. These are elapsed medians for a dedicated worker with ten native port clients on a local Chrome profile. The test uses real IndexedDB. Four changing eviction writes per cold repeat ran outside the timer on both sides. It checks the backing data and mutates an independent reader. It excludes rendering, application navigation and mobile hardware. A separate Node replay measured 11.34 → 6.97 → 5.30 ms of thread CPU for a changed value across the original implementation, the new host with an extra caller copy, and the final implementation.
+
+**Review checklist**
+
+1. Snapshot at the native send in both directions. Keep the final receiving tab's isolation copy for view results and preserve custom, decorated and proxy fallbacks. A worker cannot treat an arbitrary transport as a native port.
+2. Reuse only an exact, ordered, confirmed resident write. Compare dates, signed zero, array holes and nested data. Cycles, aliased objects and special containers take the write path. Eviction also retires duplicate detection. Identical writes refresh the entry's recency.
+3. Serialize writes and removals for one physical key. Clear only after prior mutations of the affected range and order later mutations behind the clear. The default IndexedDB store also contains custom categories. Clearing that store must invalidate those entries. Existing on-disk key rules remain unchanged.
+4. Publish only after commit. A failed built-in write retains the ordinary best-effort behavior without admitting the failed value. Custom providers must report failures. An explicit worker mutation error cannot be replayed outside its queue. Losing the worker transport still permits fallback.
+5. Track one read promise per physical key. Recheck the promise identity before admitting or detaching a slot. A late read can finish for its original caller without replacing a newer write. Copy a sharing provider's result once per key, even for keys that initially alias one object.
+6. Repeat both `browser18` scripts in the kit against `183da6c40c`, then exercise older and newer tabs and quota limits in a staging browser profile. Revert the kernel and provider changes together if snapshots diverge.
+
 ## Earlier pilot results
 
 | Synthetic rows × columns | CPU ms/read before | CPU ms/read after | V8 bytes before | V8 bytes after |

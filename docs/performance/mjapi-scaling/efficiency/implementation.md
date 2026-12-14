@@ -203,6 +203,32 @@ The server reads current definitions and resolves every scope first. For standar
 
 **Application graph.** In a separate synthetic CPU replay, grouping links and settings once per metadata build reduced the median for 36 applications from 0.831 to 0.318 ms, and for 100 applications from 10.157 to 2.119 ms. Both won seven of seven pairs. Eight applications took 0.031 → 0.027 ms with five wins. The equality checks included order, case-normalized IDs and provider ownership. This isolates construction and excludes rendering.
 
+### Cold dataset reads on Redis peers
+
+**Medium complexity, high impact on cold batches.** The dataset path used to wait for every slot in turn. A single call to `LocalCacheManager.GetRunViewResults` can let the two-tier provider serve its warm entries and pipeline the other reads. One slot still takes the scalar path. The comparison used 24 distinct keys and nine alternating pairs after a warm-up on standalone Redis 7.
+
+| Fixture | Serial, ms | Parallel, ms | Batch, ms | Thread CPU, serial → batch ms | Batch wins vs serial |
+|---|---:|---:|---:|---:|---:|
+| Cold, uniform | 17.086 | 4.809 | 5.730 | 4.495 → 2.579 | 9/9 |
+| Half warm, uniform | 8.212 | 2.693 | 3.062 | 2.148 → 1.361 | 9/9 |
+| Cold, one large slot | 54.802 | 40.195 | 41.015 | 18.630 → 16.499 | 9/9 |
+| Half warm, large slot warm | 8.757 | 3.256 | 3.964 | 2.391 → 1.640 | 9/9 |
+| All warm, uniform | 0.006 | 0.006 | 0.006 | 0.006 → 0.006 | 5/9 |
+| All warm, one large slot | 0.005 | 0.005 | 0.006 | 0.005 → 0.006 | 2/9 |
+
+Parallel independent calls had the lowest cold latency. We chose batching for the lower CPU cost and the single call into the backing provider. The batch still executes 24 scripts for 24 cold keys. Redis output was about 507 KB or 4.8 MB respectively in all three arms. These are provider measurements. Network bytes, steady-state memory, application throughput and fleet scaling need separate measurements. The wide fixture has one 4,300 × 50 slot. Uniform slots contain 80 × 12 fields plus ID.
+
+**Review and reproduce**
+
+1. Trace the dataset path in `GenericDatabaseProvider`. Keep per-item scope and fingerprint calculation in the same request. Use returned entries by key, preserve item order and use SQL only for missing or invalid entries.
+2. Inspect `LocalCacheManager.GetRunViewResults`. Omit pending transaction keys before dispatch. Recheck eligibility on receipt so an intervening write cannot return old storage. Keep duplicates, misses and counters consistent.
+3. Repeat the pending-write and reconciliation tests in MJCore and GenericDatabaseProvider. Retest a Redis timeout. A failed pipeline can increase SQL fallback for the whole missed group. A malformed value should affect only its own key.
+4. Run `slot16/compare.cjs` as described in the kit. Recheck throughput, CPU, fallback volume and p95 during a cold-worker deployment before making any capacity decision.
+
+### Tier comparison on a larger catalog
+
+Across five isolated SQL snapshots, two workers returned equal decoded metadata and update timestamps. The 80 timed windows contained **554,589 validated requests** at `f103c51751`. A distinct earlier BizApps experiment contained 4,019. The Sales profile loaded 40 packages in each worker and 884 entities. With eight total callers, its refresh throughput rose from 97.47 to 137.47 requests/s, while p95 fell from 127.26 to 91.29 ms. CPU per request rose from 10.23 to 15.28 ms. See `apps/tier-comparisons.md` in the kit, including workloads that regressed. Fourteen of the 80 windows reached at least 95% host utilization. Single windows are directional and cannot establish an efficiency ceiling. No partial installation contributed requests.
+
 ## Verification and rollout
 
 1. Extract the [kit](MJAPI-implementation-evidence.zip). Run `shasum -a 256 -c SHA256SUMS.txt` and `node validate.cjs` there. See the included README for fresh experiments. The earlier [baseline kit](MJAPI-scaling-efficiency-evidence.zip) has a separate verifier.
