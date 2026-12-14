@@ -4411,6 +4411,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
                 },
                 { expectedHydrationSeq: hydrationSeq }
               );
+              if (hydrationSeq !== this.sessionHydrationSeq) {
+                return false;
+              }
               if (!silent) {
                 this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
               }
@@ -4457,15 +4460,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return false;
   }
 
-  private async refreshTokenFromExplorerTab(): Promise<string> {
+  private async refreshTokenFromExplorerTab(expectedHydrationSeq?: number): Promise<string> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return '';
+    }
     if (this.ExplorerTabId) {
       const refreshed = await this.extractHostSessionFromTab(this.ExplorerTabId, this.ExplorerOrigin);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return '';
+      }
       if (refreshed?.IdToken) {
         this.ApiTokenInput = refreshed.IdToken;
         return refreshed.IdToken;
       }
     }
-    return this.ApiTokenInput;
+    return hydrationSeq === this.sessionHydrationSeq ? this.ApiTokenInput : '';
   }
 
   private async applyAuthenticatedSession(
@@ -4507,9 +4517,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.IsConnectingProvider = true;
     this.cdr.markForCheck();
 
-    await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl);
+    await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl, hydrationSeq);
     if (hydrationSeq !== this.sessionHydrationSeq) {
-      this.IsConnectingProvider = false;
       return;
     }
 
@@ -4519,17 +4528,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     this.IsConnectingProvider = false;
-    await this.loadInstalledOpenAppMetadata();
+    await this.loadInstalledOpenAppMetadata(hydrationSeq);
     if (hydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
     if (!this.IsProviderReady && this.ActiveConversationId) {
-      await this.loadLightweightConversationMessages(this.ActiveConversationId);
+      await this.loadLightweightConversationMessages(this.ActiveConversationId, hydrationSeq);
       if (hydrationSeq !== this.sessionHydrationSeq) {
         return;
       }
     }
     await this.ScanActiveTab();
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
     this.cdr.markForCheck();
   }
 
@@ -4539,8 +4551,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
    * Gracefully falls back to lightweight `RunViews` mode if connected to a test mock
    * that does not implement full `GetAllMetadata`.
    */
-  private async connectMjGraphQLProvider(idToken: string, preferredUrl: string): Promise<void> {
+  private async connectMjGraphQLProvider(
+    idToken: string,
+    preferredUrl: string,
+    expectedHydrationSeq?: number
+  ): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const isStale = (): boolean => hydrationSeq !== this.sessionHydrationSeq;
+
     const resolvedUrl = await this.probeLiveGraphQLEndpoint(idToken, preferredUrl);
+    if (isStale()) {
+      return;
+    }
     this.ConnectedServerUrl = resolvedUrl;
     const wsUrl = resolvedUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
 
@@ -4549,9 +4571,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         idToken,
         resolvedUrl,
         wsUrl,
-        async () => this.refreshTokenFromExplorerTab()
+        async () => this.refreshTokenFromExplorerTab(hydrationSeq)
       );
       const provider = await SetupGraphQLClient(config);
+      if (isStale()) {
+        return;
+      }
       this.GraphQLProvider = provider;
       this.Provider = provider;
       if (provider.sessionId) {
@@ -4568,6 +4593,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         UserInfoEngine.Instance.Config(false),
         ConversationEngine.Instance.Config(false),
       ]);
+      if (isStale()) {
+        return;
+      }
 
       if (this.ActiveConversationId) {
         const existing = ConversationEngine.Instance.Conversations.find((c) =>
@@ -4583,6 +4611,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.IsProviderReady = Boolean(this.CurrentUser);
       this.ProviderConnectionError = null;
     } catch (err) {
+      if (isStale()) {
+        return;
+      }
       // Lightweight RunViews-only mode (e.g. synthetic test route without GetAllMetadata) or expired token
       this.IsProviderReady = false;
       this.ProviderConnectionError = err instanceof Error ? err.message : String(err);
@@ -4655,8 +4686,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async executeRawGraphQL<TData>(
     query: string,
-    variables: Record<string, object | string | number | boolean | null>
+    variables: Record<string, object | string | number | boolean | null>,
+    expectedHydrationSeq?: number
   ): Promise<TData | null> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
     const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       this.ConnectedServerUrl,
       this.BrandProfile.DefaultServerUrl,
@@ -4694,7 +4727,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (resp.ok) {
           const payload = (await resp.json()) as { data?: TData; errors?: object[] };
           if (payload?.data && !payload.errors) {
-            this.ConnectedServerUrl = endpoint;
+            if (hydrationSeq === this.sessionHydrationSeq) {
+              this.ConnectedServerUrl = endpoint;
+            }
             return payload.data;
           }
         }
@@ -4706,7 +4741,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private async runViewsViaGraphQL(
-    inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>
+    inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>,
+    expectedHydrationSeq?: number
   ): Promise<GraphQLRunViewBatchItem[] | null> {
     const query = `
       query RunViewsQuery($input: [RunViewGenericInput!]!) {
@@ -4746,7 +4782,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }>;
     }
 
-    const data = await this.executeRawGraphQL<RawRunViewsResponse>(query, { input: formatted });
+    const data = await this.executeRawGraphQL<RawRunViewsResponse>(
+      query,
+      { input: formatted },
+      expectedHydrationSeq
+    );
     if (!data || !Array.isArray(data.RunViews)) {
       return null;
     }
@@ -4775,14 +4815,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }));
   }
 
-  private async loadInstalledOpenAppMetadata(): Promise<void> {
-    if (!this.IsSignedIn) {
+  private async loadInstalledOpenAppMetadata(expectedHydrationSeq?: number): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    if (!this.IsSignedIn || hydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
-    const res = await this.runViewsViaGraphQL([
-      { EntityName: 'MJ: Applications', ExtraFilter: '', MaxRows: 50 },
-    ]);
-    if (!res || !res[0]?.Success) {
+    const res = await this.runViewsViaGraphQL(
+      [{ EntityName: 'MJ: Applications', ExtraFilter: '', MaxRows: 50 }],
+      hydrationSeq
+    );
+    if (!res || !res[0]?.Success || hydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
 
@@ -4855,18 +4897,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.rebuildAgentAppContext();
   }
 
-  private async loadLightweightConversationMessages(conversationId: string): Promise<void> {
-    const hydrationSeq = this.sessionHydrationSeq;
+  private async loadLightweightConversationMessages(
+    conversationId: string,
+    expectedHydrationSeq?: number
+  ): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
     const safeId = conversationId.replace(/'/g, "''");
-    const res = await this.runViewsViaGraphQL([
-      { EntityName: 'MJ: Conversations', ExtraFilter: `ID = '${safeId}'`, MaxRows: 1 },
-      {
-        EntityName: 'MJ: Conversation Details',
-        ExtraFilter: `ConversationID = '${safeId}'`,
-        OrderBy: '__mj_CreatedAt ASC',
-        MaxRows: 20,
-      },
-    ]);
+    const res = await this.runViewsViaGraphQL(
+      [
+        { EntityName: 'MJ: Conversations', ExtraFilter: `ID = '${safeId}'`, MaxRows: 1 },
+        {
+          EntityName: 'MJ: Conversation Details',
+          ExtraFilter: `ConversationID = '${safeId}'`,
+          OrderBy: '__mj_CreatedAt ASC',
+          MaxRows: 20,
+        },
+      ],
+      hydrationSeq
+    );
     if (!res || hydrationSeq !== this.sessionHydrationSeq) {
       return;
     }

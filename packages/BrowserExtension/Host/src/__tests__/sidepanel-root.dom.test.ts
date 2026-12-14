@@ -1662,10 +1662,15 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     preferredUrl: string,
                     expectedHydrationSeq?: number
                 ) => Promise<void>
-            ).call(panel, validJwt, 'https://api.acme.example.com/graphql', 999);
+            ).call(panel, validJwt, 'https://api.acme.example.com/graphql');
             await vi.waitFor(() => expect(rejectSetup).toBeDefined());
 
-            // Newer session already marked ready
+            // Newer session supersedes and is already marked ready before old SetupGraphQLClient rejects
+            Reflect.set(
+                panel,
+                'sessionHydrationSeq',
+                (Reflect.get(panel, 'sessionHydrationSeq') as number) + 1
+            );
             panel.IsProviderReady = true;
             panel.ProviderConnectionError = null;
             rejectSetup(new Error('stale setup failure'));
