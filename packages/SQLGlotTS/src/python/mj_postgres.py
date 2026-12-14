@@ -15,10 +15,12 @@ What is encoded in the AST:
   * Boolean column defaults: BIT DEFAULT 1/0 → BOOLEAN DEFAULT TRUE/FALSE.
   * Identifier quoting (PascalCase identifiers preserved via double-quotes).
 
-The one non-SQL token, the Flyway macro ``${flyway:defaultSchema}``, is protected
-to a sentinel identifier before parsing and restored verbatim by the Generator
-(``identifier_sql``) — an AST-level restore, not an output-text rewrite. It is a
-templating macro, not SQL, so it cannot live inside the SQL grammar itself.
+The non-SQL templating macros ``${flyway:defaultSchema}`` (an app's own schema)
+and ``${mjSchema}`` (MJ core's schema in Open App migrations) are protected to
+sentinel identifiers before parsing and restored verbatim by the Generator
+(``identifier_sql`` / ``literal_sql``) — an AST-level restore, not an output-text
+rewrite. They are templating macros, not SQL, so they cannot live inside the SQL
+grammar itself.
 
 Reference for the SS→PG type overrides: SQLConverter ``TypeResolver.MJ_OVERRIDES``.
 """
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import json as _json
 import os as _os
+import re as _re
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.postgres import Postgres
@@ -38,10 +41,84 @@ from sqlglot.dialects.tsql import TSQL
 # exist ONCE at import, so the isinstance guard is version-tolerant (issue #3252 review).
 _IF_NODE_TYPES = tuple(t for t in (getattr(exp, "If", None), getattr(exp, "IfBlock", None)) if t is not None)
 
-# The Flyway schema macro is not SQL; protect it to a sentinel identifier for the
-# parse, then the Generator restores it verbatim.
+# The Flyway / Open App schema templating macros are not SQL; protect them to
+# word-character sentinel identifiers for the parse, then restore them verbatim.
 FLYWAY_MACRO = "${flyway:defaultSchema}"
 FLYWAY_SENTINEL = "__mj_flyway_default_schema__"
+MJ_SCHEMA_MACRO = "${mjSchema}"
+MJ_SCHEMA_SENTINEL = "__mj_flyway_mjschema__"
+
+_MACRO_PAIRS: tuple[tuple[str, str], ...] = (
+    (FLYWAY_MACRO, FLYWAY_SENTINEL),
+    (MJ_SCHEMA_MACRO, MJ_SCHEMA_SENTINEL),
+)
+_WORD_SUFFIX = _re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _protect_schema_macros(s: str) -> str:
+    """Replace non-SQL schema templating macros with valid SQL word sentinels before parsing."""
+    for macro, sentinel in _MACRO_PAIRS:
+        s = s.replace(macro, sentinel)
+    return s
+
+
+def _restore_schema_macros(s: str) -> str:
+    """Restore schema templating macros from their internal sentinels."""
+    for macro, sentinel in _MACRO_PAIRS:
+        s = s.replace(sentinel, macro)
+    return s
+
+
+def _gap_snippet(s: str, limit: int = 80) -> str:
+    """Restore schema sentinels BEFORE truncating a gap/drop snippet so an 80-char cut
+    never slices mid-sentinel and leaks a `__mj_flyway_...` fragment into output comments."""
+    return _restore_schema_macros(s)[:limit]
+
+
+def _is_exact_macro(name: str) -> bool:
+    """True when `name` is an exact schema macro or sentinel (never composed with a suffix)."""
+    return any(name == macro or name == sentinel for macro, sentinel in _MACRO_PAIRS)
+
+
+def _is_schema_qualifier(ident: exp.Identifier) -> bool:
+    """True when `ident` names a schema rather than a table or column: the `db`/`catalog` slot
+    of a Table or Column, the schema prefix of a `schema.fn(...)` call, or the target of
+    `CREATE/DROP/GRANT/REVOKE … SCHEMA`."""
+    parent = ident.parent
+    if isinstance(parent, (exp.Table, exp.Column)) and ident.arg_key in ("db", "catalog"):
+        return True
+    if isinstance(parent, exp.Dot) and ident.arg_key == "this" and isinstance(parent.expression, exp.Func):
+        return True
+    if isinstance(parent, exp.Table) and ident.arg_key == "this":
+        stmt = parent.parent
+        while isinstance(stmt, exp.Schema):
+            stmt = stmt.parent
+        return (
+            isinstance(stmt, (exp.Create, exp.Drop, exp.Grant, exp.Revoke))
+            and (stmt.args.get("kind") or "").upper() == "SCHEMA"
+        )
+    return False
+
+
+def _macro_ident(name: str) -> str | None:
+    """Return the restored macro identifier when `name` is one of MJ's schema macros/sentinels
+    (exact or composed with an ASCII word suffix, e.g. `${mjSchema}_BizAppsCommon`), else None.
+
+    Callers unquote exact macros unconditionally and unquote composed names only in schema-qualifier
+    positions so composed column/table names (e.g. `"${flyway:defaultSchema}_CreatedAt"`) stay quoted.
+    """
+    for macro, sentinel in _MACRO_PAIRS:
+        if name == sentinel or name == macro:
+            return macro
+        if name.startswith(sentinel):
+            suffix = name[len(sentinel):]
+            if suffix and _WORD_SUFFIX.match(suffix):
+                return macro + suffix
+        if name.startswith(macro):
+            suffix = name[len(macro):]
+            if suffix and _WORD_SUFFIX.match(suffix):
+                return name
+    return None
 
 
 # The stock PostgreSQL DATEDIFF generator, kept for units other than day.
@@ -88,9 +165,13 @@ class MJPostgres(Postgres):
         }
 
         def identifier_sql(self, expression: exp.Identifier) -> str:
-            # Restore the Flyway macro verbatim (unquoted) — AST-level, not regex.
-            if expression.name == FLYWAY_SENTINEL:
-                return FLYWAY_MACRO
+            # Exact schema macros are always schemas and emit unquoted; composed macro-prefixed
+            # identifiers emit unquoted only in schema-qualifier position (leaving composed
+            # column/table names like `"${flyway:defaultSchema}_CreatedAt"` double-quoted).
+            name = expression.name
+            restored = _macro_ident(name)
+            if restored is not None and (_is_exact_macro(name) or _is_schema_qualifier(expression)):
+                return restored
             return super().identifier_sql(expression)
 
         def grantprincipal_sql(self, expression: exp.GrantPrincipal) -> str:
@@ -148,8 +229,10 @@ class MJPostgres(Postgres):
             # restores the macro in identifier position; string-literal content never passes
             # through it, so restore the sentinel here too (substring, since it may be a
             # qualifier inside a larger predicate string). AST-level, not an output rewrite.
-            if expression.is_string and expression.this and FLYWAY_SENTINEL in expression.this:
-                restored = expression.this.replace(FLYWAY_SENTINEL, FLYWAY_MACRO)
+            if expression.is_string and expression.this and any(
+                sentinel in expression.this for _, sentinel in _MACRO_PAIRS
+            ):
+                restored = _restore_schema_macros(expression.this)
                 return f"{self.dialect.QUOTE_START}{self.escape_str(restored)}{self.dialect.QUOTE_END}"
             return super().literal_sql(expression)
 
@@ -587,7 +670,7 @@ def _collect_bit_columns(sql: str) -> set[tuple[str, str]]:
     declared in a CREATE TABLE or ALTER ADD COLUMN — used to resolve boolean CHECKs
     that sit in separate ALTER statements."""
     out: set[tuple[str, str]] = set()
-    protected = sql.replace(FLYWAY_MACRO, FLYWAY_SENTINEL)
+    protected = _protect_schema_macros(sql)
     # Parse per GO batch via the resilient splitter — a single unparseable statement
     # (common in baselines) must only drop itself, not wipe the registry for every
     # other table declared in the same batch.
@@ -922,8 +1005,6 @@ def _strip_default_constraint_names(node: exp.Expression) -> exp.Expression:
         node.set("this", None)
     return node
 
-
-import re as _re
 
 # `GO` is a batch separator (SSMS/sqlcmd tooling), not SQL — split on it before parsing.
 _GO_SPLIT = _re.compile(r"(?im)^\s*GO\s*;?\s*$")
@@ -1489,29 +1570,36 @@ _DEFAULT_CONSTRAINT = _re.compile(
     r"DEFAULT\s+(?P<expr>.+?)\s+FOR\s+(?P<col>\[[^\]]+\]|\"[^\"]+\"|\w+)\s*;?\s*$",
     _re.IGNORECASE | _re.DOTALL,
 )
-# Identifier tokens inside a table reference: bracketed, double-quoted, the Flyway
-# sentinel/macro, or a bare PascalCase name.
+# Identifier tokens inside a table reference: bracketed, double-quoted, a raw schema
+# macro (exact or composed with a word suffix, e.g. `${mjSchema}_BizAppsCommon`), or a
+# bare identifier (which also takes word-character sentinels whole, exact or composed).
 _IDENT_TOKEN = _re.compile(
-    r'\[[^\]]+\]|"[^"]+"|' + _re.escape(FLYWAY_SENTINEL) + r'|' + _re.escape(FLYWAY_MACRO) + r'|[A-Za-z_]\w*'
+    r'\[[^\]]+\]|"[^"]+"'
+    + r'|' + _re.escape(FLYWAY_MACRO) + r'[A-Za-z0-9_]*'
+    + r'|' + _re.escape(MJ_SCHEMA_MACRO) + r'[A-Za-z0-9_]*'
+    + r'|[A-Za-z_]\w*'
 )
 
 
-def _ident_token_to_pg(tok: str) -> str:
-    """One identifier token → PG form. `[x]`/`"x"`/`x` → `"x"`; Flyway sentinel/macro → macro verbatim."""
+def _ident_token_to_pg(tok: str, qualifier: bool = True) -> str:
+    """One identifier token → PG form. `[x]`/`"x"`/`x` → `"x"`; exact schema macro/sentinel (or
+    composed macro/sentinel in a schema `qualifier` slot) → unquoted macro."""
     name = tok.strip()
     if name.startswith("[") and name.endswith("]"):
         name = name[1:-1]
     elif name.startswith('"') and name.endswith('"'):
         name = name[1:-1]
-    if name in (FLYWAY_SENTINEL, FLYWAY_MACRO):
-        return FLYWAY_MACRO
+    restored = _macro_ident(name)
+    if restored is not None and (qualifier or _is_exact_macro(name)):
+        return restored
     return f'"{name}"'
 
 
 def _emit_table_ref(tbl_raw: str) -> str:
-    """`[__mj].[X]` → `"__mj"."X"`; `${flyway:defaultSchema}.[X]` → `${flyway:defaultSchema}."X"`."""
+    """`[__mj].[X]` → `"__mj"."X"`; `${flyway:defaultSchema}.[X]` → `${flyway:defaultSchema}."X"`.
+    Only non-final tokens are qualifiers so a composed object name stays quoted."""
     toks = _IDENT_TOKEN.findall(tbl_raw)
-    return ".".join(_ident_token_to_pg(t) for t in toks) if toks else tbl_raw.strip()
+    return ".".join(_ident_token_to_pg(t, i < len(toks) - 1) for i, t in enumerate(toks)) if toks else tbl_raw.strip()
 
 
 def _balanced_parens(s: str) -> bool:
@@ -1537,7 +1625,7 @@ def _convert_default_expr(expr_raw: str, table: str, col: str) -> str:
     if table and (table.lower(), col.lower()) in _BIT_COLS and e in ("0", "1"):
         return "TRUE" if e == "1" else "FALSE"
     try:
-        node = sqlglot.parse_one(e.replace(FLYWAY_MACRO, FLYWAY_SENTINEL), read="tsql")
+        node = sqlglot.parse_one(_protect_schema_macros(e), read="tsql")
         node = node.transform(_strip_national).transform(_rewrite_functions)
         return node.sql(dialect=MJPostgres, identify=True)
     except Exception:  # noqa: BLE001 — fall back to the raw expr (still valid for simple literals)
@@ -1630,8 +1718,9 @@ _NAMED_ARG = _re.compile(r"^\s*@(?P<name>\w+)\s*=\s*(?P<value>N?'(?:[^']|'')*'|N
 def _core_schema_ref(tok: str) -> str:
     """Schema token of a core EXEC → PG: a `${…}` placeholder stays bare (substituted later)."""
     name = tok.strip().strip('[]"')
-    if name == FLYWAY_SENTINEL:
-        return FLYWAY_MACRO
+    restored = _macro_ident(name)
+    if restored is not None:
+        return restored
     if name.startswith("${"):
         return name
     return f'"{name}"'
@@ -1729,7 +1818,7 @@ def _refreshview_target(txt: str) -> str | None:
     m = _SP_REFRESHVIEW.match(_strip_leading_sql_comments(txt))
     if not m:
         return None
-    return m.group("view").replace(FLYWAY_SENTINEL, FLYWAY_MACRO)
+    return _restore_schema_macros(m.group("view"))
 
 
 def _transpile_alter_column(txt: str) -> str | None:
@@ -2106,7 +2195,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
     artifacts — the exact RC3 pathology this fix eliminates)."""
     out, unhandled, dropped = [], [], []
     parsed = 0
-    protected = sql.replace(FLYWAY_MACRO, FLYWAY_SENTINEL)
+    protected = _protect_schema_macros(sql)
     # Strip the SQL Server `WITH [NO]CHECK` enforcement toggle before `ADD CONSTRAINT` — it has
     # no PG equivalent and otherwise leaks as invalid `… WITH CHECK ADD …` (see _WITH_CHECK_ADD).
     # ATOM-AWARE: rewrite the toggle ONLY at a real code position. The identical phrase occurring
@@ -2128,14 +2217,14 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             swallow_routine_end = False
             tail = (raw or (stmt.sql(dialect="tsql") if stmt is not None else "")).strip().rstrip(";").strip()
             if tail.upper() == "END":
-                dropped.append({"kind": "ROUTINE-END", "snippet": tail[:80]})
+                dropped.append({"kind": "ROUTINE-END", "snippet": _gap_snippet(tail)})
                 continue
         if stmt is None:
             di = _transpile_drop_index(raw)
             if di is not None:
                 out.append(di)
                 continue
-            unhandled.append({"kind": "parse-error", "snippet": raw.strip()[:80]})
+            unhandled.append({"kind": "parse-error", "snippet": _gap_snippet(raw.strip())})
             continue
         # A T-SQL `IF …` statement that the IF-EXISTS envelope did NOT capture (e.g. a
         # block-less IF/ELSE — issue #3252 RC1) reaches here as exp.If/exp.IfBlock. sqlglot's
@@ -2143,13 +2232,13 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # `;` of the original bug). Report it as a gap; never let it emit nothing.
         if isinstance(stmt, _IF_NODE_TYPES):
             txt = stmt.sql(dialect="tsql")
-            unhandled.append({"kind": "IF-BLOCK", "snippet": txt[:80]})
+            unhandled.append({"kind": "IF-BLOCK", "snippet": _gap_snippet(txt)})
             continue
         # Standalone seed of schema-derived metadata → drop; CodeGen regenerates it.
         # (The _METADATA_TABLES matcher is intentionally disabled today; instrumented for
         # accounting completeness should it ever be re-enabled.)
         if isinstance(stmt, exp.Insert) and _METADATA_TABLES.search(stmt.sql(dialect="tsql")):
-            dropped.append({"kind": "METADATA-INSERT", "snippet": stmt.sql(dialect="tsql")[:80]})
+            dropped.append({"kind": "METADATA-INSERT", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # Hand-written routines MUST be detected BEFORE the Declare/Parameter branch below:
         # a routine body is full of `@params`, and version-dependently the whole routine can
@@ -2164,7 +2253,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         if not isinstance(stmt, exp.Create):
             head_txt = _strip_leading_sql_comments(stmt.sql(dialect="tsql"))
             if _re.match(r"^\s*CREATE\s+(?:OR\s+ALTER\s+)?(?:PROC(?:EDURE)?|FUNCTION|TRIGGER)\b", head_txt, _re.IGNORECASE):
-                unhandled.append({"kind": _first_keyword(head_txt), "snippet": head_txt[:80]})
+                unhandled.append({"kind": _first_keyword(head_txt), "snippet": _gap_snippet(head_txt)})
                 swallow_routine_end = True
                 continue
         # Hand-written routines: a T-SQL PROCEDURE/FUNCTION/TRIGGER body cannot be
@@ -2179,9 +2268,10 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         ):
             txt = stmt.sql(dialect="tsql")
             name = stmt.find(exp.Table)
+            prefix = (_restore_schema_macros(name.sql(dialect="tsql")) + " — ") if name else ""
             unhandled.append({
                 "kind": f"CREATE-{(stmt.args.get('kind') or '').upper()}",
-                "snippet": (name.sql(dialect="tsql") + " — " if name else "") + txt[:80],
+                "snippet": prefix + _gap_snippet(txt),
             })
             swallow_routine_end = True
             continue
@@ -2200,18 +2290,18 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # (see `_strip_collate`); report so the migration falls back to a hand-authored PG form.
         if isinstance(stmt, exp.Declare) or stmt.find(exp.Parameter) is not None or stmt.find(exp.Collate) is not None:
             txt = stmt.sql(dialect="tsql")
-            unhandled.append({"kind": _first_keyword(txt), "snippet": txt[:80]})
+            unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
             continue
         # Self-aliased UPDATE…FROM with an outer join: no semantics-preserving PG
         # rewrite exists (see `_update_alias_outer_join`) — report, don't emit.
         if isinstance(stmt, exp.Update) and _update_alias_outer_join(stmt):
             txt = stmt.sql(dialect="tsql")
-            unhandled.append({"kind": "UPDATE-OUTER-JOIN", "snippet": txt[:80]})
+            unhandled.append({"kind": "UPDATE-OUTER-JOIN", "snippet": _gap_snippet(txt)})
             continue
         # CONVERT of a binary value (HASHBYTES, a VARBINARY cast) with a style other than 1/2:
         # no mechanical PG form, and the stock output reads the style as a date format.
         if _unsupported_binary_convert(stmt):
-            unhandled.append({"kind": "CONVERT-BINARY-STYLE", "snippet": stmt.sql(dialect="tsql")[:80]})
+            unhandled.append({"kind": "CONVERT-BINARY-STYLE", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # T-SQL `DELETE TOP (n) FROM t` misparses on BOTH versions into a spurious multi-table
         # DELETE (`DELETE "TOP" AS _t0(n) FROM t`) — invalid PG with no mechanical rewrite (PG
@@ -2220,7 +2310,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         if isinstance(stmt, exp.Delete) and any(
                 isinstance(t, exp.Table) and (t.name or "").upper() == "TOP"
                 for t in (stmt.args.get("tables") or [])):
-            unhandled.append({"kind": "DELETE-TOP", "snippet": stmt.sql(dialect="tsql")[:80]})
+            unhandled.append({"kind": "DELETE-TOP", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # `WITH c AS (…) DELETE FROM c` — PG cannot delete through a CTE. Rewrite the single-table
         # form to a ctid delete on the base table; report any other shape (issue #3166).
@@ -2229,14 +2319,14 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             if cte is not None:
                 txt = stmt.sql(dialect="tsql")
                 if _rewrite_delete_from_cte(stmt, cte) is None:
-                    unhandled.append({"kind": "DELETE-FROM-CTE", "snippet": txt[:80]})
+                    unhandled.append({"kind": "DELETE-FROM-CTE", "snippet": _gap_snippet(txt)})
                     continue
         # Computed/generated columns (`col AS (expr) [PERSISTED]`) can't be transpiled — report
         # (would emit a type-less `GENERATED ALWAYS AS (...) STORED`; see _has_computed_column).
         # Only CREATE/ALTER declare columns — gate on type so the subtree walk skips the huge
         # metadata INSERTs in baseline dumps (thousands of VALUES rows) it could never match.
         if isinstance(stmt, (exp.Create, exp.Alter)) and _has_computed_column(stmt):
-            unhandled.append({"kind": "COMPUTED-COLUMN", "snippet": stmt.sql(dialect="tsql")[:80]})
+            unhandled.append({"kind": "COMPUTED-COLUMN", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         if isinstance(stmt, exp.Command):
             # sqlglot may glom a preceding comment onto the Command (`/* note */ ALTER …`),
@@ -2267,9 +2357,9 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
                 continue
             # SQL Server batch-control noise — not needed on PG, drop silently.
             if _re.match(r"^\s*(BEGIN\s+TRY|END\s+TRY|BEGIN\s+CATCH|END\s+CATCH|SET\s+NOEXEC|GO)\b", txt, _re.IGNORECASE):
-                dropped.append({"kind": "BATCH-CONTROL", "snippet": txt[:80]})
+                dropped.append({"kind": "BATCH-CONTROL", "snippet": _gap_snippet(txt)})
                 continue
-            unhandled.append({"kind": _first_keyword(txt), "snippet": txt[:80]})
+            unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
             continue
         # T-SQL `SET IDENTITY_INSERT t ON/OFF` — no PG equivalent (PG uses OVERRIDING SYSTEM
         # VALUE per-INSERT). `…ON` lands as an unhandled Command; `…OFF` parses to exp.Set and
@@ -2277,7 +2367,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # SET-NOISE drop below so it lands as a gap, not a silent drop).
         if isinstance(stmt, exp.Set) and _re.search(
                 r"\bIDENTITY_INSERT\b", stmt.sql(dialect="tsql"), _re.IGNORECASE):
-            unhandled.append({"kind": "SET-IDENTITY-INSERT", "snippet": stmt.sql(dialect="tsql")[:80]})
+            unhandled.append({"kind": "SET-IDENTITY-INSERT", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # SS session/batch-control SETs have no PG equivalent and error as unrecognized
         # config params — drop them (NOEXEC, NOCOUNT, XACT_ABORT, QUOTED_IDENTIFIER, ANSI_*).
@@ -2285,12 +2375,12 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             r"\b(NOEXEC|NOCOUNT|XACT_ABORT|QUOTED_IDENTIFIER|ANSI_NULLS|ANSI_PADDING|ANSI_WARNINGS|"
             r"ARITHABORT|CONCAT_NULL_YIELDS_NULL|NUMERIC_ROUNDABORT)\b",
             stmt.sql(dialect="tsql"), _re.IGNORECASE):
-            dropped.append({"kind": "SET-NOISE", "snippet": stmt.sql(dialect="tsql")[:80]})
+            dropped.append({"kind": "SET-NOISE", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # RAISERROR(...) at statement level is invalid PG outside a function — drop it
         # (inside an IF…BEGIN guard it is handled as RAISE EXCEPTION by the DO-block path).
         if isinstance(stmt, exp.Anonymous) and (stmt.name or "").upper() == "RAISERROR":
-            dropped.append({"kind": "RAISERROR", "snippet": stmt.sql(dialect="tsql")[:80]})
+            dropped.append({"kind": "RAISERROR", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
             continue
         # `ALTER TABLE t ALTER COLUMN c <type>` with NO nullability spec parses cleanly
         # (unlike the `… NULL`/`… NOT NULL` forms, which land as opaque Commands). Route
@@ -2314,7 +2404,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             if dk == "PROC":
                 stmt.set("kind", "PROCEDURE")
             elif dk == "TRIGGER":
-                unhandled.append({"kind": "DROP-TRIGGER", "snippet": stmt.sql(dialect="tsql")[:80]})
+                unhandled.append({"kind": "DROP-TRIGGER", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
                 continue
             elif dk == "INDEX":
                 # 30.x parses the T-SQL `DROP INDEX ix ON t` and would emit it unchanged.
@@ -2364,7 +2454,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             tbl = stmt.find(exp.Table)
             dropped.append({
                 "kind": "ALTER-ACTIONLESS",
-                "snippet": (tbl.sql(dialect="tsql") if tbl is not None else "ALTER TABLE")[:80],
+                "snippet": _gap_snippet(tbl.sql(dialect="tsql") if tbl is not None else "ALTER TABLE"),
             })
             continue
         # Behavioral self-check: any `boolean = integer` comparison the coercion pass didn't
@@ -2372,7 +2462,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # count reflects type-correctness, not just parseability.
         residual = _residual_boolean_int(stmt)
         if residual:
-            unhandled.append({"kind": "BOOL-INT-RESIDUAL", "snippet": "; ".join(residual)[:120]})
+            unhandled.append({"kind": "BOOL-INT-RESIDUAL", "snippet": _gap_snippet("; ".join(residual), limit=120)})
             continue
         # EMPTY-EMISSION postcondition (issue #3252 1b): sqlglot's generator treats an
         # unsupported node as a WARNING and returns "" — which would append a bare `;` and
@@ -2382,7 +2472,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         rendered = stmt.sql(dialect=MJPostgres, pretty=pretty, identify=True)
         if not rendered.strip().strip(";").strip():
             txt = stmt.sql(dialect="tsql")
-            unhandled.append({"kind": "EMPTY-EMISSION", "snippet": txt[:80]})
+            unhandled.append({"kind": "EMPTY-EMISSION", "snippet": _gap_snippet(txt)})
             continue
         prelude = _drop_column_prelude(stmt)
         out.append(f"{prelude}\n{rendered}" if prelude else rendered)
@@ -2533,13 +2623,13 @@ def _transpile_extprop_segment(text: str, pretty: bool = False) -> tuple[str, li
             if comment:
                 out.append(comment)
             elif comment is None:
-                unhandled.append({"kind": "sp_addextendedproperty", "snippet": nxt.group(0)[:80]})
+                unhandled.append({"kind": "sp_addextendedproperty", "snippet": _gap_snippet(nxt.group(0))})
         else:
             comment = _transpile_sp_dropextendedproperty(nxt.group("args"))
             if comment:
                 out.append(comment)
             elif comment is None:
-                unhandled.append({"kind": "sp_dropextendedproperty", "snippet": nxt.group(0)[:80]})
+                unhandled.append({"kind": "sp_dropextendedproperty", "snippet": _gap_snippet(nxt.group(0))})
         pos = nxt.end()
     return "\n".join(out), unhandled, dropped
 
@@ -2635,7 +2725,7 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
     raw_body = m.group("body").strip()
     # Idempotent seed of schema-derived metadata → drop; CodeGen regenerates it.
     if _METADATA_TABLES.search(raw_body):
-        return "", [], [{"kind": "IF-GUARD-METADATA", "snippet": m.group(0)[:80]}]
+        return "", [], [{"kind": "IF-GUARD-METADATA", "snippet": _gap_snippet(m.group(0))}]
     # Extended-property comment dance: a guard whose body consists EXCLUSIVELY of
     # sp_add/dropextendedproperty EXECs (plus PRINT/comment noise) is SQL-Server-only —
     # PG `COMMENT ON … IS …` overwrites unconditionally and `mj codegen` re-syncs every
@@ -2651,7 +2741,7 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
             and not _re.match(r"\s*PRINT\b", _strip_leading_sql_comments(s), _re.IGNORECASE)
         ]
         if not leftover:
-            return "", [], [{"kind": "IF-GUARD-EXTPROP", "snippet": m.group(0)[:80]}]
+            return "", [], [{"kind": "IF-GUARD-EXTPROP", "snippet": _gap_snippet(m.group(0))}]
     neg = "NOT " if m.group("neg") else ""
     cond_raw = m.group("cond").strip()
     u1: list[dict] = []
@@ -2661,7 +2751,7 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
     if _SYS_CATALOG_REF.search(cond_raw):
         cond_full = _translate_sys_guard(cond_raw, bool(m.group("neg")))
         if cond_full is None:
-            return "", [{"kind": "IF-EXISTS-BEGIN", "snippet": m.group(0)[:80]}], []
+            return "", [{"kind": "IF-EXISTS-BEGIN", "snippet": _gap_snippet(m.group(0))}], []
     else:
         cond_sql, u1, d1 = _transpile_plain(cond_raw)
         cond_inner = cond_sql.rstrip(";").strip()
@@ -2672,7 +2762,7 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
     # dropping the siblings; report the whole guard unhandled so it is hand-authored (#3252 review).
     rr = _RAISERROR.search(raw_body)
     if rr and _raiserror_has_siblings(raw_body):
-        return "", (u1 + [{"kind": "IF-EXISTS-BEGIN", "snippet": m.group(0)[:80]}]), d1
+        return "", (u1 + [{"kind": "IF-EXISTS-BEGIN", "snippet": _gap_snippet(m.group(0))}]), d1
     if rr:
         msg = rr.group(1)
         msg = _pg_string(_unquote_tsql_string(msg)) if msg.lstrip("Nn").startswith("'") else "'migration guard failed'"
@@ -2680,7 +2770,7 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
     else:
         body_sql, u2, d2 = _transpile_extprop_segment(raw_body)
     if not cond_full or not body_sql.strip():
-        return "", (u1 + u2 + [{"kind": "IF-EXISTS-BEGIN", "snippet": m.group(0)[:80]}]), (d1 + d2)
+        return "", (u1 + u2 + [{"kind": "IF-EXISTS-BEGIN", "snippet": _gap_snippet(m.group(0))}]), (d1 + d2)
     # PostgreSQL refuses CREATE INDEX on a table carrying pending (deferred) trigger events:
     #   cannot CREATE INDEX "Entity" because it has pending trigger events
     # A migration that seeds FK-bearing rows and then indexes the REFERENCED table hits this,
@@ -2745,7 +2835,7 @@ def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict]
             pg_stmts.append(piece)
 
     if not pg_stmts or unhandled:
-        return "", (unhandled or [{"kind": "IF-OBJECT-ID-DCL", "snippet": m.group(0)[:80]}]), dropped
+        return "", (unhandled or [{"kind": "IF-OBJECT-ID-DCL", "snippet": _gap_snippet(m.group(0))}]), dropped
 
     sch_lit = sch.replace("'", "''")
     name_lit = obj_name.replace("'", "''")
@@ -2755,7 +2845,7 @@ def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict]
         for stmt in pg_stmts:
             rm = _PG_ROUTINE_DCL.match(stmt)
             if not rm:
-                return "", [{"kind": "IF-OBJECT-ID-DCL", "snippet": stmt[:80]}], dropped
+                return "", [{"kind": "IF-OBJECT-ID-DCL", "snippet": _gap_snippet(stmt)}], dropped
             verb = rm.group("verb").upper()
             prep = rm.group("prep").upper()
             principals = " ".join(rm.group("principals").split())
@@ -2845,23 +2935,22 @@ def mj_transpile(sql: str, *, pretty: bool = True, identify: bool = True) -> dic
         unhandled.extend(u)
         dropped.extend(d)
 
-    # Final safety net: the macro is protected to FLYWAY_SENTINEL by a blanket text
+    # Final safety net: schema macros are protected to word sentinels by a blanket text
     # replace before parsing, and restored at the AST level in identifier_sql (identifier
     # position) and literal_sql (string-literal content). Anything sqlglot carries as
     # opaque text — chiefly trailing `/* … */` comments attached to a statement — never
-    # passes through either hook, so a sentinel can survive there. Restoring it in the
-    # emitted SQL guarantees no `__mj_flyway_default_schema__` ever leaks into output
-    # (it is harmless in a comment, but would be a real "schema does not exist" error if
-    # it ever appeared in an unhandled executable position). Text-level, post-AST.
-    out = [s.replace(FLYWAY_SENTINEL, FLYWAY_MACRO) for s in out]
+    # passes through either hook, so a sentinel can survive there. Restoring them in the
+    # emitted SQL guarantees neither `__mj_flyway_default_schema__` nor
+    # `__mj_flyway_mjschema__` ever leaks into output. Text-level, post-AST.
+    out = [_restore_schema_macros(s) for s in out]
     # Same restoration for the gap report — snippets are shown to humans/LLMs and must
     # read as the original macro, not the internal sentinel.
     unhandled = [
-        {**u, "snippet": u["snippet"].replace(FLYWAY_SENTINEL, FLYWAY_MACRO)}
+        {**u, "snippet": _restore_schema_macros(u["snippet"])}
         for u in unhandled
     ]
     dropped = [
-        {**d, "snippet": d["snippet"].replace(FLYWAY_SENTINEL, FLYWAY_MACRO)}
+        {**d, "snippet": _restore_schema_macros(d["snippet"])}
         for d in dropped
     ]
 
@@ -2953,18 +3042,18 @@ def _transpile_batch(batch: str, pretty: bool = False) -> tuple[list[str], list[
             if comment:
                 out.append(comment)
             elif comment is None:  # a genuine failure to transpile the envelope — report it
-                unhandled.append({"kind": "sp_addextendedproperty", "snippet": nxt.group(0)[:80]})
+                unhandled.append({"kind": "sp_addextendedproperty", "snippet": _gap_snippet(nxt.group(0))})
             else:  # "" — an intentional CodeGen-object comment skip: RECORD it as a drop so every
                 # empty result is accounted for and a real drop can never hide here (issue #3252 P2)
-                dropped.append({"kind": "sp_addextendedproperty-codegen-skip", "snippet": nxt.group(0)[:80]})
+                dropped.append({"kind": "sp_addextendedproperty-codegen-skip", "snippet": _gap_snippet(nxt.group(0))})
         elif nxt is dxp:
             comment = _transpile_sp_dropextendedproperty(nxt.group("args"))
             if comment:
                 out.append(comment)
             elif comment is None:
-                unhandled.append({"kind": "sp_dropextendedproperty", "snippet": nxt.group(0)[:80]})
+                unhandled.append({"kind": "sp_dropextendedproperty", "snippet": _gap_snippet(nxt.group(0))})
             else:  # "" — intentional CodeGen-object skip, accounted as a drop (issue #3252 P2)
-                dropped.append({"kind": "sp_dropextendedproperty-codegen-skip", "snippet": nxt.group(0)[:80]})
+                dropped.append({"kind": "sp_dropextendedproperty-codegen-skip", "snippet": _gap_snippet(nxt.group(0))})
         elif nxt is rtn:
             # A hand-written CREATE PROCEDURE/FUNCTION/TRIGGER can't be auto-transpiled to PG
             # (different procedural language + delimiter syntax). Report the routine WHOLE as
