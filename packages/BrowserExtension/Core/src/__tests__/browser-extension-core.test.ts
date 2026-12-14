@@ -1548,5 +1548,219 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(click).not.toHaveBeenCalled();
             expect(bounceRes.Success).toBe(false);
         });
+
+        it('does not navigate when cancelled during Page.enable', async () => {
+            let cancelled = false;
+            const methods: string[] = [];
+            const transport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(_tab: number, method: string): Promise<T> => {
+                    methods.push(method);
+                    if (method === 'Page.enable') {
+                        cancelled = true;
+                    }
+                    return {} as T;
+                },
+            };
+            const adapter = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: transport,
+                GetActiveTabId: async () => 1,
+                DebuggerIdleDetachMs: 0,
+            });
+            const result = await adapter.Navigate('https://example.org/', {
+                IsCancelled: () => cancelled,
+            });
+            expect(methods).not.toContain('Page.navigate');
+            expect(result.ErrorCode).toBe('operation_superseded');
+        });
+
+        it('rechecks CDP cancellation across click and fill sequences while preserving mouse-up and key-up cleanup', async () => {
+            const runClickSequence = async (cancelOn: 'coords' | 'mouseMoved' | 'mousePressed') => {
+                let cancelled = false;
+                const commands: Array<{ method: string; type?: string }> = [];
+                const transport: IChromeDebuggerTransport = {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(
+                        _tab: number,
+                        method: string,
+                        params?: Record<string, unknown>
+                    ): Promise<T> => {
+                        const evtType = typeof params?.['type'] === 'string' ? params['type'] : undefined;
+                        commands.push({ method, type: evtType });
+                        if (cancelOn === 'coords' && method === 'Runtime.evaluate') {
+                            cancelled = true;
+                            return { result: { value: { Found: true, X: 25, Y: 40 } } } as T;
+                        }
+                        if (cancelOn === 'mouseMoved' && evtType === 'mouseMoved') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'mousePressed' && evtType === 'mousePressed') {
+                            cancelled = true;
+                        }
+                        return {} as T;
+                    },
+                };
+                const adapter = new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: transport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                });
+                const result = await adapter.ClickElement({
+                    Selector: '#btn',
+                    X: cancelOn === 'coords' ? undefined : 25,
+                    Y: cancelOn === 'coords' ? undefined : 40,
+                    ExecutionGuard: { IsCancelled: () => cancelled },
+                });
+                return { result, commands };
+            };
+
+            const clickCoordsCancel = await runClickSequence('coords');
+            expect(clickCoordsCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(clickCoordsCancel.commands.map((c) => c.type).filter(Boolean)).toEqual([]);
+
+            const clickMoveCancel = await runClickSequence('mouseMoved');
+            expect(clickMoveCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(clickMoveCancel.commands.map((c) => c.type)).toEqual(['mouseMoved']);
+
+            const clickPressCancel = await runClickSequence('mousePressed');
+            expect(clickPressCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(clickPressCancel.commands.map((c) => c.type)).toEqual([
+                'mouseMoved',
+                'mousePressed',
+                'mouseReleased',
+            ]);
+
+            const runFillSequence = async (
+                cancelOn: 'mousePressed' | 'clear' | 'insertText' | 'keyDown'
+            ) => {
+                let cancelled = false;
+                const commands: Array<{ method: string; type?: string }> = [];
+                const transport: IChromeDebuggerTransport = {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(
+                        _tab: number,
+                        method: string,
+                        params?: Record<string, unknown>
+                    ): Promise<T> => {
+                        const evtType = typeof params?.['type'] === 'string' ? params['type'] : undefined;
+                        commands.push({ method, type: evtType });
+                        if (cancelOn === 'mousePressed' && evtType === 'mousePressed') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'clear' && method === 'Runtime.evaluate') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'insertText' && method === 'Input.insertText') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'keyDown' && evtType === 'keyDown') {
+                            cancelled = true;
+                        }
+                        return {} as T;
+                    },
+                };
+                const adapter = new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: transport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                });
+                await adapter.GetPageState();
+                // Reset command trace by building an adapter with cached coords via runtime selector or explicit coords
+                return { adapter, commands, getCancelled: () => cancelled };
+            };
+
+            const runFillWithCoords = async (
+                cancelOn: 'mousePressed' | 'clear' | 'insertText' | 'keyDown'
+            ) => {
+                let cancelled = false;
+                let evaluateCount = 0;
+                const commands: Array<{ method: string; type?: string }> = [];
+                const transport: IChromeDebuggerTransport = {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(
+                        _tab: number,
+                        method: string,
+                        params?: Record<string, unknown>
+                    ): Promise<T> => {
+                        if (method === 'Runtime.evaluate' && evaluateCount === 0) {
+                            evaluateCount += 1;
+                            return { result: { value: { Found: true, X: 10, Y: 20 } } } as T;
+                        }
+                        const evtType = typeof params?.['type'] === 'string' ? params['type'] : undefined;
+                        commands.push({ method, type: evtType });
+                        if (cancelOn === 'mousePressed' && evtType === 'mousePressed') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'clear' && method === 'Runtime.evaluate') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'insertText' && method === 'Input.insertText') {
+                            cancelled = true;
+                        }
+                        if (cancelOn === 'keyDown' && evtType === 'keyDown') {
+                            cancelled = true;
+                        }
+                        return {} as T;
+                    },
+                };
+                const adapter = new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: transport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                });
+                const result = await adapter.FillInput({
+                    Selector: '#field',
+                    Value: 'hello',
+                    ClearFirst: true,
+                    PressEnter: true,
+                    ExecutionGuard: { IsCancelled: () => cancelled },
+                });
+                return { result, commands };
+            };
+            void runFillSequence;
+
+            const fillPressCancel = await runFillWithCoords('mousePressed');
+            expect(fillPressCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(fillPressCancel.commands.map((c) => c.type ?? c.method)).toEqual([
+                'mousePressed',
+                'mouseReleased',
+            ]);
+
+            const fillClearCancel = await runFillWithCoords('clear');
+            expect(fillClearCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(fillClearCancel.commands.map((c) => c.type ?? c.method)).toEqual([
+                'mousePressed',
+                'mouseReleased',
+                'Runtime.evaluate',
+            ]);
+
+            const fillInsertCancel = await runFillWithCoords('insertText');
+            expect(fillInsertCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(fillInsertCancel.commands.map((c) => c.type ?? c.method)).toEqual([
+                'mousePressed',
+                'mouseReleased',
+                'Runtime.evaluate',
+                'Input.insertText',
+            ]);
+
+            const fillKeyDownCancel = await runFillWithCoords('keyDown');
+            expect(fillKeyDownCancel.result.ErrorCode).toBe('operation_superseded');
+            expect(fillKeyDownCancel.commands.map((c) => c.type ?? c.method)).toEqual([
+                'mousePressed',
+                'mouseReleased',
+                'Runtime.evaluate',
+                'Input.insertText',
+                'keyDown',
+                'keyUp',
+            ]);
+        });
     });
 });

@@ -4114,4 +4114,296 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('cancels a grounded click when its original tab changes during supervision', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let active = 1;
+        const sendMessage = vi.fn(async () => ({ Success: false }));
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [{ id: active, url: 'https://example.org/' }], sendMessage },
+        });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            panel.ActiveTabId = 1;
+            let release!: (value: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise((resolve) => {
+                        release = resolve;
+                    })
+            );
+            const pending = panel.OnClickGroundedElement({
+                Index: 1,
+                Selector: '#go',
+            } as Parameters<typeof panel.OnClickGroundedElement>[0]);
+            panel.ActiveTabId = active = 2;
+            panel['tabActivatedEpoch']++;
+            release({ Allow: true });
+            await pending;
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels grounded actions and playbook steps when same-tab navigation occurs during supervision or reinjection', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let currentTabUrl = 'https://example.org/page-1';
+        let updatedListener!: (
+            tabId: number,
+            changeInfo: { status?: string; url?: string },
+            tab: { id: number; active: boolean; url: string }
+        ) => void;
+        let releaseInject!: (res: Array<{ frameId: number }>) => void;
+        let shouldThrowFirstSend = false;
+        const sendMessage = vi.fn(async () => {
+            if (shouldThrowFirstSend) {
+                shouldThrowFirstSend = false;
+                throw new Error('Receiving end does not exist');
+            }
+            return { Success: true };
+        });
+        const executeScript = vi.fn(
+            () =>
+                new Promise<Array<{ frameId: number }>>((resolve) => {
+                    releaseInject = resolve;
+                })
+        );
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: 1, active: true, url: currentTabUrl }],
+                sendMessage,
+                onUpdated: {
+                    addListener: (fn: typeof updatedListener) => {
+                        updatedListener = fn;
+                    },
+                },
+            },
+            scripting: { executeScript },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            panel['configureBrowserChannelAdapter']();
+            panel.ActiveTabId = 1;
+            panel.ActiveTabUrl = currentTabUrl;
+
+            // Case 1: Same-tab navigation during supervision of grounded click -> must cancel before sendMessage
+            let releaseClickHook!: (value: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise((resolve) => {
+                        releaseClickHook = resolve;
+                    })
+            );
+            const pendingClick = panel.OnClickGroundedElement({
+                Index: 1,
+                Selector: '#go',
+            } as Parameters<typeof panel.OnClickGroundedElement>[0]);
+            currentTabUrl = 'https://example.org/page-2';
+            updatedListener(
+                1,
+                { status: 'loading', url: currentTabUrl },
+                { id: 1, active: true, url: currentTabUrl }
+            );
+            releaseClickHook({ Allow: true });
+            await pendingClick;
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            // Case 2: Same-tab navigation during content-script reinjection of playbook step -> must cancel retry sendMessage
+            panel.SetPreActSupervisorHook(null);
+            panel.ActiveTabUrl = currentTabUrl;
+            shouldThrowFirstSend = true;
+            panel.SelectPlaybook({
+                Id: 'pb-nav',
+                Name: 'Same Tab Nav',
+                Description: 'Nav guard',
+                Steps: [
+                    {
+                        StepId: 's-1',
+                        Title: 'Click',
+                        Instruction: 'Click',
+                        Kind: 'ClickElement',
+                        TargetSelector: '#go',
+                    },
+                ],
+            });
+            const pendingStep = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav',
+                StepID: 's-1',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+
+            currentTabUrl = 'https://example.org/page-3';
+            updatedListener(
+                1,
+                { status: 'loading', url: currentTabUrl },
+                { id: 1, active: true, url: currentTabUrl }
+            );
+            releaseInject([{ frameId: 0 }]);
+            await pendingStep;
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('clears previous messages when same-conversation reauthentication fails to reload', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        try {
+            panel.IsSignedIn = true;
+            panel['setActiveConversationSelection']('conv-a');
+            panel.SyncedLightweightMessages = [{ ID: 'm', Role: 'AI', Message: 'previous' }];
+            panel['connectMjGraphQLProvider'] = async () => {};
+            panel['loadInstalledOpenAppMetadata'] = async () => {};
+            panel['runViewsViaGraphQL'] = async () => null;
+            panel.ScanActiveTab = async () => {};
+            await panel['applyAuthenticatedSession']({
+                Provider: 'test',
+                IdToken: 'second',
+                ActiveConversationId: 'conv-a',
+            });
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+            expect(panel.ActiveConversationId).toBe('conv-a');
+        } finally {
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('retries lightweight conversation hydration after an empty parent lookup and caches zero-detail existing conversations', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let parentFound = false;
+        let queryCount = 0;
+
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            const urlStr = typeof input === 'string' ? input : input.toString();
+            const bodyStr = typeof init?.body === 'string' ? init.body : '';
+            if (urlStr.includes('/graphql') && bodyStr.includes('RunViewsQuery')) {
+                queryCount += 1;
+                if (!parentFound) {
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    { Success: true, TotalRowCount: 0, Results: [] },
+                                    { Success: true, TotalRowCount: 0, Results: [] },
+                                ],
+                            },
+                        }),
+                        { status: 200 }
+                    );
+                }
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: [
+                                {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [{ ID: 'conv-empty-parent', Name: 'Existing Empty Conv' }],
+                                },
+                                { Success: true, TotalRowCount: 0, Results: [] },
+                            ],
+                        },
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response(JSON.stringify({ data: {} }), { status: 200 });
+        });
+
+        try {
+            panel.IsSignedIn = true;
+            panel.IsProviderReady = false;
+            panel.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            // 1. Empty parent lookup must NOT mark conversation loaded
+            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+            await vi.waitFor(() => expect(queryCount).toBe(1));
+            expect(panel.ActiveConversationName).toBeNull();
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+
+            // 2. Subsequent same-ID notification retries and succeeds even with zero detail rows
+            parentFound = true;
+            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+            await vi.waitFor(() => expect(panel.ActiveConversationName).toBe('Existing Empty Conv'));
+            expect(queryCount).toBe(2);
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+
+            // 3. Third same-ID notification deduplicates now that parent row exists
+            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+            await Promise.resolve();
+            expect(queryCount).toBe(2);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('filters unusable OAuth providers and normalizes identifiers consistently before rendering', () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        try {
+            panel.BrandProfile = {
+                ...WHITE_LABEL_PROFILE,
+                OAuthProviders: [
+                    { Type: 'msal', DisplayName: 'Whitespace ID', ClientId: '   ' },
+                    { Type: 'auth0', DisplayName: 'Missing Domain Auth0', ClientId: 'auth0-no-domain' },
+                    {
+                        Type: 'okta',
+                        DisplayName: '  Valid Trimmed Okta  ',
+                        ClientId: '  okta-client-123  ',
+                        Domain: '  tenant.okta.com  ',
+                    },
+                ],
+            };
+
+            const effective = panel.EffectiveOAuthProviders;
+            expect(effective).toHaveLength(1);
+            expect(effective[0].ClientId).toBe('okta-client-123');
+            expect(effective[0].DisplayName).toBe('Valid Trimmed Okta');
+            expect(effective[0].Domain).toBe('tenant.okta.com');
+        } finally {
+            panel.ngOnDestroy();
+        }
+    });
 });

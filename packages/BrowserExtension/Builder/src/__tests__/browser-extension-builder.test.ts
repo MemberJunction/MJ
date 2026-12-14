@@ -971,4 +971,100 @@ describe('@memberjunction/browser-extension-builder', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('keeps the newest generated worker handoff authoritative', async () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        const source = builder['generateServiceWorkerBundle'](profile).replace("import './brand-config.js';", '');
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        type Listener = (
+            m: { Type: string; Payload: { ConversationID: string } },
+            sender: object,
+            reply: (r: object) => void
+        ) => void;
+        let receive!: Listener;
+        const updates: string[] = [];
+        const persistedIds: string[] = [];
+        const runtime = {
+            onMessage: {
+                addListener: (fn: Listener) => {
+                    receive = fn;
+                },
+            },
+            sendMessage: async (m: { Payload: { ConversationID: string } }) => {
+                updates.push(m.Payload.ConversationID);
+            },
+        };
+        const local = {
+            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
+                if (v.mj_ext_handoff_session.ConversationID === 'A') {
+                    await gate;
+                }
+                persistedIds.push(v.mj_ext_handoff_session.ConversationID);
+            },
+        };
+        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+        const send = (id: string) =>
+            new Promise<object>((resolve) =>
+                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+            );
+        const first = send('A');
+        const second = send('B');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        release();
+        await Promise.all([first, second]);
+        expect(updates.at(-1)).toBe('B');
+        expect(updates).toEqual(['B']);
+        expect(persistedIds.at(-1)).toBe('B');
+    });
+
+    it('rejects whitespace-only OAuth ClientIds and normalizes identifiers consistently across Core and Builder schemas', () => {
+        const builder = new ExtensionBrandBuilder();
+        const baseProfile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+
+        const whitespaceClientCandidate = {
+            ...baseProfile,
+            OAuthProviders: [
+                {
+                    Type: 'msal' as const,
+                    DisplayName: 'Blank Client',
+                    ClientId: '   ',
+                },
+            ],
+        };
+        expect(() => ValidateBrandProfileSchema(whitespaceClientCandidate)).toThrow();
+        expect(() => ValidateExtensionBrandProfile(whitespaceClientCandidate)).toThrow();
+
+        const paddedCandidate = {
+            ...baseProfile,
+            OAuthProviders: [
+                {
+                    Type: 'okta' as const,
+                    DisplayName: '  Acme Okta  ',
+                    ClientId: '  okta-client-1  ',
+                    Domain: '  acme.okta.com  ',
+                    Scopes: ['  openid  ', 'profile'],
+                },
+            ],
+        };
+        const coreValidated = ValidateBrandProfileSchema(paddedCandidate);
+        const builderValidated = ValidateExtensionBrandProfile(paddedCandidate);
+        expect(coreValidated.OAuthProviders).toEqual(builderValidated.OAuthProviders);
+        expect(builderValidated.OAuthProviders?.[0]).toMatchObject({
+            Type: 'okta',
+            DisplayName: 'Acme Okta',
+            ClientId: 'okta-client-1',
+            Domain: 'acme.okta.com',
+            Scopes: ['openid', 'profile'],
+        });
+    });
 });
