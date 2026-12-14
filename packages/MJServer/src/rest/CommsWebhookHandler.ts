@@ -289,10 +289,6 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
             options.TrackingBuffer,
         );
 
-    const webhookLimiter = CreateRouteRateLimiter(
-        'commsWebhooks',
-        MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
-    );
     const trackingLimiter = CreateRouteRateLimiter(
         'commsTracking',
         MergeRouteRateLimit(options.RateLimit, options.TrackingRateLimit),
