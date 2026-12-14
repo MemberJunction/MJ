@@ -287,6 +287,18 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(promoted.WasPromoted, true);
     assert.equal(promoted.VariantID, anonAssign.VariantID);
     assert.equal(promoted.PromotedFromVisitorID, anonVisitorId);
+
+    // Returning anonymously with the same VisitorID after promotion MUST stay sticky on the promoted assignment
+    const returningAfterPromotion = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pageTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: anonVisitorId },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: conversionTime },
+    );
+    assert.equal(returningAfterPromotion.WasExisting, true);
+    assert.equal(returningAfterPromotion.AssignmentID, promoted.AssignmentID);
+    assert.equal(returningAfterPromotion.VariantID, anonAssign.VariantID);
     record('visitor-promotion-preserves-variant-and-promoted-from-id');
 
     // 4. Record human exposures, inject IsMachineEvent = 1 bot conversions, and trigger guardrail kill-switch

@@ -400,7 +400,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const subjectKey = FormatCanonicalSubjectKey(input.Subject);
 
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    const ctx = await this.loadAssignContext(rv, splitTest, subjectKey, options);
+    const ctx = await this.loadAssignContext(rv, splitTest, input.Subject, subjectKey, options);
 
     if (ctx.ExistingAssignment) {
       return this.handleExistingAssignment(splitTest, ctx.ExistingAssignment, ctx, input, options);
@@ -1487,10 +1487,25 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private async loadAssignContext(
     rv: RunView,
     splitTest: MJSplitTestEntity,
+    subject: AssignSubjectInput['Subject'],
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<AssignContext> {
     const escapedTestId = EscapeSQLString(splitTest.ID);
+    const visitorId = subject.SubjectKind === 'Visitor' ? subject.VisitorID?.trim() : undefined;
+    const queries = this.buildAssignContextQueries(escapedTestId, splitTest.SplitTestGroupID, subject, subjectKey, visitorId);
+    const results = await rv.RunViews<AssignBatchRow>(queries, options.ContextUser);
+    return this.assembleAssignContext(splitTest, subjectKey, visitorId, results);
+  }
+
+  private buildAssignContextQueries(
+    escapedTestId: string,
+    splitTestGroupId: string | null | undefined,
+    subject: AssignSubjectInput['Subject'],
+    subjectKey: string,
+    visitorId: string | undefined,
+  ): RunViewParams[] {
+    const isVisitorLookup = Boolean(visitorId && UUID_SEGMENT_PATTERN.test(visitorId));
     const queries: RunViewParams[] = [
       {
         EntityName: 'MJ: Split Test Variants',
@@ -1500,25 +1515,30 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       },
       {
         EntityName: 'MJ: Split Test Assignments',
-        ExtraFilter: `SplitTestID = '${escapedTestId}' AND SubjectKey = '${EscapeSQLString(subjectKey)}'`,
-        MaxRows: 1,
+        ExtraFilter: this.buildExistingAssignmentFilter(escapedTestId, subject, subjectKey),
+        OrderBy: isVisitorLookup ? 'AssignedAt ASC' : undefined,
+        MaxRows: isVisitorLookup ? undefined : 1,
         ResultType: 'entity_object',
       },
     ];
-    if (splitTest.SplitTestGroupID) {
+    if (splitTestGroupId) {
       queries.push({
         EntityName: 'MJ: Split Test Groups',
-        ExtraFilter: `ID = '${EscapeSQLString(splitTest.SplitTestGroupID)}'`,
+        ExtraFilter: `ID = '${EscapeSQLString(splitTestGroupId)}'`,
         MaxRows: 1,
         ResultType: 'entity_object',
       });
     }
+    return queries;
+  }
 
-    const results = await rv.RunViews<AssignBatchRow>(queries, options.ContextUser);
-    const variantsRes = results[0];
-    const existingRes = results[1];
-    const groupRes = splitTest.SplitTestGroupID ? results[2] : undefined;
-
+  private assembleAssignContext(
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    visitorId: string | undefined,
+    results: ReadonlyArray<{ Success: boolean; ErrorMessage?: string; Results: AssignBatchRow[] }>,
+  ): AssignContext {
+    const [variantsRes, existingRes, groupRes] = results;
     if (!variantsRes.Success) {
       throw new Error(`Failed to load variants for split test '${splitTest.ID}': ${variantsRes.ErrorMessage}`);
     }
@@ -1539,10 +1559,52 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return {
       Variants: variants,
       VariantsById: IndexByUUID(variants, (v) => v.ID),
-      ExistingAssignment: existingList[0] ?? null,
+      ExistingAssignment: this.selectPreferredExistingAssignment(existingList, subjectKey, visitorId),
       Group: groupList[0] ?? null,
       LifecyclePolicy: this.resolveLifecycleServingPolicy(splitTest, variants),
     };
+  }
+
+  private buildExistingAssignmentFilter(
+    escapedTestId: string,
+    subject: AssignSubjectInput['Subject'],
+    subjectKey: string,
+  ): string {
+    const escapedKey = EscapeSQLString(subjectKey);
+    const visitorId = subject.SubjectKind === 'Visitor' ? subject.VisitorID?.trim() : undefined;
+    if (visitorId && UUID_SEGMENT_PATTERN.test(visitorId)) {
+      const escapedVisitorId = EscapeSQLString(visitorId);
+      return `SplitTestID = '${escapedTestId}' AND (SubjectKey = '${escapedKey}' OR PromotedFromVisitorID = '${escapedVisitorId}' OR VisitorID = '${escapedVisitorId}')`;
+    }
+    return `SplitTestID = '${escapedTestId}' AND SubjectKey = '${escapedKey}'`;
+  }
+
+  private selectPreferredExistingAssignment(
+    matches: readonly MJSplitTestAssignmentEntity[],
+    subjectKey: string,
+    visitorId: string | undefined,
+  ): MJSplitTestAssignmentEntity | null {
+    if (matches.length === 0) {
+      return null;
+    }
+    const normalizedKey = this.normalizeSubjectMapKey(subjectKey);
+    const exactMatch = matches.find((a) => this.normalizeSubjectMapKey(a.SubjectKey) === normalizedKey);
+    if (exactMatch) {
+      return exactMatch;
+    }
+    if (visitorId) {
+      const promotedMatch = matches.find(
+        (a) => a.PromotedFromVisitorID != null && UUIDsEqual(a.PromotedFromVisitorID, visitorId),
+      );
+      if (promotedMatch) {
+        return promotedMatch;
+      }
+      const visitorMatch = matches.find((a) => a.VisitorID != null && UUIDsEqual(a.VisitorID, visitorId));
+      if (visitorMatch) {
+        return visitorMatch;
+      }
+    }
+    return matches[0];
   }
 
   private async handleExistingAssignment(
@@ -2434,7 +2496,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
     const subjectKey = FormatCanonicalSubjectKey(input.Subject);
-    const existing = await this.findAssignmentBySubjectKey(rv, splitTest.ID, subjectKey, options);
+    const existing = await this.findExistingAssignmentForSubject(rv, splitTest.ID, input.Subject, subjectKey, options);
     if (!existing) {
       throw new Error(`No split test assignment found for subject '${subjectKey}' in test '${splitTest.Slug}'.`);
     }
@@ -3724,6 +3786,32 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       throw new Error(`Split test '${splitTestId ?? slug}' not found.`);
     }
     return res.Results[0];
+  }
+
+  private async findExistingAssignmentForSubject(
+    rv: RunView,
+    splitTestId: string,
+    subject: AssignSubjectInput['Subject'],
+    subjectKey: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity | null> {
+    const escapedTestId = EscapeSQLString(splitTestId);
+    const visitorId = subject.SubjectKind === 'Visitor' ? subject.VisitorID?.trim() : undefined;
+    const isVisitorLookup = Boolean(visitorId && UUID_SEGMENT_PATTERN.test(visitorId));
+    const res = await rv.RunView<MJSplitTestAssignmentEntity>(
+      {
+        EntityName: 'MJ: Split Test Assignments',
+        ExtraFilter: this.buildExistingAssignmentFilter(escapedTestId, subject, subjectKey),
+        OrderBy: isVisitorLookup ? 'AssignedAt ASC' : undefined,
+        MaxRows: isVisitorLookup ? undefined : 1,
+        ResultType: 'entity_object',
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to query assignment for '${subjectKey}': ${res.ErrorMessage}`);
+    }
+    return this.selectPreferredExistingAssignment(res.Results, subjectKey, visitorId);
   }
 
   private async findAssignmentBySubjectKey(

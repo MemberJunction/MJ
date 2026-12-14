@@ -53,9 +53,30 @@ function parseLit(raw) {
   return Number.isFinite(n) ? n : t;
 }
 
+function stripOuterParens(expr) {
+  let trimmed = expr.trim();
+  while (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < trimmed.length - 1; i++) {
+      if (trimmed[i] === '(') depth += 1;
+      else if (trimmed[i] === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsAll) break;
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function evalFilter(row, filter) {
   if (!filter || filter.trim().length === 0) return true;
-  const trimmed = filter.trim();
+  const trimmed = stripOuterParens(filter);
   const orParts = splitTopLevel(trimmed, 'OR');
   if (orParts.length > 1) return orParts.some((p) => evalFilter(row, p));
   const andParts = splitTopLevel(trimmed, 'AND');

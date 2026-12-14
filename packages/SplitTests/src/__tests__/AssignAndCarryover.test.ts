@@ -1287,3 +1287,157 @@ describe('lifecycle override must not expose holdout subjects', () => {
     expect(promoted.CarryoverTokenStatus).toBe('IgnoredSticky');
   });
 });
+
+describe('visitor stickiness after promotion', () => {
+  it('returns the promoted assignment when the same VisitorID comes back anonymously', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const opts = { ContextUser: contextUser, Provider: provider };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Promoted Visitor Stickiness',
+        Slug: 'promoted-visitor-stickiness',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const visitorId = '66666666-0000-0000-0000-0000000000aa';
+    const anon = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+    const promoted = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'contact-sticky-1' },
+        AnonymousVisitorID: visitorId,
+      },
+      opts,
+    );
+    expect(promoted.WasPromoted).toBe(true);
+    expect(promoted.AssignmentID).toBe(anon.AssignmentID);
+
+    const batchesBefore = provider.RecordedRunViewBatches.length;
+    const returning = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+    expect(returning.WasExisting).toBe(true);
+    expect(returning.AssignmentID).toBe(promoted.AssignmentID);
+    expect(returning.VariantID).toBe(anon.VariantID);
+    expect(returning.PromotedFromVisitorID).toBe(visitorId);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+    // Lookup must be folded into the single loadAssignContext RunViews batch without adding an extra query
+    const returningBatch = provider.RecordedRunViewBatches[batchesBefore];
+    expect(returningBatch.map((q) => q.EntityName)).toEqual([
+      'MJ: Split Test Variants',
+      'MJ: Split Test Assignments',
+    ]);
+  });
+
+  it('attributes a VisitorID-bearing conversion event to exactly one variant after promotion and respects lifecycle overrides when returning anonymously', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:15:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Promoted Visitor Single Attribution',
+        Slug: 'promoted-visitor-single-attribution',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 1,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 100 },
+        ],
+        Goals: [
+          {
+            Name: 'Signup',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete', ValuePropertyPath: 'Amount' },
+          },
+        ],
+      },
+      opts,
+    );
+
+    const visitorId = '66666666-0000-0000-0000-0000000000bb';
+    const anon = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+    expect(anon.VariantKey).toBe('challenger');
+
+    const promoted = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'contact-sticky-attr' },
+        AnonymousVisitorID: visitorId,
+      },
+      opts,
+    );
+    expect(promoted.WasPromoted).toBe(true);
+
+    // Flip variant weights so any accidental fresh anonymous assignment would land on control instead of challenger
+    const variantRows = provider.GetTableRows('MJ: Split Test Variants');
+    variantRows.find((v) => v['VariantKey'] === 'control')!['TrafficWeight'] = 100;
+    variantRows.find((v) => v['VariantKey'] === 'challenger')!['TrafficWeight'] = 0;
+
+    // Returning anonymously MUST stay sticky on challenger and not create a second assignment row
+    const returning = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+    expect(returning.WasExisting).toBe(true);
+    expect(returning.AssignmentID).toBe(promoted.AssignmentID);
+    expect(returning.VariantKey).toBe('challenger');
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+
+    // A conversion event bearing only VisitorID must attribute to exactly one variant (challenger = 1, control = 0)
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: null,
+      VisitorID: visitorId,
+      PrincipalEntityID: null,
+      PrincipalRecordID: null,
+      EventType: 'Checkout Complete',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Amount: 149 }),
+      OccurredAt: t1,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 11 },
+    );
+    const challengerSnap = snap.Snapshots.find((s) => s.VariantKey === 'challenger')!;
+    const controlSnap = snap.Snapshots.find((s) => s.VariantKey === 'control')!;
+    expect(challengerSnap.ExposedCount).toBe(1);
+    expect(challengerSnap.ConversionsCount).toBe(1);
+    expect(challengerSnap.ValueSum).toBe(149);
+    expect(controlSnap.ExposedCount).toBe(0);
+    expect(controlSnap.ConversionsCount).toBe(0);
+
+    // When the test is Killed, returning anonymously via the promoted VisitorID applies the same lifecycle override
+    provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!['Status'] = 'Killed';
+    const afterKill = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId } },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(afterKill.WasExisting).toBe(true);
+    expect(afterKill.AssignmentID).toBe(promoted.AssignmentID);
+    expect(afterKill.LifecycleOverridden).toBe(true);
+    expect(afterKill.VariantKey).toBe('control');
+    expect(afterKill.PersistedVariantKey).toBe('challenger');
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+  });
+});
