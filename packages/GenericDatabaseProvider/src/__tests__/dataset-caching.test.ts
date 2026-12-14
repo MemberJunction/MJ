@@ -394,6 +394,19 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         vi.restoreAllMocks();
     });
 
+    it('reports same-second edits after the cached value and keeps the definition timestamp precise', async () => {
+        const definition = new Date('2026-04-01T00:00:00.123Z');
+        const cached = new Date('2026-04-01T00:00:00.432Z');
+        const edited = new Date('2026-04-01T00:00:00.857Z');
+        const item = buildDatasetItemRow({ DatasetItemUpdatedAt: definition, DatasetUpdatedAt: new Date(0) });
+        provider.setExecuteSQLResults([[item], [{ d: edited, n: 1 }]]);
+        const status = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        expect(status.Success).toBe(true);
+        expect(status.LatestUpdateDate.getTime()).toBeGreaterThan(cached.getTime());
+        expect(status.EntityUpdateDates[0].UpdateDate).toEqual(edited);
+        expect(provider.executeSQLCalls[1].sql).toContain(definition.toISOString());
+    });
+
     it('derives status from SQL even when every item is cached — the oracle never reads the cache it validates', async () => {
         provider.setTrustLocalCache(true);
         vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);

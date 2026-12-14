@@ -13643,9 +13643,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             // The floor for the reported timestamp: an edit to the dataset DEFINITION itself
             // (item added, filter changed) must read as a change even when no entity row moved.
-            const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-            const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-            const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime())).toISOString();
+            const datasetMaxUpdatedAt = new Date(GenericDatabaseProvider.datasetDefinitionTime(item)).toISOString();
 
             const whereSQL = this.datasetItemWhereClause(scopes[index]);
             const filterSQL = whereSQL ? ' WHERE ' + whereSQL : '';
@@ -13672,7 +13670,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const meta = itemMeta[i];
             const statusRows = batchResults[i];
             if (statusRows && statusRows.length > 0) {
-                const updateDate = new Date(String(statusRows[0][dateAlias]));
+                const updateDate = new Date(GenericDatabaseProvider.datasetTimestamp(statusRows[0][dateAlias]));
                 updateDates.push({
                     EntityID: meta.entityID,
                     EntityName: meta.entityName,
@@ -13810,22 +13808,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${datasetName}/${itemCode}`;
     }
 
-    // Date#toString prints offsets to the minute. Historic sub-minute offsets
-    // (e.g. Monrovia through early 1972) and dates near extended years stay
-    // on the original string path, including a year of margin for local time.
-    private static readonly firstDriverYear = Date.UTC(1973, 0, 1);
-    private static readonly extendedYearBoundary = Date.UTC(9999, 0, 1);
+    /** The status SQL floor and the data path must agree even after a Redis round trip. */
+    private static datasetDefinitionTime(item: Record<string, unknown>): number {
+        return Math.max(
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt'])
+        );
+    }
 
-    /** The old String(Date) round trip dropped fractional seconds. Keep that
-     * behavior for native timestamps, ISO precision and custom conversions. */
+    /** String(Date) discards milliseconds. Retain them for same-second writes and
+     * consistent headers across SQL, local hits and Redis ISO strings. Keep custom coercions. */
     private static datasetTimestamp(value: unknown): number {
         if (value instanceof Date && Object.getPrototypeOf(value) === Date.prototype &&
             !Object.prototype.hasOwnProperty.call(value, Symbol.toPrimitive) &&
             !Object.prototype.hasOwnProperty.call(value, 'toString')) {
-            const ms = Date.prototype.getTime.call(value);
-            if (ms >= GenericDatabaseProvider.firstDriverYear && ms < GenericDatabaseProvider.extendedYearBoundary) {
-                return ms - ms % 1000;
-            }
+            return Date.prototype.getTime.call(value);
         }
         return Date.parse(String(value));
     }
@@ -13845,10 +13842,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         item: Record<string, unknown>
     ): Date {
         // Preserve the existing floor when either definition timestamp is invalid.
-        const definitionTime = Math.max(
-            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
-            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt'])
-        );
+        const definitionTime = GenericDatabaseProvider.datasetDefinitionTime(item);
         let latest = new Date(1900, 1, 1).getTime();
         if (definitionTime > latest) latest = definitionTime;
         for (const row of rows ?? []) {
