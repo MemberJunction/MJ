@@ -1358,6 +1358,22 @@ describe('AgentDataPolicyGuard.EvaluateStoredQuery — declared relations (#7624
         expect('Blocked' in outcome && outcome.Blocked.ResultCode).toBe('PERMISSION_DENIED');
     });
 
+    it('refuses the query when the agent policy denies a field: a declared view can return it under another name', async () => {
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(
+            makePolicy({
+                DefaultDataAccessMode: 'AllowListOnly',
+                EntityAccessRulesObject: [{ entityPattern: 'Employees', access: 'ReadOnly', flsNarrowing: { deniedFields: ['Salary'] } }],
+            })
+        );
+        const renamed = { ...employeeFacts, SQL: 'SELECT ID, PayAmount FROM __mj.vwEmployeeFacts' };
+        setEngineQueries(renamed);
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), renamed.ID, undefined);
+
+        expect('Blocked' in outcome && outcome.Blocked.ResultCode).toBe('PERMISSION_DENIED');
+        expect('Blocked' in outcome && outcome.Blocked.Message).toContain('__mj.vwEmployeeFacts');
+    });
+
     it('refuses the query when the catalog was not read for the declared view', async () => {
         vi.mocked(GenericDatabaseProvider.GetDeclaredQueryRelationReferences).mockReturnValue(undefined);
         setEngineQueries(employeeFacts);

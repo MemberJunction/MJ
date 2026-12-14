@@ -5,6 +5,7 @@ import {
     DatabasePlatform,
     DatabaseProviderBase,
     EntityInfo,
+    FieldSecuritySQLGate,
     IMetadataProvider,
     IsPostRunViewProtectedEntity,
     LogError,
@@ -716,6 +717,26 @@ export class AgentDataPolicyGuard {
                     },
                 };
             }
+            // Output masking matches denied fields by column name, and a declared view or table
+            // function can return one under another name (vwAIUsageFacts: Cost -> OwnCost), so a
+            // policy that denies any field refuses a query reading one (#7624).
+            const declaredRelations = FieldSecuritySQLGate.DeclaredRelationsRead(
+                renderedOutcome.renderedSql,
+                AgentDataPolicyGuard.platformOf(md)
+            );
+            if (declaredRelations === null || declaredRelations.length > 0) {
+                const names = (declaredRelations ?? []).map((r) => `${ r.SchemaName }.${ r.ObjectName }`).join(', ');
+                return {
+                    Blocked: {
+                        Success: false,
+                        ResultCode: 'PERMISSION_DENIED',
+                        Message: declaredRelations === null
+                            ? `Stored query "${ queryInfo.Name }" SQL could not be read to verify field-level masking rules.`
+                            : `Stored query "${ queryInfo.Name }" reads ${ names }, which can return a field the calling agent's policy denies under another name, so output column masking cannot strip it safely.`,
+                        Params: params.Params,
+                    },
+                };
+            }
             try {
                 ClientClauseScreen.AssertNoPositionalColumnRenames(
                     renderedOutcome.renderedSql,
@@ -1044,6 +1065,13 @@ export class AgentDataPolicyGuard {
         return { Query: queryName ? engine.FindQueryByName(queryName) : undefined };
     }
 
+    /** The provider's database platform; SQL Server when the provider does not say. */
+    private static platformOf(md: IMetadataProvider | undefined): DatabasePlatform {
+        return md && 'PlatformKey' in md && (md.PlatformKey === 'postgresql' || md.PlatformKey === 'sqlserver')
+            ? (md.PlatformKey as DatabasePlatform)
+            : 'sqlserver';
+    }
+
     private static renderStoredQuerySql(
         md: IMetadataProvider | undefined,
         queryInfo: MJQueryEntityExtended,
@@ -1054,10 +1082,7 @@ export class AgentDataPolicyGuard {
         if (!rawSql) {
             return { renderedSql: null };
         }
-        const platform: DatabasePlatform =
-            md && 'PlatformKey' in md && (md.PlatformKey === 'postgresql' || md.PlatformKey === 'sqlserver')
-                ? (md.PlatformKey as DatabasePlatform)
-                : 'sqlserver';
+        const platform = AgentDataPolicyGuard.platformOf(md);
         const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(md);
         try {
             const rendered = RenderPipeline.Run(rawSql, {

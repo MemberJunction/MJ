@@ -372,6 +372,28 @@ export class FieldSecuritySQLGate {
         return [...found];
     }
 
+    /**
+     * The declared views and table functions (`RegisterDeclaredQueryRelation`) `sql` reads, each
+     * once: a schema-qualified name in a relation position, declared under that schema. Null when
+     * the text cannot be read the way the database reads it. A caller that masks denied columns by
+     * name needs this, because such an object can return a column under another name.
+     */
+    public static DeclaredRelationsRead(sql: string | null | undefined, dialect: SQLScreeningDialect): DeclaredQueryRelation[] | null {
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return [];
+        }
+        const scan = ScanSQLForScreening(sql, dialect);
+        if (!scan.Classified) {
+            return null;
+        }
+        const found = new Set<DeclaredQueryRelation>();
+        for (let i = 0; i < scan.Tokens.length; i++) {
+            const declared = FieldSecuritySQLGate.declaredRelationAt(scan.Tokens, i);
+            if (declared) found.add(declared);
+        }
+        return [...found];
+    }
+
     /** True when `user` is denied at least one field on at least one of `entities`. */
     public static UserCarriesDenials(entities: Iterable<EntityInfo | null | undefined>, user: UserInfo): boolean {
         for (const entity of entities) {
