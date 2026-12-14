@@ -353,14 +353,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       assignment.ExposureCount = 1;
     }
 
-    await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
+    const persisted = await this.saveAssignmentOrRecoverRace(
+      rv,
+      splitTest,
+      assignment,
+      chosenVariant,
+      variantsById,
+      subjectKey,
+      input,
+      options,
+    );
 
-    if (input.RecordExposureImmediately && !input.IsMachineEvent) {
-      await this.emitExposureEngagementEvent(md, assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
+    if (!persisted.WasExisting && input.RecordExposureImmediately && !input.IsMachineEvent) {
+      await this.emitExposureEngagementEvent(md, persisted.Assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
     }
 
-    return this.buildAssignResult(splitTest, assignment, chosenVariant, group, {
-      WasExisting: false,
+    return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, group, {
+      WasExisting: persisted.WasExisting,
       WasPromoted: false,
       CarryoverTokenStatus: carryoverStatus,
       Options: options,
@@ -1454,6 +1463,68 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   // -------------------------------------------------------------------------
   // Private helpers — assignment, promotion, carryover, and exposure
   // -------------------------------------------------------------------------
+
+  private async saveAssignmentOrRecoverRace(
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    assignment: MJSplitTestAssignmentEntity,
+    chosenVariant: MJSplitTestVariantEntity,
+    variantsById: UUIDMap<MJSplitTestVariantEntity>,
+    subjectKey: string,
+    input: AssignSubjectInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<{
+    Assignment: MJSplitTestAssignmentEntity;
+    Variant: MJSplitTestVariantEntity;
+    WasExisting: boolean;
+  }> {
+    let saveError: unknown = null;
+    let saved = false;
+    try {
+      saved = await assignment.Save();
+    } catch (error) {
+      saveError = error;
+    }
+
+    if (saved) {
+      return {
+        Assignment: assignment,
+        Variant: chosenVariant,
+        WasExisting: false,
+      };
+    }
+
+    // Check whether a concurrent Assign won the (SplitTestID, SubjectKey) unique constraint race.
+    const winner = await this.findAssignmentBySubjectKey(rv, splitTest.ID, subjectKey, options);
+    if (winner) {
+      const winnerVariant = variantsById.Get(winner.SplitTestVariantID);
+      if (!winnerVariant) {
+        throw new Error(`Existing assignment '${winner.ID}' references missing variant '${winner.SplitTestVariantID}'.`);
+      }
+      if (input.RecordExposureImmediately) {
+        await this.RecordExposure(
+          {
+            AssignmentID: winner.ID,
+            Channel: input.ExposureChannel,
+            IsMachineEvent: input.IsMachineEvent,
+          },
+          options,
+        );
+      }
+      return {
+        Assignment: winner,
+        Variant: winnerVariant,
+        WasExisting: true,
+      };
+    }
+
+    if (saveError instanceof Error) {
+      throw saveError;
+    }
+    throw new Error(
+      `Failed to save MJ: Split Test Assignments: ${assignment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
+  }
 
   private async tryPromoteSingleVisitorAssignment(
     rv: RunView,

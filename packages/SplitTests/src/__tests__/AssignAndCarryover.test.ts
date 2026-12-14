@@ -676,4 +676,55 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect(assigned.VariantKey).toBe('control');
     expect(assigned.CarryoverToken).toBeNull();
   });
+
+  it('recovers cleanly from concurrent Assign race on (SplitTestID, SubjectKey) returning the winner as WasExisting=true', async () => {
+    // Synchronize two concurrent assignment saves so both pass the initial lookup before either persists.
+    let arrivedAtSave = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    const provider = CreateInMemorySplitTestProvider({
+      EnforceUniqueAssignments: true,
+      async BeforeSaveHook(entityName) {
+        if (entityName === 'MJ: Split Test Assignments') {
+          arrivedAtSave += 1;
+          if (arrivedAtSave === 2) {
+            releaseBarrier();
+          }
+          await barrier;
+        }
+      },
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Concurrent Assign Race Test',
+        Slug: 'concurrent-assign-race',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    const subject = {
+      SubjectKind: 'Visitor' as const,
+      VisitorID: '52000001-0000-0000-0000-000000000099',
+    };
+
+    const [first, second] = await Promise.all([
+      SplitTestEngine.Instance.Assign({ SplitTestID: created.SplitTestID, Subject: subject }, opts),
+      SplitTestEngine.Instance.Assign({ SplitTestID: created.SplitTestID, Subject: subject }, opts),
+    ]);
+
+    expect(first.AssignmentID).toBe(second.AssignmentID);
+    expect(first.VariantID).toBe(second.VariantID);
+    expect([first.WasExisting, second.WasExisting].sort()).toEqual([false, true]);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+  });
 });
