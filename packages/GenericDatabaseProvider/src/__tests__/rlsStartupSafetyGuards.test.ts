@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo, UserInfo } from '@memberjunction/core';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import { AssertRLSEnforcementStartupHealth, GenericDatabaseProvider, type RLSLiveEnforcementState } from '../GenericDatabaseProvider';
+import {
+    AssertRLSEnforcementStartupHealth,
+    GenericDatabaseProvider,
+    type RLSLiveEnforcementState,
+    type RLSLiveIntrospectionOptions,
+} from '../GenericDatabaseProvider';
 import { BuildRLSFilterCatalogFromMetadata, CompileRLSEntityEnforcementRules, ComputeRLSEntityRuleHash } from '../rlsEnforcementDriver';
 
 class StartupSafetyTestProvider extends GenericDatabaseProvider {
@@ -48,7 +53,12 @@ class StartupSafetyTestProvider extends GenericDatabaseProvider {
     public override QuoteSchemaAndView(schemaName: string, objectName: string): string {
         return `[${schemaName}].[${objectName}]`;
     }
-    protected override async IntrospectLiveRLSEnforcementState(): Promise<RLSLiveEnforcementState> {
+    public LastIntrospectionOptions: RLSLiveIntrospectionOptions | undefined;
+    protected override async IntrospectLiveRLSEnforcementState(
+        _bypassRoleName?: string,
+        options?: RLSLiveIntrospectionOptions
+    ): Promise<RLSLiveEnforcementState> {
+        this.LastIntrospectionOptions = options;
         return this.LiveState;
     }
     public override async ExecuteSQL<T>(): Promise<Array<T>> {
@@ -311,5 +321,45 @@ describe('VerifyRLSEnforcementRuntimeHealth startup safety guards (#7528)', () =
         expect(report.Errors.some((e) => e.includes('schema(s) [acme]') && e.includes('Tickets') && e.includes('VIEW DEFINITION'))).toBe(true);
         expect(report.FixHint).toContain('GRANT VIEW DEFINITION ON SCHEMA::[acme] TO [MJ_Connect];');
         expect(report.FixHint).not.toContain('mj rls reconcile');
+    });
+
+    describe('which schemas the catalog check inspects', () => {
+        function makeEntity(name: string, schema: string, extra: { VirtualEntity?: boolean; ExternalDataSourceID?: string } = {}): EntityInfo {
+            const e = new EntityInfo({ ID: `eeeeeeee-0000-4000-8000-${name.padStart(12, '0')}`, Name: name, SchemaName: schema, BaseTable: name, BaseView: `vw${name}` });
+            Object.assign(e, extra);
+            Object.defineProperty(e, 'Fields', { value: [], configurable: true });
+            Object.defineProperty(e, 'Permissions', { value: [], configurable: true });
+            return e;
+        }
+
+        function setUp(rollout: Parameters<GenericDatabaseProvider['ConfigureRLSEnforcementRollout']>[0]): StartupSafetyTestProvider {
+            const provider = new StartupSafetyTestProvider();
+            const { entity, filter } = makeSensitiveConversationEntity();
+            provider.SetTestMetadata(
+                [
+                    entity,
+                    makeEntity('Ticket', 'acme'),
+                    makeEntity('Snow', 'snowflake_db', { ExternalDataSourceID: 'ffffffff-0000-4000-8000-000000000001' }),
+                    makeEntity('Virt', 'virtual_schema', { VirtualEntity: true }),
+                ],
+                [filter]
+            );
+            provider.ConfigureRLSEnforcementRollout(rollout);
+            return provider;
+        }
+
+        it('inspects every schema holding a stored entity when stamping is off, so a leftover policy in a custom schema is not missed', async () => {
+            const provider = setUp({ Mode: 'off' });
+            expect(provider.EnableRLSSessionStamping).toBe(false);
+            await provider.VerifyRLSEnforcementRuntimeHealth();
+            expect([...(provider.LastIntrospectionOptions?.TargetSchemas ?? [])].sort()).toEqual(['__mj', 'acme']);
+        });
+
+        it('inspects only the schemas of enforced entities when stamping is on', async () => {
+            const provider = setUp({ Mode: 'sensitive' });
+            expect(provider.EnableRLSSessionStamping).toBe(true);
+            await provider.VerifyRLSEnforcementRuntimeHealth();
+            expect(provider.LastIntrospectionOptions?.TargetSchemas).toEqual(['__mj']);
+        });
     });
 });
