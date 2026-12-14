@@ -74,9 +74,11 @@ jobs:
       # pnpm 10.33 accepts such a lockfile silently, so the frozen-lockfile step further down
       # does not catch it; pnpm 10.34 refuses it (ERR_PNPM_MISSING_TARBALL_INTEGRITY).
       # A tarball that has to be a dependency belongs in vendor/ (see vendor/README.md).
+      # Matched on a `tarball:` key with no `integrity:` on the same line, so the check does not
+      # depend on the order pnpm writes the two keys in.
       - name: Every tarball dependency carries an integrity hash
         run: |
-          if grep -nE '^[[:space:]]+resolution: \{tarball: ' pnpm-lock.yaml; then
+          if grep -nE '^[[:space:]]+resolution: \{[^}]*tarball:' pnpm-lock.yaml | grep -v 'integrity:'; then
             echo "::error file=pnpm-lock.yaml::pnpm-lock.yaml has a tarball dependency with no integrity hash (the lines above). Nothing verifies what that tarball contains. Restore the entry from the base branch, or run 'pnpm install --lockfile-only' with an empty store (--store-dir \"\$(mktemp -d)\") and commit pnpm-lock.yaml."
             exit 1
           fi
