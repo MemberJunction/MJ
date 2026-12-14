@@ -3062,4 +3062,116 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('discovers and launches domain-only and explicit-endpoint OAuth providers across configured and /auth/providers catalogs (Finding 9)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            UseChromeIdentityRedirect: false,
+            OAuthProviders: [
+                {
+                    Type: 'okta',
+                    DisplayName: 'Configured Bare Okta',
+                    ClientId: 'cfg-okta-1',
+                    Domain: 'configured-org.okta.com',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+                {
+                    Type: 'cognito',
+                    DisplayName: 'Configured Bare Cognito',
+                    ClientId: 'cfg-cog-1',
+                    Domain: 'configured-pool.auth.us-west-2.amazoncognito.com',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+            ],
+        };
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+
+        const launchedUrls: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        {
+                            name: 'Okta Domain Only',
+                            driverClass: 'okta',
+                            displayName: 'Okta SSO',
+                            clientId: 'disc-okta-1',
+                            domain: 'dev-12345.okta.com',
+                        },
+                        {
+                            name: 'Cognito Domain Only',
+                            driverClass: 'cognito',
+                            displayName: 'Cognito Hosted',
+                            clientId: 'disc-cog-1',
+                            domain: 'acme-portal.auth.us-east-1.amazoncognito.com',
+                        },
+                        {
+                            name: 'Auth0 Domain Only',
+                            driverClass: 'auth0',
+                            displayName: 'Auth0 Tenant',
+                            clientId: 'disc-auth0-1',
+                            domain: 'acme-tenant.us.auth0.com',
+                        },
+                        {
+                            name: 'Custom OIDC Explicit',
+                            driverClass: 'custom-oidc',
+                            displayName: 'Custom Explicit',
+                            clientId: 'disc-custom-1',
+                            clientConfiguration: {
+                                authorizationEndpoint: 'https://idp.explicit.example.com/auth/start',
+                                tokenEndpoint: 'https://idp.explicit.example.com/auth/token',
+                            },
+                        },
+                    ],
+                }),
+            }))
+        );
+        vi.stubGlobal('chrome', {
+            runtime: {
+                getURL: (p: string) => `chrome-extension://ext-test/${p}`,
+            },
+            windows: {
+                create: vi.fn(async (opts: { url: string }) => {
+                    launchedUrls.push(opts.url);
+                    return { id: launchedUrls.length };
+                }),
+            },
+        });
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.AdditionalDiscoveredProviders).toHaveLength(4);
+
+            // Launch discovered domain-only Okta, Cognito, Auth0, and explicit-endpoint custom OIDC
+            for (const entry of panel.AdditionalDiscoveredProviders) {
+                panel.OnLaunchCatalogProvider(entry);
+            }
+            // Launch configured domain-only Okta and Cognito via the same resolver
+            for (const cfg of panel.EffectiveOAuthProviders) {
+                panel.OnLaunchOAuthProvider(cfg);
+            }
+
+            await vi.waitFor(() => expect(launchedUrls).toHaveLength(6));
+
+            expect(launchedUrls[0]).toContain('https://dev-12345.okta.com/oauth2/v1/authorize');
+            expect(launchedUrls[1]).toContain('https://acme-portal.auth.us-east-1.amazoncognito.com/oauth2/authorize');
+            expect(launchedUrls[2]).toContain('https://acme-tenant.us.auth0.com/authorize');
+            expect(launchedUrls[3]).toContain('https://idp.explicit.example.com/auth/start');
+            expect(launchedUrls[4]).toContain('https://configured-org.okta.com/oauth2/v1/authorize');
+            expect(launchedUrls[5]).toContain('https://configured-pool.auth.us-west-2.amazoncognito.com/oauth2/authorize');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

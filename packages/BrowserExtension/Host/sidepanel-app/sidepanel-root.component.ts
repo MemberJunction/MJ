@@ -2584,7 +2584,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (
       item.clientId ||
       item.issuer ||
-      this.readClientConfigString(cfg, 'authorizeUrl', 'authorizationEndpoint', 'authority')
+      item.domain ||
+      this.readClientConfigString(cfg, 'authorizeUrl', 'authorizationEndpoint', 'authorizationUrl', 'authority', 'domain')
     ) {
       return 'custom-oidc';
     }
@@ -2652,15 +2653,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               DisplayName: item.displayName || item.name,
               Type: kind,
               ClientId: item.clientId || this.readClientConfigString(cfg, 'clientId', 'clientID'),
-              Domain: item.domain || this.readClientConfigString(cfg, 'domain'),
-              Issuer: item.issuer || this.readClientConfigString(cfg, 'issuer'),
+              Domain: item.domain || this.readClientConfigString(cfg, 'domain', 'tenantDomain'),
+              Issuer: item.issuer || this.readClientConfigString(cfg, 'issuer', 'issuerUrl'),
               Scopes: Array.isArray(item.scopes) ? item.scopes : undefined,
               RedirectUri: this.readClientConfigString(cfg, 'redirectUri', 'redirectURI'),
-              TokenEndpoint: this.readClientConfigString(cfg, 'tokenEndpoint'),
+              TokenEndpoint: this.readClientConfigString(cfg, 'tokenEndpoint', 'tokenUrl'),
               AuthorizationEndpoint: this.readClientConfigString(
                 cfg,
                 'authorizationEndpoint',
-                'authorizeUrl'
+                'authorizeUrl',
+                'authorizationUrl'
               ),
               Authority: this.readClientConfigString(cfg, 'authority'),
             });
@@ -2739,6 +2741,164 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return '';
   }
 
+  private normalizeOAuthBaseUrl(rawValue: string | undefined): string {
+    const trimmed = (rawValue ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+      if (!this.isValidHttpUrl(trimmed)) {
+        return '';
+      }
+      return trimmed.replace(/\/+$/, '');
+    }
+    if (/[\s?#\\@]/.test(trimmed)) {
+      return '';
+    }
+    const slashIdx = trimmed.indexOf('/');
+    const hostPart = (slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)).trim();
+    const pathPart = slashIdx === -1 ? '' : trimmed.slice(slashIdx).replace(/\/+$/, '');
+    const validTenantHost =
+      /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?::\d{1,5})?$/.test(hostPart) ||
+      /^localhost(?::\d{1,5})?$/i.test(hostPart);
+    if (!validTenantHost || pathPart.includes('..')) {
+      return '';
+    }
+    const candidate = `https://${hostPart}${pathPart}`;
+    return this.isValidHttpUrl(candidate) ? candidate.replace(/\/+$/, '') : '';
+  }
+
+  private resolveOAuthProviderEndpoints(
+    providerType: ExtensionOAuthProviderKind,
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): {
+    AuthorizationEndpoint: string;
+    TokenEndpoint: string;
+    ExtraAuthParams?: Record<string, string>;
+    ErrorMessage?: string;
+  } {
+    const explicitAuth = (catalogEntry?.AuthorizationEndpoint || brandProvider?.AuthorizationEndpoint || '').trim();
+    const explicitToken = (catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || '').trim();
+    const stripV2 = (val?: string): string => (val ? val.replace(/\/v2\.0\/?$/, '') : '');
+
+    const pickBase = (candidates: Array<string | undefined>): string => {
+      for (const candidate of candidates) {
+        const normalized = this.normalizeOAuthBaseUrl(candidate);
+        if (normalized) {
+          return normalized;
+        }
+      }
+      return '';
+    };
+
+    let baseAuthUrl = '';
+    let tokenEndpoint = '';
+    let extraAuthParams: Record<string, string> | undefined;
+
+    if (providerType === 'auth0') {
+      const base = pickBase([
+        catalogEntry?.Domain,
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        brandProvider?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+      ]);
+      const origin = base ? new URL(base).origin : '';
+      baseAuthUrl = explicitAuth || (origin ? `${origin}/authorize` : '');
+      tokenEndpoint = explicitToken || (origin ? `${origin}/oauth/token` : '');
+      if (!baseAuthUrl || !tokenEndpoint) {
+        return {
+          AuthorizationEndpoint: '',
+          TokenEndpoint: '',
+          ErrorMessage: 'Auth0 domain not configured in BrandProfile.OAuthProviders or /auth/providers.',
+        };
+      }
+    } else if (providerType === 'msal') {
+      let authority = pickBase([
+        catalogEntry?.Authority,
+        stripV2(catalogEntry?.Issuer),
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        stripV2(brandProvider?.Issuer),
+        brandProvider?.Domain,
+        'https://login.microsoftonline.com/common',
+      ]);
+      if (authority) {
+        const parsed = new URL(authority);
+        if (parsed.hostname.toLowerCase() === 'login.microsoftonline.com' && (parsed.pathname === '/' || !parsed.pathname)) {
+          authority = `${parsed.origin}/common`;
+        }
+      }
+      baseAuthUrl = explicitAuth || (authority ? `${authority}/oauth2/v2.0/authorize` : '');
+      tokenEndpoint = explicitToken || (authority ? `${authority}/oauth2/v2.0/token` : '');
+      extraAuthParams = {
+        response_mode: 'query',
+        prompt: 'select_account',
+      };
+    } else if (providerType === 'okta') {
+      const base = pickBase([
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+        brandProvider?.Domain,
+      ]);
+      const parsedPath = base ? new URL(base).pathname.replace(/\/+$/, '') : '';
+      const hasAuthServerPath = parsedPath.includes('/oauth2/');
+      baseAuthUrl =
+        explicitAuth ||
+        (base ? `${base}${hasAuthServerPath ? '/v1/authorize' : '/oauth2/v1/authorize'}` : '');
+      tokenEndpoint =
+        explicitToken ||
+        (base ? `${base}${hasAuthServerPath ? '/v1/token' : '/oauth2/v1/token'}` : '');
+    } else if (providerType === 'cognito') {
+      const base = pickBase([
+        catalogEntry?.Domain,
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        brandProvider?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+      ]);
+      baseAuthUrl = explicitAuth || (base ? `${base}/oauth2/authorize` : '');
+      tokenEndpoint = explicitToken || (base ? `${base}/oauth2/token` : '');
+    } else {
+      const base = pickBase([
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+        brandProvider?.Domain,
+      ]);
+      baseAuthUrl = explicitAuth || (base ? `${base}/oauth2/v1/authorize` : '');
+      tokenEndpoint = explicitToken || (base ? `${base}/oauth2/v1/token` : '');
+    }
+
+    if (!baseAuthUrl || !tokenEndpoint) {
+      return {
+        AuthorizationEndpoint: '',
+        TokenEndpoint: '',
+        ErrorMessage: `OIDC endpoints incomplete for ${catalogEntry?.Name || providerType}.`,
+      };
+    }
+    if (!this.isValidHttpUrl(baseAuthUrl) || !this.isValidHttpUrl(tokenEndpoint)) {
+      return {
+        AuthorizationEndpoint: '',
+        TokenEndpoint: '',
+        ErrorMessage: `Invalid OAuth endpoint URL for ${catalogEntry?.Name || providerType} (http/https required).`,
+      };
+    }
+    return {
+      AuthorizationEndpoint: baseAuthUrl,
+      TokenEndpoint: tokenEndpoint,
+      ExtraAuthParams: extraAuthParams,
+    };
+  }
+
   public async OnLaunchOAuthPopup(
     providerType: ExtensionOAuthProviderKind,
     catalogEntry: DiscoveredAuthProviderCatalogEntry | null
@@ -2767,6 +2927,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
+    const resolvedEndpoints = this.resolveOAuthProviderEndpoints(providerType, catalogEntry, brandProvider);
+    if (resolvedEndpoints.ErrorMessage) {
+      this.showToast(resolvedEndpoints.ErrorMessage);
+      return;
+    }
+
     const { codeVerifier, codeChallenge } = await this.generatePkcePair();
     const stateToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
     const nonceToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
@@ -2779,8 +2945,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           : ['openid', 'profile', 'email'];
     const scopes = rawScopes.join(' ');
 
-    let baseAuthUrl = '';
-    let tokenEndpoint = '';
     const pkceParams = new URLSearchParams({
       client_id: clientId,
       response_type: 'code',
@@ -2791,68 +2955,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       state: stateToken,
       nonce: nonceToken,
     });
-
-    if (providerType === 'auth0') {
-      const rawDomain = (
-        catalogEntry?.Domain ||
-        catalogEntry?.Issuer ||
-        brandProvider?.Domain ||
-        brandProvider?.Issuer ||
-        ''
-      ).trim();
-      const cleanDomain = rawDomain.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      if (!cleanDomain) {
-        this.showToast('Auth0 domain not configured in BrandProfile.OAuthProviders or /auth/providers.');
-        return;
-      }
-      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `https://${cleanDomain}/oauth/token`;
-      baseAuthUrl =
-        catalogEntry?.AuthorizationEndpoint ||
-        brandProvider?.AuthorizationEndpoint ||
-        `https://${cleanDomain}/authorize`;
-    } else if (providerType === 'msal') {
-      const stripV2 = (iss?: string): string => (iss ? iss.replace(/\/v2\.0\/?$/, '') : '');
-      const rawAuthority = (
-        catalogEntry?.Authority ||
-        stripV2(catalogEntry?.Issuer) ||
-        brandProvider?.Authority ||
-        stripV2(brandProvider?.Issuer) ||
-        'https://login.microsoftonline.com/common'
-      ).replace(/\/+$/, '');
-      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `${rawAuthority}/oauth2/v2.0/token`;
-      baseAuthUrl =
-        catalogEntry?.AuthorizationEndpoint ||
-        brandProvider?.AuthorizationEndpoint ||
-        `${rawAuthority}/oauth2/v2.0/authorize`;
-      pkceParams.set('response_mode', 'query');
-      pkceParams.set('prompt', 'select_account');
-    } else {
-      const issuerBase = (
-        catalogEntry?.Authority ||
-        catalogEntry?.Issuer ||
-        brandProvider?.Authority ||
-        brandProvider?.Issuer ||
-        brandProvider?.Domain ||
-        ''
-      ).replace(/\/+$/, '');
-      baseAuthUrl =
-        catalogEntry?.AuthorizationEndpoint ||
-        brandProvider?.AuthorizationEndpoint ||
-        (issuerBase ? `${issuerBase}/oauth2/v1/authorize` : '');
-      tokenEndpoint =
-        catalogEntry?.TokenEndpoint ||
-        brandProvider?.TokenEndpoint ||
-        (issuerBase ? `${issuerBase}/oauth2/v1/token` : '');
-      if (!baseAuthUrl || !tokenEndpoint) {
-        this.showToast(`OIDC endpoints incomplete for ${catalogEntry?.Name || providerType}.`);
-        return;
+    if (resolvedEndpoints.ExtraAuthParams) {
+      for (const [key, val] of Object.entries(resolvedEndpoints.ExtraAuthParams)) {
+        pkceParams.set(key, val);
       }
     }
 
-    if (!this.isValidHttpUrl(baseAuthUrl) || !this.isValidHttpUrl(tokenEndpoint)) {
-      this.showToast(`Invalid OAuth endpoint URL for ${catalogEntry?.Name || providerType} (http/https required).`);
-      return;
-    }
+    const baseAuthUrl = resolvedEndpoints.AuthorizationEndpoint;
+    const tokenEndpoint = resolvedEndpoints.TokenEndpoint;
 
     const parsedAuthUrl = new URL(baseAuthUrl);
     for (const [key, val] of pkceParams.entries()) {
