@@ -1,0 +1,227 @@
+{
+  "TestId": "A7B930DE-6862-4160-AC7A-F8D0D70EC8C1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "19b246c3",
+  "RecordedAt": "2026-12-02T00:16:22.188Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Companies grid and can see the 'Aurora Analytics' row ([35]). I will click it to open its preview.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Aurora Analytics\nData consulting firm for member organizations\nwww.aurora-analytics.example\n—\naurora-analytics.example",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[6]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 606,
+            "XMax": 1278,
+            "YMax": 646
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
+      }
+    },
+    {
+      "Instruction": "The preview panel for Aurora Analytics is open on the right. I will click 'Open Full Record' ([57]) to open the full editable form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 664,
+            "XMax": 1260,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The full record for Aurora Analytics is open. I will click 'Edit this Record' ([15]) to enter edit mode.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit this Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 16,
+            "YMin": 156,
+            "XMax": 65,
+            "YMax": 189
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are in edit mode for Aurora Analytics. I will click 'Details' ([22]) to view and edit the Description field.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[2]",
+          "Scope": "navigation:Form sections",
+          "BoundingBox": {
+            "XMin": 85,
+            "YMin": 452,
+            "XMax": 275,
+            "YMax": 490
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Details section is open and the Description field ([33]) is visible. I will select its current text and replace it with 'Temporary Edit 204'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-collapsible-panel[1]/div[1]/div[2]/div[1]/mj-form-field[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 529,
+            "YMin": 575,
+            "XMax": 1163,
+            "YMax": 602
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Details section is open and the Description field ([33]) is visible. I will select its current text and replace it with 'Temporary Edit 204'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Details section is open and the Description field ([33]) is visible. I will select its current text and replace it with 'Temporary Edit 204'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "Temporary Edit 204"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Description field is now 'Temporary Edit 204' and the unsaved-changes banner is visible with a 'Discard' button ([16]). I will click 'Discard Changes' to abandon the edit without saving.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Discard Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 1156,
+            "YMin": 150,
+            "XMax": 1264,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Discard Changes?' confirmation dialog is open. I will click 'Discard Changes' ([18]) to confirm abandoning the edit.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Discard Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Discard Changes?",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 415,
+            "XMax": 627,
+            "YMax": 459
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

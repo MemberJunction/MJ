@@ -477,11 +477,12 @@ export interface GridViewConfig {
       </div>
 
       <!-- Sticky Totals Footer Bar -->
-      @if (EffectiveShowTotalsFooter && FooterSummaries.length > 0) {
+      @let summaries = EffectiveShowTotalsFooter ? FooterSummaries : [];
+      @if (summaries.length > 0) {
         <div class="mj-grid-totals-footer" data-testid="grid-totals-footer">
           <span class="mj-grid-totals-label">Totals ({{ records.length }} rows)</span>
           <div class="mj-grid-totals-chips">
-            @for (summary of FooterSummaries; track summary.Field) {
+            @for (summary of summaries; track summary.Field) {
               <button
                 type="button"
                 class="mj-grid-total-chip"
@@ -1969,10 +1970,17 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
 
   public CopySelectionAsTsv(): string {
     if (!this.entity) return '';
-    const targetRecords =
-      this.selectedKeys.length > 0
-        ? this.records.filter((r) => this.selectedKeys.includes(BuildPkString(r, this.entity!)))
-        : this.records;
+    const entity = this.entity;
+    // Filter in display order, even if the user selected records in reverse.
+    // One selected key costs less as a direct comparison on each row.
+    let targetRecords = this.records;
+    if (this.selectedKeys.length === 1) {
+      const key = this.selectedKeys[0];
+      targetRecords = this.records.filter(record => BuildPkString(record, entity) === key);
+    } else if (this.selectedKeys.length > 1) {
+      const selected = new Set(this.selectedKeys);
+      targetRecords = this.records.filter(record => selected.has(BuildPkString(record, entity)));
+    }
     const fields = this.AvailableGridFields.filter((f) => f.DefaultInView || f.IsNameField).map((f) => f.Name);
     const fieldNames = fields.length > 0 ? fields : this.AvailableGridFields.map((f) => f.Name);
     const tsv = GridConditionalFormatEngine.FormatRangeAsTsv(

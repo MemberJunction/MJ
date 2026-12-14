@@ -1,0 +1,188 @@
+{
+  "TestId": "4DF79C5D-7528-484F-9718-6DA6AB02DA1C",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "093c5fc4",
+  "RecordedAt": "2026-11-22T20:52:11.361Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Open the application switcher dropdown next to the logo to switch to AI application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open. I need to switch to the 'AI' application. In the interactive elements list, index 30 corresponds to the 'AI' link/button in the overlay.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "AI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 881,
+            "XMax": 778,
+            "YMax": 959
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "We are now in the AI application. Next step is to open the Prompts section.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Prompts",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-overview-hub[1]/div[1]/div[3]/div[3]",
+          "BoundingBox": {
+            "XMin": 845,
+            "YMin": 247,
+            "XMax": 1216,
+            "YMax": 467
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      }
+    },
+    {
+      "Instruction": "We are now on the Prompts section. The first checkpoint is 'prompts-list-sort': switch from Grid to List view so prompts appear as a table, then click a column header to sort.",
+      "UrlBefore": "http://localhost:4200/app/ai/Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-prompt-management[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 169,
+            "XMax": 1252,
+            "YMax": 197
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      }
+    },
+    {
+      "Instruction": "We are now in List View and NAME column is visible. We need to click a sortable column header (e.g. NAME) once, then again to reorder, completing checkpoint 'prompts-list-sort'. Then we proceed to 'pr",
+      "UrlBefore": "http://localhost:4200/app/ai/Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "th",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-prompt-management[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/table[1]/thead[1]/tr[1]/th[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 242,
+            "XMax": 599,
+            "YMax": 290
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      }
+    },
+    {
+      "Instruction": "We clicked NAME header again, and now the sort arrow points down (`NAME v`) showing descending sort ('Workflow Planner...'). The 'prompts-list-sort' checkpoint is reached! Now we set checkpointReached",
+      "UrlBefore": "http://localhost:4200/app/ai/Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "View Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-prompt-management[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/table[1]/tbody[1]/tr[1]/td[6]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 322,
+            "XMax": 1187,
+            "YMax": 357
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/ai/Prompts",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "prompt-detail-panel",
+    "prompts-list-sort"
+  ]
+}
