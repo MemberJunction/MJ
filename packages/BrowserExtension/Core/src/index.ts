@@ -16,6 +16,7 @@ export * from './security/SupportPermissionLadder.js';
 export * from './security/PreActSupervisorHook.js';
 export * from './security/ControlModeCascade.js';
 export * from './adapters/CoachMarkOverlayRenderer.js';
+export * from './adapters/ExecutionGuardHelper.js';
 export * from './adapters/InPageContentScriptExecutor.js';
 export * from './adapters/ContentScriptBrowserAdapter.js';
 export * from './adapters/ChromeDebuggerBrowserAdapter.js';

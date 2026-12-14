@@ -2154,10 +2154,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private validateProviderEndpointFields(candidate: {
-    Type: ExtensionOAuthProviderKind;
+    Type?: string;
     Name?: string;
     DisplayName?: string;
-    ClientId: string;
+    ClientId?: string;
     Authority?: string;
     Domain?: string;
     Issuer?: string;
