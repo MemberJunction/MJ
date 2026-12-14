@@ -1250,4 +1250,144 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('rejects delayed bootstrap storage hydration after a newer live handoff or sign-out (ADV-9)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+
+        // Case 1: Newer EphemeralPayload handoff arrives before delayed Standard storage read resolves
+        const panel1 = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const storageListeners1: Array<
+            (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
+        > = [];
+        let resolveDelayedGet1!: (items: Record<string, object>) => void;
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                onChanged: {
+                    addListener: vi.fn((cb) => storageListeners1.push(cb)),
+                },
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        resolveDelayedGet1 = cb;
+                    }),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel1, 'wireChromeExtensionListeners') as () => void, panel1, []);
+            const boot1 = (
+                Reflect.get(panel1, 'initializeMdmAndSession') as () => Promise<void>
+            ).call(panel1);
+            await vi.waitFor(() => expect(resolveDelayedGet1).toBeDefined());
+
+            // Deliver newer EphemeralPayload handoff while bootstrap storage read is still pending
+            storageListeners1[0](
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            SessionID: 'handoff-new',
+                            ConversationID: 'conv-new-ephemeral',
+                            RunPrivacyMode: 'EphemeralPayload',
+                        },
+                    },
+                },
+                'local'
+            );
+            await Promise.resolve();
+            expect(panel1.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(panel1.ActiveConversationId).toBe('conv-new-ephemeral');
+
+            // Resolve older delayed storage read with Standard + conv-old -> MUST be discarded
+            resolveDelayedGet1({
+                mj_ext_handoff_session: {
+                    SessionID: 'handoff-old',
+                    ConversationID: 'conv-old-standard',
+                    RunPrivacyMode: 'Standard',
+                },
+            });
+            await boot1;
+
+            const channel1 = Reflect.get(panel1, 'browserChannel') as { GetRunPrivacyMode: () => string };
+            expect(panel1.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(channel1.GetRunPrivacyMode()).toBe('EphemeralPayload');
+            expect(panel1.ActiveConversationId).toBe('conv-new-ephemeral');
+        } finally {
+            panel1.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+
+        // Case 2: OnSignOut fires before delayed Standard storage read (auth + handoff) resolves
+        const panel2 = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let resolveDelayedGet2!: (items: Record<string, object>) => void;
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                name: 'Delayed Storage User',
+                email: 'delayed@example.org',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+            })
+        ).toString('base64url');
+        const validJwt = `${header}.${payload}.sig`;
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        resolveDelayedGet2 = cb;
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            const boot2 = (
+                Reflect.get(panel2, 'initializeMdmAndSession') as () => Promise<void>
+            ).call(panel2);
+            await vi.waitFor(() => expect(resolveDelayedGet2).toBeDefined());
+
+            panel2.IsSignedIn = true;
+            panel2.ActiveConversationId = 'conv-pre-signout';
+            panel2.RunPrivacyMode = 'Standard';
+            panel2.OnSignOut();
+
+            // Delayed storage read resolves AFTER sign-out -> must NOT restore auth, conversation, or Standard privacy mode
+            resolveDelayedGet2({
+                mj_ext_auth_session: {
+                    Provider: 'Bearer Token',
+                    IdToken: validJwt,
+                    UserName: 'Delayed Storage User',
+                    Email: 'delayed@example.org',
+                    GraphQLUrl: 'https://api.acme.example.com/graphql',
+                    ActiveConversationId: 'conv-stale-auth',
+                },
+                mj_ext_handoff_session: {
+                    SessionID: 'handoff-stale',
+                    ConversationID: 'conv-stale-handoff',
+                    RunPrivacyMode: 'Standard',
+                },
+            });
+            await boot2;
+
+            const channel2 = Reflect.get(panel2, 'browserChannel') as { GetRunPrivacyMode: () => string };
+            expect(panel2.IsSignedIn).toBe(false);
+            expect(panel2.ActiveConversationId).toBeNull();
+            expect(panel2.RunPrivacyMode).toBe(panel2.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload');
+            expect(channel2.GetRunPrivacyMode()).toBe(panel2.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload');
+        } finally {
+            panel2.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

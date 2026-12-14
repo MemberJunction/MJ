@@ -1978,6 +1978,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private activeDomainHostname: string | null = null;
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
+  private sessionHydrationSeq = 0;
   private requestedExposureMode: RealtimeChannelExposure = 'state';
   private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
 
@@ -2119,9 +2120,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private async initializeMdmAndSession(): Promise<void> {
+    const initSeq = ++this.sessionHydrationSeq;
     await this.loadManagedPolicyFromChromeStorage();
     this.applyMdmPolicyPrecedence();
-    await this.initializeSessionAndScan();
+    if (initSeq !== this.sessionHydrationSeq) {
+      this.IsBootstrapped = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    await this.initializeSessionAndScan(initSeq);
   }
 
   public ngOnDestroy(): void {
@@ -2317,6 +2324,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     const claims = this.decodeJwtClaims(token);
+    this.sessionHydrationSeq += 1;
     await this.applyAuthenticatedSession({
       Provider: 'Bearer Token',
       IdToken: token,
@@ -2352,6 +2360,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.AuthDrawerOpen = true;
     this.activeScanSeq += 1;
     this.authDiscoverySeq += 1;
+    this.sessionHydrationSeq += 1;
     this.DiscoveredProviders = [];
     this.clearPagePerceptionState({ keepDomainHostname: false });
     this.ActiveTabId = null;
@@ -3946,7 +3955,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private async applyHandoffSessionPayload(p: PersistedHandoffSession): Promise<void> {
+  private async applyHandoffSessionPayload(
+    p: PersistedHandoffSession,
+    options?: { fromBootstrap?: boolean }
+  ): Promise<void> {
+    if (!options?.fromBootstrap) {
+      this.sessionHydrationSeq += 1;
+    }
+    const hydrationSeq = this.sessionHydrationSeq;
     let runPrivacyUpdated = false;
     if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
       if (this.RunPrivacyMode !== p.RunPrivacyMode) {
@@ -3964,15 +3980,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
     if (shouldAcceptToken && p.IdToken) {
       const claims = this.decodeJwtClaims(p.IdToken);
-      await this.applyAuthenticatedSession({
-        Provider: this.PortalDisplayName,
-        IdToken: p.IdToken,
-        UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
-        Email: claims.email || claims.preferred_username || '',
-        GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
-        ExplorerOrigin: this.ExplorerOrigin,
-        ActiveConversationId: p.ConversationID,
-      });
+      await this.applyAuthenticatedSession(
+        {
+          Provider: this.PortalDisplayName,
+          IdToken: p.IdToken,
+          UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
+          Email: claims.email || claims.preferred_username || '',
+          GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
+          ExplorerOrigin: this.ExplorerOrigin,
+          ActiveConversationId: p.ConversationID,
+        },
+        { expectedHydrationSeq: hydrationSeq }
+      );
       return;
     }
     if (p.ConversationID && !UUIDsEqual(p.ConversationID, this.ActiveConversationId)) {
@@ -3980,6 +3999,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.IsNewConversation = false;
       if (this.IsProviderReady) {
         void ConversationEngine.Instance.Config(true).then(() => {
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return;
+          }
           const found = ConversationEngine.Instance.Conversations.find((c) =>
             UUIDsEqual(c.ID, p.ConversationID)
           );
@@ -3991,6 +4013,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         });
       } else if (this.IsSignedIn) {
         void this.loadLightweightConversationMessages(p.ConversationID).then(() => {
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return;
+          }
           this.cdr.markForCheck();
         });
       }
@@ -4002,12 +4027,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private async initializeSessionAndScan(): Promise<void> {
+  private async initializeSessionAndScan(expectedSeq?: number): Promise<void> {
+    const hydrationSeq = expectedSeq ?? ++this.sessionHydrationSeq;
     try {
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
       // 1. Always check open MemberJunction Explorer tabs FIRST so a signed-in MJ Explorer
       //    user connects immediately with a fresh token (including MSAL v5 encrypted sessions)
       //    and never sees a stale expired cached token or a redundant sign-in prompt.
-      const syncedFromLiveTab = await this.syncWithOpenMjExplorerTab(true);
+      const syncedFromLiveTab = await this.syncWithOpenMjExplorerTab(true, hydrationSeq);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
 
       const chromeApi = this.getChromeApi();
       if (chromeApi?.storage?.local) {
@@ -4023,17 +4055,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           });
         });
 
+        if (hydrationSeq !== this.sessionHydrationSeq) {
+          return;
+        }
+
         // Apply any persisted handoff metadata (such as RunPrivacyMode or ConversationID)
         // even when a live MJ Explorer tab already synced the auth token.
         if (storedItems.handoff) {
-          await this.applyHandoffSessionPayload(storedItems.handoff);
+          await this.applyHandoffSessionPayload(storedItems.handoff, { fromBootstrap: true });
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return;
+          }
         }
 
         // 2. If no open MJ Explorer tab provided a live session, fall back to persisted storage
         //    only when the stored JWT has not expired.
         if (!syncedFromLiveTab && storedItems.auth?.IdToken) {
           if (!this.isJwtExpired(storedItems.auth.IdToken)) {
-            await this.applyAuthenticatedSession(storedItems.auth);
+            await this.applyAuthenticatedSession(storedItems.auth, {
+              expectedHydrationSeq: hydrationSeq,
+            });
+            if (hydrationSeq !== this.sessionHydrationSeq) {
+              return;
+            }
           } else {
             chromeApi.storage.local.remove('mj_ext_auth_session');
           }
@@ -4042,7 +4086,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
       await this.ScanActiveTab();
     } finally {
-      this.AuthDrawerOpen = !this.IsSignedIn;
+      if (hydrationSeq === this.sessionHydrationSeq) {
+        this.AuthDrawerOpen = !this.IsSignedIn;
+      }
       this.IsBootstrapped = true;
       this.cdr.markForCheck();
     }
@@ -4178,11 +4224,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return null;
   }
 
-  private async syncWithOpenMjExplorerTab(silent: boolean): Promise<boolean> {
+  private async syncWithOpenMjExplorerTab(
+    silent: boolean,
+    expectedHydrationSeq?: number
+  ): Promise<boolean> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
     const chromeApi = this.getChromeApi();
     if (chromeApi?.tabs) {
       try {
         const allTabs = await chromeApi.tabs.query({});
+        if (hydrationSeq !== this.sessionHydrationSeq) {
+          return false;
+        }
         // Prioritize localhost:42xx / memberjunction tabs first so scanning is instant
         const sortedTabs = [...allTabs].sort((a, b) => {
           const score = (u: string | undefined): number => {
@@ -4209,6 +4262,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           }
 
           const hostSession = await this.extractHostSessionFromTab(tab.id, tab.url);
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return false;
+          }
 
           if (hostSession?.Success && (hostSession.HasHostSession || tab.url.startsWith('http://localhost:42'))) {
             this.ExplorerTabId = tab.id;
@@ -4227,23 +4283,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             }
             if (hostSession.IdToken && !this.isJwtExpired(hostSession.IdToken)) {
               const claims = this.decodeJwtClaims(hostSession.IdToken);
-              await this.applyAuthenticatedSession({
-                Provider: this.PortalDisplayName,
-                IdToken: hostSession.IdToken,
-                UserName:
-                  hostSession.UserName ||
-                  claims.name ||
-                  claims.preferred_username ||
-                  claims.nickname ||
-                  'Signed-In User',
-                Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
-                GraphQLUrl:
-                  hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)
-                    ? hostSession.GraphQLUrl
-                    : this.ConnectedServerUrl,
-                ExplorerOrigin: hostSession.Origin || this.ExplorerOrigin,
-                ActiveConversationId: hostSession.ConversationID ?? undefined,
-              });
+              await this.applyAuthenticatedSession(
+                {
+                  Provider: this.PortalDisplayName,
+                  IdToken: hostSession.IdToken,
+                  UserName:
+                    hostSession.UserName ||
+                    claims.name ||
+                    claims.preferred_username ||
+                    claims.nickname ||
+                    'Signed-In User',
+                  Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
+                  GraphQLUrl:
+                    hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)
+                      ? hostSession.GraphQLUrl
+                      : this.ConnectedServerUrl,
+                  ExplorerOrigin: hostSession.Origin || this.ExplorerOrigin,
+                  ActiveConversationId: hostSession.ConversationID ?? undefined,
+                },
+                { expectedHydrationSeq: hydrationSeq }
+              );
               if (!silent) {
                 this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
               }
@@ -4301,7 +4360,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return this.ApiTokenInput;
   }
 
-  private async applyAuthenticatedSession(session: PersistedAuthSession): Promise<void> {
+  private async applyAuthenticatedSession(
+    session: PersistedAuthSession,
+    options?: { expectedHydrationSeq?: number }
+  ): Promise<void> {
+    const hydrationSeq = options?.expectedHydrationSeq ?? ++this.sessionHydrationSeq;
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
     this.IsSignedIn = true;
     this.ProviderConnectionError = null;
     this.ApiTokenInput = session.IdToken;
@@ -4334,6 +4400,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
 
     await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl);
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      this.IsConnectingProvider = false;
+      return;
+    }
 
     if (this.CurrentUser) {
       this.SignedInUserDisplay = this.CurrentUser.Name || this.SignedInUserDisplay;
@@ -4342,8 +4412,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.IsConnectingProvider = false;
     await this.loadInstalledOpenAppMetadata();
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
     if (!this.IsProviderReady && this.ActiveConversationId) {
       await this.loadLightweightConversationMessages(this.ActiveConversationId);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
     }
     await this.ScanActiveTab();
     this.cdr.markForCheck();
@@ -4672,6 +4748,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private async loadLightweightConversationMessages(conversationId: string): Promise<void> {
+    const hydrationSeq = this.sessionHydrationSeq;
     const safeId = conversationId.replace(/'/g, "''");
     const res = await this.runViewsViaGraphQL([
       { EntityName: 'MJ: Conversations', ExtraFilter: `ID = '${safeId}'`, MaxRows: 1 },
@@ -4682,7 +4759,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MaxRows: 20,
       },
     ]);
-    if (!res) {
+    if (!res || hydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
     const convRow = res[0]?.Results?.[0];
