@@ -1967,47 +1967,101 @@ function notifyPanelHandoffCommitted(normalizedPayload) {
 }
 
 let handoffOrderSeq = 0;
+let handoffSignOutSeq = 0;
 let handoffWriteQueue = Promise.resolve();
+let activeHandoffCommits = 0;
 let lastCommittedHandoff = null;
+
+function invalidateWorkerHandoffState() {
+  handoffOrderSeq += 1;
+  handoffSignOutSeq = handoffOrderSeq;
+  lastCommittedHandoff = null;
+}
+
+if (
+  extApi &&
+  extApi.storage &&
+  extApi.storage.onChanged &&
+  typeof extApi.storage.onChanged.addListener === 'function'
+) {
+  extApi.storage.onChanged.addListener((changes, areaName) => {
+    if (
+      areaName === 'local' &&
+      changes &&
+      Object.prototype.hasOwnProperty.call(changes, 'mj_ext_handoff_session')
+    ) {
+      const change = changes.mj_ext_handoff_session;
+      if (!change || change.newValue === undefined || change.newValue === null) {
+        invalidateWorkerHandoffState();
+      }
+    }
+  });
+}
 
 function commitOrderedHandoff(normalizedPayload, options) {
   const requireLocalStorage = Boolean(options && options.requireLocalStorage);
   const orderSeq = ++handoffOrderSeq;
+  const taggedPayload = Object.assign({}, normalizedPayload, {
+    HandoffGeneration: orderSeq,
+    AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED'
+  });
   const runCommit = async () => {
+    if (orderSeq !== handoffOrderSeq) {
+      return { Superseded: true };
+    }
     if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
-      try {
-        await extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload });
-      } catch (err) {
-        if (orderSeq === handoffOrderSeq && lastCommittedHandoff !== null) {
-          notifyPanelHandoffCommitted(lastCommittedHandoff);
+      await extApi.storage.local.set({ mj_ext_handoff_session: taggedPayload });
+      if (orderSeq !== handoffOrderSeq) {
+        if (handoffSignOutSeq > orderSeq && typeof extApi.storage.local.remove === 'function') {
+          await Promise.resolve(
+            extApi.storage.local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session'])
+          ).catch(() => {});
         }
-        throw err;
+        return { Superseded: true };
       }
-      lastCommittedHandoff = normalizedPayload;
-      if (orderSeq === handoffOrderSeq) {
-        notifyPanelHandoffCommitted(normalizedPayload);
-      }
-      return { Superseded: orderSeq !== handoffOrderSeq };
+      lastCommittedHandoff = taggedPayload;
+      notifyPanelHandoffCommitted(taggedPayload);
+      return { Superseded: false };
     }
     if (requireLocalStorage) {
       throw new Error('Extension local storage is unavailable.');
     }
     if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
       if (orderSeq === handoffOrderSeq) {
-        await extApi.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedPayload });
-        lastCommittedHandoff = normalizedPayload;
+        await extApi.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: taggedPayload });
+        if (orderSeq === handoffOrderSeq) {
+          lastCommittedHandoff = taggedPayload;
+        }
       }
       return { Superseded: orderSeq !== handoffOrderSeq };
     }
     throw new Error('Extension handoff storage and runtime delivery are unavailable.');
   };
-  const nextCommit = handoffWriteQueue.then(runCommit, runCommit);
+  const runTrackedCommit = async () => {
+    activeHandoffCommits += 1;
+    try {
+      return await runCommit();
+    } finally {
+      activeHandoffCommits -= 1;
+    }
+  };
+  const nextCommit =
+    activeHandoffCommits === 0
+      ? runTrackedCommit()
+      : handoffWriteQueue.then(runTrackedCommit, runTrackedCommit);
   handoffWriteQueue = nextCommit.catch(() => {});
   return nextCommit;
 }
 
 if (extApi && extApi.runtime && extApi.runtime.onMessage) {
   extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.Type === 'MJ_EXT_SIGN_OUT') {
+      invalidateWorkerHandoffState();
+      if (typeof sendResponse === 'function') {
+        sendResponse({ SignedOut: true });
+      }
+      return false;
+    }
     if (msg && msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
       const normalized = normalizeHandoffPayload(msg.Payload);
       commitOrderedHandoff(normalized, { requireLocalStorage: true })

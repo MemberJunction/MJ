@@ -972,7 +972,7 @@ describe('@memberjunction/browser-extension-builder', () => {
         }
     });
 
-    it('keeps the newest generated worker handoff authoritative', async () => {
+    it('keeps the newest generated worker handoff authoritative and skips already-obsolete queued writes', async () => {
         const builder = new ExtensionBrandBuilder();
         const profile = builder.LoadBrandProfileFromMetadata({
             MetadataDir: REPO_METADATA_DIR,
@@ -984,44 +984,152 @@ describe('@memberjunction/browser-extension-builder', () => {
             release = resolve;
         });
         type Listener = (
-            m: { Type: string; Payload: { ConversationID: string } },
+            m: { Type: string; Payload?: { ConversationID: string } },
             sender: object,
             reply: (r: object) => void
         ) => void;
+        type StorageChangeListener = (
+            changes: Record<string, { newValue?: object; oldValue?: object }>,
+            areaName: string
+        ) => void;
         let receive!: Listener;
+        const storageListeners: StorageChangeListener[] = [];
         const updates: string[] = [];
         const persistedIds: string[] = [];
+        const storageEvents: Array<{ ConversationID?: string; AuthoritativeEventChannel?: string; HandoffGeneration?: number }> = [];
         const runtime = {
             onMessage: {
                 addListener: (fn: Listener) => {
                     receive = fn;
                 },
             },
-            sendMessage: async (m: { Payload: { ConversationID: string } }) => {
-                updates.push(m.Payload.ConversationID);
+            sendMessage: async (m: { Type: string; Payload: { ConversationID: string } }) => {
+                if (m.Type === 'MJ_EXT_HANDOFF_COMMITTED') {
+                    updates.push(m.Payload.ConversationID);
+                }
             },
         };
         const local = {
-            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
+            set: async (v: {
+                mj_ext_handoff_session: {
+                    ConversationID: string;
+                    AuthoritativeEventChannel?: string;
+                    HandoffGeneration?: number;
+                };
+            }) => {
                 if (v.mj_ext_handoff_session.ConversationID === 'A') {
                     await gate;
                 }
                 persistedIds.push(v.mj_ext_handoff_session.ConversationID);
+                storageEvents.push(v.mj_ext_handoff_session);
+                for (const cb of storageListeners) {
+                    cb({ mj_ext_handoff_session: { newValue: v.mj_ext_handoff_session } }, 'local');
+                }
+            },
+            remove: async () => {
+                for (const cb of storageListeners) {
+                    cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+                }
             },
         };
-        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+        vm.runInNewContext(source, {
+            chrome: {
+                runtime,
+                storage: {
+                    local,
+                    onChanged: {
+                        addListener: (cb: StorageChangeListener) => storageListeners.push(cb),
+                    },
+                },
+            },
+        });
         const send = (id: string) =>
             new Promise<object>((resolve) =>
                 receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
             );
         const first = send('A');
         const second = send('B');
+        const third = send('C');
         await new Promise<void>((resolve) => setImmediate(resolve));
         release();
-        await Promise.all([first, second]);
-        expect(updates.at(-1)).toBe('B');
-        expect(updates).toEqual(['B']);
-        expect(persistedIds.at(-1)).toBe('B');
+        const [resA, resB, resC] = await Promise.all([first, second, third]);
+        expect(resA).toMatchObject({ Accepted: false, Superseded: true });
+        expect(resB).toMatchObject({ Accepted: false, Superseded: true });
+        expect(resC).toMatchObject({ Accepted: true });
+        // Already-obsolete queued write 'B' was skipped completely
+        expect(persistedIds).toEqual(['A', 'C']);
+        expect(updates).toEqual(['C']);
+        expect(storageEvents.map((e) => e.AuthoritativeEventChannel)).toEqual([
+            'MJ_EXT_HANDOFF_COMMITTED',
+            'MJ_EXT_HANDOFF_COMMITTED',
+        ]);
+        expect(storageEvents.map((e) => e.HandoffGeneration)).toEqual([1, 3]);
+    });
+
+    it('invalidates cached worker handoff state and supersedes queued handoffs on sign-out', async () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        const source = builder['generateServiceWorkerBundle'](profile).replace("import './brand-config.js';", '');
+        type Listener = (
+            m: { Type: string; Payload?: { ConversationID: string } },
+            sender: object,
+            reply: (r: object) => void
+        ) => void;
+        type StorageChangeListener = (
+            changes: Record<string, { newValue?: object; oldValue?: object }>,
+            areaName: string
+        ) => void;
+        let receive!: Listener;
+        const storageListeners: StorageChangeListener[] = [];
+        let releaseGate!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+        let stored: Record<string, object> = {};
+        const sendMessage = vi.fn(async () => {});
+        const local = {
+            set: async (v: Record<string, object>) => {
+                if ((v['mj_ext_handoff_session'] as { ConversationID?: string })?.ConversationID === 'inflight') {
+                    await gate;
+                }
+                stored = v;
+            },
+            remove: async () => {
+                stored = {};
+                for (const cb of storageListeners) {
+                    cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+                }
+            },
+        };
+        vm.runInNewContext(source, {
+            chrome: {
+                runtime: {
+                    onMessage: { addListener: (fn: Listener) => { receive = fn; } },
+                    sendMessage,
+                },
+                storage: {
+                    local,
+                    onChanged: { addListener: (cb: StorageChangeListener) => storageListeners.push(cb) },
+                },
+            },
+        });
+        const send = (id: string) =>
+            new Promise<object>((resolve) =>
+                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+            );
+        const inflight = send('inflight');
+        const queued = send('queued');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        receive({ Type: 'MJ_EXT_SIGN_OUT' }, {}, vi.fn());
+        releaseGate();
+        const [inflightRes, queuedRes] = await Promise.all([inflight, queued]);
+        expect(inflightRes).toMatchObject({ Accepted: false, Superseded: true });
+        expect(queuedRes).toMatchObject({ Accepted: false, Superseded: true });
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(stored).toEqual({});
     });
 
     it('serializes external handoffs and MJ_EXT_HOST_SYNC updates and preserves newest successful handoff on later write failure', async () => {

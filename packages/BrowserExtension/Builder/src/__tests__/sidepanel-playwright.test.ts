@@ -661,4 +661,229 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'connects generated service-worker handoff writes and storage.onChanged to the real panel listener and rejects superseded handoff deliveries',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-panel-ordering-'));
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'worker-order-brand',
+                    BrandName: 'Worker Order Agent',
+                    ShortName: 'WO',
+                    Version: '1.0.0',
+                    Description: 'Worker handoff ordering verification',
+                    AssistantDisplayName: 'WO',
+                    Tagline: 'WO Tagline',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            const workerSource = fs
+                .readFileSync(path.join(built.UnpackedDir, 'service-worker.js'), 'utf8')
+                .replace("import './brand-config.js';", '');
+            const { server: srv, port } = await startStaticUnpackedServer(built.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                await page.addInitScript(() => {
+                    const storageListeners: Array<
+                        (changes: Record<string, { newValue?: object }>, areaName: string) => void
+                    > = [];
+                    const runtimeListeners: Array<
+                        (msg: { Type?: string; Payload?: Record<string, unknown> }, sender: object, reply: (r: object) => void) => boolean | void
+                    > = [];
+                    let releaseFirstWrite: (() => void) | null = null;
+                    const firstWriteGate = new Promise<void>((resolve) => {
+                        releaseFirstWrite = resolve;
+                    });
+                    const observedStorageChanges: string[] = [];
+                    const observedPanelHandoffs: string[] = [];
+                    const observedPanelFetchedConvs: string[] = [];
+                    const persistedIds: string[] = [];
+
+                    interface WorkerPanelTestWindow extends MockTestWindow {
+                        __releaseFirstWrite?: () => void;
+                        __observedStorageChanges?: string[];
+                        __observedPanelHandoffs?: string[];
+                        __observedPanelFetchedConvs?: string[];
+                        __persistedIds?: string[];
+                        __dispatchWorkerSync?: (convId: string) => Promise<object>;
+                    }
+                    const win = window as WorkerPanelTestWindow;
+                    win.__releaseFirstWrite = () => releaseFirstWrite?.();
+                    win.__observedStorageChanges = observedStorageChanges;
+                    win.__observedPanelHandoffs = observedPanelHandoffs;
+                    win.__observedPanelFetchedConvs = observedPanelFetchedConvs;
+                    win.__persistedIds = persistedIds;
+                    win.__dispatchWorkerSync = (convId: string) =>
+                        new Promise<object>((resolve) => {
+                            for (const fn of runtimeListeners) {
+                                fn(
+                                    {
+                                        Type: 'MJ_EXT_HOST_SYNC',
+                                        Payload: { ConversationID: convId, RunPrivacyMode: 'EphemeralPayload' },
+                                    },
+                                    {},
+                                    resolve
+                                );
+                            }
+                        });
+
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+                        const urlStr = typeof input === 'string' ? input : input.toString();
+                        const bodyStr = typeof init?.body === 'string' ? init.body : '';
+                        if (urlStr.includes('/graphql')) {
+                            if (bodyStr.includes('__typename')) {
+                                return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+                            }
+                            if (bodyStr.includes('RunViewsQuery')) {
+                                const idMatch = bodyStr.match(/ID = '([^']+)'/);
+                                if (idMatch?.[1]) {
+                                    observedPanelFetchedConvs.push(idMatch[1]);
+                                    return new Response(
+                                        JSON.stringify({
+                                            data: {
+                                                RunViews: [
+                                                    { Success: true, TotalRowCount: 1, Results: [{ ID: idMatch[1], Name: `Conv ${idMatch[1]}` }] },
+                                                    { Success: true, TotalRowCount: 1, Results: [{ ID: 'm-1', Role: 'AI', Message: `Loaded ${idMatch[1]}` }] },
+                                                ],
+                                            },
+                                        }),
+                                        { status: 200 }
+                                    );
+                                }
+                                return new Response(
+                                    JSON.stringify({ data: { RunViews: [{ Success: true, TotalRowCount: 0, Results: [] }] } }),
+                                    { status: 200 }
+                                );
+                            }
+                        }
+                        return origFetch(input, init);
+                    };
+
+                    const header = btoa(JSON.stringify({ alg: 'none', typ: 'JWT' }));
+                    const payload = btoa(
+                        JSON.stringify({ name: 'Worker Order User', email: 'wo@example.org', exp: Math.floor(Date.now() / 1000) + 3600 })
+                    );
+                    const validJwt = `${header}.${payload}.sig`;
+
+                    win.chrome = {
+                        storage: {
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) =>
+                                    cb({
+                                        mj_ext_auth_session: {
+                                            Provider: 'Bearer Token',
+                                            IdToken: validJwt,
+                                            UserName: 'Worker Order User',
+                                            Email: 'wo@example.org',
+                                            GraphQLUrl: 'https://api.example.com/graphql',
+                                        },
+                                    }),
+                                set: async (items: Record<string, { ConversationID?: string }>) => {
+                                    const convId = items['mj_ext_handoff_session']?.ConversationID ?? '';
+                                    if (convId === 'conv-superseded-A') {
+                                        await firstWriteGate;
+                                    }
+                                    persistedIds.push(convId);
+                                    observedStorageChanges.push(convId);
+                                    for (const cb of storageListeners) {
+                                        cb({ mj_ext_handoff_session: { newValue: items['mj_ext_handoff_session'] } }, 'local');
+                                    }
+                                },
+                                remove: () => {},
+                            },
+                            onChanged: {
+                                addListener: (fn: (changes: Record<string, { newValue?: object }>, areaName: string) => void) => {
+                                    storageListeners.push(fn);
+                                },
+                            },
+                        },
+                        tabs: {
+                            query: async () => [],
+                            sendMessage: async () => null,
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: {
+                            getURL: (p: string) => `chrome-extension://test/${p}`,
+                            sendMessage: async (msg: { Type?: string; Payload?: { ConversationID?: string } }) => {
+                                if (msg.Type === 'MJ_EXT_HANDOFF_COMMITTED' && msg.Payload?.ConversationID) {
+                                    observedPanelHandoffs.push(msg.Payload.ConversationID);
+                                }
+                                for (const fn of runtimeListeners) {
+                                    fn(msg, {}, () => {});
+                                }
+                            },
+                            onMessage: {
+                                addListener: (fn: (msg: { Type?: string; Payload?: Record<string, unknown> }, sender: object, reply: (r: object) => void) => boolean | void) => {
+                                    runtimeListeners.push(fn);
+                                },
+                            },
+                        },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
+                await page.waitForSelector('#mj-signed-in-user-bar', { timeout: 5000 });
+
+                // Evaluate the generated service-worker bundle in the same runtime so both real listeners share chrome.storage & chrome.runtime
+                const history = await page.evaluate(async (swCode: string) => {
+                    interface WorkerEvalWindow extends Window {
+                        __releaseFirstWrite: () => void;
+                        __observedStorageChanges: string[];
+                        __observedPanelHandoffs: string[];
+                        __observedPanelFetchedConvs: string[];
+                        __persistedIds: string[];
+                        __dispatchWorkerSync: (id: string) => Promise<object>;
+                    }
+                    const win = window as Partial<WorkerEvalWindow>;
+
+                    // Run generated service-worker code against the shared chrome runtime/storage
+                    const fn = new Function(swCode);
+                    fn();
+
+                    const pA = win.__dispatchWorkerSync!('conv-superseded-A');
+                    const pB = win.__dispatchWorkerSync!('conv-skipped-B');
+                    const pC = win.__dispatchWorkerSync!('conv-winner-C');
+                    await new Promise((r) => setTimeout(r, 20));
+                    win.__releaseFirstWrite!();
+                    const [ackA, ackB, ackC] = await Promise.all([pA, pB, pC]);
+                    await new Promise((r) => setTimeout(r, 100));
+                    return {
+                        ackA,
+                        ackB,
+                        ackC,
+                        persistedIds: win.__persistedIds,
+                        observedStorageChanges: win.__observedStorageChanges,
+                        observedPanelHandoffs: win.__observedPanelHandoffs,
+                        observedPanelFetchedConvs: win.__observedPanelFetchedConvs,
+                    };
+                }, workerSource);
+
+                expect(history.ackA).toMatchObject({ Accepted: false, Superseded: true });
+                expect(history.ackB).toMatchObject({ Accepted: false, Superseded: true });
+                expect(history.ackC).toMatchObject({ Accepted: true });
+                expect(history.persistedIds).toEqual(['conv-superseded-A', 'conv-winner-C']);
+                expect(history.observedPanelHandoffs).toEqual(['conv-winner-C']);
+                expect(history.observedPanelFetchedConvs).toEqual(['conv-winner-C']);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

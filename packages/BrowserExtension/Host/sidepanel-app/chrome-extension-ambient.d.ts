@@ -243,6 +243,7 @@ export type ChromeRuntimeMessageListener = (
 export interface ChromeRuntimeApi {
   lastError?: { message?: string };
   getURL?: (path: string) => string;
+  sendMessage?: (message: ChromeRuntimeInboundMessage) => Promise<void> | void;
   onMessage?: {
     addListener(callback: ChromeRuntimeMessageListener): void;
     removeListener?(callback: ChromeRuntimeMessageListener): void;

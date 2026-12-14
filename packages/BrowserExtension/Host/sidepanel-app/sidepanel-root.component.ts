@@ -2031,6 +2031,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
   private handoffMetadataSeq = 0;
+  private lastCommittedHandoffGeneration = 0;
   private conversationLoadSeq = 0;
   private inFlightConversationLoad: { AuthSeq: number; ConversationID: string; Seq: number } | null = null;
   private loadedConversationKey: string | null = null;
@@ -2525,6 +2526,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.authDiscoverySeq += 1;
     this.sessionHydrationSeq += 1;
     this.handoffMetadataSeq += 1;
+    this.policyChangeEpoch += 1;
     this.invalidatePendingPlaybookExecutions();
     this.tabActivatedEpoch += 1;
     this.pageNavigationEpoch += 1;
@@ -2538,6 +2540,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabId = null;
     const chromeApi = this.getChromeApi();
     chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+    if (typeof chromeApi?.runtime?.sendMessage === 'function') {
+      Promise.resolve(chromeApi.runtime.sendMessage({ Type: 'MJ_EXT_SIGN_OUT' })).catch(() => {});
+    }
     const defaultPrivacyMode: ExtensionRunPrivacyMode =
       this.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload';
     this.RunPrivacyMode = defaultPrivacyMode;
@@ -5040,8 +5045,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         });
       } else if (areaName === 'local') {
         const handoffChange = changes?.['mj_ext_handoff_session'];
-        if (handoffChange?.newValue) {
-          void this.applyHandoffSessionPayload(handoffChange.newValue);
+        const nextHandoff = handoffChange?.newValue as PersistedHandoffSession | undefined;
+        if (nextHandoff && nextHandoff.AuthoritativeEventChannel !== 'MJ_EXT_HANDOFF_COMMITTED') {
+          void this.applyHandoffSessionPayload(nextHandoff);
         }
       }
     });
@@ -5128,7 +5134,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       if (message?.Type === 'MJ_EXT_HANDOFF_COMMITTED' && message.Payload) {
-        void this.applyHandoffSessionPayload(message.Payload);
+        const handoffPayload = message.Payload as PersistedHandoffSession;
+        if (
+          typeof handoffPayload.HandoffGeneration === 'number' &&
+          handoffPayload.HandoffGeneration <= this.lastCommittedHandoffGeneration
+        ) {
+          return;
+        }
+        if (typeof handoffPayload.HandoffGeneration === 'number') {
+          this.lastCommittedHandoffGeneration = handoffPayload.HandoffGeneration;
+        }
+        void this.applyHandoffSessionPayload(handoffPayload);
       }
     });
   }

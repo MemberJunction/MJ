@@ -4823,4 +4823,124 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('rejects superseded worker handoff storage events and records only authoritative committed handoff state in panel history', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const observedConversationIds: Array<string | null> = [];
+        const originalApply = panel['applyHandoffSessionPayload'].bind(panel);
+        panel['applyHandoffSessionPayload'] = async (
+            payload: Parameters<typeof originalApply>[0],
+            opts?: Parameters<typeof originalApply>[1]
+        ) => {
+            await originalApply(payload, opts);
+            observedConversationIds.push(panel.ActiveConversationId);
+        };
+
+        let storageListener!: (
+            changes: Record<string, { newValue?: object }>,
+            areaName: string
+        ) => void;
+        let runtimeListener!: (
+            msg: { Type?: string; Payload?: Record<string, unknown> },
+            sender: object,
+            reply: () => void
+        ) => void;
+        vi.stubGlobal('chrome', {
+            storage: {
+                onChanged: {
+                    addListener: (fn: typeof storageListener) => {
+                        storageListener = fn;
+                    },
+                },
+            },
+            runtime: {
+                onMessage: {
+                    addListener: (fn: typeof runtimeListener) => {
+                        runtimeListener = fn;
+                    },
+                },
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+
+            // 1. Superseded worker storage.onChanged event for 'A' arrives first -> must NOT reach panel state
+            storageListener(
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            ConversationID: 'conv-superseded-A',
+                            RunPrivacyMode: 'EphemeralPayload',
+                            HandoffGeneration: 1,
+                            AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+                        },
+                    },
+                },
+                'local'
+            );
+            await Promise.resolve();
+            expect(observedConversationIds).toEqual([]);
+            expect(panel.ActiveConversationId).toBeNull();
+
+            // 2. Authoritative storage.onChanged + MJ_EXT_HANDOFF_COMMITTED for 'C' arrives
+            storageListener(
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            ConversationID: 'conv-winner-C',
+                            RunPrivacyMode: 'EphemeralPayload',
+                            HandoffGeneration: 3,
+                            AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+                        },
+                    },
+                },
+                'local'
+            );
+            runtimeListener(
+                {
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
+                    Payload: {
+                        ConversationID: 'conv-winner-C',
+                        RunPrivacyMode: 'EphemeralPayload',
+                        HandoffGeneration: 3,
+                        AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+                    },
+                },
+                {},
+                vi.fn()
+            );
+            await Promise.resolve();
+
+            // 3. Stale out-of-order MJ_EXT_HANDOFF_COMMITTED with lower generation is also rejected
+            runtimeListener(
+                {
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
+                    Payload: {
+                        ConversationID: 'conv-stale-B',
+                        RunPrivacyMode: 'Standard',
+                        HandoffGeneration: 2,
+                        AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+                    },
+                },
+                {},
+                vi.fn()
+            );
+            await Promise.resolve();
+
+            expect(observedConversationIds).toEqual(['conv-winner-C']);
+            expect(panel.ActiveConversationId).toBe('conv-winner-C');
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });
