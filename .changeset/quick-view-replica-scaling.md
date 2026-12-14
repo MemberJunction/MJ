@@ -1,4 +1,6 @@
 ---
+"@memberjunction/codegen-lib": patch
+"@memberjunction/core-entities": patch
 "@memberjunction/core": patch
 "@memberjunction/global": patch
 "@memberjunction/generic-database-provider": patch
@@ -48,3 +50,5 @@ Keep dense rows compact on checked view refreshes between tabs, honor local cach
 Retain only the bytes of a compressed HTTP response in the middleware cache. Avoid keeping a full codec allocation alive for each small response while preserving the original encoding, validators and shared cache hits.
 
 Limit conversation search results to the fields used in the panel. Resolve conversation visibility once per search, keep task ownership separate, and skip unused database totals.
+
+Defer construction of generated Zod fields until a schema is first used. Keep regular object schemas and eager construction on hosts without the deferred object factory. Let browser bundlers omit unreferenced schema factories without affecting class registration.
