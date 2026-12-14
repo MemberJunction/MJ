@@ -521,7 +521,8 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Resumes the login flow after a picker choice forced a reload, so switching providers reads
-   * as a single action. The flag is consumed during resolution, so this fires exactly once.
+   * as a single action. `AuthServicesModule.ForRoot` consumes the request when it publishes the
+   * resolution, so this fires on that one page load only.
    */
   private startAutoLoginIfPending(): void {
     if (this.authResolution?.autoLogin) {

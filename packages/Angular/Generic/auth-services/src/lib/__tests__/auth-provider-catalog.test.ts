@@ -137,21 +137,94 @@ describe('AuthProviderCatalog.Resolve', () => {
     expect(result.active?.name).toBe('okta');
   });
 
-  it('discards a persisted selection that is no longer published, instead of stranding the user', () => {
+  it('ignores a persisted selection that is no longer published, instead of stranding the user', () => {
     AuthProviderCatalog.Select(provider({ name: 'retired' }), 'auth0');
 
     const result = AuthProviderCatalog.Resolve([provider({ name: 'auth0', isDefault: true }), provider({ name: 'okta' })]);
 
     expect(result.active?.name).toBe('auth0');
-    expect(AuthProviderCatalog.GetSelectedProviderName()).toBeNull();
+    expect(result.autoLogin).toBe(false);
   });
 
-  it('auto-logs-in once after a selection that required a reload, then never again', () => {
+  it('asks for auto-login after a selection that required a reload', () => {
+    AuthProviderCatalog.Select(provider({ name: 'okta' }), 'auth0');
+
+    expect(AuthProviderCatalog.Resolve([provider({ name: 'auth0' }), provider({ name: 'okta' })]).autoLogin).toBe(true);
+  });
+
+  // MJ #7633: the reloaded page resolves twice (PreloadActiveAuthProvider, then
+  // AuthServicesModule.ForRoot). A Resolve() that consumed the flag left ForRoot with
+  // autoLogin: false, so the picker needed a second click.
+  it('returns the same answer however many times it runs on one page load', () => {
     AuthProviderCatalog.Select(provider({ name: 'okta' }), 'auth0');
     const catalog = [provider({ name: 'auth0' }), provider({ name: 'okta' })];
 
-    expect(AuthProviderCatalog.Resolve(catalog).autoLogin).toBe(true);
-    expect(AuthProviderCatalog.Resolve(catalog).autoLogin).toBe(false);
+    const first = AuthProviderCatalog.Resolve(catalog);
+    const second = AuthProviderCatalog.Resolve(catalog);
+
+    expect(second).toEqual(first);
+    expect(second.autoLogin).toBe(true);
+  });
+
+  it('never writes to storage — resolving is a query', () => {
+    const setItem = vi.fn();
+    const removeItem = vi.fn();
+    installStorage({
+      getItem: (k: string) => ({ mj_auth_selected_provider: 'retired', mj_auth_pending_login: '1' })[k] ?? null,
+      setItem,
+      removeItem
+    });
+
+    AuthProviderCatalog.Resolve([provider({ name: 'auth0', isDefault: true }), provider({ name: 'okta' })]);
+
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthProviderCatalog.SettleStoredState', () => {
+  beforeEach(() => {
+    installStorage();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('consumes the auto-login request, so a cancelled login does not redirect again on the next load', () => {
+    AuthProviderCatalog.Select(provider({ name: 'okta' }), 'auth0');
+    const catalog = [provider({ name: 'auth0' }), provider({ name: 'okta' })];
+
+    AuthProviderCatalog.SettleStoredState(AuthProviderCatalog.Resolve(catalog));
+
+    const nextLoad = AuthProviderCatalog.Resolve(catalog);
+    expect(nextLoad.autoLogin).toBe(false);
+    expect(nextLoad.active?.name).toBe('okta');
+  });
+
+  it('forgets a persisted selection the catalog no longer publishes', () => {
+    AuthProviderCatalog.Select(provider({ name: 'retired' }), 'auth0');
+
+    AuthProviderCatalog.SettleStoredState(AuthProviderCatalog.Resolve([provider({ name: 'auth0', isDefault: true }), provider({ name: 'okta' })]));
+
+    expect(AuthProviderCatalog.GetSelectedProviderName()).toBeNull();
+  });
+
+  it('changes nothing for an empty catalog — a failed fetch must not erase the choice or spend the request', () => {
+    AuthProviderCatalog.Select(provider({ name: 'okta' }), 'auth0');
+
+    AuthProviderCatalog.SettleStoredState(AuthProviderCatalog.Resolve([]));
+
+    expect(AuthProviderCatalog.GetSelectedProviderName()).toBe('okta');
+    expect(AuthProviderCatalog.Resolve([provider({ name: 'auth0' }), provider({ name: 'okta' })]).autoLogin).toBe(true);
+  });
+
+  it('keeps a persisted selection the catalog still publishes', () => {
+    AuthProviderCatalog.Select(provider({ name: 'okta' }), 'auth0');
+
+    AuthProviderCatalog.SettleStoredState(AuthProviderCatalog.Resolve([provider({ name: 'auth0' }), provider({ name: 'okta' })]));
+
+    expect(AuthProviderCatalog.GetSelectedProviderName()).toBe('okta');
   });
 });
 

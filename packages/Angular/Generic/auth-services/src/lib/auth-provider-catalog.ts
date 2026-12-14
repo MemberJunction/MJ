@@ -52,7 +52,9 @@ export interface AuthProviderResolution {
 
   /**
    * True when the previous page load persisted a selection and asked for the login flow to
-   * start immediately. The surface should consume this once and call `login()`.
+   * start immediately. The surface reads it from `MJ_AUTH_PROVIDER_RESOLUTION` and calls
+   * `login()`; `AuthServicesModule.ForRoot` has already consumed the request (see
+   * {@link AuthProviderCatalog.SettleStoredState}), so it is true on one page load only.
    */
   autoLogin: boolean;
 }
@@ -167,6 +169,12 @@ export class AuthProviderCatalog {
    * first by sequence. A persisted choice that no longer exists in the catalog (the admin
    * disabled it) is discarded rather than honoured, so a removed provider cannot strand a
    * returning user on a login screen that can never succeed.
+   *
+   * A pure read: it never writes storage, so every caller on one page load gets the same
+   * answer. A page load resolves more than once — `PreloadActiveAuthProvider()` to import the
+   * provider's SDK, then `AuthServicesModule.ForRoot()` to wire DI — and when this method
+   * consumed the auto-login request, the first call took it from the second (MJ #7633). The
+   * one-shot state is settled separately, once, by {@link SettleStoredState}.
    */
   public static Resolve(catalog: PublicAuthProviderInfo[]): AuthProviderResolution {
     const choices = [...catalog].sort((a, b) => a.sequence - b.sequence || a.displayName.localeCompare(b.displayName));
@@ -175,21 +183,40 @@ export class AuthProviderCatalog {
       return { active: null, choices: [], showPicker: false, autoLogin: false };
     }
 
-    const selectedName = this.GetSelectedProviderName();
-    const selected = selectedName ? choices.find((p) => p.name === selectedName) : undefined;
-    if (selectedName && !selected) {
-      LogStatus(`[Auth] Previously selected provider '${selectedName}' is no longer available; falling back to the default.`);
-      this.ClearSelection();
-    }
-
+    const selected = this.findSelected(choices);
     const active = selected ?? choices.find((p) => p.isDefault) ?? choices[0];
 
     return {
       active,
       choices,
       showPicker: choices.length > 1,
-      autoLogin: Boolean(selected) && this.consumePendingLogin()
+      autoLogin: Boolean(selected) && this.readStorage(PENDING_LOGIN_KEY) === '1'
     };
+  }
+
+  /**
+   * Settles the stored picker state after a page load has resolved: consumes the one-shot
+   * auto-login request and forgets a persisted choice the catalog no longer publishes.
+   *
+   * Call it exactly once per page load, from the place that hands the resolution to the app —
+   * `AuthServicesModule.ForRoot`. Consuming the request is what stops a cancelled or failed login
+   * from redirecting again on every later load.
+   *
+   * A resolution with no choices changes nothing: an empty catalog usually means the fetch
+   * failed, and a failed fetch must neither erase the user's choice nor spend the request that
+   * the next successful load still has to honour.
+   */
+  public static SettleStoredState(resolution: AuthProviderResolution): void {
+    if (resolution.choices.length === 0) {
+      return;
+    }
+    this.removeStorage(PENDING_LOGIN_KEY);
+
+    const selectedName = this.GetSelectedProviderName();
+    if (selectedName && !this.findSelected(resolution.choices)) {
+      LogStatus(`[Auth] Previously selected provider '${selectedName}' is no longer available; falling back to the default.`);
+      this.ClearSelection();
+    }
   }
 
   /**
@@ -223,16 +250,10 @@ export class AuthProviderCatalog {
     this.removeStorage(PENDING_LOGIN_KEY);
   }
 
-  /**
-   * Reads and clears the "start login immediately" flag. Clearing on read is what keeps a
-   * failed or cancelled login from re-triggering the redirect on every subsequent load.
-   */
-  private static consumePendingLogin(): boolean {
-    const pending = this.readStorage(PENDING_LOGIN_KEY) === '1';
-    if (pending) {
-      this.removeStorage(PENDING_LOGIN_KEY);
-    }
-    return pending;
+  /** The persisted picker choice, if the given choices still publish it. */
+  private static findSelected(choices: PublicAuthProviderInfo[]): PublicAuthProviderInfo | undefined {
+    const selectedName = this.GetSelectedProviderName();
+    return selectedName ? choices.find((p) => p.name === selectedName) : undefined;
   }
 
   // ── Storage access ────────────────────────────────────────────────────────
