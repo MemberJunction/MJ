@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MessagePayload, RecipientSendTarget, SendingEnvelope } from '@memberjunction/communication-types';
+import { Message, MessageRecipient } from '@memberjunction/communication-types';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { CommunicationSendService } from '../CommunicationSendService';
@@ -159,6 +160,55 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         Variant: 'B',
         MutatedKey: 'from-hook',
       });
+    });
+
+    it('merges Message.CorrelationData with per-recipient MessageRecipient.CorrelationData in SendMessages', async () => {
+      const loadedSpy = vi.spyOn(CommunicationEngineBase.Instance, 'Loaded', 'get').mockReturnValue(true);
+      const getProviderSpy = vi
+        .spyOn(CommunicationEngine.Instance, 'GetProvider')
+        .mockReturnValue(fakeProvider.AsProvider());
+      try {
+        const msg = new Message();
+        msg.From = 'noreply@example.com';
+        msg.Subject = 'Direct Batch';
+        msg.Body = 'Hello';
+        msg.CorrelationData = { CampaignID: 'direct-batch-1', SplitCell: 'default' };
+
+        const r1 = new MessageRecipient();
+        r1.To = 'one@example.com';
+        r1.CorrelationData = { SplitCell: 'A', RecipientID: 'r1' };
+
+        const r2 = new MessageRecipient();
+        r2.To = 'two@example.com';
+        r2.CorrelationData = { SplitCell: 'B', RecipientID: 'r2' };
+
+        const results = await CommunicationEngine.Instance.SendMessages(
+          'Fake Email Provider',
+          'Email',
+          msg,
+          [r1, r2],
+          false,
+          undefined,
+          installed.CallerUser,
+        );
+        expect(results.every((r) => r.Success)).toBe(true);
+
+        const logs = db.Rows(ENTITY.Logs);
+        expect(logs).toHaveLength(2);
+        expect(JSON.parse(String(logs[0].CorrelationData))).toEqual({
+          CampaignID: 'direct-batch-1',
+          SplitCell: 'A',
+          RecipientID: 'r1',
+        });
+        expect(JSON.parse(String(logs[1].CorrelationData))).toEqual({
+          CampaignID: 'direct-batch-1',
+          SplitCell: 'B',
+          RecipientID: 'r2',
+        });
+      } finally {
+        getProviderSpy.mockRestore();
+        loadedSpy.mockRestore();
+      }
     });
   });
 

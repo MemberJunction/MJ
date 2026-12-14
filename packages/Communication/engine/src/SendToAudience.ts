@@ -1,4 +1,5 @@
 import { Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import {
   MessageRecipient,
   type CommunicationSendResult,
@@ -175,7 +176,7 @@ export async function SendToAudience(args: SendToAudienceParams): Promise<SendTo
     };
   }
   const pk = pkFields[0];
-  const idList = includedIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+  const idList = includedIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
 
   const loadResult = await rv.RunView<Record<string, unknown>>({
     EntityName: resolved.EntityName,

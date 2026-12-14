@@ -411,7 +411,10 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             messageCopy.To = r.To;
             messageCopy.ContextData = r.ContextData;
             if (r.CorrelationData) {
-                messageCopy.CorrelationData = r.CorrelationData;
+                messageCopy.CorrelationData = {
+                    ...(message.CorrelationData ?? {}),
+                    ...r.CorrelationData,
+                };
             }
             const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
             results.push(result);
