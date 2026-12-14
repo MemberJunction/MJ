@@ -95,7 +95,7 @@ import {
 import { AssertEntityMetadataLoaded, ENTITY_METADATA_CHECK_PHASE } from './metadataReadiness.js';
 import { CreateStartupGate, ListenOnPort, RejectUpgradeWhileStarting } from './startupGate.js';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
-import createMSSQLConfig from './orm.js';
+import createMSSQLConfig, { CreateReadOnlyMSSQLConfig } from './orm.js';
 import { setupRESTEndpoints } from './rest/setupRESTEndpoints.js';
 import { CreateRealtimeRecordingRouter, REALTIME_RECORDING_MOUNT_PATH } from './rest/RealtimeRecordingHandler.js';
 import { LoadOwnedRealtimeSession } from './realtimeSessions/ownedRealtimeSession.js';
@@ -1133,11 +1133,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
     // Establish a second read-only connection to the database if dbReadOnlyUsername and dbReadOnlyPassword exist
     if (configInfo.dbReadOnlyUsername && configInfo.dbReadOnlyPassword) {
-      const readOnlyConfig = {
-        ...createMSSQLConfig(),
-        user: configInfo.dbReadOnlyUsername,
-        password: configInfo.dbReadOnlyPassword,
-      };
+      const readOnlyConfig = CreateReadOnlyMSSQLConfig(
+        configInfo.dbReadOnlyUsername,
+        configInfo.dbReadOnlyPassword,
+        configInfo.databaseSettings.connectionPool?.readOnlyValidation,
+      );
       const readOnlyPool = new sql.ConnectionPool(readOnlyConfig);
 
       readOnlyPool.on('error', (err) => {

@@ -136,7 +136,7 @@ vi.mock('@memberjunction/api-keys', () => ({
 
 // Import the units under test AFTER the mocks are in place.
 // Import from individual source files to avoid pulling in type-graphql decorators via index.ts.
-import createMSSQLConfig from '../orm.js';
+import createMSSQLConfig, { CreateReadOnlyMSSQLConfig } from '../orm.js';
 import { DataSourceInfo, ProviderInfo } from '../types.js';
 import {
   GetReadOnlyDataSource,
@@ -314,6 +314,20 @@ describe('Database Abstraction Layer', () => {
       expect(cfg.user).toBe('sa');
       expect(cfg.password).toBe('TestPassword!');
       expect(cfg.database).toBe('TestDB');
+    });
+
+    it('retains the driver validation query when the read-only mode is unset or explicit', () => {
+      // An own key with value undefined would disable validation in mssql.
+      expect(CreateReadOnlyMSSQLConfig('reader', 'example')).not.toHaveProperty('validateConnection');
+      expect(CreateReadOnlyMSSQLConfig('reader', 'example', 'query')).not.toHaveProperty('validateConnection');
+    });
+
+    it('opts only the dedicated read-only connection into socket validation', () => {
+      const normal = createMSSQLConfig();
+      const reader = CreateReadOnlyMSSQLConfig('reader', 'example', 'socket');
+      expect(reader).toEqual({ ...normal, user: 'reader', password: 'example', validateConnection: 'socket' });
+      expect(normal).not.toHaveProperty('validateConnection');
+      expect(createMSSQLConfig()).toEqual(normal);
     });
 
     it('should include connection and request timeouts from databaseSettings', () => {
