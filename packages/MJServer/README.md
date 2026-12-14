@@ -1619,7 +1619,7 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 
 ### Public Engagement Beacon Router (`EngagementBeaconRouter`)
 
-`MountEngagementBeaconRoute` mounts the public beacon router strictly via `ApiRoute('/engagement')` (honoring `MJAPI_BASE_PATH`) and guards every route with fail-closed `PublicEdgeGuard` policy backed by `MJ: Public Endpoints` (publishable `X-MJ-Public-Key` verification, `Status = 'Active'`, fail-closed `AllowAnyOrigin` / `AllowedOrigins` CORS enforcement, `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting, and honeypot checks):
+`EngagementBeaconRouter` (`src/visitors/EngagementBeaconRouter.ts`) and `MountEngagementBeaconRoute` (`src/visitors/MountEngagementBeaconRoute.ts`) mount the public beacon router strictly via `ApiRoute('/engagement')` (honoring `MJAPI_BASE_PATH`) and guard every route with fail-closed `PublicEdgeGuard` policy backed by `MJ: Public Endpoints` (publishable `X-MJ-Public-Key` verification, `Status = 'Active'`, fail-closed `AllowAnyOrigin` / `AllowedOrigins` CORS enforcement, `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting, and honeypot checks):
 
 | Route (under `ApiRoute('/engagement')`) | Purpose |
 |---|---|

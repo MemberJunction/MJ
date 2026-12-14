@@ -993,6 +993,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
 
         const canonicalTarget = await this.ResolveCanonicalVisitor(rawTarget, contextUser, provider);
+        if (source.IsErased || canonicalTarget.IsErased) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                SourceVisitorID: source.ID,
+                TargetVisitorID: canonicalTarget.ID,
+                Reason: 'visitor_erased',
+            };
+        }
         if (UUIDsEqual(source.ID, canonicalTarget.ID)) {
             return {
                 Success: false,
@@ -1014,6 +1023,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
         this.consolidateVisitorAttributesOntoTarget(source, canonicalTarget, input);
         source.MergedIntoVisitorID = canonicalTarget.ID;
+        if (canonicalTarget.PrincipalEntityID && canonicalTarget.PrincipalRecordID) {
+            source.PrincipalEntityID = canonicalTarget.PrincipalEntityID;
+            source.PrincipalRecordID = canonicalTarget.PrincipalRecordID;
+            source.IdentityConfidence = canonicalTarget.IdentityConfidence;
+            source.ResolvedAt = source.ResolvedAt ?? canonicalTarget.ResolvedAt;
+            if (!source.ResolutionSource && canonicalTarget.ResolutionSource) {
+                source.ResolutionSource = canonicalTarget.ResolutionSource;
+            }
+        }
 
         const savePair = async (): Promise<boolean> => {
             const targetSaved = await canonicalTarget.Save();

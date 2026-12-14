@@ -206,6 +206,14 @@ interface ForgetRequestBody {
     applicationId?: unknown;
 }
 
+/** Per-response storage for evaluated PublicEdgeGuard context (GC-collected with the Express response). */
+const edgeContextByResponse = new WeakMap<Response, PublicEdgeGuardContext>();
+
+/** Returns the evaluated {@link PublicEdgeGuardContext} attached to `res`, if PublicEdgeGuard passed. */
+export function GetPublicEdgeGuardContext(res: Response): PublicEdgeGuardContext | undefined {
+    return edgeContextByResponse.get(res);
+}
+
 /**
  * In-memory sliding-window rate limiter used as fallback when no external Redis ZSET
  * limiter is injected into PublicEdgeGuard. Deterministically prunes expired timestamps per key.
@@ -523,7 +531,7 @@ export function CreatePublicEdgeGuardMiddleware(options: PublicEdgeGuardOptions 
                 CountryCode: extractCountryCode(req),
                 GlobalPrivacyControl: gpcValue?.trim() === '1',
             };
-            (res.locals as Record<string, unknown>).publicEdgeContext = edgeContext;
+            edgeContextByResponse.set(res, edgeContext);
             next();
         } catch (err) {
             LogError(`[PublicEdgeGuard] Failed evaluating edge policy: ${err instanceof Error ? err.message : String(err)}`);
@@ -671,7 +679,7 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
     router.use(guardMiddleware);
 
     const handleBeaconIngest = (req: Request, res: Response): void => {
-        const edgeContext = (res.locals as Record<string, unknown>).publicEdgeContext as PublicEdgeGuardContext | undefined;
+        const edgeContext = GetPublicEdgeGuardContext(res);
         const rawItems = extractRawEventsFromBody(req.body);
         if (rawItems.length === 0) {
             res.status(400).json({ success: false, errorCode: 'empty_events', error: 'At least one event is required.' });
@@ -752,7 +760,7 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             return;
         }
 
-        const edgeContext = (res.locals as Record<string, unknown>).publicEdgeContext as PublicEdgeGuardContext | undefined;
+        const edgeContext = GetPublicEdgeGuardContext(res);
         const jurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
         const jurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode) ?? edgeContext?.CountryCode ?? null;
         const rawCategories = body.ConsentCategories ?? body.consentCategories;
@@ -861,4 +869,50 @@ export function MountEngagementBeaconWithResolver(
     const mountPath = resolveRoute(ENGAGEMENT_BEACON_MOUNT_PATH);
     app.use(mountPath, CreateEngagementBeaconRouter(options));
     return mountPath;
+}
+
+/**
+ * High-level router facade for the PublicEdgeGuard-protected engagement beacon endpoints
+ * (`/events`, `/beacon`, `/consent`, `/forget`), mounted strictly via `ApiRoute()`.
+ */
+export class EngagementBeaconRouter {
+    /** Relative mount path composed under `MJAPI_BASE_PATH` via `ApiRoute()`. */
+    public static readonly MountPath = ENGAGEMENT_BEACON_MOUNT_PATH;
+
+    private readonly router: Router;
+
+    public constructor(options: EngagementBeaconRouterOptions = {}) {
+        this.router = CreateEngagementBeaconRouter(options);
+    }
+
+    /** Underlying Express router protected by {@link CreatePublicEdgeGuardMiddleware}. */
+    public get Router(): Router {
+        return this.router;
+    }
+
+    /** Mounts this router on `app` through a caller-supplied `ApiRoute`-compatible composer. */
+    public Mount(app: Application, resolveRoute: (subpath: string) => string): string {
+        const mountPath = resolveRoute(EngagementBeaconRouter.MountPath);
+        app.use(mountPath, this.router);
+        return mountPath;
+    }
+
+    /** Creates a standalone Express router protected by PublicEdgeGuard. */
+    public static CreateRouter(options: EngagementBeaconRouterOptions = {}): Router {
+        return CreateEngagementBeaconRouter(options);
+    }
+
+    /** Creates the fail-closed PublicEdgeGuard middleware backed by `MJ: Public Endpoints`. */
+    public static CreatePublicEdgeGuard(options: PublicEdgeGuardOptions = {}): RequestHandler {
+        return CreatePublicEdgeGuardMiddleware(options);
+    }
+
+    /** Mounts a new beacon router on `app` using an `ApiRoute`-compatible resolver. */
+    public static MountWithResolver(
+        app: Application,
+        resolveRoute: (subpath: string) => string,
+        options: EngagementBeaconRouterOptions = {},
+    ): string {
+        return MountEngagementBeaconWithResolver(app, resolveRoute, options);
+    }
 }
