@@ -4352,7 +4352,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
             // 1. Empty parent lookup must NOT mark conversation loaded
             await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
-            await vi.waitFor(() => expect(queryCount).toBe(1));
+            await vi.waitFor(() => {
+                expect(queryCount).toBe(1);
+                expect(panel['inFlightConversationLoad']).toBeNull();
+            });
             expect(panel.ActiveConversationName).toBeNull();
             expect(panel.SyncedLightweightMessages).toEqual([]);
 

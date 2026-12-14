@@ -5929,9 +5929,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       const convRow = res[0].Results?.[0];
-      if (convRow?.['Name']) {
-        this.ActiveConversationName = String(convRow['Name']);
+      if (!convRow) {
+        return;
       }
+      const convRowId = convRow['ID'] ? String(convRow['ID']) : null;
+      if (convRowId !== null && !UUIDsEqual(convRowId, conversationId)) {
+        return;
+      }
+      this.ActiveConversationName = convRow['Name'] ? String(convRow['Name']) : null;
       const details = res[1].Results ?? [];
       this.SyncedLightweightMessages = details.map((d, idx) => ({
         ID: String(d['ID'] ?? `msg-${idx}`),
