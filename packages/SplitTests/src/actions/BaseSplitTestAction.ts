@@ -81,7 +81,6 @@ export abstract class BaseSplitTestAction extends BaseAction {
       ContextUser: params.ContextUser,
       Provider: params.Provider,
       Seed: this.GetNumberParam(params, 'Seed'),
-      CarryoverSecret: this.GetStringParam(params, 'CarryoverSecret'),
     };
   }
 

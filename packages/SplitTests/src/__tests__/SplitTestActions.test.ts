@@ -9,8 +9,10 @@ import {
   AssignSplitTestSubjectAction,
   ComputeSplitTestSnapshotsAction,
   CreateAndPartitionSplitTestAction,
+  GenerateCarryoverToken,
   GetSplitTestResultsAction,
   LoadSplitTestActions,
+  SetCarryoverTokenSecret,
   SplitTestEngine,
 } from '../index';
 import {
@@ -21,6 +23,7 @@ import {
 describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', () => {
   afterEach(() => {
     SplitTestEngine.Instance.RegisterPredictiveScorer(null);
+    SetCarryoverTokenSecret(undefined);
   });
 
   it('registers all 4 Split Tests Core Actions via @RegisterClass(BaseAction, ...)', () => {
@@ -245,5 +248,52 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
     const badSubjectRes = await assignAction.Run(badSubjectParams);
     expect(badSubjectRes.Success).toBe(false);
     expect(badSubjectRes.ResultCode).toBe('INVALID_PARAMETER');
+  });
+
+  it('rejects a carryover token signed with a caller-supplied CarryoverSecret param', async () => {
+    LoadSplitTestActions();
+    SetCarryoverTokenSecret('server-secret');
+    const groupId = '77777777-0000-0000-0000-000000000071';
+    const provider = CreateInMemorySplitTestProvider();
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Security Test Group',
+      CohesionKey: 'grp',
+      Status: 'Active',
+    });
+    const user = CreateTestContextUser();
+    const t = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'F',
+        Slug: 'f',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 100 },
+          { VariantKey: 'vip', Name: 'V', TrafficWeight: 0 },
+        ],
+      },
+      { ContextUser: user, Provider: provider },
+    );
+    const forged = GenerateCarryoverToken('grp', 'vip', { Secret: 'attacker' });
+    const action = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(BaseAction, 'Split Tests: Assign Subject')!;
+    const p = new RunActionParams();
+    p.ContextUser = user;
+    p.Provider = provider;
+    p.Params = [
+      { Name: 'SplitTestID', Type: 'Input', Value: t.SplitTestID },
+      { Name: 'SubjectKind', Type: 'Input', Value: 'Visitor' },
+      { Name: 'VisitorID', Type: 'Input', Value: '52000003-0000-0000-0000-000000000001' },
+      { Name: 'CarryoverToken', Type: 'Input', Value: forged },
+      { Name: 'CarryoverSecret', Type: 'Input', Value: 'attacker' },
+    ];
+    const res = await action.Run(p);
+    expect(res.Success).toBe(true);
+    const out = JSON.parse(res.Message ?? '{}') as {
+      CarryoverTokenStatus: string;
+      VariantKey: string;
+    };
+    expect(out.CarryoverTokenStatus).toBe('InvalidSignature');
+    expect(out.VariantKey).toBe('control');
   });
 });
