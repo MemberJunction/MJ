@@ -2515,20 +2515,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async OnDiscoverAuthProviders(): Promise<void> {
-    const discoverySeq = ++this.authDiscoverySeq;
-    const discoveryKey = this.getEffectiveServerDiscoveryKey();
-    this.lastAppliedDiscoveryKey = discoveryKey;
-    const isDiscoveryStale = (): boolean =>
-      discoverySeq !== this.authDiscoverySeq || discoveryKey !== this.getEffectiveServerDiscoveryKey();
-
     const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       this.ConnectedServerUrl,
       this.BrandProfile.DefaultServerUrl,
       this.ManagedPolicy
     );
     if (!serverPolicy.ServerUrlAllowed && serverPolicy.EffectiveServerUrl) {
-      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+      if (this.ConnectedServerUrl !== serverPolicy.EffectiveServerUrl) {
+        this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+        this.DiscoveredProviders = [];
+        this.cdr.markForCheck();
+      }
     }
+
+    const discoverySeq = ++this.authDiscoverySeq;
+    const discoveryKey = this.getEffectiveServerDiscoveryKey();
+    if (this.lastAppliedDiscoveryKey && this.lastAppliedDiscoveryKey !== discoveryKey) {
+      this.DiscoveredProviders = [];
+    }
+    this.lastAppliedDiscoveryKey = discoveryKey;
+    const isDiscoveryStale = (): boolean =>
+      discoverySeq !== this.authDiscoverySeq || discoveryKey !== this.getEffectiveServerDiscoveryKey();
     const mdmEnforcingServerUrl = Boolean(
       this.ManagedPolicy?.LockedServerUrl?.trim() ||
         (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
