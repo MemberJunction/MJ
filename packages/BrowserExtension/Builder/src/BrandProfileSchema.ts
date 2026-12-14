@@ -73,11 +73,11 @@ export const ExtensionBrandProfileSchema = z.object({
     AgentTabLabel: z.string().min(1).max(32).optional(),
     SidePanelHeaderTitle: z.string().min(1).max(60).optional(),
     /** White-label display name for the host web portal. */
-    PortalDisplayName: z.string().min(1).max(60).optional(),
+    PortalDisplayName: z.string().trim().min(1).max(60).optional(),
     /** White-label display name for the backend platform. */
-    PlatformDisplayName: z.string().min(1).max(60).optional(),
+    PlatformDisplayName: z.string().trim().min(1).max(60).optional(),
     /** Optional brand mark image URL, data URI, or relative extension asset path. */
-    HeaderLogoUrl: z.string().min(1).optional(),
+    HeaderLogoUrl: z.string().trim().min(1).optional(),
     Tagline: z.string().min(2).max(96),
     DefaultServerUrl: z.string().optional(),
     DefaultPortalUrl: z.string().optional(),

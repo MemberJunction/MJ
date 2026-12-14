@@ -1971,11 +1971,14 @@ let handoffSignOutArrivalSeq = 0;
 let durableGenerationBase = 0;
 let workerInitResolved = false;
 let workerInitPromise = null;
+let lastWorkerInitError = null;
 let handoffWriteQueue = Promise.resolve();
 let activeHandoffCommits = 0;
 let lastCommittedHandoff = null;
 let dirtyStorageSeq = 0;
+let dirtyStorageGeneration = 0;
 let isInternalRollbackRemove = false;
+const pendingInternalRollbackGenerations = new Set();
 
 function invalidateWorkerHandoffState() {
   handoffArrivalSeq += 1;
@@ -1983,7 +1986,16 @@ function invalidateWorkerHandoffState() {
   lastCommittedHandoff = null;
 }
 
-function applyRecoveredHandoffInit(items) {
+function applyRecoveredHandoffInit(result) {
+  if (!result || !result.ok) {
+    lastWorkerInitError =
+      (result && result.error) ||
+      new Error('Failed to recover durable handoff generation from local storage.');
+    workerInitResolved = false;
+    return;
+  }
+  lastWorkerInitError = null;
+  const items = result.items;
   if (items && typeof items === 'object') {
     const storedGen = Number(items.mj_ext_handoff_generation) || 0;
     const sessionGen =
@@ -2005,9 +2017,20 @@ function applyRecoveredHandoffInit(items) {
   workerInitResolved = true;
 }
 
+function toStorageReadError(err) {
+  if (err instanceof Error) {
+    return err;
+  }
+  if (err && typeof err === 'object' && typeof err.message === 'string') {
+    return new Error(err.message);
+  }
+  return new Error(String(err || 'Storage read failed'));
+}
+
 function readLocalStorageKeysSyncOrAsync(keys, onResult) {
   if (!extApi || !extApi.storage || !extApi.storage.local || typeof extApi.storage.local.get !== 'function') {
-    onResult(null);
+    const res = { ok: true, items: null, noStorage: true };
+    onResult(res);
     return null;
   }
   const getFn = extApi.storage.local.get;
@@ -2020,47 +2043,67 @@ function readLocalStorageKeysSyncOrAsync(keys, onResult) {
     try {
       getFn.call(extApi.storage.local, keys, (items) => {
         syncDone = true;
-        onResult(items || null);
-        if (asyncResolve) asyncResolve(items || null);
+        const lastErr = extApi.runtime && extApi.runtime.lastError;
+        const res = lastErr
+          ? { ok: false, error: toStorageReadError(lastErr) }
+          : { ok: true, items: items || {} };
+        onResult(res);
+        if (asyncResolve) asyncResolve(res);
       });
-    } catch {
+    } catch (err) {
       syncDone = true;
-      onResult(null);
-      if (asyncResolve) asyncResolve(null);
+      const res = { ok: false, error: toStorageReadError(err) };
+      onResult(res);
+      if (asyncResolve) asyncResolve(res);
     }
     return syncDone ? null : promise;
   }
   try {
     return Promise.resolve(getFn.call(extApi.storage.local, keys))
       .then((items) => {
-        onResult(items || null);
-        return items || null;
+        const res = { ok: true, items: items || {} };
+        onResult(res);
+        return res;
       })
-      .catch(() => {
-        onResult(null);
-        return null;
+      .catch((err) => {
+        const res = { ok: false, error: toStorageReadError(err) };
+        onResult(res);
+        return res;
       });
-  } catch {
-    onResult(null);
+  } catch (err) {
+    const res = { ok: false, error: toStorageReadError(err) };
+    onResult(res);
     return null;
   }
 }
 
 async function readLocalStorageKeys(keys) {
   if (!extApi || !extApi.storage || !extApi.storage.local || typeof extApi.storage.local.get !== 'function') {
-    return null;
+    return { ok: true, items: null, noStorage: true };
   }
   const getFn = extApi.storage.local.get;
   if (getFn.length >= 2) {
     return await new Promise((resolve) => {
       try {
-        getFn.call(extApi.storage.local, keys, (items) => resolve(items || null));
-      } catch {
-        resolve(null);
+        getFn.call(extApi.storage.local, keys, (items) => {
+          const lastErr = extApi.runtime && extApi.runtime.lastError;
+          if (lastErr) {
+            resolve({ ok: false, error: toStorageReadError(lastErr) });
+            return;
+          }
+          resolve({ ok: true, items: items || {} });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: toStorageReadError(err) });
       }
     });
   }
-  return await Promise.resolve(getFn.call(extApi.storage.local, keys)).catch(() => null);
+  try {
+    const items = await Promise.resolve(getFn.call(extApi.storage.local, keys));
+    return { ok: true, items: items || {} };
+  } catch (err) {
+    return { ok: false, error: toStorageReadError(err) };
+  }
 }
 
 function ensureWorkerHandoffInitialized() {
@@ -2068,10 +2111,19 @@ function ensureWorkerHandoffInitialized() {
     return null;
   }
   if (!workerInitPromise) {
-    workerInitPromise = readLocalStorageKeysSyncOrAsync(
+    const initCall = readLocalStorageKeysSyncOrAsync(
       ['mj_ext_handoff_generation', 'mj_ext_handoff_session'],
       applyRecoveredHandoffInit
     );
+    if (initCall) {
+      const wrapped = initCall.then((res) => {
+        if (!workerInitResolved && workerInitPromise === wrapped) {
+          workerInitPromise = null;
+        }
+        return res;
+      });
+      workerInitPromise = wrapped;
+    }
   }
   return workerInitPromise;
 }
@@ -2086,13 +2138,31 @@ if (
 ) {
   extApi.storage.onChanged.addListener((changes, areaName) => {
     if (
-      !isInternalRollbackRemove &&
       areaName === 'local' &&
       changes &&
       Object.prototype.hasOwnProperty.call(changes, 'mj_ext_handoff_session')
     ) {
       const change = changes.mj_ext_handoff_session;
       if (!change || change.newValue === undefined || change.newValue === null) {
+        const oldGen =
+          change && change.oldValue && typeof change.oldValue.HandoffGeneration === 'number'
+            ? change.oldValue.HandoffGeneration
+            : null;
+        const authChange = changes.mj_ext_auth_session;
+        const authRemoved =
+          Boolean(authChange) &&
+          (authChange.newValue === undefined || authChange.newValue === null) &&
+          authChange.oldValue !== undefined;
+        if (
+          !authRemoved &&
+          (isInternalRollbackRemove ||
+            (oldGen !== null && pendingInternalRollbackGenerations.has(oldGen)))
+        ) {
+          if (oldGen !== null) {
+            pendingInternalRollbackGenerations.delete(oldGen);
+          }
+          return;
+        }
         invalidateWorkerHandoffState();
       }
     }
@@ -2107,7 +2177,28 @@ async function rollbackSupersededStorage(failedArrivalSeq) {
     return;
   }
   try {
-    if (handoffSignOutArrivalSeq > dirtyStorageSeq || lastCommittedHandoff === null) {
+    if (handoffSignOutArrivalSeq > dirtyStorageSeq) {
+      if (typeof extApi.storage.local.remove === 'function') {
+        await Promise.resolve(
+          extApi.storage.local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session'])
+        ).catch(() => {});
+      }
+      dirtyStorageSeq = 0;
+      dirtyStorageGeneration = 0;
+      return;
+    }
+    if (lastCommittedHandoff === null) {
+      if (dirtyStorageGeneration > 0) {
+        pendingInternalRollbackGenerations.add(dirtyStorageGeneration);
+        if (extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
+          Promise.resolve(
+            extApi.runtime.sendMessage({
+              Type: 'MJ_EXT_HANDOFF_ROLLED_BACK',
+              Payload: { HandoffGeneration: dirtyStorageGeneration }
+            })
+          ).catch(() => {});
+        }
+      }
       if (typeof extApi.storage.local.remove === 'function') {
         isInternalRollbackRemove = true;
         try {
@@ -2117,6 +2208,7 @@ async function rollbackSupersededStorage(failedArrivalSeq) {
         }
       }
       dirtyStorageSeq = 0;
+      dirtyStorageGeneration = 0;
       return;
     }
     if (typeof extApi.storage.local.set === 'function') {
@@ -2132,6 +2224,7 @@ async function rollbackSupersededStorage(failedArrivalSeq) {
       }
     }
     dirtyStorageSeq = 0;
+    dirtyStorageGeneration = 0;
   } catch {}
 }
 
@@ -2140,8 +2233,13 @@ function commitOrderedHandoff(normalizedPayload, options) {
   const arrivalSeq = ++handoffArrivalSeq;
   const runCommit = async () => {
     const initPromise = ensureWorkerHandoffInitialized();
-    if (initPromise) {
-      await initPromise;
+    const initResult = initPromise ? await initPromise : null;
+    if (!workerInitResolved) {
+      throw (
+        (initResult && initResult.error) ||
+        lastWorkerInitError ||
+        new Error('Failed to recover durable handoff generation from local storage.')
+      );
     }
     if (arrivalSeq !== handoffArrivalSeq) {
       if (
@@ -2156,6 +2254,7 @@ function commitOrderedHandoff(normalizedPayload, options) {
           extApi.storage.local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session'])
         ).catch(() => {});
         dirtyStorageSeq = 0;
+        dirtyStorageGeneration = 0;
       }
       return { Superseded: true };
     }
@@ -2166,7 +2265,11 @@ function commitOrderedHandoff(normalizedPayload, options) {
     });
     if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
       if (dirtyStorageSeq === 0 && lastCommittedHandoff !== null && typeof extApi.storage.local.get === 'function') {
-        const currentStored = await readLocalStorageKeys(['mj_ext_handoff_session']);
+        const currentStoredRes = await readLocalStorageKeys(['mj_ext_handoff_session']);
+        if (!currentStoredRes.ok) {
+          throw currentStoredRes.error || new Error('Failed to verify current handoff state in local storage.');
+        }
+        const currentStored = currentStoredRes.items;
         if (currentStored && typeof currentStored === 'object' && !currentStored.mj_ext_handoff_session) {
           lastCommittedHandoff = null;
         }
@@ -2185,6 +2288,7 @@ function commitOrderedHandoff(normalizedPayload, options) {
             extApi.storage.local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session'])
           ).catch(() => {});
           dirtyStorageSeq = 0;
+          dirtyStorageGeneration = 0;
         } else {
           await rollbackSupersededStorage(arrivalSeq);
         }
@@ -2196,12 +2300,15 @@ function commitOrderedHandoff(normalizedPayload, options) {
             extApi.storage.local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session'])
           ).catch(() => {});
           dirtyStorageSeq = 0;
+          dirtyStorageGeneration = 0;
         } else {
           dirtyStorageSeq = arrivalSeq;
+          dirtyStorageGeneration = orderGeneration;
         }
         return { Superseded: true };
       }
       dirtyStorageSeq = 0;
+      dirtyStorageGeneration = 0;
       lastCommittedHandoff = taggedPayload;
       notifyPanelHandoffCommitted(taggedPayload);
       return { Superseded: false };

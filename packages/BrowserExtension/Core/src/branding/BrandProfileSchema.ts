@@ -308,7 +308,8 @@ function assertOptionalStringField(
     key: string,
     contextPrefix = 'BrandProfile',
     maxLen?: number,
-    allowEmpty = false
+    allowEmpty = false,
+    trimValue = false
 ): string | undefined {
     const val = record[key];
     if (val === undefined) {
@@ -317,10 +318,11 @@ function assertOptionalStringField(
     if (typeof val !== 'string' || (!allowEmpty && val.trim().length === 0)) {
         throw new Error(`${contextPrefix}.${key} must be a non-empty string when provided.`);
     }
-    if (maxLen !== undefined && val.length > maxLen) {
+    const normalized = trimValue ? val.trim() : val;
+    if (maxLen !== undefined && normalized.length > maxLen) {
         throw new Error(`${contextPrefix}.${key} exceeds maximum length ${maxLen}.`);
     }
-    return val;
+    return normalized;
 }
 
 function assertOptionalStringArray(record: Record<string, unknown>, key: string, required = false): string[] | undefined {
@@ -567,9 +569,9 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         AssistantDisplayName: assistantDisplayName,
         AgentTabLabel: assertOptionalStringField(input, 'AgentTabLabel', 'BrandProfile', 32),
         SidePanelHeaderTitle: assertOptionalStringField(input, 'SidePanelHeaderTitle', 'BrandProfile', 60),
-        PortalDisplayName: assertOptionalStringField(input, 'PortalDisplayName', 'BrandProfile', 60),
-        PlatformDisplayName: assertOptionalStringField(input, 'PlatformDisplayName', 'BrandProfile', 60),
-        HeaderLogoUrl: assertOptionalStringField(input, 'HeaderLogoUrl', 'BrandProfile'),
+        PortalDisplayName: assertOptionalStringField(input, 'PortalDisplayName', 'BrandProfile', 60, false, true),
+        PlatformDisplayName: assertOptionalStringField(input, 'PlatformDisplayName', 'BrandProfile', 60, false, true),
+        HeaderLogoUrl: assertOptionalStringField(input, 'HeaderLogoUrl', 'BrandProfile', undefined, false, true),
         Tagline: tagline,
         DefaultServerUrl: assertOptionalStringField(input, 'DefaultServerUrl', 'BrandProfile', undefined, true),
         DefaultPortalUrl: assertOptionalStringField(input, 'DefaultPortalUrl', 'BrandProfile', undefined, true),

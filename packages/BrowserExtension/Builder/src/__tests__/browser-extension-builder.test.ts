@@ -1543,4 +1543,311 @@ describe('@memberjunction/browser-extension-builder', () => {
         expect(emitted[0].ConversationID).toBe('post-2');
         expect(emitted[0].HandoffGeneration).toBeGreaterThan(5);
     });
+
+    it.each(['PortalDisplayName', 'PlatformDisplayName', 'HeaderLogoUrl'] as const)(
+        'enforces identical nonblank validation and trim normalization for %s across Core and Builder schemas',
+        (field) => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+
+            // Whitespace-only values must be rejected by both Core and Builder
+            for (const blankVal of ['', ' ', '   \t\n  ']) {
+                const payload = { ...baseProfile, [field]: blankVal };
+                expect(() => ValidateBrandProfileSchema(payload)).toThrow();
+                expect(() => ValidateExtensionBrandProfile(payload)).toThrow();
+            }
+
+            // Surrounding whitespace must be trimmed identically by both Core and Builder
+            const rawVal = field === 'HeaderLogoUrl' ? '  https://cdn.example.com/mark.svg  ' : '  Acme Custom  ';
+            const expectedVal = rawVal.trim();
+            const coreParsed = ValidateBrandProfileSchema({ ...baseProfile, [field]: rawVal });
+            const builderParsed = ValidateExtensionBrandProfile({ ...baseProfile, [field]: rawVal });
+            expect(coreParsed[field]).toBe(expectedVal);
+            expect(builderParsed[field]).toBe(expectedVal);
+        }
+    );
+
+    it('does not restart the handoff count after a failed read', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+        const addListener = vi.fn();
+        const local = {
+            get: async () => {
+                throw Error('storage unavailable');
+            },
+            set: vi.fn(async () => {}),
+        };
+        vm.runInNewContext(src, {
+            chrome: { storage: { local }, runtime: { onMessage: { addListener } } },
+        });
+        const ack = await new Promise((resolve) =>
+            addListener.mock.calls[0][0](
+                { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'new' } },
+                {},
+                resolve
+            )
+        );
+        expect(ack).toMatchObject({ Accepted: false });
+        expect(local.set).not.toHaveBeenCalled();
+    });
+
+    it('rejects callback runtime.lastError reads without rewinding generation and recovers above persisted generation on retry', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+
+        // 1. Callback-style chrome.storage.local.get with runtime.lastError keeps init unresolved
+        const cbAddListener = vi.fn();
+        const cbSet = vi.fn(async () => {});
+        const cbRuntime: {
+            lastError?: { message: string };
+            onMessage: { addListener: typeof cbAddListener };
+        } = {
+            onMessage: { addListener: cbAddListener },
+        };
+        const cbLocal = {
+            get: (_keys: string[], cb: (items: object) => void) => {
+                cbRuntime.lastError = { message: 'callback storage failure' };
+                cb({});
+                delete cbRuntime.lastError;
+            },
+            set: cbSet,
+        };
+        vm.runInNewContext(src, {
+            chrome: { storage: { local: cbLocal }, runtime: cbRuntime },
+        });
+        const cbAck = await new Promise((resolve) =>
+            cbAddListener.mock.calls[0][0](
+                { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'cb-fail' } },
+                {},
+                resolve
+            )
+        );
+        expect(cbAck).toMatchObject({ Accepted: false });
+        expect(cbSet).not.toHaveBeenCalled();
+
+        // 2. Transient storage failure at boot + first handoff, then recovery -> generation exceeds persisted value
+        const addListener = vi.fn();
+        let storageHealthy = false;
+        const db: Record<string, unknown> = {
+            mj_ext_handoff_generation: 12,
+            mj_ext_handoff_session: { ConversationID: 'persisted-12', HandoffGeneration: 12 },
+        };
+        const emitted: Array<{ ConversationID: string; HandoffGeneration: number }> = [];
+        const local = {
+            get: async () => {
+                if (!storageHealthy) {
+                    throw new Error('transient storage outage');
+                }
+                return db;
+            },
+            set: vi.fn(async (v: object) => {
+                Object.assign(db, v);
+            }),
+        };
+        vm.runInNewContext(src, {
+            chrome: {
+                storage: { local },
+                runtime: {
+                    onMessage: { addListener },
+                    sendMessage: async (m: {
+                        Type?: string;
+                        Payload: { ConversationID: string; HandoffGeneration: number };
+                    }) => {
+                        if (m.Type === 'MJ_EXT_HANDOFF_COMMITTED') {
+                            emitted.push(m.Payload);
+                        }
+                    },
+                },
+            },
+        });
+        const send = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                addListener.mock.calls[0][0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+
+        const failAck = await send('during-outage');
+        expect(failAck).toMatchObject({ Accepted: false });
+        expect(local.set).not.toHaveBeenCalled();
+
+        // Storage recovers; next handoff recovers base 12 and writes a strictly greater generation
+        storageHealthy = true;
+        const recoveredAck = await send('after-recovery');
+        expect(recoveredAck).toMatchObject({ Accepted: true });
+        expect(local.set).toHaveBeenCalledTimes(1);
+        expect(Number(db['mj_ext_handoff_generation'])).toBeGreaterThan(12);
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].ConversationID).toBe('after-recovery');
+        expect(emitted[0].HandoffGeneration).toBeGreaterThan(12);
+    });
+
+    it('emits rollback-distinct cleanup on delayed superseded write + rejected replacement without invalidating worker or panel auth state', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+
+        const storageListeners: Array<
+            (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void
+        > = [];
+        const runtimeListeners: Array<
+            (msg: { Type?: string; Payload?: object }, sender: object, reply: (r: object) => void) => void
+        > = [];
+        const db: Record<string, unknown> = {
+            mj_ext_auth_session: { IdToken: 'valid-token', UserName: 'Existing User' },
+        };
+        const sentMessages: Array<{ Type?: string; Payload?: Record<string, unknown> }> = [];
+        let panelSignedIn = true;
+        let lastCommittedPanelGen = 0;
+        const rolledBackGens = new Set<number>();
+
+        let releaseDelayedWrite!: () => void;
+        const delayedWriteGate = new Promise<void>((resolve) => {
+            releaseDelayedWrite = resolve;
+        });
+
+        const emitAsyncStorage = (
+            changes: Record<string, { oldValue?: unknown; newValue?: unknown }>
+        ) => {
+            queueMicrotask(() => {
+                for (const fn of storageListeners) {
+                    fn(changes, 'local');
+                }
+            });
+        };
+
+        // Simulated peer panel storage.onChanged listener following the same rollback distinction
+        storageListeners.push((changes, areaName) => {
+            if (areaName !== 'local') return;
+            const authCh = changes['mj_ext_auth_session'];
+            const handoffCh = changes['mj_ext_handoff_session'];
+            const authRemoved =
+                Boolean(authCh) && (authCh.newValue === undefined || authCh.newValue === null) && authCh.oldValue !== undefined;
+            const handoffRemoved =
+                Boolean(handoffCh) && (handoffCh.newValue === undefined || handoffCh.newValue === null) && handoffCh.oldValue !== undefined;
+            const oldHandoff = handoffCh?.oldValue as
+                | { HandoffGeneration?: number; AuthoritativeEventChannel?: string }
+                | undefined;
+            const oldGen = typeof oldHandoff?.HandoffGeneration === 'number' ? oldHandoff.HandoffGeneration : null;
+            const isRollback =
+                !authRemoved &&
+                handoffRemoved &&
+                ((oldGen !== null && rolledBackGens.has(oldGen)) ||
+                    (oldHandoff?.AuthoritativeEventChannel === 'MJ_EXT_HANDOFF_COMMITTED' &&
+                        oldGen !== null &&
+                        oldGen > lastCommittedPanelGen));
+            if (!isRollback && (authRemoved || handoffRemoved)) {
+                panelSignedIn = false;
+            }
+        });
+
+        const local = {
+            get: async () => ({ ...db }),
+            set: async (entries: Record<string, unknown>) => {
+                const sess = entries['mj_ext_handoff_session'] as { ConversationID?: string } | undefined;
+                if (sess?.ConversationID === 'delayed-superseded-A') {
+                    await delayedWriteGate;
+                }
+                if (sess?.ConversationID === 'rejected-replacement-B') {
+                    throw new Error('rejected replacement');
+                }
+                const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
+                for (const [k, v] of Object.entries(entries)) {
+                    changes[k] = { oldValue: db[k], newValue: v };
+                    db[k] = v;
+                }
+                emitAsyncStorage(changes);
+            },
+            remove: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
+                for (const k of list) {
+                    if (Object.prototype.hasOwnProperty.call(db, k)) {
+                        changes[k] = { oldValue: db[k], newValue: undefined };
+                        delete db[k];
+                    }
+                }
+                if (Object.keys(changes).length > 0) {
+                    emitAsyncStorage(changes);
+                }
+            },
+        };
+
+        vm.runInNewContext(src, {
+            chrome: {
+                storage: {
+                    local,
+                    onChanged: {
+                        addListener: (fn: (typeof storageListeners)[number]) => storageListeners.push(fn),
+                    },
+                },
+                runtime: {
+                    onMessage: {
+                        addListener: (fn: (typeof runtimeListeners)[number]) => runtimeListeners.push(fn),
+                    },
+                    sendMessage: async (msg: { Type?: string; Payload?: Record<string, unknown> }) => {
+                        sentMessages.push(msg);
+                        if (msg.Type === 'MJ_EXT_HANDOFF_ROLLED_BACK') {
+                            const g = msg.Payload?.['HandoffGeneration'];
+                            if (typeof g === 'number') rolledBackGens.add(g);
+                        } else if (msg.Type === 'MJ_EXT_HANDOFF_COMMITTED') {
+                            const g = msg.Payload?.['HandoffGeneration'];
+                            if (typeof g === 'number' && g > lastCommittedPanelGen) {
+                                lastCommittedPanelGen = g;
+                            }
+                        }
+                    },
+                },
+            },
+        });
+
+        const send = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                runtimeListeners[0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+
+        const pA = send('delayed-superseded-A');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const pB = send('rejected-replacement-B');
+        releaseDelayedWrite();
+        const [ackA, ackB] = await Promise.all([pA, pB]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(ackA).toMatchObject({ Accepted: false, Superseded: true });
+        expect(ackB).toMatchObject({ Accepted: false });
+        expect(db['mj_ext_handoff_session']).toBeUndefined();
+        expect(panelSignedIn).toBe(true);
+        expect(sentMessages.some((m) => m.Type === 'MJ_EXT_HANDOFF_ROLLED_BACK')).toBe(true);
+
+        // Subsequent handoff still succeeds cleanly and advances generation; genuine removal clears panel
+        const ackC = await send('valid-C');
+        expect(ackC).toMatchObject({ Accepted: true });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(panelSignedIn).toBe(false);
+    });
 });
