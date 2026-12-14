@@ -1,0 +1,242 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+import {
+  AgentsSurfaceAdapter,
+  AppendCarryoverTokenToURL,
+  CheckoutSurfaceAdapter,
+  CommsSurfaceAdapter,
+  CreateDefaultSurfaceAdapterRegistry,
+  ExtractCarryoverTokenFromURL,
+  FormatCanonicalSubjectKey,
+  GuidedToursSurfaceAdapter,
+  PagesSurfaceAdapter,
+  ParseCarryoverTokenParts,
+  PromptsSurfaceAdapter,
+  SPLIT_TEST_CARRYOVER_QUERY_PARAM,
+  type SplitTestAssignmentSummary,
+} from '../index';
+
+const baseAssignment: SplitTestAssignmentSummary = {
+  AssignmentID: 'assign-1',
+  SplitTestID: 'test-1',
+  SplitTestSlug: 'hero-pricing-test',
+  SplitTestGroupID: 'group-1',
+  VariantID: 'var-b',
+  VariantKey: 'variant-b',
+  VariantName: 'ROI Angle',
+  IsControl: false,
+  IsHoldout: false,
+  SubjectKey: 'v:vis-123',
+  AssignmentSource: 'Hash',
+  CarryoverToken: 'grp1:variant-b:sig123',
+  Configuration: {
+    PageVersionID: 'pv-variant-b',
+    TemplateID: 'tpl-variant-b',
+    SubjectOverride: 'Save 30% this quarter',
+    PromptID: 'prompt-variant-b',
+    Payload: {
+      HeroTitle: 'Faster ROI',
+      AgentID: 'agent-variant-b',
+      ConfigurationID: 'cfg-variant-b',
+      OfferCode: 'SAVE30',
+      TourID: 'tour-variant-b',
+      Steps: [{ StepKey: 'welcome', Title: 'Welcome Variant B' }],
+    },
+  },
+};
+
+describe('@memberjunction/split-tests-client', () => {
+  describe('package isolation (zero server dependencies)', () => {
+    it('declares zero runtime dependencies in package.json', () => {
+      const currentDir = dirname(fileURLToPath(import.meta.url));
+      const pkgJsonPath = resolve(currentDir, '../../package.json');
+      const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+        dependencies?: Record<string, string>;
+      };
+      expect(Object.keys(pkg.dependencies ?? {})).toHaveLength(0);
+    });
+  });
+
+  describe('Carryover URL and canonical SubjectKey helpers', () => {
+    it('formats canonical subject keys for Visitor, Principal, and User', () => {
+      expect(FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: 'VIS-ABC' })).toBe('v:vis-abc');
+      expect(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: 'ENT-1',
+          RecordID: 'rec-42',
+        }),
+      ).toBe('p:ent-1:rec-42');
+      expect(FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'usr-9' })).toBe('u:usr-9');
+      expect(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'User',
+          EntityID: 'ENT-USERS',
+          RecordID: 'usr-9',
+        }),
+      ).toBe('u:ent-users:usr-9');
+    });
+
+    it('throws on missing required subject fields', () => {
+      expect(() => FormatCanonicalSubjectKey({ SubjectKind: 'Visitor' })).toThrow();
+      expect(() => FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: 'e1' })).toThrow();
+      expect(() => FormatCanonicalSubjectKey({ SubjectKind: 'User' })).toThrow();
+    });
+
+    it('appends, extracts, and parses ?mj_stg=<groupId>:<variantKey>:<sig> preserving existing query params', () => {
+      const token = 'grp1:variant-b:abc_123';
+      const url = AppendCarryoverTokenToURL('https://example.com/landing?utm_source=email#cta', token);
+      expect(url).toContain(`${SPLIT_TEST_CARRYOVER_QUERY_PARAM}=`);
+      expect(url).toContain('utm_source=email');
+      expect(url).toContain('#cta');
+
+      const extracted = ExtractCarryoverTokenFromURL(url);
+      expect(extracted).toBe(token);
+
+      const relativeUrl = AppendCarryoverTokenToURL('/pricing?plan=pro', token);
+      expect(relativeUrl.startsWith('/pricing?')).toBe(true);
+      expect(ExtractCarryoverTokenFromURL(relativeUrl)).toBe(token);
+      expect(ExtractCarryoverTokenFromURL(`?${SPLIT_TEST_CARRYOVER_QUERY_PARAM}=${encodeURIComponent(token)}`)).toBe(
+        token,
+      );
+
+      const parts = ParseCarryoverTokenParts(token);
+      expect(parts).toEqual({
+        GroupID: 'grp1',
+        VariantKey: 'variant-b',
+        Signature: 'abc_123',
+      });
+      expect(ParseCarryoverTokenParts('bad-token')).toBeNull();
+      expect(ParseCarryoverTokenParts('a:b:c:d')).toBeNull();
+    });
+  });
+
+  describe('ISplitTestSurfaceAdapter implementations for all 6 surfaces', () => {
+    it('registers Pages, Comms, Prompts, Agents, Checkout, and Guided Tours in default registry', () => {
+      const registry = CreateDefaultSurfaceAdapterRegistry();
+      const kinds = registry.ListAdapters().map((a) => a.SurfaceKind).sort();
+      expect(kinds).toEqual(['Agent', 'Checkout', 'Email', 'Page', 'Prompt', 'Tour']);
+    });
+
+    it('PagesSurfaceAdapter resolves subject, extracts ?mj_stg=, and applies PageVersionID + block overrides', () => {
+      const adapter = new PagesSurfaceAdapter();
+      const ctx = {
+        PageID: 'page-1',
+        DefaultPageVersionID: 'pv-default',
+        RequestURL: 'https://site.test/offer?mj_stg=grp1:variant-b:sig123',
+        VisitorID: 'vis-123',
+        BaseBlockOverrides: { Theme: 'light' },
+      };
+
+      expect(adapter.ResolveSubject(ctx)).toEqual({ SubjectKind: 'Visitor', VisitorID: 'vis-123' });
+      expect(adapter.ExtractCarryoverToken(ctx)).toBe('grp1:variant-b:sig123');
+
+      const applied = adapter.ApplyVariant(ctx, baseAssignment);
+      expect(applied.PageVersionID).toBe('pv-variant-b');
+      expect(applied.BlockOverrides).toMatchObject({ Theme: 'light', HeroTitle: 'Faster ROI' });
+      expect(applied.IsHoldout).toBe(false);
+
+      const holdoutApplied = adapter.ApplyVariant(ctx, { ...baseAssignment, IsHoldout: true, VariantKey: 'holdout' });
+      expect(holdoutApplied.PageVersionID).toBe('pv-default');
+      expect(holdoutApplied.BlockOverrides).toEqual({ Theme: 'light' });
+    });
+
+    it('CommsSurfaceAdapter decorates outbound links with ?mj_stg= and suppresses sends for holdout', () => {
+      const adapter = new CommsSurfaceAdapter();
+      const ctx = {
+        PrincipalEntityID: 'ent-people',
+        PrincipalRecordID: 'person-7',
+        DefaultTemplateID: 'tpl-default',
+        DefaultSubject: 'Default Subject',
+        OutboundLinks: ['https://site.test/offer?utm_medium=email'],
+      };
+
+      expect(adapter.ResolveSubject(ctx)).toEqual({
+        SubjectKind: 'Principal',
+        EntityID: 'ent-people',
+        RecordID: 'person-7',
+        VisitorID: null,
+      });
+
+      const applied = adapter.ApplyVariant(ctx, baseAssignment);
+      expect(applied.SuppressSend).toBe(false);
+      expect(applied.TemplateID).toBe('tpl-variant-b');
+      expect(applied.Subject).toBe('Save 30% this quarter');
+      expect(applied.DecoratedLinks[0]).toContain('mj_stg=grp1%3Avariant-b%3Asig123');
+
+      const holdout = adapter.ApplyVariant(ctx, { ...baseAssignment, IsHoldout: true, VariantKey: 'holdout' });
+      expect(holdout.SuppressSend).toBe(true);
+      expect(holdout.DecoratedLinks).toEqual(ctx.OutboundLinks);
+    });
+
+    it('PromptsSurfaceAdapter applies PromptID and merged parameters', () => {
+      const adapter = new PromptsSurfaceAdapter();
+      const applied = adapter.ApplyVariant(
+        { DefaultPromptID: 'prompt-default', UserID: 'user-1', BaseParameters: { Temperature: 0.2 } },
+        baseAssignment,
+      );
+      expect(applied.PromptID).toBe('prompt-variant-b');
+      expect(applied.Parameters).toMatchObject({ Temperature: 0.2, HeroTitle: 'Faster ROI' });
+    });
+
+    it('AgentsSurfaceAdapter applies AgentID, ConfigurationID, and runtime options', () => {
+      const adapter = new AgentsSurfaceAdapter();
+      const applied = adapter.ApplyVariant(
+        { DefaultAgentID: 'agent-default', UserID: 'user-1', BaseOptions: { MaxTurns: 5 } },
+        baseAssignment,
+      );
+      expect(applied.AgentID).toBe('agent-variant-b');
+      expect(applied.ConfigurationID).toBe('cfg-variant-b');
+      expect(applied.Options).toMatchObject({ MaxTurns: 5 });
+    });
+
+    it('CheckoutSurfaceAdapter extracts carryover token and applies OfferCode + checkout config', () => {
+      const adapter = new CheckoutSurfaceAdapter();
+      const ctx = {
+        CheckoutSessionID: 'chk-1',
+        CheckoutURL: 'https://shop.test/checkout?mj_stg=grp1:variant-b:sig123',
+        VisitorID: 'vis-123',
+      };
+      expect(adapter.ExtractCarryoverToken(ctx)).toBe('grp1:variant-b:sig123');
+      const applied = adapter.ApplyVariant(ctx, baseAssignment);
+      expect(applied.OfferCode).toBe('SAVE30');
+    });
+
+    it('GuidedToursSurfaceAdapter applies tour steps, suppresses holdout, and builds Tour Step/Complete events', () => {
+      const adapter = new GuidedToursSurfaceAdapter();
+      const ctx = {
+        DefaultTourID: 'tour-default',
+        UserID: 'user-42',
+        CurrentURL: 'https://app.test/home?mj_stg=grp1:variant-b:sig123',
+      };
+      expect(adapter.ResolveSubject(ctx)).toEqual({
+        SubjectKind: 'User',
+        EntityID: null,
+        RecordID: 'user-42',
+        VisitorID: null,
+      });
+      expect(adapter.ExtractCarryoverToken(ctx)).toBe('grp1:variant-b:sig123');
+
+      const applied = adapter.ApplyVariant(ctx, baseAssignment);
+      expect(applied.TourID).toBe('tour-variant-b');
+      expect(applied.SuppressTour).toBe(false);
+      expect(applied.Steps).toEqual([{ StepKey: 'welcome', Title: 'Welcome Variant B' }]);
+
+      const holdout = adapter.ApplyVariant(ctx, { ...baseAssignment, IsHoldout: true, VariantKey: 'holdout' });
+      expect(holdout.SuppressTour).toBe(true);
+      expect(holdout.Steps).toEqual([]);
+
+      const event = adapter.BuildTourEngagementEvent(baseAssignment, 'Tour Complete', applied.TourID, 'welcome');
+      expect(event).toMatchObject({
+        EventType: 'Tour Complete',
+        Channel: 'Product',
+        SplitTestID: 'test-1',
+        SplitTestVariantID: 'var-b',
+        Properties: { TourID: 'tour-variant-b', VariantKey: 'variant-b', StepKey: 'welcome' },
+      });
+    });
+  });
+});
