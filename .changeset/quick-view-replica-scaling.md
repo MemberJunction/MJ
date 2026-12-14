@@ -10,6 +10,7 @@
 "@memberjunction/ng-agents": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-entity-viewer": patch
+"@memberjunction/ng-kanban": patch
 "@memberjunction/ng-map-view": patch
 "@memberjunction/redis-provider": patch
 "@memberjunction/server": patch
@@ -88,3 +89,5 @@ Resolve map latitude and longitude fields once per health, bounds, polygon or un
 Resolve Kanban display fields and date and number formats within each board build, so the next build picks up provider, permission and configuration changes.
 
 Speed up the built-in pixel clustering on maps with many distinct markers. Heatmaps now look up the earliest matching seed and preserve membership and input order. Keep moving centers, inclusive distances and zoom behavior unchanged.
+
+Group visible Kanban swimlane cells once per checked render and look up multiple selected cards by UUID. Build range order only for Shift selection with an anchor.
