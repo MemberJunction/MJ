@@ -467,10 +467,7 @@ need the token's log to identify a single principal; an address shared by severa
 
 ### Double opt-in
 
-`POST /comms/confirm/:token` moves a `Pending` principal preference to `Opted In` and records `ConfirmedAt` and
-an audit entry. Creating the `Pending` row, generating its `ConfirmationToken`, setting `OptInMethod = 'Double'`
-and sending the confirmation email (as a `Transactional` message linking to `/comms/confirm/<token>`) is the
-calling application's job; the framework does not do it.
+Call `CommunicationEngine.Instance.InitiateDoubleOptIn(params, contextUser)` (or `RecordPublicConsent` with `RequireDoubleOptIn: true`) to create or update a `Pending` principal preference with `OptInMethod = 'Double'`, generate a single-use UUID v4 `ConfirmationToken` (and optional `ConfirmationURL`), and write a `MJ: Communication Consent Audit Logs` entry. Send the confirmation message (as a `Transactional` message linking to `/comms/confirm/<token>`) through `CommunicationEngine`; `POST /comms/confirm/:token` then moves the `Pending` preference to `Opted In` and records `ConfirmedAt` and its confirmation audit entry.
 
 ---
 
@@ -1045,6 +1042,15 @@ There is no general event bus for communication activity. The two hooks are the 
 Both run inside the `comms.activity` worker, after the batch's own effects are saved, and neither can fail the
 batch.
 
+### 13.7 External consent bridges, suppression lists, audience sends, and agent endpoints
+
+- **External consent bridges (`BaseCommunicationConsentBridge`)**: Register a subclass in `@memberjunction/communication-types` with `@RegisterClass(BaseCommunicationConsentBridge, '<BridgeKey>')` to integrate external consent stores without coupling MJ Core to external schemas. `ComplianceGate.EvaluateWithBridges`, `CommunicationEngine.EvaluateEligibility`, `CommsActivityWorker`, and `CommunicationEngine.Instance.SyncExternalConsent` discover bridges dynamically through `ClassFactory`, enforce timestamp recency, and skip re-notifying any bridge whose `BridgeKey` matches `OriginBridgeKey` to prevent echo loops.
+- **Consent lifecycle APIs**: `CommunicationEngine.Instance.InitiateDoubleOptIn`, `RecordPublicConsent`, and `BulkImportConsent` issue double opt-in confirmation tokens, record public opt-in/opt-out choices, and ingest chronologically ordered historical consent into `MJ: Communication Consent Audit Logs`.
+- **Managed suppression lists (`SuppressionListService.SyncList`)**: Performs non-destructive delta sync from an `MJ: Lists` segment into `MJ: Communication Suppressions` rows tagged with `CommunicationSuppressionListID`, revoking only rows owned by that list ID while preserving manual `Admin Block`, `User Unsubscribe`, `Hard Bounce`, and other-list rows.
+- **Audience sends (`CommunicationEngine.Instance.SendToAudience`)**: Resolves recipients from an `AudienceSource`, subtracts `ExcludeSources` (such as split-test holdout segments), injects `PerRecipientCorrelation` onto each recipient's `CommunicationLog.CorrelationData`, and supports `PreviewOnly: true` dry-run estimation without dispatching.
+- **AI Agent endpoints (`EndpointKind = 'Agent'`)**: Inherits suppressions and opt-outs from the linked `OwnerPrincipalEntityID` / `OwnerPrincipalRecordID` and dispatches dual-format human HTML/text alongside embedded JSON-LD structured payloads and `X-MJ-Endpoint-Kind` / `X-MJ-Agent-Protocol` / `X-MJ-Agent-Schema` headers.
+- **Pluggable provider webhooks (`CommsWebhookRouter`)**: Mounted strictly via `ApiRoute('/comms/webhooks')` at `POST /comms/webhooks/:provider` and `POST /comms/webhooks/:provider/:credentialId`, supporting SendGrid, custom `CommsWebhookProviderAdapter` registrations, and dynamic `BaseCommunicationProvider.ParseNotification` providers with fail-closed signature verification.
+
 ---
 
 ## 14. Known limitations
@@ -1054,20 +1060,14 @@ Check these against the code before relying on the opposite; they describe the i
 - **Open and click hits can be lost.** They wait up to a second in memory before they are published (section
   8), so a process crash loses that second, and a batch the queue refuses is dropped. The buffer's settings are
   options of `CreateCommsWebhookHandler`, not `mj.config.cjs` keys.
-- **One provider for delivery events.** The public webhook route and the `comms.activity` handler support
-  SendGrid only (13.5). Open, click and unsubscribe events from MJ's own routes are attributed to the provider
-  that sent the message, taken from its log.
 - **Long links are not click-tracked.** The target travels inside the tracked link, so a link whose tracked
   form would exceed 2,000 characters (`MAX_TRACKED_LINK_LENGTH`) is left as written. It works for the recipient;
   its clicks are not recorded. A clicked URL reported by a provider is stored shortened to 2,000 characters.
 - **Mixed-entity sends.** Jurisdiction and attributes are resolved with the principal driver of the first
   recipient's entity. Send one entity per call when entities use different drivers.
-- **Per-recipient `CorrelationData`** on `RecipientSendTarget` is not stored; only `Envelope.CorrelationData`
-  reaches the log. After a deferred send, only its string values remain.
 - **`MessagePayload.PreviewText`** is carried through hooks but not passed to the provider.
 - **Async results.** An async `Send()` returns counts only, and an async templated send reports
   `DeferredCount: 0`; the logs hold the outcome.
-- **`RequestMutation({ CorrelationData })`** in a principal hook is accepted and ignored.
 - **`Shadow` mode leaves no record.** The would-be block reason is on the gate's result only; `Send()`,
   `EvaluateEligibility()` and the log's `ComplianceDecision` do not carry it.
 - **`ParameterSchema`** on a rule type is not enforced when the gate reads a rule's `Parameters`.
@@ -1077,8 +1077,6 @@ Check these against the code before relying on the opposite; they describe the i
 - **Quiet-hours time zones by jurisdiction** come from a built-in table of common jurisdictions. Others fall
   back to the sender's time zone or UTC unless the principal supplies one.
 - **`UnsubscribeHonorWindow`** is informational. Unsubscribes take effect when their event is processed.
-- **Double opt-in** has a confirm route but no issuing API (section 8).
-- **The scheduled sweep** filters on `GETUTCDATE()`, which is SQL Server syntax.
 - **Record keys.** The default principal driver loads records by a single string primary key.
 
 ---
