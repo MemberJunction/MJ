@@ -741,8 +741,9 @@ function assemblePgSQL(
     .replaceAll('__mj_flyway_default_schema__', () => schema)
     // `${mjSchema}` names MJ CORE, not the app's own schema, so it resolves to a different value
     // and was previously left in the output — surviving into the file AND into the SQL that
-    // `--bake-codegen` executes against the working database (issue #3838).
-    .replaceAll('${mjSchema}', () => coreSchema);
+    // `--bake-codegen` executes against the working database (issue #3838, #7618).
+    .replaceAll('${mjSchema}', () => coreSchema)
+    .replaceAll('__mj_flyway_mjschema__', () => coreSchema);
 
   // Boolean coercion runs AFTER schema substitution, not before. The INSERT matcher keys on a
   // `schema.Table` reference whose schema is word characters; until the replacements above run,

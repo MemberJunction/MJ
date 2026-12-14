@@ -20,10 +20,18 @@ let nextInstallResult: AppOperationResult = {
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: vi.fn(async () => nextInstallResult),
+    InstallAppPackages: vi.fn(async () => nextInstallResult),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+    BuildPackageStepContext: vi.fn(() => ({ RepoRoot: '/repo' })),
     CloseConnectionPool: vi.fn(async () => undefined),
+}));
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => undefined),
+}));
+vi.mock('../lib/shared-cache.js', () => ({
+    ClearSharedCacheAfterWrite: vi.fn(async () => null),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');

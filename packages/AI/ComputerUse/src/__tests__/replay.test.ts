@@ -8,11 +8,16 @@ import {
     ReresolveTarget,
     ShouldAcceptHeal,
     IsSelectorHealable,
+    EntryUrlMatches,
+    ExitUrlMatches,
+    SiteRootRedirectTarget,
+    ClassifyTargetIdentity,
+    DescribeReplayedStep,
     PRECONDITION_TARGET_MISSING,
     DEFAULT_HEAL_CONFIDENCE_THRESHOLD,
 } from '../engine/replay.js';
 import { TraceStep, TraceAction, TraceTarget, StepPrecondition, StepPostcondition } from '../types/trace.js';
-import { InteractiveElement, BoundingBox } from '../types/browser.js';
+import { InteractiveElement, BoundingBox, TypeAction, KeypressAction, ClickAction } from '../types/browser.js';
 
 // ─── from replay-step ───
 
@@ -47,6 +52,45 @@ describe('planReplayActions', () => {
         expect(a.Type).toBe('Click');
         expect((a as { Selector?: string }).Selector).toBe('#save');
         expect((a as { ClickCount: number }).ClickCount).toBe(2);
+    });
+
+    it('holds the recorded modifier keys during a replayed click', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'click', Button: 'left', ClickCount: 1, Modifiers: ['ControlOrMeta', 'Shift'] }, '#queries'));
+        expect(a).toBeInstanceOf(ClickAction);
+        expect((a as ClickAction).Modifiers).toEqual(['ControlOrMeta', 'Shift']);
+    });
+
+    it('plans a type step that replaces the field content, as the recorded run did', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'type', Text: '' }, '#search'));
+        expect(a.Type).toBe('Type');
+        expect((a as TypeAction).ReplaceContent).toBe(true);
+        expect((a as TypeAction).Text).toBe('');
+    });
+
+    it('replays a recorded scroll with its delta and its point', () => {
+        const [a] = PlanReplayActions(step({ Method: 'scroll', DeltaX: 0, DeltaY: -500, PointX: 400, PointY: 300 }));
+        expect(a).toMatchObject({ Type: 'Scroll', DeltaX: 0, DeltaY: -500, X: 400, Y: 300 });
+    });
+
+    it('replays a recorded dropdown selection on the recorded dropdown', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'select', Text: 'Entity Permissions' }, '#domain'));
+        expect(a).toMatchObject({ Type: 'SelectOption', Selector: '#domain', Option: 'Entity Permissions' });
+    });
+
+    it('replays a recorded hover on the recorded element', () => {
+        const [a] = PlanReplayActions(withTarget({ Method: 'hover' }, '#row'));
+        expect(a).toMatchObject({ Type: 'HoverElement', Selector: '#row' });
+    });
+
+    it('returns [] for a hover with no recorded selector (heal territory)', () => {
+        expect(PlanReplayActions(step({ Method: 'hover' }))).toEqual([]);
+    });
+
+    it('replays typing into the focused element as keyboard typing with no selector', () => {
+        const actions = PlanReplayActions(step({ Method: 'type', Text: 'hello' }));
+        expect(actions).toHaveLength(1);
+        expect(actions[0]).toMatchObject({ Type: 'Type', Text: 'hello' });
+        expect((actions[0] as TypeAction).Selector).toBeUndefined();
     });
 
     it('returns [] for a click with no recorded selector (heal territory)', () => {
@@ -361,5 +405,193 @@ describe('reresolveTarget — ambiguous role+name narrowed by recorded region', 
         ]);
         expect(ShouldAcceptHeal(r.confidence)).toBe(false);
         expect(r.reason).toContain('ambiguous');
+    });
+});
+
+describe('ExitUrlMatches', () => {
+    function exitStep(entry: string, exit: string): TraceStep {
+        const s = step({ Method: 'click' });
+        s.Precondition.UrlPattern = entry;
+        s.Postcondition = Object.assign(new StepPostcondition(), { UrlPattern: exit });
+        return s;
+    }
+
+    it('passes when the live URL matches the recorded end URL', () => {
+        expect(ExitUrlMatches(exitStep('http://localhost:4200/app/a', 'http://localhost:4200/app/b'), 'http://localhost:4200/app/b')).toBe(true);
+    });
+
+    it('passes on the site root when the step was recorded from the site root', () => {
+        expect(ExitUrlMatches(exitStep('http://localhost:4200/', 'http://localhost:4200/app/home/Home'), 'http://localhost:4200/')).toBe(true);
+    });
+
+    it('fails on the site root when the step was recorded from another page', () => {
+        expect(ExitUrlMatches(exitStep('http://localhost:4200/app/a', 'http://localhost:4200/app/b'), 'http://localhost:4200/')).toBe(false);
+    });
+
+    it('fails on a page that is neither the end URL nor the site root', () => {
+        expect(ExitUrlMatches(exitStep('http://localhost:4200/', 'http://localhost:4200/app/home/Home'), 'http://localhost:4200/app/other')).toBe(false);
+    });
+});
+
+describe('SiteRootRedirectTarget', () => {
+    function rootStep(method: TraceAction['Method'], entry: string, exit?: string): TraceStep {
+        const s = step({ Method: method });
+        s.Precondition.UrlPattern = entry;
+        if (exit) {
+            s.Postcondition = Object.assign(new StepPostcondition(), { UrlPattern: exit });
+        }
+        return s;
+    }
+
+    it('gives the recorded end URL for a click recorded from the site root while the app is on the site root', () => {
+        const s = rootStep('click', 'http://localhost:4200/', 'http://localhost:4200/app/home/Home');
+        expect(SiteRootRedirectTarget(s, 'http://localhost:4200/')).toBe('http://localhost:4200/app/home/Home');
+    });
+
+    it('gives nothing when the app has left the site root', () => {
+        const s = rootStep('click', 'http://localhost:4200/', 'http://localhost:4200/app/home/Home');
+        expect(SiteRootRedirectTarget(s, 'http://localhost:4200/app/home/Home')).toBeUndefined();
+    });
+
+    it('gives nothing for a navigate step', () => {
+        const s = rootStep('navigate', 'http://localhost:4200/', 'http://localhost:4200/app/home/Home');
+        expect(SiteRootRedirectTarget(s, 'http://localhost:4200/')).toBeUndefined();
+    });
+
+    it('gives nothing for a step recorded from another page', () => {
+        const s = rootStep('click', 'http://localhost:4200/app/a', 'http://localhost:4200/app/b');
+        expect(SiteRootRedirectTarget(s, 'http://localhost:4200/')).toBeUndefined();
+    });
+
+    it('gives nothing when the step ended on the site root', () => {
+        const s = rootStep('click', 'http://localhost:4200/', 'http://localhost:4200/');
+        expect(SiteRootRedirectTarget(s, 'http://localhost:4200/')).toBeUndefined();
+    });
+});
+
+describe('EntryUrlMatches', () => {
+    function entryStep(method: TraceAction['Method'], urlPattern?: string): TraceStep {
+        const s = step({ Method: method });
+        s.Precondition.UrlPattern = urlPattern;
+        return s;
+    }
+
+    it('passes when the live URL matches the recorded pattern', () => {
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200/app/testing'), 'http://localhost:4200/app/testing')).toBe(true);
+    });
+
+    it('passes a navigate step from any page', () => {
+        expect(EntryUrlMatches(entryStep('navigate', 'http://localhost:4200/'), 'http://localhost:4200/app/home/Home')).toBe(true);
+    });
+
+    it('passes when the recorded page is the site root and the live page is on the same origin', () => {
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200/'), 'http://localhost:4200/app/home/Home')).toBe(true);
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200'), 'http://localhost:4200/app/home/Home')).toBe(true);
+    });
+
+    it('fails when the recorded page is the site root and the live page is on another origin', () => {
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200/'), 'https://login.example.com/u/login')).toBe(false);
+    });
+
+    it('fails when a click step is on a different page that is not the site root', () => {
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200/app/testing'), 'http://localhost:4200/')).toBe(false);
+        expect(EntryUrlMatches(entryStep('click', 'http://localhost:4200/app/testing'), 'http://localhost:4200/app/home/Home')).toBe(false);
+    });
+
+    it('passes when the live page is already the page where the step ends, for a step that names its element', () => {
+        const s = step({ Method: 'click', Target: Object.assign(new TraceTarget(), { Role: 'button', Name: 'Add Favorite' }) });
+        s.Precondition.UrlPattern = 'http://localhost:4200/app/data-explorer/Data?entity=People';
+        s.Postcondition = Object.assign(new StepPostcondition(), { UrlPattern: 'http://localhost:4200/app/data-explorer/record/People/ID%7C{uuid}' });
+        const live = 'http://localhost:4200/app/data-explorer/record/People/ID%7CCCFA1913-AF56-545A-B63A-3916FFA4318B';
+        expect(EntryUrlMatches(s, live)).toBe(true);
+    });
+
+    it('passes on the site root for a step that names its element, because the app can send a deep link there to log in', () => {
+        const s = entryStep('click', 'http://localhost:4200/app/Admin');
+        s.Action.Target = Object.assign(new TraceTarget(), { Selector: '#login', Role: 'button', Name: 'Log in' });
+        expect(EntryUrlMatches(s, 'http://localhost:4200/')).toBe(true);
+        expect(EntryUrlMatches(s, 'http://localhost:4200/app/home/Home')).toBe(false);
+        expect(EntryUrlMatches(s, 'https://login.example.com/')).toBe(false);
+    });
+
+    it('passes when no pattern was recorded', () => {
+        expect(EntryUrlMatches(entryStep('click'), 'http://localhost:4200/anything')).toBe(true);
+    });
+});
+
+describe('ClassifyTargetIdentity', () => {
+    function recorded(role: string, name: string, selector = '#t'): TraceTarget {
+        return Object.assign(new TraceTarget(), { Role: role, Name: name, Selector: selector });
+    }
+    function live(role: string, name: string, selector = '#t'): InteractiveElement {
+        return Object.assign(new InteractiveElement(), { Index: 0, Role: role, Name: name, Selector: selector });
+    }
+
+    it('is confirmed when the element at the recorded selector has the recorded role and name', () => {
+        expect(ClassifyTargetIdentity(recorded('button', 'Save'), [live('button', ' save ')])).toBe('confirmed');
+    });
+
+    it('is absent when no perceived element has the recorded selector', () => {
+        expect(ClassifyTargetIdentity(recorded('button', 'Save'), [live('button', 'Save', '#other')])).toBe('absent');
+    });
+
+    it('is different when the role does not match', () => {
+        expect(ClassifyTargetIdentity(recorded('button', 'Save'), [live('link', 'Save')])).toBe('different');
+    });
+
+    it('is different when the name has little in common with the recorded name', () => {
+        const a = 'Standards Committee — Q4 2015 meeting\nOct 13, 2015\nOct 14, 2015\nInPerson\nScheduled';
+        const b = 'Membership & Outreach Committee — Q2 2021 meeting\nApr 19, 2021\nApr 19, 2021\nVirtual\nCompleted';
+        expect(ClassifyTargetIdentity(recorded('row', a), [live('row', b)])).toBe('different');
+    });
+
+    it('is similar when only the date and the time of day in the name changed', () => {
+        const a = 'MJFormField\n· 11/20/26, 11:34\u202fPM';
+        const b = 'MJFormField\n· 11/22/26, 5:12\u202fAM';
+        expect(ClassifyTargetIdentity(recorded('button', a), [live('button', b)])).toBe('similar');
+    });
+
+    it('is similar when only a small part of the name changed', () => {
+        expect(ClassifyTargetIdentity(recorded('button', 'All Items\n169'), [live('button', 'All Items\n172')])).toBe('similar');
+        expect(ClassifyTargetIdentity(recorded('button', '4 version(s) tracked'), [live('button', '5 version(s) tracked')])).toBe('similar');
+        expect(ClassifyTargetIdentity(recorded('tab', 'Performance\n11'), [live('tab', 'Performance\n9')])).toBe('similar');
+        expect(ClassifyTargetIdentity(recorded('button', 'Page 2'), [live('button', 'Page 3')])).toBe('similar');
+    });
+
+    it('is unknown when there is nothing to compare', () => {
+        expect(ClassifyTargetIdentity(recorded('button', 'Save'), [])).toBe('unknown');
+        expect(ClassifyTargetIdentity(Object.assign(new TraceTarget(), { Selector: '#t' }), [live('button', 'Save')])).toBe('unknown');
+    });
+});
+
+describe('DescribeReplayedStep', () => {
+    it('states the completed click and its target as a fact, without the reasoning of the recording run', () => {
+        const s = withTarget({ Method: 'click' }, '#t');
+        s.Action.Target!.Role = 'button';
+        s.Action.Target!.Name = 'Toggle auto-refresh';
+        s.Instruction = 'First signal the checkpoint. Then, click the toggle.';
+        const text = DescribeReplayedStep(s);
+        expect(text.startsWith('[replay] DONE: clicked button "Toggle auto-refresh".')).toBe(true);
+        expect(text).not.toContain('First signal the checkpoint');
+    });
+
+    it('names the modifier keys held during a click', () => {
+        const s = withTarget({ Method: 'click', Modifiers: ['Shift'] }, '#t');
+        s.Action.Target!.Role = 'tab';
+        s.Action.Target!.Name = 'Queries';
+        expect(DescribeReplayedStep(s)).toContain('DONE: clicked tab "Queries" with Shift held.');
+    });
+
+    it('does not put typed text in the description', () => {
+        const s = withTarget({ Method: 'type', Text: '%authPassword%' }, '#p');
+        s.Action.Target!.Role = 'textbox';
+        s.Action.Target!.Name = 'Password';
+        expect(DescribeReplayedStep(s)).toContain('DONE: typed into textbox "Password".');
+        expect(DescribeReplayedStep(s)).not.toContain('authPassword');
+    });
+
+    it('describes a key press and a navigation', () => {
+        expect(DescribeReplayedStep(step({ Method: 'keypress', Key: 'Enter' }))).toContain('DONE: pressed the key Enter.');
+        expect(DescribeReplayedStep(step({ Method: 'navigate', Url: 'http://localhost:4200/app/x' }))).toContain('DONE: went to http://localhost:4200/app/x.');
     });
 });

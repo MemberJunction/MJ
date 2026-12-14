@@ -19,6 +19,7 @@ const findInstalledAppMock = vi.fn();
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: (...args: unknown[]) => installAppMock(...args),
+    InstallAppPackages: (...args: unknown[]) => installAppMock(...args),
     UpgradeApp: (...args: unknown[]) => upgradeAppMock(...args),
     RemoveApp: (...args: unknown[]) => removeAppMock(...args),
     EnableApp: (...args: unknown[]) => enableAppMock(...args),
@@ -28,9 +29,13 @@ vi.mock('@memberjunction/open-app-engine', () => ({
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+    BuildPackageStepContext: vi.fn(() => ({ RepoRoot: '/repo' })),
     BuildContextUser: vi.fn(async () => ({ ID: 'sys-user', Name: 'System' })),
     BuildGitHubOptions: vi.fn(() => ({})),
     CloseConnectionPool: () => closeConnectionPoolMock(),
+}));
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => undefined),
 }));
 vi.mock('../lib/shared-cache.js', () => ({
     ClearSharedCacheAfterWrite: vi.fn(async () => null),

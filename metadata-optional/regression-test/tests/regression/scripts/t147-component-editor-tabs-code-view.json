@@ -1,0 +1,99 @@
+{
+  "TestId": "FCFA4E8B-D722-44C3-877B-DAE81C1E4291",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "d6915fca",
+  "RecordedAt": "2026-11-23T18:45:37.825Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click on the 'AccountRevenueByType' component card to load its editor in the center workspace.",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "AccountRevenueByType\nv1.0.0\nPUBLISHED\nCRM / Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 11,
+            "YMin": 264,
+            "XMax": 328,
+            "YMax": 340
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      }
+    },
+    {
+      "Instruction": "Clicking the card expanded it to show details and a 'Run' button. To open the editor in the center workspace, let's click 'Run' or double click the card header.",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 23,
+            "YMin": 505,
+            "XMax": 112,
+            "YMax": 549
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      }
+    },
+    {
+      "Instruction": "The component editor has loaded in the center workspace. Multiple editor tabs are visible on the right side of the editor pane (Spec, Code, Requirements). I need to click the 'Code' tab ([40]).",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Code",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[3]/div[3]/mj-editor-tabs[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 700,
+            "YMin": 108,
+            "XMax": 773,
+            "YMax": 133
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/component-studio",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

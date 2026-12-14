@@ -187,6 +187,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Emitted when the display title should change (entity selected, record opened, etc.) */
   @Output() DisplayNameChanged = new EventEmitter<string>();
 
+  private static readonly MOBILE_NAV_BREAKPOINT_PX = 768; // Viewport width at or below which Data Explorer navigation collapses into a slide-over drawer
+
+  public IsMobileViewport: boolean = typeof window !== 'undefined' && window.innerWidth <= DataExplorerDashboardComponent.MOBILE_NAV_BREAKPOINT_PX;
+  public MobileNavOpen: boolean = false;
+
   public State: DataExplorerState;
   /** @deprecated Use {@link State}. */
   get state(): DataExplorerState { return this.State; }
@@ -937,6 +942,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       return;
     }
 
+    if (event.key === 'Escape' && this.MobileNavOpen) {
+      event.preventDefault();
+      this.CloseMobileNav();
+      return;
+    }
+
     // "/" to focus filter (Ctrl/Cmd+/ belongs to the shell's command palette)
     if (event.key === '/' && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
@@ -1084,10 +1095,30 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return FilterExplorerEntities(entities, this.EntityFilter, this.applicationEntityIds);
   }
 
+  @HostListener('window:resize')
+  public OnWindowResize(): void {
+    const isMobile = typeof window !== 'undefined' && window.innerWidth <= DataExplorerDashboardComponent.MOBILE_NAV_BREAKPOINT_PX;
+    if (isMobile !== this.IsMobileViewport) {
+      this.IsMobileViewport = isMobile;
+      if (!isMobile) {
+        this.MobileNavOpen = false;
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public CloseMobileNav(): void {
+    if (this.MobileNavOpen) {
+      this.MobileNavOpen = false;
+      this.cdr.markForCheck();
+    }
+  }
+
   /**
    * Handle entity selection from navigation panel or home screen
    */
   public OnEntitySelected(entity: EntityInfo): void {
+    this.CloseMobileNav();
     this.urlApplyGeneration++;
     this.resetRecordCounts();
     // Clear the previous entity's view — it belongs to the old entity and its sort/filter
@@ -1515,6 +1546,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   public OnNavCollapsedChanged(collapsed: boolean): void {
+    if (this.IsMobileViewport) {
+      return;
+    }
     if (this.State.navigationPanelCollapsed !== collapsed) {
       this.ToggleNavigationPanel();
     }
@@ -1550,6 +1584,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Handle opening a record from navigation panel (recent/favorites) */
   public OnOpenRecordFromNav(event: OpenRecordEvent): void {
+    this.CloseMobileNav();
     this.OpenEntityRecord.emit({
       EntityName: event.entityName,
       RecordPKey: event.CompositeKey
@@ -1567,6 +1602,11 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Toggle navigation panel */
   public ToggleNavigationPanel(): void {
+    if (this.IsMobileViewport) {
+      this.MobileNavOpen = !this.MobileNavOpen;
+      this.cdr.markForCheck();
+      return;
+    }
     this.StateService.toggleNavigationPanel();
     this.persistLayoutPrefs();
   }
@@ -1919,6 +1959,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Returns to Command Studio Overview Home from the left rail or breadcrumbs. */
   public OnOverviewSelected(): void {
+    this.CloseMobileNav();
     this.HomeViewsScope = 'all';
     this.HomeViewsExpanded = false;
     this.goToEntityBrowser();
@@ -1926,6 +1967,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Opens a saved view card or pinned rail view straight into `<mj-view-workspace>`. */
   public OnSavedViewCardSelected(card: SavedViewCardModel): void {
+    this.CloseMobileNav();
     const entity = IndexByUUID(this.Entities).Get(card.EntityID);
     if (!entity) {
       return;
@@ -2017,6 +2059,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * expands all matching views, and scrolls the Saved Views section into view.
    */
   public async OpenViewsLibrary(scope?: SavedViewScope): Promise<void> {
+    this.CloseMobileNav();
     const app = this.findDataExplorerApp();
     if (app && (await this.appHasViewsNavItem(app))) {
       const queryParams = scope && scope !== 'all' ? { scope } : undefined;
