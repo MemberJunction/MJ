@@ -3,7 +3,7 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
-import { DeriveIntegrationSchemaName, IsValidInstanceCode, ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import { DeriveInstanceCodeSlug, DeriveIntegrationSchemaName, IsValidInstanceCode, ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialDialogResult } from '@memberjunction/ng-credentials';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeDropdownComponent } from '@memberjunction/ng-trees';
 import { SchemaPreviewObjectInput, SchemaPreviewResult } from '@memberjunction/graphql-dataprovider';
@@ -1382,15 +1382,8 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   private deriveSlug(raw: string): string {
-    const normalized = (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
-    let start = 0;
-    let end = normalized.length;
-    while (start < end && normalized.charCodeAt(start) === 95) start++;
-    while (end > start && normalized.charCodeAt(end - 1) === 95) end--;
-    let sliced = normalized.slice(start, end).slice(0, 32);
-    let sliceEnd = sliced.length;
-    while (sliceEnd > 0 && sliced.charCodeAt(sliceEnd - 1) === 95) sliceEnd--;
-    return sliced.slice(0, sliceEnd);
+    // Pass empty fallback so clearing the Connection Name input clears the InstanceCode field rather than filling 'default'.
+    return DeriveInstanceCodeSlug(raw, '');
   }
 
   get NextButtonLabel(): string {

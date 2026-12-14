@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
     DeriveConnectionSchemaName,
@@ -91,6 +93,18 @@ describe('MultiInstanceResolverHelpers', () => {
             expect(hubVal).not.toBe(sfmcVal);
             expect(hubVal.length).toBeLessThanOrEqual(25);
             expect(sfmcVal.length).toBeLessThanOrEqual(25);
+        });
+
+        it('keeps prefixes distinct across integrations sharing a long leading name and the same short slug', () => {
+            const us = BuildSchemaInfoPrefixForConnection('Salesforce Marketing Cloud', 'alpha', 'Per Instance');
+            const eu = BuildSchemaInfoPrefixForConnection('Salesforce Marketing Cloud EU', 'alpha', 'Per Instance');
+            const usVal = us!['salesforce_marketing_cloud_alpha'];
+            const euVal = eu!['salesforce_marketing_cloud_eu_alpha'];
+            expect(usVal).not.toBe(euVal);
+            expect(usVal.length).toBeLessThanOrEqual(25);
+            expect(euVal.length).toBeLessThanOrEqual(25);
+            expect(usVal.toLowerCase()).toContain('alpha');
+            expect(euVal.toLowerCase()).toContain('alpha');
         });
     });
 
@@ -296,6 +310,42 @@ describe('MultiInstanceResolverHelpers', () => {
             expect(IsTypeFamilyConflict('integer', 'BIGINT')).toBe(false);
             expect(IsTypeFamilyConflict('datetime', 'DATETIMEOFFSET')).toBe(false);
             expect(IsTypeFamilyConflict('boolean', 'BIT')).toBe(false);
+        });
+    });
+
+    describe('IntegrationDiscoveryResolver multi-instance wiring', () => {
+        const resolverSrc = readFileSync(
+            join(__dirname, '..', 'resolvers', 'IntegrationDiscoveryResolver.ts'),
+            'utf-8'
+        );
+        const sliceMethod = (signature: string): string => {
+            const start = resolverSrc.indexOf(signature);
+            expect(start).toBeGreaterThan(-1);
+            const end = resolverSrc.indexOf('\n    }\n', start);
+            expect(end).toBeGreaterThan(start);
+            return resolverSrc.slice(start, end);
+        };
+
+        it('wires CheckNullInstanceCodeCompositePKConflict into assertNoLegacySharedTableConflict before the legacy-only early return', () => {
+            const body = sliceMethod('private async assertNoLegacySharedTableConflict(');
+            const nullCheckIdx = body.indexOf('CheckNullInstanceCodeCompositePKConflict(');
+            const earlyReturnIdx = body.indexOf('if (candidateEntityIDs.length === 0) return;');
+            expect(nullCheckIdx).toBeGreaterThan(-1);
+            expect(earlyReturnIdx).toBeGreaterThan(nullCheckIdx);
+            expect(body).toMatch(/if\s*\(nullCodeConflict\)\s*\{\s*throw new Error\(nullCodeConflict\);/);
+        });
+
+        it('collects diff.DeferredColumns in Phase 5 and passes deferredCols to reconcileFieldMapsForEntityMap in Phase 6', () => {
+            expect(resolverSrc).toContain('diff.DeferredColumns');
+            expect(resolverSrc).toMatch(
+                /this\.reconcileFieldMapsForEntityMap\(\s*em,\s*io\.ID,\s*user,\s*md,\s*autoEnableNewColumns,\s*scopedFields,\s*deferredCols\s*\)/
+            );
+        });
+
+        it('uses ShouldSkipReconciledFieldMap(…, deferredColumns) in reconcileFieldMapsForEntityMap without skipping newly added columns absent from pre-RSU metadata', () => {
+            const body = sliceMethod('private async reconcileFieldMapsForEntityMap(');
+            expect(body).toMatch(/ShouldSkipReconciledFieldMap\([\s\S]*?deferredColumns\s*\)/);
+            expect(body).not.toContain('physicalColByName.size > 0 && !existingCol');
         });
     });
 });

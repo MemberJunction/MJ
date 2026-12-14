@@ -59,14 +59,16 @@ export function BuildSchemaInfoPrefixForConnection(
     const full = `${baseLabel} ${instanceLabel}`.trim();
     if (full.length <= maxBody) {
         body = full;
-    } else if (instanceLabel.length <= maxBody - 4) {
-        const baseBudget = maxBody - instanceLabel.length - 1;
-        const shortBase = baseLabel.slice(0, baseBudget).trimEnd();
-        body = `${shortBase} ${instanceLabel}`.trim();
     } else {
         const hash = shortStableHash(resolvedSchema.toLowerCase());
-        const labelBudget = maxBody - hash.length - 1;
-        body = `${instanceLabel.slice(0, labelBudget).trimEnd()} ${hash}`.trim();
+        if (instanceLabel.length <= maxBody - hash.length - 4) {
+            const baseBudget = maxBody - instanceLabel.length - hash.length - 2;
+            const shortBase = baseLabel.slice(0, baseBudget).trimEnd();
+            body = `${shortBase} ${instanceLabel} ${hash}`.trim();
+        } else {
+            const labelBudget = maxBody - hash.length - 1;
+            body = `${instanceLabel.slice(0, labelBudget).trimEnd()} ${hash}`.trim();
+        }
     }
     return { [resolvedSchema]: `${body}${suffix}` };
 }

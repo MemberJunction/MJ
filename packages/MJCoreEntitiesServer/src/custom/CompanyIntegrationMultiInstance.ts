@@ -7,14 +7,6 @@ import {
     type CompanyIntegrationStorageMode,
 } from '@memberjunction/core-entities';
 
-export {
-    DeriveInstanceCodeSlug,
-    DeriveIntegrationSchemaName,
-    INSTANCE_CODE_COLUMN_NAME,
-    IsValidInstanceCode,
-    type CompanyIntegrationStorageMode,
-};
-
 const MAX_PG_IDENTIFIER_BYTES = 63; // PostgreSQL NAMEDATALEN (64) minus 1 null-terminator byte
 
 export interface MultiInstanceValidationInput {

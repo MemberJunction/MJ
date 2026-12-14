@@ -11,18 +11,19 @@ import {
     type UserInfo,
     type IMetadataProvider,
 } from '@memberjunction/core';
-import { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import {
+    INSTANCE_CODE_COLUMN_NAME,
+    MJCompanyIntegrationEntity,
+    MJIntegrationEntity,
+    type CompanyIntegrationStorageMode,
+} from '@memberjunction/core-entities';
 import {
     IntegrationConnectorCreationPipeline,
     IntegrationEngine,
     ConnectorFactory,
 } from '@memberjunction/integration-engine';
 import { BuildIntegrationLLMPKCallback } from './IntegrationLLMPKCallback';
-import {
-    INSTANCE_CODE_COLUMN_NAME,
-    ValidateCompanyIntegrationMultiInstance,
-    type CompanyIntegrationStorageMode,
-} from './CompanyIntegrationMultiInstance';
+import { ValidateCompanyIntegrationMultiInstance } from './CompanyIntegrationMultiInstance';
 
 /**
  * Server-side extension of MJCompanyIntegrationEntity that exposes

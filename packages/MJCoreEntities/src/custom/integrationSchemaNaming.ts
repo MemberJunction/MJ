@@ -28,11 +28,12 @@ export function IsValidInstanceCode(code: string | null | undefined): boolean {
 
 /**
  * Derives a SQL-safe lowercase instance slug from a human-readable connection name.
+ * Returns `fallback` (default `'default'`) when `name` yields no alphanumeric characters.
  */
-export function DeriveInstanceCodeSlug(name: string | null | undefined): string {
+export function DeriveInstanceCodeSlug(name: string | null | undefined, fallback = 'default'): string {
     const normalized = (name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
     const cleaned = TrimUnderscores(TrimUnderscores(normalized).slice(0, 32));
-    return cleaned.length > 0 ? cleaned : 'default';
+    return cleaned.length > 0 ? cleaned : fallback;
 }
 
 /**

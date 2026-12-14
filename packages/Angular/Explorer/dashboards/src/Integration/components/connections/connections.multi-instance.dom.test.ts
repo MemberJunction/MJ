@@ -53,6 +53,9 @@ describe('ConnectionsComponent — multi-instance fields', () => {
         c.OnConnectionNameChange('Blue Cypress Rasa');
         expect(c.ConnectionInstanceCode).toBe('blue_cypress_rasa');
 
+        c.OnConnectionNameChange('   ');
+        expect(c.ConnectionInstanceCode).toBe('');
+
         c.OnInstanceCodeChange('bluecypress');
         c.OnConnectionNameChange('Blue Cypress Renamed');
         expect(c.ConnectionInstanceCode).toBe('bluecypress');

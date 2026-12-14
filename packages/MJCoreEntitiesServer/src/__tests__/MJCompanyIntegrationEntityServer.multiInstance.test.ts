@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { RunView, ValidationResult, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import {
+    DeriveInstanceCodeSlug,
+    DeriveIntegrationSchemaName,
+    IsValidInstanceCode,
+    MJCompanyIntegrationEntity,
+} from '@memberjunction/core-entities';
 import { MJCompanyIntegrationEntityServer } from '../custom/MJCompanyIntegrationEntityServer.server';
 import {
-    DeriveIntegrationSchemaName,
-    DeriveInstanceCodeSlug,
-    IsValidInstanceCode,
     ValidateCompanyIntegrationMultiInstance,
     type MultiInstanceValidationInput,
 } from '../custom/CompanyIntegrationMultiInstance';
