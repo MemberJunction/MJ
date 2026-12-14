@@ -369,6 +369,9 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
     private visualCaptureGeneration = 0;
     private policyDowngradeEpoch = 0;
+    private pageReadSeq = 0;
+    private minValidReadSeq = 0;
+    private lastCommittedReadSeq = 0;
 
     private static readonly exposureRank: Readonly<Record<RealtimeChannelExposure, number>> = {
         none: 0,
@@ -396,6 +399,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * Attaches the browser control adapter (Mode 1, Mode 2, or Mode 3 `ExtensionBrowserAdapter`).
      */
     public SetAdapter(adapter: IBrowserControlAdapter): void {
+        this.invalidatePendingPageReads();
         this.adapter = adapter;
     }
 
@@ -463,6 +467,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         ) {
             this.visualCaptureGeneration += 1;
             this.policyDowngradeEpoch += 1;
+            this.invalidatePendingPageReads();
         }
     }
 
@@ -502,6 +507,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         ) {
             this.visualCaptureGeneration += 1;
             this.policyDowngradeEpoch += 1;
+            this.invalidatePendingPageReads();
         }
     }
 
@@ -565,6 +571,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         ) {
             this.visualCaptureGeneration += 1;
             this.policyDowngradeEpoch += 1;
+            this.invalidatePendingPageReads();
         }
     }
 
@@ -619,6 +626,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * Updates the cached braided context payload and notifies the realtime session of state change.
      */
     public UpdateBraidedContext(context: BraidedPageContextPayload): void {
+        this.invalidatePendingPageReads();
         this.lastBraidedContext = context;
         this.lastPageState = context.PageSnapshot;
         const totalFacets = context.Matches.reduce((sum, m) => sum + m.Facets.length, 0);
@@ -633,11 +641,23 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     /**
      * Updates the cached page snapshot and notifies the realtime session of state change & visual frame change.
      */
-    public async UpdatePageSnapshot(snapshot: BrowserPageStateSnapshot, isNavigation = false): Promise<void> {
+    public async UpdatePageSnapshot(
+        snapshot: BrowserPageStateSnapshot,
+        isNavigation = false,
+        options?: { SourceReadSeq?: number }
+    ): Promise<void> {
         if (this.Exposure === 'none' || this.GetEffectiveSupportPermission() === 'Disabled') {
             this.ClearPageSnapshot();
             return;
         }
+        if (
+            options?.SourceReadSeq !== undefined &&
+            (options.SourceReadSeq <= this.minValidReadSeq ||
+                options.SourceReadSeq < this.lastCommittedReadSeq)
+        ) {
+            return;
+        }
+        this.invalidatePendingPageReads(options?.SourceReadSeq);
         this.lastPageState = snapshot;
         if (isNavigation) {
             this.lastBraidedContext = null;
@@ -659,10 +679,60 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     /**
      * Clears any cached page snapshot and braided context (e.g. when exposure transitions to `'none'`).
      */
-    public ClearPageSnapshot(): void {
+    public ClearPageSnapshot(options?: { SourceReadSeq?: number }): void {
         this.visualCaptureGeneration += 1;
+        this.invalidatePendingPageReads(options?.SourceReadSeq);
         this.lastPageState = null;
         this.lastBraidedContext = null;
+    }
+
+    private invalidatePendingPageReads(preserveReadSeq?: number): void {
+        if (preserveReadSeq !== undefined) {
+            this.minValidReadSeq = Math.max(this.minValidReadSeq, preserveReadSeq - 1);
+            return;
+        }
+        this.minValidReadSeq = this.pageReadSeq;
+    }
+
+    private beginPageRead(): { ReadSeq: number; Adapter: IBrowserControlAdapter | null } {
+        return {
+            ReadSeq: ++this.pageReadSeq,
+            Adapter: this.adapter,
+        };
+    }
+
+    private isPageReadValid(
+        token: { ReadSeq: number; Adapter: IBrowserControlAdapter | null },
+        executionGuard?: BrowserExecutionGuard
+    ): boolean {
+        if (token.ReadSeq <= this.minValidReadSeq || token.ReadSeq < this.lastCommittedReadSeq) {
+            return false;
+        }
+        if (token.Adapter !== this.adapter) {
+            return false;
+        }
+        if (this.Exposure === 'none' || this.GetEffectiveSupportPermission() === 'Disabled') {
+            return false;
+        }
+        if (executionGuard?.IsCancelled?.()) {
+            return false;
+        }
+        return true;
+    }
+
+    private commitPageReadSnapshot(
+        token: { ReadSeq: number; Adapter: IBrowserControlAdapter | null },
+        snapshot: BrowserPageStateSnapshot,
+        executionGuard?: BrowserExecutionGuard
+    ): boolean {
+        if (!this.isPageReadValid(token, executionGuard)) {
+            return false;
+        }
+        if (token.ReadSeq > this.lastCommittedReadSeq) {
+            this.lastCommittedReadSeq = token.ReadSeq;
+        }
+        this.lastPageState = snapshot;
+        return true;
     }
 
     /**
@@ -991,7 +1061,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             };
         }
 
-        const pageRes = await this.adapter!.GetPageState();
+        this.invalidatePendingPageReads();
+        const postNavReadToken = this.beginPageRead();
+        const pageRes = await this.adapter!.GetPageState({
+            ChannelReadSeq: postNavReadToken.ReadSeq,
+        });
         const postReadBlocked = executionGuard?.IsCompletionCancelled
             ? executionGuard.IsCompletionCancelled()
             : executionGuard?.IsCancelled?.();
@@ -1003,7 +1077,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             };
         }
         if (pageRes.Success && pageRes.Data) {
-            this.lastPageState = pageRes.Data;
+            this.commitPageReadSnapshot(postNavReadToken, pageRes.Data, executionGuard);
         }
 
         this.EmitChannelEvent('tab_navigated', {
@@ -1033,8 +1107,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     ): Promise<RealtimeChannelVerbResult> {
         const refresh = args['refresh'] !== false;
         if (refresh || !this.lastPageState) {
-            const pageRes = await this.adapter!.GetPageState();
-            if (executionGuard?.IsCancelled?.()) {
+            const readToken = this.beginPageRead();
+            const pageRes = await this.adapter!.GetPageState({
+                ChannelReadSeq: readToken.ReadSeq,
+            });
+            if (!this.isPageReadValid(readToken, executionGuard)) {
                 return {
                     Success: false,
                     ErrorCode: 'operation_superseded',
@@ -1048,8 +1125,18 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                     Error: pageRes.ErrorMessage ?? 'Failed to read page state.',
                 };
             }
-            this.lastPageState = pageRes.Data;
-        } else if (executionGuard?.IsCancelled?.()) {
+            if (!this.commitPageReadSnapshot(readToken, pageRes.Data, executionGuard)) {
+                return {
+                    Success: false,
+                    ErrorCode: 'operation_superseded',
+                    Error: 'GetPageContext was superseded or downgraded during execution.',
+                };
+            }
+        } else if (
+            executionGuard?.IsCancelled?.() ||
+            this.Exposure === 'none' ||
+            this.GetEffectiveSupportPermission() === 'Disabled'
+        ) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -1089,8 +1176,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         args: JSONObject,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        const pageRes = await this.adapter!.GetPageState();
-        if (executionGuard?.IsCancelled?.()) {
+        const readToken = this.beginPageRead();
+        const pageRes = await this.adapter!.GetPageState({
+            ChannelReadSeq: readToken.ReadSeq,
+        });
+        if (!this.isPageReadValid(readToken, executionGuard)) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -1104,7 +1194,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 Error: pageRes.ErrorMessage ?? 'Failed to read page text.',
             };
         }
-        this.lastPageState = pageRes.Data;
+        if (!this.commitPageReadSnapshot(readToken, pageRes.Data, executionGuard)) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: 'GetPageText was superseded or downgraded during execution.',
+            };
+        }
         const maxChars = typeof args['maxChars'] === 'number' ? Math.max(100, args['maxChars']) : 8000;
         const text = pageRes.Data.VisibleTextExcerpt.slice(0, maxChars);
 
@@ -1122,8 +1218,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         args: JSONObject,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        const pageRes = await this.adapter!.GetPageState();
-        if (executionGuard?.IsCancelled?.()) {
+        const readToken = this.beginPageRead();
+        const pageRes = await this.adapter!.GetPageState({
+            ChannelReadSeq: readToken.ReadSeq,
+        });
+        if (!this.isPageReadValid(readToken, executionGuard)) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -1137,7 +1236,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 Error: pageRes.ErrorMessage ?? 'Failed to describe page.',
             };
         }
-        this.lastPageState = pageRes.Data;
+        if (!this.commitPageReadSnapshot(readToken, pageRes.Data, executionGuard)) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: 'DescribePage was superseded or downgraded during execution.',
+            };
+        }
 
         const focusQuery = typeof args['focusQuery'] === 'string' ? args['focusQuery'].trim().toLowerCase() : '';
         const elements = pageRes.Data.InteractiveElements.filter((el) => {

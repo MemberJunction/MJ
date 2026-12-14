@@ -19,6 +19,7 @@
  */
 
 import { BaseSingleton } from '@memberjunction/global';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { RealtimeChannelExposure } from '@memberjunction/ai-core-plus';
 import type {
@@ -383,10 +384,34 @@ export class ControlModeCascade {
 }
 
 /**
- * Singleton store managing per-domain user preferences via `UserInfoEngine.Instance` (`MJ: User Settings`).
+ * Provider context shape required to scope per-domain preferences by active user session.
+ */
+export type DomainPolicyProviderContext = Pick<IMetadataProvider, 'CurrentUser'>;
+
+interface DomainPolicyScopeState {
+    Entries: Map<string, BrowserExtensionDomainPolicyEntry>;
+    PendingWrites: Map<string, BrowserExtensionDomainPolicyEntry>;
+    LastAuthoritativeRaw: string | undefined;
+    LastPersistedPayload: string | undefined;
+    HasLoadedAuthoritativeSetting: boolean;
+}
+
+interface DomainPolicyScopeContext {
+    ScopeKey: string;
+    UserKey: string;
+    ProviderKey: string;
+    Engine: UserInfoEngine;
+    ContextUser: UserInfo | undefined;
+}
+
+/**
+ * Singleton store managing per-domain user preferences via `UserInfoEngine.Instance` (`MJ: User Settings`),
+ * scoped by active user and metadata provider with authoritative setting reconciliation.
  */
 export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPreferencesStore> {
-    private readonly inMemoryCache = new Map<string, BrowserExtensionDomainPolicyEntry>();
+    private readonly scopedCaches = new Map<string, DomainPolicyScopeState>();
+    private readonly providerIds = new WeakMap<object, number>();
+    private nextProviderId = 1;
 
     protected constructor() {
         super();
@@ -400,15 +425,20 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
     }
 
     /**
-     * Reads the saved domain policy entry for a hostname.
+     * Reads the saved domain policy entry for a hostname scoped to the active user and provider.
      */
-    public GetDomainPolicy(hostname: string): BrowserExtensionDomainPolicyEntry | null {
+    public GetDomainPolicy(
+        hostname: string,
+        provider?: DomainPolicyProviderContext | null,
+        contextUser?: UserInfo | null
+    ): BrowserExtensionDomainPolicyEntry | null {
         const key = this.normalizeHostname(hostname);
         if (!key) {
             return null;
         }
-        this.hydrateFromUserInfoEngine();
-        return this.inMemoryCache.get(key) ?? null;
+        const scope = this.resolveScopeContext(provider, contextUser);
+        const state = this.hydrateFromUserInfoEngine(scope);
+        return state.Entries.get(key) ?? null;
     }
 
     /**
@@ -421,11 +451,14 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
             ControlMode?: ExtensionBrowserControlMode;
             Exposure?: RealtimeChannelExposure;
             SupportPermissionLevel?: SupportPermissionLevel;
-        }
+        },
+        provider?: DomainPolicyProviderContext | null,
+        contextUser?: UserInfo | null
     ): BrowserExtensionDomainPolicyEntry {
         const key = this.normalizeHostname(hostname);
-        this.hydrateFromUserInfoEngine();
-        const existing = this.inMemoryCache.get(key);
+        const scope = this.resolveScopeContext(provider, contextUser);
+        const state = this.hydrateFromUserInfoEngine(scope);
+        const existing = state.Entries.get(key);
         const merged: BrowserExtensionDomainPolicyEntry = this.sanitizeEntry(key, {
             Hostname: key,
             ControlBackend: update.ControlBackend ?? existing?.ControlBackend,
@@ -435,16 +468,96 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
                 update.SupportPermissionLevel ?? existing?.SupportPermissionLevel,
             UpdatedAtIso: new Date().toISOString(),
         });
-        this.inMemoryCache.set(key, merged);
-        this.persistToUserInfoEngine();
+        state.Entries.set(key, merged);
+        state.PendingWrites.set(key, merged);
+        this.persistToUserInfoEngine(scope, state);
         return merged;
     }
 
     /**
-     * Clears the in-memory cache (for unit tests).
+     * Invalidates all cached domain preferences (e.g. on sign-out or session transition).
      */
-    public ClearCache(): void {
-        this.inMemoryCache.clear();
+    public InvalidateSession(): void {
+        this.scopedCaches.clear();
+    }
+
+    /**
+     * Reconciles cached entries against authoritative `UserInfoEngine` settings while preserving
+     * any active pending debounced writes.
+     */
+    public ReconcileFromEngine(
+        provider?: DomainPolicyProviderContext | null,
+        contextUser?: UserInfo | null
+    ): void {
+        const scope = this.resolveScopeContext(provider, contextUser);
+        this.hydrateFromUserInfoEngine(scope);
+    }
+
+    /**
+     * Clears the in-memory cache (for unit tests and session resets).
+     */
+    public ClearCache(
+        provider?: DomainPolicyProviderContext | null,
+        contextUser?: UserInfo | null
+    ): void {
+        if (provider !== undefined || contextUser !== undefined) {
+            const scope = this.resolveScopeContext(provider, contextUser);
+            this.scopedCaches.delete(scope.ScopeKey);
+            return;
+        }
+        this.scopedCaches.clear();
+    }
+
+    private resolveScopeContext(
+        provider?: DomainPolicyProviderContext | null,
+        contextUser?: UserInfo | null
+    ): DomainPolicyScopeContext {
+        const engine = UserInfoEngine.Instance;
+        let engineProvider: DomainPolicyProviderContext | undefined;
+        try {
+            engineProvider = engine.ProviderToUse;
+        } catch {
+            engineProvider = undefined;
+        }
+        const resolvedProvider = provider ?? engineProvider ?? null;
+        const providerKey = this.getProviderScopeKey(resolvedProvider);
+        const rawUserId =
+            contextUser?.ID || engine.LoadedForUserId || resolvedProvider?.CurrentUser?.ID || '';
+        const userKey = rawUserId ? rawUserId.trim().toLowerCase() : 'anonymous';
+        return {
+            ScopeKey: `${providerKey}::${userKey}`,
+            UserKey: userKey,
+            ProviderKey: providerKey,
+            Engine: engine,
+            ContextUser: contextUser ?? resolvedProvider?.CurrentUser ?? undefined,
+        };
+    }
+
+    private getProviderScopeKey(provider: DomainPolicyProviderContext | null | undefined): string {
+        if (!provider || typeof provider !== 'object') {
+            return 'none';
+        }
+        let id = this.providerIds.get(provider);
+        if (id === undefined) {
+            id = this.nextProviderId++;
+            this.providerIds.set(provider, id);
+        }
+        return `provider:${id}`;
+    }
+
+    private getOrCreateScopeState(scopeKey: string): DomainPolicyScopeState {
+        let state = this.scopedCaches.get(scopeKey);
+        if (!state) {
+            state = {
+                Entries: new Map<string, BrowserExtensionDomainPolicyEntry>(),
+                PendingWrites: new Map<string, BrowserExtensionDomainPolicyEntry>(),
+                LastAuthoritativeRaw: undefined,
+                LastPersistedPayload: undefined,
+                HasLoadedAuthoritativeSetting: false,
+            };
+            this.scopedCaches.set(scopeKey, state);
+        }
+        return state;
     }
 
     private sanitizeEntry(
@@ -481,40 +594,92 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
         return entry;
     }
 
-    private hydrateFromUserInfoEngine(): void {
+    private hydrateFromUserInfoEngine(scope: DomainPolicyScopeContext): DomainPolicyScopeState {
+        const state = this.getOrCreateScopeState(scope.ScopeKey);
         try {
-            const raw = UserInfoEngine.Instance.GetSetting(BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY);
-            if (!raw) {
-                return;
-            }
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                for (const [k, v] of Object.entries(parsed)) {
-                    if (v && typeof v === 'object' && !Array.isArray(v)) {
-                        const normalizedHost = this.normalizeHostname(k);
-                        if (normalizedHost) {
-                            this.inMemoryCache.set(
-                                normalizedHost,
-                                this.sanitizeEntry(normalizedHost, v as Record<string, unknown>)
-                            );
+            const raw = scope.Engine.GetSetting(
+                BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY,
+                scope.ContextUser
+            );
+            const hasPendingEngineWrite =
+                typeof scope.Engine.PendingSettingsCount === 'number' &&
+                scope.Engine.PendingSettingsCount > 0;
+
+            if (typeof raw === 'string' && raw.length > 0) {
+                const parsed = JSON.parse(raw) as Record<string, unknown>;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    state.Entries.clear();
+                    for (const [k, v] of Object.entries(parsed)) {
+                        if (v && typeof v === 'object' && !Array.isArray(v)) {
+                            const normalizedHost = this.normalizeHostname(k);
+                            if (normalizedHost) {
+                                state.Entries.set(
+                                    normalizedHost,
+                                    this.sanitizeEntry(normalizedHost, v as Record<string, unknown>)
+                                );
+                            }
                         }
                     }
+                    state.HasLoadedAuthoritativeSetting = true;
+                    state.LastAuthoritativeRaw = raw;
+
+                    if (raw === state.LastPersistedPayload) {
+                        if (!hasPendingEngineWrite) {
+                            state.PendingWrites.clear();
+                        }
+                    } else if (hasPendingEngineWrite && state.PendingWrites.size > 0) {
+                        for (const [k, v] of state.PendingWrites.entries()) {
+                            state.Entries.set(k, v);
+                        }
+                    } else {
+                        state.PendingWrites.clear();
+                    }
+                }
+                return state;
+            }
+
+            if (
+                state.HasLoadedAuthoritativeSetting ||
+                state.LastAuthoritativeRaw !== undefined ||
+                scope.UserKey !== 'anonymous' ||
+                scope.ProviderKey !== 'none'
+            ) {
+                state.Entries.clear();
+                if (hasPendingEngineWrite && state.PendingWrites.size > 0) {
+                    for (const [k, v] of state.PendingWrites.entries()) {
+                        state.Entries.set(k, v);
+                    }
+                } else {
+                    state.PendingWrites.clear();
+                }
+                state.LastAuthoritativeRaw = raw ?? undefined;
+            } else if (hasPendingEngineWrite && state.PendingWrites.size > 0) {
+                state.Entries.clear();
+                for (const [k, v] of state.PendingWrites.entries()) {
+                    state.Entries.set(k, v);
                 }
             }
         } catch {
             // UserInfoEngine may not be initialized in standalone unit tests
         }
+        return state;
     }
 
-    private persistToUserInfoEngine(): void {
+    private persistToUserInfoEngine(
+        scope: DomainPolicyScopeContext,
+        state: DomainPolicyScopeState
+    ): void {
         try {
             const obj: Record<string, BrowserExtensionDomainPolicyEntry> = {};
-            for (const [k, v] of this.inMemoryCache.entries()) {
+            for (const [k, v] of state.Entries.entries()) {
                 obj[k] = v;
             }
-            UserInfoEngine.Instance.SetSettingDebounced(
+            const serialized = JSON.stringify(obj);
+            state.LastPersistedPayload = serialized;
+            scope.Engine.SetSettingDebounced(
                 BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY,
-                JSON.stringify(obj)
+                serialized,
+                scope.ContextUser
             );
         } catch {
             // Ignore when UserInfoEngine is not connected to a server

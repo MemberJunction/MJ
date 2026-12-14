@@ -369,7 +369,7 @@ export interface IBrowserControlAdapter {
         url: string,
         executionGuard?: BrowserExecutionGuard
     ): Promise<BrowserOperationResult<{ Url: string }>>;
-    GetPageState(): Promise<BrowserOperationResult<BrowserPageStateSnapshot>>;
+    GetPageState(options?: { ChannelReadSeq?: number }): Promise<BrowserOperationResult<BrowserPageStateSnapshot>>;
     ClickElement(request: BrowserClickRequest): Promise<BrowserOperationResult<{
         ClickedIndex?: number;
         Selector?: string;

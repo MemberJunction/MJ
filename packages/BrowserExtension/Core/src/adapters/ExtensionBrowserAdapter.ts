@@ -117,9 +117,11 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
     /**
      * Captures the active tab's DOM state & interactive elements using the active concrete backend.
      */
-    public async GetPageState(): Promise<BrowserOperationResult<BrowserPageStateSnapshot>> {
+    public async GetPageState(options?: {
+        ChannelReadSeq?: number;
+    }): Promise<BrowserOperationResult<BrowserPageStateSnapshot>> {
         const adapter = this.selectPrimaryAdapter();
-        return adapter.GetPageState();
+        return adapter.GetPageState(options);
     }
 
     /**

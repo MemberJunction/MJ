@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
 import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
 import {
+    BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY,
     BrandProfileSchema,
     BrowserContextEngine,
     ChromeDebuggerBrowserAdapter,
@@ -1982,6 +1983,250 @@ describe('@memberjunction/browser-extension-core', () => {
             });
             expect(csMatch.Success).toBe(true);
             expect(bridgeClick).toHaveBeenCalledTimes(1);
+        });
+
+        it('rejects late LocalBrowserChannel GetPageContext, GetPageText, and DescribePage completions after ClearPageSnapshot, UpdatePageSnapshot, SetAdapter, or newer read commit', async () => {
+            const makeSnapshot = (url: string, text: string): BrowserPageStateSnapshot => ({
+                Url: url,
+                Hostname: new URL(url).hostname,
+                Title: text,
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [
+                    { Index: 0, Role: 'button', Name: `${text} Button`, Selector: '#btn', Disabled: false },
+                ],
+                VisibleTextExcerpt: text,
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+
+            const createDeferredAdapter = () => {
+                const resolvers: Array<(snap: BrowserPageStateSnapshot) => void> = [];
+                const adapter = {
+                    BackendMode: 'content-script' as const,
+                    Navigate: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    GetPageState: vi.fn(
+                        () =>
+                            new Promise<{
+                                Success: boolean;
+                                Data: BrowserPageStateSnapshot;
+                                BackendUsed: 'content-script';
+                                EscalatedToDebugger: boolean;
+                            }>((resolve) => {
+                                resolvers.push((snap) =>
+                                    resolve({
+                                        Success: true,
+                                        Data: snap,
+                                        BackendUsed: 'content-script',
+                                        EscalatedToDebugger: false,
+                                    })
+                                );
+                            })
+                    ),
+                    ClickElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    FillInput: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    Scroll: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    HighlightElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    ClearHighlights: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    WaitForUserAction: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    CaptureScreenshot: vi.fn(async () => ({ Success: false, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                    DetachDebugger: vi.fn(async () => {}),
+                };
+                return { adapter, resolvers };
+            };
+
+            const channel = new LocalBrowserChannel();
+            channel.ApplyExposure({ User: 'state' });
+            const d1 = createDeferredAdapter();
+            channel.SetAdapter(d1.adapter);
+
+            // 1. ClearPageSnapshot invalidates in-flight GetPageContext, GetPageText, and DescribePage
+            const pendingCtx = channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            const pendingText = channel.ApplyVerb('GetPageText', {}, 'agent');
+            const pendingDesc = channel.ApplyVerb('DescribePage', {}, 'agent');
+            await vi.waitFor(() => expect(d1.resolvers).toHaveLength(3));
+            channel.ClearPageSnapshot();
+            d1.resolvers[0](makeSnapshot('https://stale.example/1', 'Stale Context'));
+            d1.resolvers[1](makeSnapshot('https://stale.example/2', 'Stale Text'));
+            d1.resolvers[2](makeSnapshot('https://stale.example/3', 'Stale Describe'));
+
+            const [resCtx, resText, resDesc] = await Promise.all([pendingCtx, pendingText, pendingDesc]);
+            expect(resCtx.ErrorCode).toBe('operation_superseded');
+            expect(resText.ErrorCode).toBe('operation_superseded');
+            expect(resDesc.ErrorCode).toBe('operation_superseded');
+            expect(channel.GetLastPageState()).toBeNull();
+
+            // 2. UpdatePageSnapshot invalidates an older in-flight read without overwriting the newer snapshot
+            const d2 = createDeferredAdapter();
+            channel.SetAdapter(d2.adapter);
+            const lateRead = channel.ApplyVerb('GetPageText', {}, 'agent');
+            await vi.waitFor(() => expect(d2.resolvers).toHaveLength(1));
+            const newerSnap = makeSnapshot('https://newer.example/page', 'Newer Page');
+            await channel.UpdatePageSnapshot(newerSnap, true);
+            d2.resolvers[0](makeSnapshot('https://older.example/page', 'Older Page'));
+            const lateReadRes = await lateRead;
+            expect(lateReadRes.ErrorCode).toBe('operation_superseded');
+            expect(channel.GetLastPageState()?.Url).toBe('https://newer.example/page');
+
+            // 3. SetAdapter invalidates pending reads from the prior adapter
+            const d3 = createDeferredAdapter();
+            const d4 = createDeferredAdapter();
+            channel.SetAdapter(d3.adapter);
+            const adapterSwapRead = channel.ApplyVerb('DescribePage', {}, 'agent');
+            await vi.waitFor(() => expect(d3.resolvers).toHaveLength(1));
+            channel.SetAdapter(d4.adapter);
+            d3.resolvers[0](makeSnapshot('https://old-adapter.example/', 'Old Adapter'));
+            const adapterSwapRes = await adapterSwapRead;
+            expect(adapterSwapRes.ErrorCode).toBe('operation_superseded');
+            expect(channel.GetLastPageState()?.Url).toBe('https://newer.example/page');
+
+            // 4. Out-of-order concurrent channel reads reject older completion after newer read commits
+            const slowOld = channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            const fastNew = channel.ApplyVerb('GetPageText', {}, 'agent');
+            await vi.waitFor(() => expect(d4.resolvers).toHaveLength(2));
+            d4.resolvers[1](makeSnapshot('https://fast-new.example/', 'Fast New'));
+            const fastNewRes = await fastNew;
+            expect(fastNewRes.Success).toBe(true);
+            d4.resolvers[0](makeSnapshot('https://slow-old.example/', 'Slow Old'));
+            const slowOldRes = await slowOld;
+            expect(slowOldRes.ErrorCode).toBe('operation_superseded');
+            expect(channel.GetLastPageState()?.Url).toBe('https://fast-new.example/');
+        });
+
+        it('scopes DomainPolicyPreferencesStore by user and provider, reconciles deleted entries, and preserves pending debounced writes', () => {
+            const store = DomainPolicyPreferencesStore.Instance;
+            store.ClearCache();
+
+            const engine = UserInfoEngine.Instance;
+            const userA = new UserInfo(null, { ID: '11111111-1111-1111-1111-111111111111', Email: 'a@example.com' });
+            const userB = new UserInfo(null, { ID: '22222222-2222-2222-2222-222222222222', Email: 'b@example.com' });
+            const provider1 = { CurrentUser: userA };
+            const provider2 = { CurrentUser: userA };
+
+            let pendingCount = 0;
+            const authoritativeByUser = new Map<string, string | undefined>([
+                [
+                    '11111111-1111-1111-1111-111111111111',
+                    JSON.stringify({
+                        'alpha.example.com': {
+                            Hostname: 'alpha.example.com',
+                            Exposure: 'pixels',
+                            SupportPermissionLevel: 'ActSupervised',
+                            UpdatedAtIso: new Date().toISOString(),
+                        },
+                        'deleted.example.com': {
+                            Hostname: 'deleted.example.com',
+                            Exposure: 'state',
+                            SupportPermissionLevel: 'SeeOnly',
+                            UpdatedAtIso: new Date().toISOString(),
+                        },
+                    }),
+                ],
+                [
+                    '22222222-2222-2222-2222-222222222222',
+                    JSON.stringify({
+                        'beta.example.com': {
+                            Hostname: 'beta.example.com',
+                            Exposure: 'none',
+                            SupportPermissionLevel: 'Disabled',
+                            UpdatedAtIso: new Date().toISOString(),
+                        },
+                    }),
+                ],
+            ]);
+
+            const getSettingSpy = vi
+                .spyOn(engine, 'GetSetting')
+                .mockImplementation((key, contextUser) => {
+                    if (key !== BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY) {
+                        return undefined;
+                    }
+                    const id = contextUser?.ID ?? engine.LoadedForUserId ?? '';
+                    return authoritativeByUser.get(id);
+                });
+            const pendingCountSpy = vi
+                .spyOn(engine, 'PendingSettingsCount', 'get')
+                .mockImplementation(() => pendingCount);
+            const setDebouncedSpy = vi
+                .spyOn(engine, 'SetSettingDebounced')
+                .mockImplementation(() => {
+                    pendingCount += 1;
+                });
+
+            try {
+                // 1. User A reads alpha & deleted on provider1
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userA)?.Exposure).toBe('pixels');
+                expect(store.GetDomainPolicy('deleted.example.com', provider1, userA)?.Exposure).toBe('state');
+
+                // 2. Switching to User B with disjoint preferences never leaks User A's domains
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userB)).toBeNull();
+                expect(store.GetDomainPolicy('deleted.example.com', provider1, userB)).toBeNull();
+                expect(store.GetDomainPolicy('beta.example.com', provider1, userB)?.Exposure).toBe('none');
+
+                // 3. Switching providers isolates cache even for the same User A ID
+                authoritativeByUser.set(
+                    '11111111-1111-1111-1111-111111111111',
+                    JSON.stringify({
+                        'gamma.example.com': {
+                            Hostname: 'gamma.example.com',
+                            Exposure: 'state',
+                            UpdatedAtIso: new Date().toISOString(),
+                        },
+                    })
+                );
+                expect(store.GetDomainPolicy('alpha.example.com', provider2, userA)).toBeNull();
+                expect(store.GetDomainPolicy('gamma.example.com', provider2, userA)?.Exposure).toBe('state');
+
+                // 4. Authoritative replacement removes deleted entries while preserving pending debounced writes
+                store.SetDomainPolicy(
+                    'pending-write.example.com',
+                    { Exposure: 'pixels', SupportPermissionLevel: 'ActWithApproval' },
+                    provider1,
+                    userA
+                );
+                // Server setting updates (deleted.example.com removed, alpha retained, pending-write not yet flushed)
+                authoritativeByUser.set(
+                    '11111111-1111-1111-1111-111111111111',
+                    JSON.stringify({
+                        'alpha.example.com': {
+                            Hostname: 'alpha.example.com',
+                            Exposure: 'state',
+                            UpdatedAtIso: new Date().toISOString(),
+                        },
+                    })
+                );
+                expect(store.GetDomainPolicy('deleted.example.com', provider1, userA)).toBeNull();
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userA)?.Exposure).toBe('state');
+                expect(store.GetDomainPolicy('pending-write.example.com', provider1, userA)?.Exposure).toBe('pixels');
+
+                // Once pending write is flushed and server deletes everything, deleted entries stay gone
+                pendingCount = 0;
+                authoritativeByUser.set('11111111-1111-1111-1111-111111111111', undefined);
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userA)).toBeNull();
+                expect(store.GetDomainPolicy('pending-write.example.com', provider1, userA)).toBeNull();
+
+                // 5. InvalidateSession clears cached scopes cleanly
+                authoritativeByUser.set(
+                    '11111111-1111-1111-1111-111111111111',
+                    JSON.stringify({
+                        'alpha.example.com': { Hostname: 'alpha.example.com', Exposure: 'pixels', UpdatedAtIso: new Date().toISOString() },
+                    })
+                );
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userA)?.Exposure).toBe('pixels');
+                store.InvalidateSession();
+                authoritativeByUser.set('11111111-1111-1111-1111-111111111111', undefined);
+                expect(store.GetDomainPolicy('alpha.example.com', provider1, userA)).toBeNull();
+            } finally {
+                getSettingSpy.mockRestore();
+                pendingCountSpy.mockRestore();
+                setDebouncedSpy.mockRestore();
+                store.ClearCache();
+            }
         });
     });
 });
