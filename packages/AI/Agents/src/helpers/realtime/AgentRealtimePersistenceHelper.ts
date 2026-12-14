@@ -14,6 +14,7 @@ import {
     type ExecuteAgentParams,
     type MJAIAgentEntityExtended,
     type MJAIPromptRunEntityExtended,
+    GetPromptRunLogEntityObject,
     ResolvePromptRunUserID,
 } from '@memberjunction/ai-core-plus';
 import type {
@@ -44,8 +45,8 @@ export class AgentRealtimePersistenceHelper {
         modelResolution: { modelID: string; vendorID: string }
     ): Promise<MJAIPromptRunEntityExtended | null> {
         try {
-            const md = params.provider || ctx.ActiveProvider;
-            const promptRun = await md.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', params.contextUser);
+            // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
+            const promptRun = await GetPromptRunLogEntityObject(params.provider || ctx.ActiveProvider, params.contextUser);
             promptRun.NewRecord();
             if (config.systemPrompt) {
                 promptRun.PromptID = config.systemPrompt.ID;
