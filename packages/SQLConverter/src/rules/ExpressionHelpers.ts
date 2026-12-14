@@ -334,11 +334,234 @@ export function convertIdentifiers(sql: string): string {
 }
 
 /**
- * Convert DATEADD(unit, num, date) → (date + num * INTERVAL '1 unit')
- * Convert DATEDIFF(unit, start, end) → EXTRACT/age patterns
- * Convert DATEPART(unit, date) → EXTRACT(field FROM date)
+ * Convert T-SQL SWITCHOFFSET(datetimeoffset_expr, offset) to PostgreSQL (#7675):
+ *   - UTC literal offsets ('+00:00', '-00:00', '00:00', '+0:00', '-0:00', 'UTC', 0)
+ *     → (expr AT TIME ZONE 'UTC')
+ *   - Non-zero literal '±HH:MM' or integer minutes
+ *     → ((expr AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')
+ *     / ((expr AT TIME ZONE 'UTC') - INTERVAL '7 hours')
+ *     (avoids PostgreSQL's inverted POSIX sign convention for numeric AT TIME ZONE offsets)
+ *   - Dynamic / non-literal offsets
+ *     → NeedsHandAuthoring('SWITCHOFFSET-DYNAMIC', ...) marker comment
+ *
+ * Runs on code only (skips string literals and comments) with balanced-paren argument parsing.
+ */
+export function ConvertSwitchOffset(sql: string): string {
+  return rewriteCalls(sql, 'SWITCHOFFSET', (args) => {
+    if (args.length !== 2) return null;
+    const expr = args[0].trim();
+    const rawOffset = args[1].trim();
+    if (!expr || !rawOffset) return null;
+
+    const parsed = parseSwitchOffsetLiteral(rawOffset);
+    if (parsed === 'dynamic') {
+      return NeedsHandAuthoring(
+        'SWITCHOFFSET-DYNAMIC',
+        `dynamic offset ${rawOffset} requires manual conversion`,
+        `SWITCHOFFSET(${expr}, ${rawOffset})`
+      ).trimEnd();
+    }
+    if (parsed.totalMinutes === 0) {
+      return `(${expr} AT TIME ZONE 'UTC')`;
+    }
+    const sign = parsed.sign;
+    const interval = formatOffsetInterval(parsed.hours, parsed.minutes);
+    return `((${expr} AT TIME ZONE 'UTC') ${sign} INTERVAL '${interval}')`;
+  });
+}
+
+function parseSwitchOffsetLiteral(
+  rawOffset: string
+): { sign: '+' | '-'; hours: number; minutes: number; totalMinutes: number } | 'dynamic' {
+  const trimmed = rawOffset.trim();
+
+  // Integer minutes form: 0, +60, -420, 330
+  const intMatch = trimmed.match(/^([+-]?)(\d+)$/);
+  if (intMatch) {
+    const sign: '+' | '-' = intMatch[1] === '-' ? '-' : '+';
+    const totalMinutes = parseInt(intMatch[2], 10);
+    if (totalMinutes > 14 * 60) return 'dynamic';
+    return {
+      sign,
+      hours: Math.floor(totalMinutes / 60),
+      minutes: totalMinutes % 60,
+      totalMinutes,
+    };
+  }
+
+  // String literal form: '+00:00', N'-07:00', 'UTC', 'Z'
+  const strMatch = trimmed.match(/^N?'([^']*)'$/i);
+  if (!strMatch) return 'dynamic';
+  const inner = strMatch[1].trim();
+  const upper = inner.toUpperCase();
+  if (upper === 'UTC' || upper === 'Z') {
+    return { sign: '+', hours: 0, minutes: 0, totalMinutes: 0 };
+  }
+
+  const hmMatch = inner.match(/^([+-]?)(\d{1,2}):(\d{2})$/);
+  if (!hmMatch) return 'dynamic';
+  const sign: '+' | '-' = hmMatch[1] === '-' ? '-' : '+';
+  const hours = parseInt(hmMatch[2], 10);
+  const minutes = parseInt(hmMatch[3], 10);
+  if (hours > 14 || minutes >= 60 || (hours === 14 && minutes > 0)) {
+    return 'dynamic';
+  }
+  return { sign, hours, minutes, totalMinutes: hours * 60 + minutes };
+}
+
+function formatOffsetInterval(hours: number, minutes: number): string {
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} ${hours === 1 ? 'hour' : 'hours'}`);
+  if (minutes > 0) parts.push(`${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`);
+  return parts.join(' ');
+}
+
+/**
+ * Simplify redundant `CAST(CAST((<expr> AT TIME ZONE 'UTC') AS TIMESTAMP[(n)]) AS DATE)`
+ * to `CAST((<expr> AT TIME ZONE 'UTC') AS DATE)`. Both evaluate to the exact UTC calendar
+ * date in PostgreSQL, and dropping the intermediate TIMESTAMP cast yields cleaner SQL (#7675).
+ */
+function simplifyCastUtcTimestampToDate(sql: string): string {
+  if (!/AT\s+TIME\s+ZONE/i.test(sql)) return sql;
+  return rewriteCalls(sql, 'CAST', (args) => {
+    if (args.length !== 1) return null;
+    const outerBody = args[0].trim();
+    const asDateMatch = outerBody.match(/^([\s\S]+?)\s+AS\s+DATE$/i);
+    if (!asDateMatch) return null;
+
+    const innerExpr = asDateMatch[1].trim();
+    const innerCastHead = /^CAST\s*\(/i.exec(innerExpr);
+    if (!innerCastHead) return null;
+    const openIdx = innerExpr.indexOf('(', innerCastHead.index);
+    const closeIdx = FindMatchingParen(innerExpr, openIdx);
+    if (closeIdx !== innerExpr.length - 1) return null;
+
+    const innerBody = innerExpr.slice(openIdx + 1, closeIdx).trim();
+    const asTsMatch = innerBody.match(/^([\s\S]+?)\s+AS\s+TIMESTAMP(?:\s*\(\s*\d+\s*\))?$/i);
+    if (!asTsMatch) return null;
+
+    const utcExpr = asTsMatch[1].trim();
+    if (!/AT\s+TIME\s+ZONE\s+'UTC'\s*\)$/i.test(utcExpr)) return null;
+    return `CAST(${utcExpr} AS DATE)`;
+  });
+}
+
+/** Canonical date_trunc units supported for DATEADD(u, DATEDIFF(u, base, expr), base) (#7675). */
+const DATE_TRUNC_UNIT_MAP: Record<string, string> = {
+  'year': 'year', 'yy': 'year', 'yyyy': 'year',
+  'month': 'month', 'mm': 'month', 'm': 'month',
+  'day': 'day', 'dd': 'day', 'd': 'day',
+  'hour': 'hour', 'hh': 'hour',
+  'minute': 'minute', 'mi': 'minute', 'n': 'minute',
+};
+
+/**
+ * Normalize a fixed date reference point (e.g. `0`, `'1900-01-01'`, `'2000-01-01'`,
+ * `CAST('2000-01-01' AS DATETIME2(7))`) to a canonical `YYYY-MM-DD` string when valid
+ * as a truncation anchor for `truncUnit`, or return null for non-constant / misaligned bases.
+ */
+function canonicalizeFixedDateBase(rawExpr: string, truncUnit: string): string | null {
+  let expr = rawExpr.trim();
+
+  // Strip balanced outer parentheses
+  while (expr.startsWith('(') && FindMatchingParen(expr, 0) === expr.length - 1) {
+    expr = expr.slice(1, -1).trim();
+  }
+
+  // Unwrap CAST(<inner> AS DATETIME2[(n)] | DATETIME | DATE | TIMESTAMP[(n)] | TIMESTAMPTZ[(n)])
+  const castHead = /^CAST\s*\(/i.exec(expr);
+  if (castHead) {
+    const openIdx = expr.indexOf('(');
+    const closeIdx = FindMatchingParen(expr, openIdx);
+    if (closeIdx === expr.length - 1) {
+      const inner = expr.slice(openIdx + 1, closeIdx).trim();
+      const asMatch = inner.match(
+        /^([\s\S]+?)\s+AS\s+(?:DATETIME2|DATETIME|DATE|TIMESTAMPTZ|TIMESTAMP)(?:\s*\(\s*\d+\s*\))?$/i
+      );
+      if (asMatch) {
+        return canonicalizeFixedDateBase(asMatch[1], truncUnit);
+      }
+    }
+  }
+
+  // Unwrap PostgreSQL <inner>::DATE / ::TIMESTAMP[(n)] / ::TIMESTAMPTZ[(n)]
+  const pgCastMatch = expr.match(
+    /^([\s\S]+?)::(?:DATE|TIMESTAMPTZ|TIMESTAMP)(?:\s*\(\s*\d+\s*\))?$/i
+  );
+  if (pgCastMatch) {
+    return canonicalizeFixedDateBase(pgCastMatch[1], truncUnit);
+  }
+
+  // Integer 0 in T-SQL is the epoch 1900-01-01 00:00:00
+  if (expr === '0') {
+    return '1900-01-01';
+  }
+
+  // String literal ISO date at midnight: '1900-01-01', '2000-01-01', '19000101', '2000-01-01 00:00:00', etc.
+  const strMatch = expr.match(/^N?'([^']*)'$/i);
+  if (!strMatch) return null;
+  const val = strMatch[1].trim();
+  const dateMatch = val.match(
+    /^(\d{4})-?(\d{2})-?(\d{2})(?:[T ]00:00(?::00(?:\.0+)?)?)?$/i
+  );
+  if (!dateMatch) return null;
+
+  const year = parseInt(dateMatch[1], 10);
+  const month = parseInt(dateMatch[2], 10);
+  const day = parseInt(dateMatch[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  // For year/month truncation, the base must sit on the boundary (Jan 1 / 1st of month)
+  // so `DATEADD(month, DATEDIFF(month, base, x), base)` equals `date_trunc('month', x)`.
+  if (truncUnit === 'year' && (month !== 1 || day !== 1)) return null;
+  if (truncUnit === 'month' && day !== 1) return null;
+
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Rewrite T-SQL date-truncation idiom `DATEADD(unit, DATEDIFF(unit, base1, expr), base2)`
+ * → `date_trunc('<canonical_unit>', expr)` when units match and `base1`/`base2` represent
+ * the same fixed reference point (#7675). Runs before standalone DATEADD/DATEDIFF rewrites.
+ */
+function convertDateTruncPattern(sql: string): string {
+  return rewriteCalls(sql, 'DATEADD', (args) => {
+    if (args.length !== 3) return null;
+    const outerUnit = DATE_TRUNC_UNIT_MAP[args[0].trim().toLowerCase()];
+    if (!outerUnit) return null;
+
+    const middle = args[1].trim();
+    const ddHead = /^DATEDIFF\s*\(/i.exec(middle);
+    if (!ddHead) return null;
+    const openIdx = middle.indexOf('(');
+    const parsedInner = parseBalancedArgs(middle, openIdx);
+    if (!parsedInner || parsedInner.endIdx !== middle.length || parsedInner.args.length !== 3) {
+      return null;
+    }
+
+    const innerUnit = DATE_TRUNC_UNIT_MAP[parsedInner.args[0].trim().toLowerCase()];
+    if (!innerUnit || innerUnit !== outerUnit) return null;
+
+    const base1 = canonicalizeFixedDateBase(parsedInner.args[1], outerUnit);
+    const base2 = canonicalizeFixedDateBase(args[2], outerUnit);
+    if (!base1 || !base2 || base1 !== base2) return null;
+
+    return `date_trunc('${outerUnit}', ${parsedInner.args[2].trim()})`;
+  });
+}
+
+/**
+ * Convert SWITCHOFFSET, DATEADD/DATEDIFF date_trunc idioms,
+ * DATEADD(unit, num, date) → (date + num * INTERVAL '1 unit'),
+ * DATEDIFF(unit, start, end) → EXTRACT/age patterns,
+ * DATEPART(unit, date) → EXTRACT(field FROM date),
+ * and YEAR/MONTH/DAY(date) → EXTRACT(... FROM date).
+ * Code-only (skips string literals and comments) and balanced-paren safe.
  */
 export function ConvertDateFunctions(sql: string): string {
+  sql = ConvertSwitchOffset(sql);
+  sql = simplifyCastUtcTimestampToDate(sql);
+  sql = convertDateTruncPattern(sql);
   sql = convertDateAdd(sql);
   sql = convertDateDiff(sql);
   sql = convertDatePart(sql);
@@ -358,12 +581,13 @@ export function convertDateFunctions(sql: string): string {
  * DAY(expr) → EXTRACT(DAY FROM expr)
  */
 function convertSimpleDateFunctions(sql: string): string {
-  return sql.replace(
-    /\b(YEAR|MONTH|DAY)\s*\(([^)]+)\)/gi,
-    (_match, func: string, expr: string) => {
-      return `EXTRACT(${func.toUpperCase()} FROM ${expr.trim()})`;
-    }
-  );
+  for (const fn of ['YEAR', 'MONTH', 'DAY'] as const) {
+    sql = rewriteCalls(sql, fn, (args) => {
+      if (args.length !== 1 || !args[0]) return null;
+      return `EXTRACT(${fn} FROM ${args[0]})`;
+    });
+  }
+  return sql;
 }
 
 /** DATEADD unit → PG interval unit mapping */
@@ -382,20 +606,19 @@ const DATEADD_UNIT_MAP: Record<string, string> = {
 const QUARTER_UNITS = new Set(['quarter', 'qq', 'q']);
 
 function convertDateAdd(sql: string): string {
-  return sql.replace(
-    /\bDATEADD\s*\(\s*(\w+)\s*,\s*([^,]+)\s*,\s*([^)]+)\)/gi,
-    (_match, unit: string, num: string, dateExpr: string) => {
-      const unitLower = unit.toLowerCase();
-      const pgUnit = DATEADD_UNIT_MAP[unitLower] ?? 'day';
-      const numTrimmed = num.trim();
-      const dateTrimmed = dateExpr.trim();
+  return rewriteCalls(sql, 'DATEADD', (args) => {
+    if (args.length !== 3) return null;
+    const unitLower = args[0].trim().toLowerCase();
+    if (!/^\w+$/.test(unitLower)) return null;
+    const pgUnit = DATEADD_UNIT_MAP[unitLower] ?? 'day';
+    const numTrimmed = args[1].trim();
+    const dateTrimmed = args[2].trim();
 
-      if (QUARTER_UNITS.has(unitLower)) {
-        return `(${dateTrimmed} + (${numTrimmed} * 3) * INTERVAL '1 month')`;
-      }
-      return `(${dateTrimmed} + ${numTrimmed} * INTERVAL '1 ${pgUnit}')`;
+    if (QUARTER_UNITS.has(unitLower)) {
+      return `(${dateTrimmed} + (${numTrimmed} * 3) * INTERVAL '1 month')`;
     }
-  );
+    return `(${dateTrimmed} + ${numTrimmed} * INTERVAL '1 ${pgUnit}')`;
+  });
 }
 
 /** DATEPART unit → EXTRACT field mapping */
@@ -414,17 +637,30 @@ const DATEPART_UNIT_MAP: Record<string, string> = {
 
 /**
  * Parse a balanced-paren argument list starting at the open-paren position.
- * Returns an array of trimmed argument strings, handling nested parentheses.
+ * Returns an array of trimmed argument strings, handling nested parentheses and string literals.
  */
 function parseBalancedArgs(sql: string, openIdx: number): { args: string[]; endIdx: number } | null {
   if (sql[openIdx] !== '(') return null;
   const args: string[] = [];
   let depth = 1;
+  let inString = false;
   let current = '';
   let i = openIdx + 1;
   while (i < sql.length && depth > 0) {
     const ch = sql[i];
-    if (ch === '(') { depth++; current += ch; }
+    if (inString) {
+      current += ch;
+      if (ch === "'" && i + 1 < sql.length && sql[i + 1] === "'") {
+        current += "'";
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inString = false;
+      i++;
+      continue;
+    }
+    if (ch === "'") { inString = true; current += ch; }
+    else if (ch === '(') { depth++; current += ch; }
     else if (ch === ')') { depth--; if (depth > 0) current += ch; }
     else if (ch === ',' && depth === 1) { args.push(current.trim()); current = ''; }
     else { current += ch; }
@@ -468,57 +704,41 @@ function dateDiffDays(e: string, s: string, useTimestamp: boolean): string {
 }
 
 function convertDateDiff(sql: string): string {
-  const pattern = /\bDATEDIFF\s*\(/gi;
-  let result = '';
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(sql)) !== null) {
-    const openIdx = match.index + match[0].length - 1; // position of '('
-    const parsed = parseBalancedArgs(sql, openIdx);
-    if (!parsed || parsed.args.length !== 3) {
-      result += sql.slice(lastIdx, match.index + match[0].length);
-      lastIdx = match.index + match[0].length;
-      continue;
-    }
-    const [unit, startExpr, endExpr] = parsed.args;
+  return rewriteCalls(sql, 'DATEDIFF', (args) => {
+    if (args.length !== 3) return null;
+    const [unit, startExpr, endExpr] = args;
     const unitLower = unit.toLowerCase();
     const s = startExpr;
     const e = endExpr;
     // Detect TIME-typed expressions to avoid invalid ::TIMESTAMPTZ casts
     const useTimestamp = !isTimeExpression(s) && !isTimeExpression(e);
-    let replacement: string;
     switch (unitLower) {
       case 'day': case 'dd': case 'd':
-        replacement = dateDiffDays(e, s, useTimestamp); break;
+        return dateDiffDays(e, s, useTimestamp);
       case 'hour': case 'hh':
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S)) / 3600`, useTimestamp); break;
+        return buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S)) / 3600`, useTimestamp);
       case 'minute': case 'mi': case 'n':
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S)) / 60`, useTimestamp); break;
+        return buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S)) / 60`, useTimestamp);
       case 'second': case 'ss': case 's':
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S))`, useTimestamp); break;
+        return buildDateDiffExpr(e, s, `EXTRACT(EPOCH FROM ($E - $S))`, useTimestamp);
       case 'year': case 'yy': case 'yyyy':
-        replacement = buildDateDiffExpr(e, s, `EXTRACT(YEAR FROM AGE($E, $S))`, useTimestamp); break;
+        return buildDateDiffExpr(e, s, `EXTRACT(YEAR FROM AGE($E, $S))`, useTimestamp);
       case 'month': case 'mm': case 'm':
-        replacement = buildDateDiffExpr(e, s, `(EXTRACT(YEAR FROM AGE($E, $S)) * 12 + EXTRACT(MONTH FROM AGE($E, $S)))`, useTimestamp); break;
+        return buildDateDiffExpr(e, s, `(EXTRACT(YEAR FROM AGE($E, $S)) * 12 + EXTRACT(MONTH FROM AGE($E, $S)))`, useTimestamp);
       default:
-        replacement = dateDiffDays(e, s, useTimestamp); break;
+        return dateDiffDays(e, s, useTimestamp);
     }
-    result += sql.slice(lastIdx, match.index) + replacement;
-    lastIdx = parsed.endIdx;
-    pattern.lastIndex = lastIdx;
-  }
-  result += sql.slice(lastIdx);
-  return result;
+  });
 }
 
 function convertDatePart(sql: string): string {
-  return sql.replace(
-    /\bDATEPART\s*\(\s*(\w+)\s*,\s*([^)]+)\)/gi,
-    (_match, unit: string, dateExpr: string) => {
-      const field = DATEPART_UNIT_MAP[unit.toLowerCase()] ?? 'DAY';
-      return `EXTRACT(${field} FROM ${dateExpr.trim()})`;
-    }
-  );
+  return rewriteCalls(sql, 'DATEPART', (args) => {
+    if (args.length !== 2) return null;
+    const unit = args[0].trim();
+    if (!/^\w+$/.test(unit)) return null;
+    const field = DATEPART_UNIT_MAP[unit.toLowerCase()] ?? 'DAY';
+    return `EXTRACT(${field} FROM ${args[1].trim()})`;
+  });
 }
 
 /**
@@ -900,31 +1120,49 @@ export function convertTopToLimit(sql: string): string {
  * existing patterns below match.
  */
 export function ConvertCastTypes(sql: string): string {
-  // Strip quotes from quoted T-SQL type tokens produced by convertIdentifiers
-  // when the source SQL had bracket-wrapped types (e.g. CAST(x AS [INT])).
-  const quotedTypes = [
-    'UNIQUEIDENTIFIER', 'NVARCHAR', 'VARCHAR', 'BIT',
-    'DATETIMEOFFSET', 'DATETIME2', 'DATETIME', 'FLOAT',
-    'TINYINT', 'IMAGE', 'MONEY', 'INT', 'INTEGER',
-  ];
-  for (const t of quotedTypes) {
-    sql = sql.replace(new RegExp(`\\bAS\\s+"${t}"`, 'gi'), `AS ${t}`);
-  }
+  const converted = TransformCodeOnly(sql, (code) => {
+    // Strip quotes from quoted T-SQL type tokens produced by convertIdentifiers
+    // when the source SQL had bracket-wrapped types (e.g. CAST(x AS [INT])).
+    const quotedTypes = [
+      'UNIQUEIDENTIFIER', 'NVARCHAR', 'VARCHAR', 'BIT',
+      'DATETIMEOFFSET', 'DATETIME2', 'DATETIME', 'FLOAT',
+      'TINYINT', 'IMAGE', 'MONEY', 'INT', 'INTEGER',
+    ];
+    for (const t of quotedTypes) {
+      code = code.replace(new RegExp(`\\bAS\\s+"${t}"`, 'gi'), `AS ${t}`);
+    }
 
-  sql = sql.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
-  sql = sql.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
-  sql = sql.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
-  sql = sql.replace(/\bAS\s+NVARCHAR\b/gi, 'AS TEXT');
-  sql = sql.replace(/\bAS\s+VARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
-  sql = sql.replace(/\bAS\s+BIT\b/gi, 'AS BOOLEAN');
-  sql = sql.replace(/\bAS\s+DATETIMEOFFSET(?:\s*\(\s*\d+\s*\))?\b/gi, 'AS TIMESTAMPTZ');
-  sql = sql.replace(/\bAS\s+DATETIME2?(?:\s*\(\s*\d+\s*\))?\b/gi, 'AS TIMESTAMPTZ');
-  sql = sql.replace(/\bAS\s+FLOAT(?:\s*\(\s*\d+\s*\))?\b/gi, 'AS DOUBLE PRECISION');
-  sql = sql.replace(/\bAS\s+TINYINT\b/gi, 'AS SMALLINT');
-  sql = sql.replace(/\bAS\s+IMAGE\b/gi, 'AS BYTEA');
-  sql = sql.replace(/\bAS\s+MONEY\b/gi, 'AS NUMERIC(19,4)');
-  sql = sql.replace(/\bAS\s+INT\b/gi, 'AS INTEGER');
-  return sql;
+    code = code.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
+    code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
+    code = code.replace(/\bAS\s+NVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'AS VARCHAR($1)');
+    code = code.replace(/\bAS\s+NVARCHAR\b/gi, 'AS TEXT');
+    code = code.replace(/\bAS\s+VARCHAR\s*\(\s*MAX\s*\)/gi, 'AS TEXT');
+    code = code.replace(/\bAS\s+BIT\b/gi, 'AS BOOLEAN');
+    // DATETIMEOFFSET(n) → TIMESTAMPTZ(min(n, 6)) (#7675)
+    code = code.replace(/\bAS\s+DATETIMEOFFSET\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) =>
+      `AS TIMESTAMPTZ(${Math.min(parseInt(n, 10), 6)})`
+    );
+    code = code.replace(/\bAS\s+DATETIMEOFFSET\b/gi, 'AS TIMESTAMPTZ');
+    // DATETIME2(n) / DATETIME2 inside CAST(...) → naive TIMESTAMP(min(n, 6)) / TIMESTAMP (#7675)
+    // (preserves timezone-less semantics in expressions like CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME2(7)))
+    code = code.replace(/\bAS\s+DATETIME2\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) =>
+      `AS TIMESTAMP(${Math.min(parseInt(n, 10), 6)})`
+    );
+    code = code.replace(/\bAS\s+DATETIME2\b/gi, 'AS TIMESTAMP');
+    code = code.replace(/\bAS\s+DATETIME\b/gi, 'AS TIMESTAMPTZ');
+    // Clamp explicit TIMESTAMP(n) / TIMESTAMPTZ(n) precision > 6 to 6
+    code = code.replace(/\bAS\s+(TIMESTAMP(?:TZ)?)\s*\(\s*(\d+)\s*\)/gi, (_m, ty: string, n: string) =>
+      `AS ${ty.toUpperCase()}(${Math.min(parseInt(n, 10), 6)})`
+    );
+    code = code.replace(/\bAS\s+FLOAT(?:\s*\(\s*\d+\s*\))?\b/gi, 'AS DOUBLE PRECISION');
+    code = code.replace(/\bAS\s+TINYINT\b/gi, 'AS SMALLINT');
+    code = code.replace(/\bAS\s+IMAGE\b/gi, 'AS BYTEA');
+    code = code.replace(/\bAS\s+MONEY\b/gi, 'AS NUMERIC(19,4)');
+    code = code.replace(/\bAS\s+INT\b/gi, 'AS INTEGER');
+    return code;
+  });
+
+  return simplifyCastUtcTimestampToDate(converted);
 }
 
 /** @deprecated Use {@link ConvertCastTypes}. */
@@ -1038,18 +1276,92 @@ function cteListReadsItself(masked: string, from: number): boolean {
  * Keep SQL Server NULL semantics on converted unique constraints and indexes (#5194): SQL Server
  * treats NULLs as equal in a unique index, PostgreSQL does not unless `NULLS NOT DISTINCT` (PG 15+).
  * - `UNIQUE (cols)` constraints (table-level or `ALTER TABLE … ADD`) → `UNIQUE NULLS NOT DISTINCT (cols)`
- * - `CREATE UNIQUE INDEX … ON t (cols)` → `… ON t (cols) NULLS NOT DISTINCT`
- * Code only; text inside literals and comments is untouched, and a statement that already says
- * NULLS [NOT] DISTINCT is left alone.
+ * - Inline column-level `UNIQUE` (`"Email" VARCHAR(255) UNIQUE`) → `"Email" VARCHAR(255) UNIQUE NULLS NOT DISTINCT`
+ * - `CREATE UNIQUE INDEX … ON t (expr_or_cols) [INCLUDE (cols)]` → `… NULLS NOT DISTINCT` (balanced-paren safe for expression indexes)
+ * Code only; text inside literals and comments is untouched, and any individual constraint/index
+ * that already specifies `NULLS [NOT] DISTINCT` is left alone without skipping sibling constraints.
  */
 export function AddNullsNotDistinct(sql: string): string {
-  return TransformCodeOnly(sql, (code) => {
-    if (/\bNULLS\s+(?:NOT\s+)?DISTINCT\b/i.test(code)) return code;
-    if (/^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(code)) {
-      return code.replace(/(\bON\s+\S+?\s*\([^)]*\)(?:\s+INCLUDE\s*\([^)]*\))?)/i, '$1 NULLS NOT DISTINCT');
+  const masked = maskNonCode(sql);
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+
+  // 1. CREATE UNIQUE INDEX ... ON <table> [USING <method>] (<balanced>) [INCLUDE (<balanced>)]
+  const idxRe = /\bCREATE\s+UNIQUE\s+INDEX\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = idxRe.exec(masked)) !== null) {
+    const stmtEnd = endOfStatement(masked, m.index + m[0].length);
+    const slice = masked.slice(m.index + m[0].length, stmtEnd);
+    const onMatch = /\bON\s+(?:ONLY\s+)?/i.exec(slice);
+    if (!onMatch) continue;
+
+    let pos = m.index + m[0].length + onMatch.index + onMatch[0].length;
+    // Skip table identifier (may be schema-qualified and/or double-quoted, e.g. s."T" or "s"."T")
+    while (pos < stmtEnd && !/[\s(]/.test(masked[pos])) {
+      if (masked[pos] === '"') {
+        const closeQuote = masked.indexOf('"', pos + 1);
+        pos = closeQuote === -1 ? stmtEnd : closeQuote + 1;
+      } else {
+        pos++;
+      }
     }
-    return code.replace(/\bUNIQUE\s*\(/gi, 'UNIQUE NULLS NOT DISTINCT (');
-  });
+    while (pos < stmtEnd && /\s/.test(masked[pos])) pos++;
+
+    // Optional USING <method>
+    const usingMatch = /^USING\s+\w+\s*/i.exec(masked.slice(pos, stmtEnd));
+    if (usingMatch) {
+      pos += usingMatch[0].length;
+    }
+
+    if (masked[pos] !== '(') continue;
+    const colsClose = FindMatchingParen(masked, pos);
+    if (colsClose < 0) continue;
+
+    let insertPos = colsClose + 1;
+    const includeMatch = /^\s*INCLUDE\s*\(/i.exec(masked.slice(insertPos, stmtEnd));
+    if (includeMatch) {
+      const incOpen = insertPos + includeMatch[0].length - 1;
+      const incClose = FindMatchingParen(masked, incOpen);
+      if (incClose >= 0) insertPos = incClose + 1;
+    }
+
+    if (!/^\s*NULLS\s+(?:NOT\s+)?DISTINCT\b/i.test(masked.slice(insertPos, stmtEnd))) {
+      edits.push({ start: insertPos, end: insertPos, text: ' NULLS NOT DISTINCT' });
+    }
+  }
+
+  // 2. Table-level `UNIQUE (...)` and inline column-level `UNIQUE` constraints
+  const uniqRe = /(?<!")(?<![\w.])\bUNIQUE\b(?!")/gi;
+  while ((m = uniqRe.exec(masked)) !== null) {
+    const before = masked.slice(Math.max(0, m.index - 20), m.index);
+    if (/\bCREATE\s+$/i.test(before)) continue;
+
+    const afterStart = m.index + m[0].length;
+    const after = masked.slice(afterStart);
+    if (/^\s+(?:INDEX|USING\s+INDEX|NULLS\s+(?:NOT\s+)?DISTINCT)\b/i.test(after)) continue;
+
+    const parenMatch = /^\s*\(/.exec(after);
+    if (parenMatch) {
+      edits.push({
+        start: m.index,
+        end: afterStart + parenMatch[0].length,
+        text: 'UNIQUE NULLS NOT DISTINCT (',
+      });
+    } else {
+      edits.push({
+        start: afterStart,
+        end: afterStart,
+        text: ' NULLS NOT DISTINCT',
+      });
+    }
+  }
+
+  if (edits.length === 0) return sql;
+  edits.sort((a, b) => b.start - a.start);
+  let out = sql;
+  for (const e of edits) {
+    out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  }
+  return out;
 }
 
 /** HASHBYTES algorithms with a PostgreSQL builtin; others are left for a person (pgcrypto). */
@@ -1064,8 +1376,9 @@ const HASHBYTES_FUNCTIONS: Record<string, (arg: string) => string> = {
  * `rewrite`, innermost-last. `rewrite` returns null to leave a call unchanged.
  */
 function rewriteCalls(sql: string, name: string, rewrite: (args: string[]) => string | null): string {
+  if (!new RegExp(`\\b${name}\\s*\\(`, 'i').test(sql)) return sql;
   const masked = maskNonCode(sql);
-  const re = new RegExp(`\\b${name}\\s*\\(`, 'gi');
+  const re = new RegExp(`(?<!\\.)\\b${name}\\s*\\(`, 'gi');
   const hits: number[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(masked)) !== null) hits.push(m.index);
@@ -1119,25 +1432,21 @@ export function ConvertBinaryStyleConvert(sql: string): string {
  * Convert T-SQL CONVERT(type, expr[, style]) → CAST(expr AS mapped_type).
  * Drops the optional style parameter, except for a binary value with style 1 or 2
  * ({@link ConvertBinaryStyleConvert}). TRY_CONVERT is converted first ({@link ConvertTryConvert}).
+ * Code-only (skips string literals and comments) with balanced-paren argument parsing (#5567).
  */
 export function ConvertConvertFunction(sql: string): string {
   sql = ConvertTryConvert(sql);
   sql = ConvertBinaryStyleConvert(sql);
   sql = ConvertHashBytes(sql);
-  // 3-arg: CONVERT(type, expr, style)
-  sql = sql.replace(
-    /\bCONVERT\s*\(\s*(\w+(?:\s*\([^)]*\))?)\s*,\s*([^,)]+)\s*,\s*[^)]+\)/gi,
-    (_match, type: string, expr: string) => {
-      return `CAST(${expr.trim()} AS ${mapInlineType(type.trim())})`;
-    }
-  );
-  // 2-arg: CONVERT(type, expr)
-  sql = sql.replace(
-    /\bCONVERT\s*\(\s*(\w+(?:\s*\([^)]*\))?)\s*,\s*([^)]+)\)/gi,
-    (_match, type: string, expr: string) => {
-      return `CAST(${expr.trim()} AS ${mapInlineType(type.trim())})`;
-    }
-  );
+  sql = rewriteCalls(sql, 'CONVERT', (args) => {
+    if (args.length !== 2 && args.length !== 3) return null;
+    const type = args[0].trim();
+    const expr = args[1].trim();
+    if (!/^\w+(?:\s*\([^)]*\))?$/.test(type) || !expr) return null;
+    // Leave binary values with unsupported styles untouched for gap reporting
+    if (args.length === 3 && isBinaryArgument(expr)) return null;
+    return `CAST(${expr} AS ${mapInlineType(type)})`;
+  });
   return sql;
 }
 
@@ -1193,10 +1502,15 @@ export function removeNPrefix(sql: string): string {
   return RemoveNPrefix(sql);
 }
 
-/** Remove COLLATE clauses */
+/** Remove COLLATE clauses (code only; preserves string literals and comments, #5567, #6479) */
 export function RemoveCollate(sql: string): string {
-  return sql.replace(/\s+COLLATE\s+SQL_Latin1_General_CP1_CI_AS/gi, '')
-    .replace(/\s+COLLATE\s+\S+/gi, '');
+  if (!/\bCOLLATE\b/i.test(sql)) return sql;
+  return TransformCodeOnly(sql, (code) => {
+    if (!/\bCOLLATE\b/i.test(code)) return code;
+    return code
+      .replace(/(?<!\s)\s+COLLATE\s+SQL_Latin1_General_CP1_CI_AS/gi, '')
+      .replace(/(?<!\s)\s+COLLATE\s+\S+/gi, '');
+  });
 }
 
 /** @deprecated Use {@link RemoveCollate}. */
@@ -1278,29 +1592,44 @@ export function quotePascalCaseIdentifiers(sql: string): string {
   return QuotePascalCaseIdentifiers(sql);
 }
 
-/** Common function replacements */
+/** Common function replacements (code only; preserves string literals and comments, #5567) */
 export function ConvertCommonFunctions(sql: string): string {
-  sql = sql.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
-  sql = sql.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
-  sql = sql.replace(/\bGETDATE\s*\(\s*\)/gi, 'NOW()');
-  sql = sql.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-  sql = sql.replace(/\bSYSUTCDATETIME\s*\(\s*\)/gi, 'NOW()');
-  sql = sql.replace(/\bNEWID\s*\(\s*\)/gi, 'gen_random_uuid()');
-  sql = sql.replace(/\bNEWSEQUENTIALID\s*\(\s*\)/gi, 'gen_random_uuid()');
-  sql = sql.replace(/\bLEN\s*\(/gi, 'LENGTH(');
-  sql = sql.replace(/\bSCOPE_IDENTITY\s*\(\s*\)/gi, 'lastval()');
-  sql = sql.replace(/\bSUSER_SNAME\s*\(\s*\)/gi, 'current_user');
-  sql = sql.replace(/\bSUSER_NAME\s*\(\s*\)/gi, 'current_user');
-  sql = sql.replace(/\bUSER_NAME\s*\(\s*\)/gi, 'current_user');
+  const transformed = TransformCodeOnly(sql, (code) => {
+    code = code.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
+    code = code.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
+    code = code.replace(/\bGETDATE\s*\(\s*\)/gi, 'NOW()');
+    code = code.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+    code = code.replace(/\bSYSUTCDATETIME\s*\(\s*\)/gi, 'NOW()');
+    code = code.replace(/\bNEWID\s*\(\s*\)/gi, 'gen_random_uuid()');
+    code = code.replace(/\bNEWSEQUENTIALID\s*\(\s*\)/gi, 'gen_random_uuid()');
+    code = code.replace(/\bLEN\s*\(/gi, 'LENGTH(');
+    code = code.replace(/\bSCOPE_IDENTITY\s*\(\s*\)/gi, 'lastval()');
+    code = code.replace(/\bSUSER_SNAME\s*\(\s*\)/gi, 'current_user');
+    code = code.replace(/\bSUSER_NAME\s*\(\s*\)/gi, 'current_user');
+    code = code.replace(/\bUSER_NAME\s*\(\s*\)/gi, 'current_user');
+    return code;
+  });
+
   // `INTO` is OPTIONAL in T-SQL's MERGE and REQUIRED in PostgreSQL's, so `MERGE [dbo].[T] AS tgt`
   // transpiles token-for-token into something PostgreSQL rejects at the target name rather than at
   // MERGE — `syntax error at or near "__mj"`, which points one token past the actual problem.
   // Only the bare form is rewritten; `MERGE INTO` is already correct and left alone. Anchored to
-  // statement position (start of line) so the word MERGE in prose — a migration's own header comment
-  // explaining "re-runnable: MERGE on fixed UUIDs" — is not rewritten into "MERGE INTO on fixed
-  // UUIDs". A `--`/`*` comment line cannot match either, since the anchor requires MERGE first.
-  sql = sql.replace(/^([ \t]*)MERGE[ \t]+(?!INTO\b)/gim, '$1MERGE INTO ');
-  return sql;
+  // statement position (start of line) on masked SQL so the word MERGE in prose, comments, or
+  // string literals is never rewritten.
+  const masked = maskNonCode(transformed);
+  const mergeRe = /^([ \t]*)MERGE[ \t]+(?!INTO\b)/gim;
+  const edits: Array<{ start: number; end: number; indent: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = mergeRe.exec(masked)) !== null) {
+    edits.push({ start: m.index, end: m.index + m[0].length, indent: m[1] });
+  }
+  if (edits.length === 0) return transformed;
+  let out = transformed;
+  for (let i = edits.length - 1; i >= 0; i--) {
+    const e = edits[i];
+    out = out.slice(0, e.start) + `${e.indent}MERGE INTO ` + out.slice(e.end);
+  }
+  return out;
 }
 
 /** @deprecated Use {@link ConvertCommonFunctions}. */

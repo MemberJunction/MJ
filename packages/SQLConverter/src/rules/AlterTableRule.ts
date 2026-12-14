@@ -1,5 +1,6 @@
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
 import { ConvertIdentifiers, RemoveCollate, ConvertCommonFunctions, TransformCodeOnly, RemoveNPrefix, ConvertBooleanLiteralComparisons, CollectBooleanColumnNames, QuoteConstraintNames, MakeDropDefaultConstraintIdempotent, AddNullsNotDistinct } from './ExpressionHelpers.js';
+import { ResolveType } from './TypeResolver.js';
 
 export class AlterTableRule implements IConversionRule {
   Name = 'AlterTableRule';
@@ -14,26 +15,25 @@ export class AlterTableRule implements IConversionRule {
     let result = ConvertIdentifiers(sql);
     result = RemoveCollate(result);
 
-    // Convert SQL Server types to PG types (for ALTER TABLE ADD COLUMN)
+    // Convert SQL Server types to PG types (code only, #5567)
     result = this.convertTypes(result);
 
-    // Remove CLUSTERED/NONCLUSTERED
-    result = result.replace(/\bCLUSTERED\b/gi, '');
-    result = result.replace(/\bNONCLUSTERED\b/gi, '');
-    // Remove ASC/DESC inside constraint column lists
-    result = result.replace(/(\([^)]*)\b(ASC|DESC)\b/gi, '$1');
-    // Remove ON [PRIMARY] filegroup
-    result = result.replace(/\bON\s+\[?PRIMARY\]?/gi, '');
-    result = result.replace(/\bON\s+"PRIMARY"/g, '');
-
+    // Remove SQL Server storage/ordering keywords and WITH [NO]CHECK prefix (code only, #5567).
     // T-SQL's WITH CHECK / WITH NOCHECK prefix on ADD CONSTRAINT says whether to validate
     // existing rows; PG expresses that as NOT VALID on the constraint itself (added below for
     // CHECK constraints), so the prefix is dropped. Anchored on the following ADD so the
-    // `WITH CHECK CHECK CONSTRAINT` enable form handled just below is left intact. Applies to
-    // every constraint kind — the pre-existing NOCHECK strip lived inside the FOREIGN KEY
-    // branch, so a `WITH CHECK ADD CONSTRAINT ... CHECK (...)` reached PG verbatim and failed
-    // with `syntax error at or near "WITH"`.
-    result = result.replace(/\bWITH\s+(?:NO)?CHECK\s+(?=ADD\b)/gi, '');
+    // `WITH CHECK CHECK CONSTRAINT` enable form handled just below is left intact.
+    result = TransformCodeOnly(result, (code) => {
+      code = code.replace(/\bCLUSTERED\b/gi, '');
+      code = code.replace(/\bNONCLUSTERED\b/gi, '');
+      // Remove ASC/DESC inside constraint column lists
+      code = code.replace(/(\([^)]*)\b(ASC|DESC)\b/gi, '$1');
+      // Remove ON [PRIMARY] filegroup
+      code = code.replace(/\bON\s+\[?PRIMARY\]?/gi, '');
+      code = code.replace(/\bON\s+"PRIMARY"/g, '');
+      code = code.replace(/\bWITH\s+(?:NO)?CHECK\s+(?=ADD\b)/gi, '');
+      return code;
+    });
 
     // ENABLE_CONSTRAINT: WITH CHECK CHECK CONSTRAINT → skip or just comment
     if (/WITH\s+CHECK\s+CHECK\s+CONSTRAINT/i.test(result)) {
@@ -41,12 +41,9 @@ export class AlterTableRule implements IConversionRule {
       return `-- Constraint enable (no-op in PostgreSQL)\n-- ${result.slice(0, 200)}\n`;
     }
 
-    // Convert ALTER COLUMN ... TYPE NOT NULL → ALTER COLUMN ... SET NOT NULL
-    result = this.convertAlterColumnNotNull(result);
-
-    // Convert ALTER COLUMN ... TYPE NULL → ALTER COLUMN ... DROP NOT NULL
-    // (mirror of convertAlterColumnNotNull above for the SQL-Server-allows-NULL-again form)
-    result = this.convertAlterColumnDropNotNull(result);
+    // Convert ALTER COLUMN <col> <type> [NOT NULL | NULL] →
+    // ALTER COLUMN "<col>" TYPE <pgtype>, ALTER COLUMN "<col>" SET/DROP NOT NULL (#5539, #3345)
+    result = this.convertAlterColumn(result);
 
     // Convert DEFAULT (val) FOR col → ALTER COLUMN col SET DEFAULT val
     result = this.convertDefaultFor(result);
@@ -74,7 +71,7 @@ export class AlterTableRule implements IConversionRule {
     // Make FK constraints DEFERRABLE INITIALLY DEFERRED
     if (/FOREIGN\s+KEY/i.test(result)) {
       // Remove WITH NOCHECK (PG doesn't support it)
-      result = result.replace(/\bWITH\s+NOCHECK\b/gi, '');
+      result = TransformCodeOnly(result, (code) => code.replace(/\bWITH\s+NOCHECK\b/gi, ''));
       // Attach DEFERRABLE INITIALLY DEFERRED to each FK clause's REFERENCES target.
       // It must NOT go at the end of the whole statement: a multi-clause
       // ALTER TABLE ... ADD (cols, FK, CHECK, ...) ends on a CHECK constraint, and
@@ -109,6 +106,10 @@ export class AlterTableRule implements IConversionRule {
     // unconditional `DROP CONSTRAINT "DF_..."` must become `DROP CONSTRAINT IF EXISTS "DF_..."`.
     result = MakeDropDefaultConstraintIdempotent(result);
 
+    // Dual-case DROP CONSTRAINT for mixed-case constraint names so baseline-era lowercase
+    // PostgreSQL constraints are removed cleanly too (#6252 item 4).
+    result = this.expandDualCaseDropConstraint(result);
+
     // Quote PascalCase column names inside FK/PK/UNIQUE column lists and REFERENCES(col)
     result = this.quoteConstraintColumns(result);
 
@@ -122,6 +123,10 @@ export class AlterTableRule implements IConversionRule {
 
     // A SQL Server UNIQUE constraint treats NULLs as equal; keep that on PostgreSQL (#5194).
     result = AddNullsNotDistinct(result);
+
+    // Prepend dependent-view drop DO $$ blocks for ALTER COLUMN ... TYPE and DROP COLUMN
+    // so PostgreSQL does not reject the column change due to dependent views (#5539, #3345).
+    result = this.prependDependentViewDropBlocks(result, context.Schema);
 
     result = result.trimEnd();
     if (!result.endsWith(';')) result += ';';
@@ -230,50 +235,64 @@ export class AlterTableRule implements IConversionRule {
     return result.join('');
   }
 
-  /** Convert SQL Server types to PostgreSQL equivalents */
+  /** Convert SQL Server types to PostgreSQL equivalents (code only, #5567) */
   private convertTypes(sql: string): string {
-    sql = sql.replace(/\bNVARCHAR\s*\(\s*MAX\s*\)/gi, 'TEXT');
-    sql = sql.replace(/\bNVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'VARCHAR($1)');
-    sql = sql.replace(/\bVARCHAR\s*\(\s*MAX\s*\)/gi, 'TEXT');
-    sql = sql.replace(/\bUNIQUEIDENTIFIER\b/gi, 'UUID');
-    sql = sql.replace(/(?<![\w"])BIT(?![\w"])/gi, 'BOOLEAN');
-    sql = sql.replace(/"BIT"/gi, 'BOOLEAN'); // Also handle bracket-quoted [BIT] → "BIT" from convertIdentifiers
-    sql = sql.replace(/\bDATETIMEOFFSET\b(?:\s*\(\s*\d+\s*\))?/gi, 'TIMESTAMPTZ');
-    sql = sql.replace(/\bDATETIME2?\b(?:\s*\(\s*\d+\s*\))?/gi, 'TIMESTAMPTZ');
-    sql = sql.replace(/\bSMALLDATETIME\b/gi, 'TIMESTAMPTZ');
-    sql = sql.replace(/\bTINYINT\b/gi, 'SMALLINT');
-    sql = sql.replace(/\bIMAGE\b/gi, 'BYTEA');
-    sql = sql.replace(/\bVARBINARY\s*\(\s*MAX\s*\)/gi, 'BYTEA');
-    sql = sql.replace(/\bMONEY\b/gi, 'NUMERIC(19,4)');
-    return sql;
+    return TransformCodeOnly(sql, (code) => {
+      code = code.replace(/(?<![\w.])"?NVARCHAR"?\s*\(\s*MAX\s*\)/gi, 'TEXT');
+      code = code.replace(/(?<![\w.])"?NVARCHAR"?\s*\(\s*(\d+)\s*\)/gi, 'VARCHAR($1)');
+      code = code.replace(/(?<![\w.])"?VARCHAR"?\s*\(\s*MAX\s*\)/gi, 'TEXT');
+      code = code.replace(/(?<![\w.])"?VARBINARY"?\s*\(\s*MAX\s*\)/gi, 'BYTEA');
+      code = code.replace(/(?<![\w"])UNIQUEIDENTIFIER(?![\w"])/gi, 'UUID');
+      code = code.replace(/(?<![\w"])BIT(?![\w"])/gi, 'BOOLEAN');
+      code = code.replace(/"BIT"/gi, 'BOOLEAN'); // Also handle bracket-quoted [BIT] → "BIT" from convertIdentifiers
+      // Clamp precision > 6 to 6; keep DATETIME2 table columns as TIMESTAMPTZ per MJ_OVERRIDES (#5539)
+      code = code.replace(/(?<![\w.])"?DATETIMEOFFSET"?\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) =>
+        `TIMESTAMPTZ(${Math.min(parseInt(n, 10), 6)})`
+      );
+      code = code.replace(/(?<![\w"])DATETIMEOFFSET(?![\w"])/gi, 'TIMESTAMPTZ');
+      code = code.replace(/(?<![\w.])"?DATETIME2"?\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) =>
+        `TIMESTAMPTZ(${Math.min(parseInt(n, 10), 6)})`
+      );
+      code = code.replace(/(?<![\w"])DATETIME2?(?![\w"])/gi, 'TIMESTAMPTZ');
+      code = code.replace(/(?<![\w"])SMALLDATETIME(?![\w"])/gi, 'TIMESTAMPTZ');
+      code = code.replace(/(?<![\w"])(TIMESTAMP(?:TZ)?|TIME)\s*\(\s*(\d+)\s*\)/gi, (_m, ty: string, n: string) =>
+        `${ty.toUpperCase()}(${Math.min(parseInt(n, 10), 6)})`
+      );
+      code = code.replace(/(?<![\w"])TINYINT(?![\w"])/gi, 'SMALLINT');
+      code = code.replace(/(?<![\w"])IMAGE(?![\w"])/gi, 'BYTEA');
+      code = code.replace(/(?<![\w"])MONEY(?![\w"])/gi, 'NUMERIC(19,4)');
+      return code;
+    });
   }
 
-  /** Convert SQL Server default functions and boolean literals to PostgreSQL equivalents */
+  /** Convert SQL Server default functions and boolean literals to PostgreSQL equivalents (code only, #5567) */
   private convertDefaults(sql: string): string {
-    sql = sql.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
-    sql = sql.replace(/\bGETDATE\s*\(\s*\)/gi, 'NOW()');
-    sql = sql.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-    sql = sql.replace(/\bSYSUTCDATETIME\s*\(\s*\)/gi, 'NOW()');
-    sql = sql.replace(/\bNEWSEQUENTIALID\s*\(\s*\)/gi, 'gen_random_uuid()');
-    sql = sql.replace(/\bNEWID\s*\(\s*\)/gi, 'gen_random_uuid()');
-    // SQL Server auth/user functions used as column defaults → PG current_user.
-    // (No-arg form only; PG has no user_name(id) equivalent.)
-    sql = sql.replace(/\bSUSER_SNAME\s*\(\s*\)/gi, 'current_user');
-    sql = sql.replace(/\bSUSER_NAME\s*\(\s*\)/gi, 'current_user');
-    sql = sql.replace(/\bUSER_NAME\s*\(\s*\)/gi, 'current_user');
-    // After BIT → BOOLEAN type conversion, DEFAULT 0/1 must become DEFAULT FALSE/TRUE.
-    // PG's BOOLEAN type does not accept integer literals as defaults. The DEFAULT may
-    // be separated from BOOLEAN by a NULL / NOT NULL clause and/or a named
-    // `CONSTRAINT <name>` clause, possibly spanning newlines (CodeGen and hand-written
-    // migrations emit inline named defaults on their own line, e.g.
-    // `AllowMemoryWrite BIT NOT NULL\n  CONSTRAINT DF_... DEFAULT 1`). Bound the gap to
-    // exactly those clauses (and optional wrapping parens on the value) so the match
-    // can never cross a comma into a different (e.g. integer) column's DEFAULT.
-    sql = sql.replace(
-      /\bBOOLEAN\b(\s+(?:(?:NOT\s+)?NULL\s+)?(?:CONSTRAINT\s+"?\w+"?\s+)?DEFAULT\s+\(*\s*)([01])(\s*\)*)/gi,
-      (_m, pre: string, val: string, post: string) => `BOOLEAN${pre}${val === '1' ? 'TRUE' : 'FALSE'}${post}`,
-    );
-    return sql;
+    return TransformCodeOnly(sql, (code) => {
+      code = code.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
+      code = code.replace(/\bGETDATE\s*\(\s*\)/gi, 'NOW()');
+      code = code.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+      code = code.replace(/\bSYSUTCDATETIME\s*\(\s*\)/gi, 'NOW()');
+      code = code.replace(/\bNEWSEQUENTIALID\s*\(\s*\)/gi, 'gen_random_uuid()');
+      code = code.replace(/\bNEWID\s*\(\s*\)/gi, 'gen_random_uuid()');
+      // SQL Server auth/user functions used as column defaults → PG current_user.
+      // (No-arg form only; PG has no user_name(id) equivalent.)
+      code = code.replace(/\bSUSER_SNAME\s*\(\s*\)/gi, 'current_user');
+      code = code.replace(/\bSUSER_NAME\s*\(\s*\)/gi, 'current_user');
+      code = code.replace(/\bUSER_NAME\s*\(\s*\)/gi, 'current_user');
+      // After BIT → BOOLEAN type conversion, DEFAULT 0/1 must become DEFAULT FALSE/TRUE.
+      // PG's BOOLEAN type does not accept integer literals as defaults. The DEFAULT may
+      // be separated from BOOLEAN by a NULL / NOT NULL clause and/or a named
+      // `CONSTRAINT <name>` clause, possibly spanning newlines (CodeGen and hand-written
+      // migrations emit inline named defaults on their own line, e.g.
+      // `AllowMemoryWrite BIT NOT NULL\n  CONSTRAINT DF_... DEFAULT 1`). Bound the gap to
+      // exactly those clauses (and optional wrapping parens on the value) so the match
+      // can never cross a comma into a different (e.g. integer) column's DEFAULT.
+      code = code.replace(
+        /\bBOOLEAN\b(\s+(?:(?:NOT\s+)?NULL\s+)?(?:CONSTRAINT\s+"?\w+"?\s+)?DEFAULT\s+\(*\s*)([01])(\s*\)*)/gi,
+        (_m, pre: string, val: string, post: string) => `BOOLEAN${pre}${val === '1' ? 'TRUE' : 'FALSE'}${post}`,
+      );
+      return code;
+    });
   }
 
   /**
@@ -296,35 +315,82 @@ export class AlterTableRule implements IConversionRule {
   }
 
   /**
-   * Convert ALTER COLUMN col TYPE NOT NULL → ALTER COLUMN "col" SET NOT NULL
-   * SQL Server: ALTER TABLE t ALTER COLUMN col TYPE NOT NULL
-   * PostgreSQL: ALTER TABLE t ALTER COLUMN "col" SET NOT NULL
+   * Convert T-SQL `ALTER COLUMN <col> <type> [NOT NULL | NULL]` into PostgreSQL's
+   * two-clause form emitting BOTH type and nullability (#5539, #3345):
+   *   `ALTER COLUMN "<col>" TYPE <pgtype>, ALTER COLUMN "<col>" SET NOT NULL`
+   *   `ALTER COLUMN "<col>" TYPE <pgtype>, ALTER COLUMN "<col>" DROP NOT NULL`
+   *
+   * Supports multi-word PostgreSQL types (`DOUBLE PRECISION`, `CHARACTER VARYING(n)`,
+   * `TIMESTAMP [WITH|WITHOUT] TIME ZONE`, `TIME [WITH|WITHOUT] TIME ZONE`) without
+   * truncating them, and honors T-SQL's default-to-nullable rule when NULL/NOT NULL
+   * is omitted. Leaves native PG `ALTER COLUMN ... SET/DROP/TYPE/...` untouched.
    */
-  private convertAlterColumnNotNull(sql: string): string {
-    // After convertIdentifiers, types may be quoted: "nvarchar"(100), "UUID", etc.
-    // Match both quoted and unquoted type names.
-    const typePattern = '"?\\w+"?(?:\\s*\\([^)]*\\))?';
-
-    // T-SQL: ALTER COLUMN col TYPE NOT NULL → PG: ALTER COLUMN "col" SET NOT NULL
-    let result = sql.replace(
-      new RegExp(`ALTER\\s+COLUMN\\s+("?\\w+"?)\\s+${typePattern}\\s+NOT\\s+NULL`, 'gi'),
-      (_match, col: string) => {
-        const quotedCol = col.startsWith('"') ? col : `"${col}"`;
-        return `ALTER COLUMN ${quotedCol} SET NOT NULL`;
-      }
+  private convertAlterColumn(sql: string): string {
+    const multiWordTypes = [
+      'DOUBLE\\s+PRECISION',
+      'CHARACTER\\s+VARYING(?:\\s*\\(\\s*\\d+\\s*\\))?',
+      'TIMESTAMP(?:\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(?:OUT)?\\s+TIME\\s+ZONE',
+      'TIME(?:\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(?:OUT)?\\s+TIME\\s+ZONE',
+      'BIT\\s+VARYING(?:\\s*\\(\\s*\\d+\\s*\\))?',
+    ].join('|');
+    const singleWordType = '"?[A-Za-z_]\\w*"?(?:\\s*\\(\\s*(?:MAX|\\d+(?:\\s*,\\s*\\d+)?)\\s*\\))?';
+    const alterColRe = new RegExp(
+      `\\bALTER\\s+COLUMN\\s+("?\\w+"?)\\s+(?!(?:SET|DROP|TYPE|ADD|RESTART|RENAME)\\b)(${multiWordTypes}|${singleWordType})(?:\\s+(NOT\\s+NULL|NULL)\\b)?(?=\\s*(?:[;,]|$))`,
+      'gi',
     );
 
-    // T-SQL: ALTER COLUMN col TYPE NULL → PG: ALTER COLUMN "col" DROP NOT NULL
-    // (T-SQL requires repeating the type when changing nullability; PG just uses DROP NOT NULL)
-    result = result.replace(
-      new RegExp(`ALTER\\s+COLUMN\\s+("?\\w+"?)\\s+${typePattern}\\s+NULL\\b(?!\\s*,)`, 'gi'),
-      (_match, col: string) => {
+    return TransformCodeOnly(sql, (code) =>
+      code.replace(alterColRe, (_match, col: string, rawType: string, nullability?: string) => {
         const quotedCol = col.startsWith('"') ? col : `"${col}"`;
-        return `ALTER COLUMN ${quotedCol} DROP NOT NULL`;
-      }
+        const pgType = this.normalizeAlterColumnType(rawType);
+        const nullClause = nullability && /^NOT\s+NULL$/i.test(nullability)
+          ? 'SET NOT NULL'
+          : 'DROP NOT NULL';
+        return `ALTER COLUMN ${quotedCol} TYPE ${pgType}, ALTER COLUMN ${quotedCol} ${nullClause}`;
+      })
     );
+  }
 
-    return result;
+  /**
+   * Normalize a captured ALTER COLUMN type token (quoted or unquoted, single-word
+   * or multi-word PG type) to its canonical PostgreSQL type string with precision clamping.
+   */
+  private normalizeAlterColumnType(rawType: string): string {
+    const compact = rawType.trim().replace(/\s+/g, ' ');
+
+    // Multi-word PG types: preserve full type name and clamp timestamp/time precision > 6
+    if (/^DOUBLE PRECISION$/i.test(compact)) return 'DOUBLE PRECISION';
+    const charVarMatch = compact.match(/^CHARACTER VARYING(?:\s*\(\s*(\d+)\s*\))?$/i);
+    if (charVarMatch) {
+      return charVarMatch[1] ? `CHARACTER VARYING(${charVarMatch[1]})` : 'CHARACTER VARYING';
+    }
+    const tzMultiMatch = compact.match(/^(TIMESTAMP|TIME)(?:\s*\(\s*(\d+)\s*\))?\s+(WITH(?:OUT)? TIME ZONE)$/i);
+    if (tzMultiMatch) {
+      const base = tzMultiMatch[1].toUpperCase();
+      const prec = tzMultiMatch[2] ? `(${Math.min(parseInt(tzMultiMatch[2], 10), 6)})` : '';
+      const tz = tzMultiMatch[3].toUpperCase();
+      return `${base}${prec} ${tz}`;
+    }
+    const bitVarMatch = compact.match(/^BIT VARYING(?:\s*\(\s*(\d+)\s*\))?$/i);
+    if (bitVarMatch) {
+      return bitVarMatch[1] ? `BIT VARYING(${bitVarMatch[1]})` : 'BIT VARYING';
+    }
+
+    // Strip quotes around single-word type names produced by ConvertIdentifiers (e.g. "nvarchar"(20))
+    const unquoted = compact.replace(/^"([^"]+)"/, '$1');
+
+    // Clamp precision > 6 on timestamp/time/datetime2/datetimeoffset types
+    const precMatch = unquoted.match(/^(DATETIME2|DATETIMEOFFSET|TIMESTAMPTZ|TIMESTAMP|TIME)\s*\(\s*(\d+)\s*\)$/i);
+    if (precMatch) {
+      const base = precMatch[1].toUpperCase();
+      const clamped = Math.min(parseInt(precMatch[2], 10), 6);
+      if (base === 'DATETIME2' || base === 'DATETIMEOFFSET' || base === 'TIMESTAMPTZ') {
+        return `TIMESTAMPTZ(${clamped})`;
+      }
+      return `${base}(${clamped})`;
+    }
+
+    return ResolveType(unquoted);
   }
 
   /**
@@ -456,23 +522,113 @@ export class AlterTableRule implements IConversionRule {
   }
 
   /**
-   * Convert ALTER COLUMN col TYPE NULL → ALTER COLUMN "col" DROP NOT NULL.
-   * SQL Server: `ALTER TABLE t ALTER COLUMN col TYPE NULL` (re-allows NULLs)
-   * PostgreSQL: `ALTER TABLE t ALTER COLUMN "col" DROP NOT NULL`
-   *
-   * Mirror of convertAlterColumnNotNull above which handles the NOT NULL form.
-   * Without this rule, the literal `ALTER COLUMN col TYPE NULL` reaches PG and
-   * raises a syntax error (PG has no `TYPE NULL` form — nullability is a
-   * separate clause).
+   * Expand mixed-case `DROP CONSTRAINT` into a dual-case idempotent drop (#6252 item 4):
+   *   `DROP CONSTRAINT "CK_Foo_Bar"` →
+   *   `DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar`
+   * Baseline-era PostgreSQL migrations created unquoted constraints folded to lowercase;
+   * dropping both casings ensures clean removal regardless of which era created it.
+   * Already-lowercase constraint names are left as a single drop.
    */
-  private convertAlterColumnDropNotNull(sql: string): string {
-    return sql.replace(
-      /ALTER\s+COLUMN\s+("?\w+"?)\s+\w+(?:\s*\([^)]*\))?\s+NULL\b/gi,
-      (_match, col: string) => {
-        const quotedCol = col.startsWith('"') ? col : `"${col}"`;
-        return `ALTER COLUMN ${quotedCol} DROP NOT NULL`;
-      }
+  private expandDualCaseDropConstraint(sql: string): string {
+    return TransformCodeOnly(sql, (code) =>
+      code.replace(
+        /\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_]\w*))(\s+(?:CASCADE|RESTRICT))?(?!\s*,\s*DROP\s+CONSTRAINT\s+IF\s+EXISTS\b)/gi,
+        (match, quotedName: string | undefined, bareName: string | undefined, suffix: string | undefined) => {
+          const name = quotedName ?? bareName ?? '';
+          const lower = name.toLowerCase();
+          if (!name || name === lower) return match;
+          const tail = suffix ?? '';
+          return `DROP CONSTRAINT IF EXISTS "${name}"${tail}, DROP CONSTRAINT IF EXISTS ${lower}${tail}`;
+        }
+      )
     );
+  }
+
+  /**
+   * For `ALTER TABLE s."T" DROP COLUMN "C"` and `ALTER TABLE s."T" ALTER COLUMN "C" TYPE ...`,
+   * prepend a `DO $$` block that discovers views depending on `(T, C)` via `pg_depend`/`pg_rewrite`/
+   * `pg_class`/`pg_attribute`, emits a `RAISE WARNING` for any functions depending on those views,
+   * and drops the dependent views with `DROP VIEW IF EXISTS %I.%I CASCADE` so PostgreSQL permits
+   * the column type change or column drop (#5539 AC 5, #3345 Tier 2 item 2).
+   */
+  private prependDependentViewDropBlocks(sql: string, defaultSchema: string): string {
+    const statements = this.splitTopLevelStatements(sql);
+    const rebuilt = statements.map((stmt) => {
+      const tableMatch = stmt.match(
+        /\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?:"([^"]+)"|([\w${}:]+))\.)?(?:"([^"]+)"|([A-Za-z_]\w*))/i
+      );
+      if (!tableMatch) return stmt;
+
+      const schema = tableMatch[1] ?? tableMatch[2] ?? defaultSchema;
+      const table = tableMatch[3] ?? tableMatch[4];
+      if (!table) return stmt;
+
+      const cols = new Set<string>();
+      const alterTypeRe = /\bALTER\s+COLUMN\s+(?:"([^"]+)"|([A-Za-z_]\w*))\s+TYPE\b/gi;
+      let m: RegExpExecArray | null;
+      while ((m = alterTypeRe.exec(stmt)) !== null) {
+        const col = m[1] ?? m[2];
+        if (col) cols.add(col);
+      }
+      const dropColRe = /\bDROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_]\w*))/gi;
+      while ((m = dropColRe.exec(stmt)) !== null) {
+        const col = m[1] ?? m[2];
+        if (col) cols.add(col);
+      }
+
+      if (cols.size === 0) return stmt;
+
+      const block = this.buildDependentViewDropDoBlock(schema, table, [...cols]);
+      const trimmedStmt = stmt.trimStart();
+      return `${block}\n${trimmedStmt}`;
+    });
+
+    return rebuilt.join('\n');
+  }
+
+  /** Build the `DO $$` block that drops views depending on the target table column(s). */
+  private buildDependentViewDropDoBlock(schema: string, table: string, columns: string[]): string {
+    const esc = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+    const colPredicate = columns.length === 1
+      ? `a.attname = ${esc(columns[0])}`
+      : `a.attname IN (${columns.map(esc).join(', ')})`;
+
+    return [
+      'DO $$',
+      'DECLARE',
+      '  v_rec RECORD;',
+      '  v_fn RECORD;',
+      'BEGIN',
+      '  FOR v_rec IN',
+      '    SELECT DISTINCT vn.nspname AS view_schema, vc.relname AS view_name, vc.reltype AS view_reltype',
+      '    FROM pg_catalog.pg_depend d',
+      '    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid',
+      "    JOIN pg_catalog.pg_class vc ON vc.oid = r.ev_class AND vc.relkind = 'v'",
+      '    JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace',
+      '    JOIN pg_catalog.pg_class tc ON tc.oid = d.refobjid',
+      '    JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace',
+      '    JOIN pg_catalog.pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid',
+      `    WHERE tn.nspname = ${esc(schema)}`,
+      `      AND tc.relname = ${esc(table)}`,
+      `      AND ${colPredicate}`,
+      "      AND d.deptype = 'n'",
+      '  LOOP',
+      '    FOR v_fn IN',
+      '      SELECT DISTINCT fn.nspname AS func_schema, p.proname AS func_name',
+      '      FROM pg_catalog.pg_depend fd',
+      '      JOIN pg_catalog.pg_proc p ON p.oid = fd.objid',
+      '      JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace',
+      "      WHERE fd.classid = 'pg_catalog.pg_proc'::regclass",
+      '        AND fd.refobjid = v_rec.view_reltype',
+      "        AND fd.deptype = 'n'",
+      '    LOOP',
+      "      RAISE WARNING 'Dropping dependent view %.% cascades to function %.%',",
+      '        v_rec.view_schema, v_rec.view_name, v_fn.func_schema, v_fn.func_name;',
+      '    END LOOP;',
+      "    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', v_rec.view_schema, v_rec.view_name);",
+      '  END LOOP;',
+      'END $$;',
+    ].join('\n');
   }
 
   /**
@@ -486,12 +642,25 @@ export class AlterTableRule implements IConversionRule {
    * second alone.
    */
   private convertMultiColumnAdd(sql: string): string {
-    // Split the batch into top-level statements (separated by ;)
+    // Split the batch into top-level statements (separated by ; or adjacent ALTER TABLE)
     const statements = this.splitTopLevelStatements(sql);
     if (statements.length <= 1) {
       return this.convertSingleAlterTableAdd(sql);
     }
-    return statements.map(s => this.convertSingleAlterTableAdd(s)).join('');
+    return statements
+      .map((s, idx) => {
+        const trailingWs = s.match(/(\s*)$/)?.[1] ?? '';
+        const converted = this.convertSingleAlterTableAdd(s);
+        const isLast = idx === statements.length - 1;
+        if (!isLast && !/;\s*$/.test(converted)) {
+          return `${converted.trimEnd()};${trailingWs || '\n'}`;
+        }
+        if (trailingWs.includes('\n') && !/\n\s*$/.test(converted)) {
+          return `${converted}${trailingWs}`;
+        }
+        return converted;
+      })
+      .join('');
   }
 
   /**
@@ -566,8 +735,23 @@ export class AlterTableRule implements IConversionRule {
     let current = '';
     let depth = 0;
     let inString = false;
+    let inLineComment = false;
+    let inBlockComment = false;
     for (let i = 0; i < sql.length; i++) {
       const ch = sql[i];
+      if (inLineComment) {
+        current += ch;
+        if (ch === '\n') inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        current += ch;
+        if (ch === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          current += sql[++i];
+          inBlockComment = false;
+        }
+        continue;
+      }
       if (inString) {
         current += ch;
         if (ch === "'" && i + 1 < sql.length && sql[i + 1] === "'") {
@@ -577,9 +761,29 @@ export class AlterTableRule implements IConversionRule {
         }
         continue;
       }
+      if (ch === '-' && i + 1 < sql.length && sql[i + 1] === '-') {
+        inLineComment = true;
+        current += ch;
+        continue;
+      }
+      if (ch === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+        inBlockComment = true;
+        current += ch;
+        continue;
+      }
       if (ch === "'") { inString = true; current += ch; continue; }
       if (ch === '(') { depth++; current += ch; continue; }
       if (ch === ')') { depth--; current += ch; continue; }
+      // Split adjacent semicolon-less ALTER TABLE statements at depth 0 (#6252 item 5)
+      if (ch === '\n' && depth === 0 && /\bALTER\s+TABLE\b/i.test(current)) {
+        const rest = sql.slice(i + 1);
+        if (/^[ \t]*ALTER[ \t]+TABLE\b/i.test(rest)) {
+          current += ch;
+          parts.push(current);
+          current = '';
+          continue;
+        }
+      }
       current += ch;
       if (ch === ';' && depth === 0) {
         parts.push(current);

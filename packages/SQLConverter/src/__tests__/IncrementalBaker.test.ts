@@ -281,17 +281,66 @@ describe('IncrementalBaker', () => {
       const db = new FakeDB(capturedFor);
       const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
       const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIAgentRun] ADD LastHeartbeatAt DATETIMEOFFSET NULL;', ['MJ: AI Agent Runs']);
-      const committed = '-- committed pg.sql for V1\nCREATE OR REPLACE VIEW __mj."vwAIAgentRuns" AS SELECT 1;';
+      const committed =
+        '-- MemberJunction PostgreSQL Migration\n' +
+        '-- Converted from SQL Server using TypeScript conversion pipeline\n' +
+        'CREATE OR REPLACE VIEW __mj."vwAIAgentRuns" AS SELECT 1;';
 
       const r = await baker.bakeMigration(sql, 'V1__Heartbeat.sql', committed);
 
       expect(r.mode).toBe('baked');
       // working DB advanced via the COMMITTED file, not the transpiled hand body
       expect(db.applied).toContain(committed);
-      expect(db.applied.some((s) => s.includes('LastHeartbeatAt') && !s.includes('committed pg.sql'))).toBe(false);
+      expect(db.applied.some((s) => s.includes('LastHeartbeatAt') && !s.includes('MemberJunction PostgreSQL Migration'))).toBe(false);
       // captured native codegen still assembled into the output
       expect(r.pgSQL).toContain('CodeGen (native PG, baked)');
       expect(db.calls.filter((c) => c.startsWith('capture:'))).toEqual(['capture:MJ: AI Agent Runs']);
+    });
+
+    it('preserves a 100% hand-authored .pg.sql untouched even when fresh transpile has zero gaps (#3345 item 4)', async () => {
+      const db = new FakeDB(capturedFor);
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIAgentRun] ADD LastHeartbeatAt DATETIMEOFFSET NULL;', ['MJ: AI Agent Runs']);
+      const handAuthored = '-- Custom hand-authored PostgreSQL migration\nALTER TABLE __mj."AIAgentRun" ADD COLUMN IF NOT EXISTS "LastHeartbeatAt" TIMESTAMPTZ NULL;';
+
+      const r = await baker.BakeMigration(sql, 'V1__Heartbeat.sql', handAuthored);
+
+      expect(r.mode).toBe('preserved');
+      expect(r.pgSQL).toBe(handAuthored);
+      expect(db.applied).toContain(handAuthored);
+      expect(db.calls.some((c) => c.startsWith('capture:'))).toBe(false);
+    });
+
+    it('skips empty captureEntity outputs so no blank CodeGen block is added (#6252 item 3)', async () => {
+      const db = new FakeDB((name) =>
+        name === 'MJ: AI Agents'
+          ? { sql: '-- Generated at: 2026-06-18T18:30:28.355Z\n   ', permissionsSQL: '' }
+          : capturedFor(name)
+      );
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIPromptRun] ADD CacheHit BIT NULL;', [
+        'MJ: AI Agents',
+        'MJ: AI Prompt Runs',
+      ]);
+
+      const r = await baker.BakeMigration(sql, 'V2__Cache.sql');
+
+      expect(r.mode).toBe('baked');
+      expect(r.pgSQL).toContain('vwMJAIPromptRunss');
+      // Only one non-empty CodeGen block should follow the CodeGen header (no leading blank block)
+      const afterHeader = r.pgSQL.split('-- ===================== CodeGen (native PG, baked) =====================')[1];
+      expect(afterHeader).toMatch(/^\n\n-- =+/);
+    });
+
+    it('omits the CodeGen section header completely when every entity capture is empty', async () => {
+      const db = new FakeDB(() => ({ sql: '', permissionsSQL: '' }));
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIPromptRun] ADD CacheHit BIT NULL;', ['MJ: AI Agents']);
+
+      const r = await baker.BakeMigration(sql, 'V2__EmptyCapture.sql');
+
+      expect(r.mode).toBe('baked');
+      expect(r.pgSQL).not.toContain('CodeGen (native PG, baked)');
     });
 
     it('preserves the committed file (mode=preserved) when the migration has transpile gaps', async () => {

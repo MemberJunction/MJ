@@ -272,3 +272,38 @@ END`)).toMatch(/^-- NEEDS HAND AUTHORING: GUARDED GRANT/);
     expect(convert('GRANT SELECT ON [__mj].[vwFoo] TO [cdp_UI]')).toBe('GRANT SELECT ON __mj."vwFoo" TO "cdp_UI";\n');
   });
 });
+
+describe('GrantRule — EXEC shorthand, REVOKE FROM, placeholders, unbracketed names (#3345 item 3)', () => {
+  it('converts GRANT EXEC ON (shorthand) to GRANT EXECUTE ON FUNCTION', () => {
+    expect(convert('GRANT EXEC ON [__mj].[spCreateList] TO [cdp_UI]')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO "cdp_UI";\n'
+    );
+    expect(convert('GRANT EXEC ON __mj.spCreateList TO cdp_UI')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO cdp_UI;\n'
+    );
+  });
+
+  it('quotes unbracketed mixed-case function names in GRANT EXECUTE and REVOKE EXECUTE ... FROM', () => {
+    expect(convert('GRANT EXECUTE ON __mj.spCreateList TO cdp_UI')).toBe(
+      'GRANT EXECUTE ON FUNCTION __mj."spCreateList" TO cdp_UI;\n'
+    );
+    expect(convert('REVOKE EXECUTE ON __mj.spCreateList FROM cdp_UI')).toBe(
+      'REVOKE EXECUTE ON FUNCTION __mj."spCreateList" FROM cdp_UI;\n'
+    );
+  });
+
+  it('supports ${flyway:defaultSchema} and ${mjSchema} schema placeholders', () => {
+    expect(convert('GRANT EXECUTE ON ${flyway:defaultSchema}.spCreateList TO [cdp_UI]')).toBe(
+      'GRANT EXECUTE ON FUNCTION ${flyway:defaultSchema}."spCreateList" TO "cdp_UI";\n'
+    );
+    expect(convert('REVOKE EXEC ON ${flyway:defaultSchema}.spCreateList FROM [cdp_UI]')).toBe(
+      'REVOKE EXECUTE ON FUNCTION ${flyway:defaultSchema}."spCreateList" FROM "cdp_UI";\n'
+    );
+    expect(convert('GRANT SELECT ON ${mjSchema}.vwEntities TO [cdp_UI]')).toBe(
+      'GRANT SELECT ON ${mjSchema}."vwEntities" TO "cdp_UI";\n'
+    );
+    expect(convert('REVOKE SELECT ON SCHEMA::${flyway:defaultSchema} FROM PUBLIC')).toBe(
+      'REVOKE SELECT ON ALL TABLES IN SCHEMA ${flyway:defaultSchema} FROM PUBLIC;\n'
+    );
+  });
+});

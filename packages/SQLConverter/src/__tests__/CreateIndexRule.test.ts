@@ -219,4 +219,14 @@ describe('CreateIndexRule — index names and ASC/DESC columns (issue #5567)', (
     expect(convert('CREATE UNIQUE INDEX [UX_a] ON [dbo].[t] (id DESC, code)').trim())
       .toBe('CREATE UNIQUE INDEX "UX_a" ON dbo."t" (id DESC, code) NULLS NOT DISTINCT;');
   });
+
+  it('coerces unparenthesized boolean comparisons in filtered index WHERE clauses (#5194)', () => {
+    const ctx = CreateConversionContext('tsql', 'postgres');
+    ctx.TableColumns.set('Item', new Map([['IsActive', 'BOOLEAN'], ['Priority', 'INTEGER']]));
+    const sql = 'CREATE UNIQUE INDEX [UX_Item_Key] ON [__mj].[Item] ([Code]) INCLUDE ([Name]) WHERE [IsActive] = 1 AND [Priority] = 1';
+    const out = rule.PostProcess!(sql, sql, ctx).trim();
+    expect(out).toBe(
+      'CREATE UNIQUE INDEX "UX_Item_Key" ON __mj."Item" ("Code") INCLUDE ("Name") NULLS NOT DISTINCT WHERE "IsActive" = TRUE AND "Priority" = 1;'
+    );
+  });
 });

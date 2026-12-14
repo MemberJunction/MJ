@@ -8,6 +8,7 @@ import { MJPostgresTranspiler } from '@memberjunction/sqlglot-ts';
 import type { BitColumnRef } from '@memberjunction/sqlglot-ts';
 // Type-only: erased at runtime so a non-bake CLI invocation never loads the heavy codegen graph.
 import type { DataSourceResult } from '@memberjunction/codegen-lib';
+import { CaptureEntityForBake, FindLatestBaselineAcrossEras, ValidateTranspileTimeout } from './convert.js';
 
 /**
  * Re-bake the post-baseline PG migration set with INLINE NATIVE CodeGen (Path C), so the set
@@ -30,6 +31,44 @@ import type { DataSourceResult } from '@memberjunction/codegen-lib';
 export function DecideRebakeWrites(args: { file?: string; write: boolean; dryRun: boolean }): boolean {
   if (args.dryRun) return false;
   return Boolean(args.file) || args.write;
+}
+
+/**
+ * Find the highest `B<version>__….pg.sql` baseline version key (`B<version>`) for `outputDir`
+ * (#3345 item 1). Checks `outputDir` first; when no `B*.pg.sql` exists directly in `outputDir`
+ * and `outputDir` is a `v<N>` era folder (e.g. `migrations-pg/v6`), inspects sibling `v*` era
+ * folders under its parent in numeric era order (e.g. `migrations-pg/v5`).
+ */
+export function FindLatestPgBaselineFloor(outputDir: string): string | undefined {
+  const pgBaselinesIn = (dir: string): string[] => {
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((f) => /^B\d.*\.pg\.sql$/.test(f)).sort();
+  };
+
+  const local = pgBaselinesIn(outputDir);
+  if (local.length > 0) {
+    return local[local.length - 1].split('__')[0];
+  }
+
+  const resolved = path.resolve(outputDir);
+  if (!/^v(\d+)$/.test(path.basename(resolved))) return undefined;
+
+  const parent = path.dirname(resolved);
+  if (!fs.existsSync(parent)) return undefined;
+
+  const siblings = fs
+    .readdirSync(parent, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^v(\d+)$/.test(entry.name))
+    .sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)))
+    .map((entry) => path.join(parent, entry.name));
+
+  const acrossEras: string[] = [];
+  for (const dir of siblings) {
+    acrossEras.push(...pgBaselinesIn(dir));
+  }
+  acrossEras.sort();
+  const latest = acrossEras.at(-1);
+  return latest ? latest.split('__')[0] : undefined;
 }
 
 export default class MigrateRebake extends Command {
@@ -68,10 +107,16 @@ export default class MigrateRebake extends Command {
       description: 'Without --file: write the re-baked files. Without it, a full re-bake is a dry run.',
       default: false,
     }),
+    'transpile-timeout': Flags.integer({
+      description:
+        'Timeout in milliseconds for each Python sqlglot transpile invocation (overrides MJ_SQLGLOT_TIMEOUT_MS, default 120000)',
+    }),
   };
 
   async run(): Promise<void> {
     const { flags } = await this.parse(MigrateRebake);
+    const timeoutErr = ValidateTranspileTimeout(flags['transpile-timeout']);
+    if (timeoutErr) this.error(timeoutErr);
     const sourceDir = path.resolve(flags['source-dir']);
     const outputDir = path.resolve(flags['output-dir']);
     if (!fs.existsSync(sourceDir)) this.error(`Source directory not found: ${sourceDir}`);
@@ -98,7 +143,7 @@ export default class MigrateRebake extends Command {
     }
     this.log(`${migrations.length} post-baseline migration(s) to re-bake.\n`);
 
-    const transpiler = await this.buildTranspiler(sourceDir);
+    const transpiler = await this.buildTranspiler(sourceDir, flags['transpile-timeout']);
     const { baker, dispose } = await this.buildBaker(transpiler, flags.schema, flags['core-schema']);
 
     const summary = { baked: [] as string[], preserved: [] as string[], skipped: [] as string[] };
@@ -151,11 +196,11 @@ export default class MigrateRebake extends Command {
     process.exit(0);
   }
 
-  /** Highest `B<version>__...` baseline in the output dir → its version key is the floor. */
+  /** Highest `B<version>__...` baseline in output-dir (or sibling `v*` eras) → its version key is the floor. */
   private latestBaselineFloor(outputDir: string): string {
-    const baselines = fs.readdirSync(outputDir).filter((f) => /^B\d.*\.pg\.sql$/.test(f)).sort();
-    if (baselines.length === 0) this.error('No baseline (B*.pg.sql) found in output-dir; pass --baseline-floor.');
-    return baselines[baselines.length - 1].split('__')[0]; // e.g. "B202605291452" → compared lexically below
+    const floor = FindLatestPgBaselineFloor(outputDir);
+    if (!floor) this.error('No baseline (B*.pg.sql) found in output-dir (or sibling v* directories); pass --baseline-floor.');
+    return floor;
   }
 
   /** SS V-migrations whose version key sorts strictly after the floor (committed order). */
@@ -177,24 +222,24 @@ export default class MigrateRebake extends Command {
     return fs.existsSync(pgOnly) ? pgOnly : null;
   }
 
-  /** AST transpiler with the cross-file BIT-column registry from the baselines (see convert.ts). */
-  private async buildTranspiler(sourceDir: string): Promise<MJPostgresTranspiler> {
-    const probe = new MJPostgresTranspiler();
+  /** AST transpiler with the cross-file BIT-column registry from the latest baseline (see convert.ts). */
+  private async buildTranspiler(sourceDir: string, timeoutMs?: number): Promise<MJPostgresTranspiler> {
+    const probe = new MJPostgresTranspiler({ timeoutMs });
     try {
       await probe.preflight();
     } catch (err) {
       this.error(err instanceof Error ? err.message : String(err));
     }
-    const baselines = fs.readdirSync(sourceDir).filter((f) => /^B\d.*\.sql$/.test(f) && !f.endsWith('.pg.sql') && !f.endsWith('.pg-only.sql')).sort();
+    const latestBaseline = FindLatestBaselineAcrossEras(sourceDir);
     const bitColumns: BitColumnRef[] = [];
-    for (const b of baselines) {
+    if (latestBaseline) {
       try {
-        bitColumns.push(...(await probe.collectBitColumns(fs.readFileSync(path.join(sourceDir, b), 'utf8'))));
+        bitColumns.push(...(await probe.collectBitColumns(fs.readFileSync(latestBaseline.fullPath, 'utf8'))));
       } catch (err) {
-        this.warn(`Bit-column collection failed for ${b}: ${err instanceof Error ? err.message : String(err)}`);
+        this.warn(`Bit-column collection failed for ${latestBaseline.file}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return new MJPostgresTranspiler({ extraBitColumns: bitColumns });
+    return new MJPostgresTranspiler({ extraBitColumns: bitColumns, timeoutMs });
   }
 
   /**
@@ -245,19 +290,27 @@ export default class MigrateRebake extends Command {
         );
       },
       refreshMetadata: async () => { await ds.provider.Refresh(); },
-      captureEntity: async (name: string) => {
-        const entity = ds.provider.EntityByName(name);
-        if (!entity) throw new Error(`migrate rebake: entity not found in working-DB metadata: ${name}`);
-        const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
-          pool: ds.connection,
-          entity,
-          directory: os.tmpdir(),
-          onlyPermissions: false,
-          writeFiles: false,
-          skipExecution: true, // READ-ONLY: capture only; the committed file advances the working DB
-        });
-        return { sql: r.sql ?? '', permissionsSQL: r.permissionsSQL ?? '' };
-      },
+      captureEntity: async (name: string) =>
+        CaptureEntityForBake({
+          name,
+          lookup: (n) => ds.provider.EntityByName(n),
+          refreshMetadata: async () => {
+            await ds.provider.Refresh();
+          },
+          warn: (msg) => this.warn(msg),
+          context: 'migrate rebake',
+          capture: async (entity) => {
+            const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
+              pool: ds.connection,
+              entity,
+              directory: os.tmpdir(),
+              onlyPermissions: false,
+              writeFiles: false,
+              skipExecution: true, // READ-ONLY: capture only; the committed file advances the working DB
+            });
+            return { sql: r.sql ?? '', permissionsSQL: r.permissionsSQL ?? '' };
+          },
+        }),
       // Only exercised for baseline bakes (rebake advances via committedPgSql, not this path);
       // the same target-schema selection as `migrate convert --bake-codegen` (issue #5364).
       listBakeableEntities: async (targetSchema: string) =>

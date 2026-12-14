@@ -953,7 +953,96 @@ describe('convertMigration — sp_refreshview warnings (issue #5649)', () => {
       "V5__Size.sql: sp_refreshview '${flyway:defaultSchema}.vwWidgets' has no PostgreSQL equivalent; rebuild the view with CREATE OR REPLACE VIEW so it carries the new columns",
       "V5__Size.sql: sp_refreshview '${flyway:defaultSchema}.vwGadgets' has no PostgreSQL equivalent; rebuild the view with CREATE OR REPLACE VIEW so it carries the new columns",
     ]);
+    // Issue #6538 item 1: warnings also appear as `-- WARNING:` comments in the generated .pg.sql
+    // and in `notes` so readers inspecting the committed artifact see them immediately.
+    expect(r.pgSQL).toContain('-- WARNING: V5__Size.sql: sp_refreshview');
+    expect(r.pgSQL).toContain('vwWidgets');
+    expect(r.pgSQL).toContain('vwGadgets');
+    expect(r.notes.some((n) => n.includes('WARNING:') && n.includes('vwWidgets'))).toBe(true);
   });
+
+  it('writes -- WARNING: comments into regen-only marker output when sp_refreshview appears without hand DDL (#6538 item 1)', async () => {
+    const sql = [
+      '-- CODE GEN RUN',
+      '/* refresh */',
+      "EXEC sp_refreshview '${flyway:defaultSchema}.vwOnlyInCodeGen';",
+    ].join('\n');
+    const r = await ConvertMigration(sql, 'V6__RefreshOnly.sql');
+    expect(r.status).toBe('reseed-or-regen-only');
+    expect(r.warnings).toHaveLength(1);
+    expect(r.pgSQL).toContain('-- WARNING: V6__RefreshOnly.sql: sp_refreshview');
+    expect(r.pgSQL).toContain('vwOnlyInCodeGen');
+  });
+});
+
+describe('convertMigration — dependent SET NOT NULL after unhandled UPDATE (#6538 item 2)', () => {
+  it('promotes to needs-hand-authoring when transpiler reports DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE alongside emitted DDL', async () => {
+    const stub: TSQLToPGTranspiler = {
+      async transpile() {
+        return {
+          sql: [
+            'ALTER TABLE __mj."Widget" ADD COLUMN "Status" VARCHAR(50) NULL',
+            'ALTER TABLE __mj."Widget" ALTER COLUMN "Status" SET NOT NULL',
+          ],
+          unhandled: [
+            { kind: 'UPDATE-OUTER-JOIN', snippet: 'UPDATE w SET w.Status = o.Val FROM [__mj].[Widget] w LEFT JOIN [__mj].[Other] o ON w.ID = o.WidgetID' },
+            { kind: 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE', snippet: 'ALTER TABLE __mj."Widget" ALTER COLUMN "Status" SET NOT NULL' },
+          ],
+        };
+      },
+    };
+    const tsql = 'ALTER TABLE [${flyway:defaultSchema}].[Widget] ADD [Status] NVARCHAR(50) NULL;';
+    const r = await ConvertMigration(tsql, 'V7__NotNullBackfill.sql', { transpiler: stub });
+    expect(r.status).toBe('needs-hand-authoring');
+    expect(r.reconciliation.emittedStatements).toBe(2);
+    // Must not duplicate an already-emitted DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE gap
+    expect(r.unhandled.filter((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')).toHaveLength(1);
+    expect(r.pgSQL).toContain('DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE');
+  });
+
+  it('detects unhandled aliased UPDATE targeting table T followed by ALTER TABLE T ... SET NOT NULL and promotes to needs-hand-authoring', async () => {
+    const stub: TSQLToPGTranspiler = {
+      async transpile() {
+        return {
+          sql: [
+            'ALTER TABLE __mj."Widget" ADD COLUMN "Status" VARCHAR(50) NULL',
+            'ALTER TABLE __mj."Widget" ALTER COLUMN "Status" SET NOT NULL',
+          ],
+          unhandled: [
+            {
+              kind: 'UPDATE-OUTER-JOIN',
+              snippet: 'UPDATE w SET w.[Status] = COALESCE(o.[Val], \'Active\') FROM [${flyway:defaultSchema}].[Widget] w LEFT OUTER JOIN [${flyway:defaultSchema}].[Other] o ON w.[ID] = o.[WidgetID]',
+            },
+          ],
+        };
+      },
+    };
+    const tsql = 'ALTER TABLE [${flyway:defaultSchema}].[Widget] ADD [Status] NVARCHAR(50) NULL;';
+    const r = await ConvertMigration(tsql, 'V8__BackfillOuterJoin.sql', { transpiler: stub });
+    expect(r.status).toBe('needs-hand-authoring');
+    expect(r.unhandled.some((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')).toBe(true);
+    expect(r.pgSQL).toContain('DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE');
+  });
+
+  it('does NOT false-positive when unhandled UPDATE and SET NOT NULL target different tables', async () => {
+    const stub: TSQLToPGTranspiler = {
+      async transpile() {
+        return {
+          sql: ['ALTER TABLE __mj."OtherTable" ALTER COLUMN "Code" SET NOT NULL'],
+          unhandled: [
+            { kind: 'UPDATE-OUTER-JOIN', snippet: 'UPDATE [__mj].[Widget] SET [Status] = \'Active\'' },
+          ],
+        };
+      },
+    };
+    const tsql = 'ALTER TABLE [${flyway:defaultSchema}].[OtherTable] ALTER COLUMN [Code] NVARCHAR(50) NOT NULL;';
+    const r = await ConvertMigration(tsql, 'V9__DifferentTables.sql', { transpiler: stub });
+    expect(r.status).toBe('converted');
+    expect(r.unhandled.some((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')).toBe(false);
+  });
+});
+
+describe('convertMigration — standalone DCL hardening migrations', () => {
 
   it('transpiles standalone hand-authored REVOKE/GRANT hardening migrations instead of dropping them to empty markers', async () => {
     const dclOnly = [

@@ -22,6 +22,7 @@ import type {
   MigrationConversionResult,
   BakedMigrationResult,
   BakerWorkingDB,
+  CapturedEntitySQL,
   EntityFieldDefault,
   TableColumnRegistry,
 } from '@memberjunction/sql-converter';
@@ -175,25 +176,155 @@ function migrationVersion(file: string): string {
   return (file.match(/^[VB](\d+)/) ?? [])[1] ?? '';
 }
 
+/** Normalize an optional baseline floor (`B202606011200__…`, `B202606011200`, or `202606011200`) to its digit key. */
+function normalizeVersionFloor(value: string | undefined): string {
+  if (!value) return '';
+  return /^[VB]\d/.test(value) ? migrationVersion(value) : value;
+}
+
 /**
- * Splits T-SQL migration files into those to consider for conversion and the `V…` files older than
- * the oldest baseline (#3345 item 1). A baseline is a cumulative snapshot, so a migration below the
- * oldest one is already inside it and has no counterpart to write; counting it as unconverted halted
- * every bake chain. Baselines and every file at or after the oldest baseline are kept; with no
- * baseline in the folder, every file is kept. Pure.
+ * Splits T-SQL migration files into those to consider for conversion and the `V…` files at or
+ * older than the highest `B*` baseline (#3345 item 1). A baseline is a cumulative snapshot, so any
+ * migration at or below the highest baseline (in `files` or supplied via `baselineFloor` from a
+ * sibling era folder) is already inside it and has no counterpart to write; counting it as
+ * unconverted halted every bake chain. Baselines and every `V…` file strictly after the highest
+ * baseline are kept; with no baseline in `files` and no `baselineFloor`, every file is kept. Pure.
  */
-export function FilterPreBaselineMigrations(files: string[]): { kept: string[]; skipped: string[] } {
-  const baselines = files.filter(isBaselineSource).map(migrationVersion).filter((v) => v).sort();
-  const floor = baselines[0];
+export function FilterPreBaselineMigrations(
+  files: string[],
+  baselineFloor?: string,
+): { kept: string[]; skipped: string[] } {
+  const baselines = files.filter(isBaselineSource).map(migrationVersion).filter((v) => v);
+  const externalFloor = normalizeVersionFloor(baselineFloor);
+  if (externalFloor) baselines.push(externalFloor);
+  baselines.sort();
+  const floor = baselines.at(-1);
   if (!floor) return { kept: [...files], skipped: [] };
   const kept: string[] = [];
   const skipped: string[] = [];
   for (const f of files) {
     const version = migrationVersion(f);
-    if (/^V/.test(f) && version && version < floor) skipped.push(f);
+    if (/^V/.test(f) && version && version <= floor) skipped.push(f);
     else kept.push(f);
   }
   return { kept, skipped };
+}
+
+/** A discovered T-SQL baseline migration and its containing directory. */
+export interface DiscoveredBaseline {
+  dir: string;
+  file: string;
+  fullPath: string;
+  version: string;
+}
+
+/**
+ * Resolve the era directories to inspect for baselines: always includes `dir`, plus any sibling
+ * `v<N>` era directories under `path.dirname(dir)` (sorted numerically) when `dir` itself is a
+ * `v<N>` era folder (e.g. `migrations/v6` also inspects `migrations/v5`).
+ */
+function eraDirectoriesFor(dir: string): string[] {
+  const resolved = path.resolve(dir);
+  if (!/^v(\d+)$/.test(path.basename(resolved))) return [resolved];
+
+  const parent = path.dirname(resolved);
+  if (!fs.existsSync(parent)) return [resolved];
+
+  const siblings = fs
+    .readdirSync(parent, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^v(\d+)$/.test(entry.name))
+    .sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)))
+    .map((entry) => path.join(parent, entry.name));
+
+  return siblings.length > 0 ? siblings : [resolved];
+}
+
+/**
+ * Discover all T-SQL `B*` baselines in `sourceDir` and (when `sourceDir` is a `v<N>` era folder)
+ * its sibling `v*` era directories, sorted from oldest to newest by version/filename (#3345 item 1).
+ */
+export function DiscoverSiblingBaselines(sourceDir: string): DiscoveredBaseline[] {
+  const found: DiscoveredBaseline[] = [];
+  for (const dir of eraDirectoriesFor(sourceDir)) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir)) {
+      if (!isBaselineSource(file)) continue;
+      found.push({
+        dir,
+        file,
+        fullPath: path.join(dir, file),
+        version: migrationVersion(file),
+      });
+    }
+  }
+  return found.sort((a, b) => a.version.localeCompare(b.version) || a.file.localeCompare(b.file));
+}
+
+/**
+ * Return the newest T-SQL `B*` baseline across `sourceDir` and sibling `v*` era directories,
+ * or `undefined` when no baseline exists (#3345 item 1).
+ */
+export function FindLatestBaselineAcrossEras(sourceDir: string): DiscoveredBaseline | undefined {
+  return DiscoverSiblingBaselines(sourceDir).at(-1);
+}
+
+/**
+ * Validate `--transpile-timeout` (#5363): when provided, must be a positive integer (> 0).
+ * Returns an error message when invalid, or `null` when valid/omitted. Pure.
+ */
+export function ValidateTranspileTimeout(timeoutMs: number | undefined): string | null {
+  if (timeoutMs === undefined) return null;
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+    return `--transpile-timeout must be a positive integer (milliseconds), got: ${timeoutMs}`;
+  }
+  return null;
+}
+
+/**
+ * Look up an entity by display name during inline CodeGen baking (#6252 item 3).
+ *
+ * 1. Check the in-memory metadata provider first.
+ * 2. On a miss, refresh metadata once and retry — handles entities newly registered by the
+ *    just-applied migration.
+ * 3. If still missing (for example, entity registration rides a later migration), emit a clear
+ *    warning and return `undefined` so the caller can skip capturing it without halting the chain.
+ */
+export async function ResolveEntityForBake<TEntity>(args: {
+  name: string;
+  lookup: (name: string) => TEntity | null | undefined;
+  refreshMetadata: () => Promise<void>;
+  warn: (message: string) => void;
+  context: string;
+}): Promise<TEntity | undefined> {
+  let entity = args.lookup(args.name);
+  if (entity != null) return entity;
+
+  await args.refreshMetadata();
+  entity = args.lookup(args.name);
+  if (entity != null) return entity;
+
+  args.warn(
+    `${args.context}: entity "${args.name}" not found in working-DB metadata after refresh — skipping CodeGen capture for this entity.`,
+  );
+  return undefined;
+}
+
+/**
+ * Resolve an entity (with one metadata-refresh retry) and capture its native PG CodeGen SQL
+ * (#6252 item 3). Returns an empty `CapturedEntitySQL` with a warning when the entity is still
+ * missing after refresh, rather than throwing and halting the entire bake chain.
+ */
+export async function CaptureEntityForBake<TEntity>(args: {
+  name: string;
+  lookup: (name: string) => TEntity | null | undefined;
+  refreshMetadata: () => Promise<void>;
+  capture: (entity: TEntity) => Promise<CapturedEntitySQL>;
+  warn: (message: string) => void;
+  context: string;
+}): Promise<CapturedEntitySQL> {
+  const entity = await ResolveEntityForBake(args);
+  if (!entity) return { sql: '', permissionsSQL: '' };
+  return args.capture(entity);
 }
 
 /** A CodeGen CRUD procedure definition, e.g. `CREATE PROCEDURE [${flyway:defaultSchema}].[spCreateX]`. */
@@ -284,12 +415,12 @@ export default class MigrateConvert extends Command {
     }),
     schema: Flags.string({
       description: 'Target schema name',
-      default: '__mj',
+      default: MJ_CORE_SCHEMA,
     }),
     'core-schema': Flags.string({
       description:
         "MJ core schema substituted for ${mjSchema} (default __mj). Distinct from --schema, which is the app's OWN schema: an Open App migration references core as ${mjSchema} and itself as ${flyway:defaultSchema}, and for every app those differ.",
-      default: '__mj',
+      default: MJ_CORE_SCHEMA,
     }),
     'dry-run': Flags.boolean({
       description: 'Show what would be converted without writing files',
@@ -327,10 +458,17 @@ export default class MigrateConvert extends Command {
         'forward in committed order as it bakes. Not compatible with --dry-run.',
       default: false,
     }),
+    'transpile-timeout': Flags.integer({
+      description:
+        'Timeout in milliseconds for each Python sqlglot transpile invocation (overrides MJ_SQLGLOT_TIMEOUT_MS, default 120000)',
+    }),
   };
 
   async run(): Promise<void> {
     const { flags } = await this.parse(MigrateConvert);
+
+    const timeoutErr = ValidateTranspileTimeout(flags['transpile-timeout']);
+    if (timeoutErr) this.error(timeoutErr);
 
     if (flags['bake-codegen']) {
       if (!flags.split) this.error('--bake-codegen requires --split.');
@@ -505,10 +643,12 @@ export default class MigrateConvert extends Command {
     'output-dir': string;
     file?: string;
     schema: string;
+    'core-schema': string;
     'dry-run': boolean;
     'no-header': boolean;
     'allow-gaps': boolean;
     'bake-codegen': boolean;
+    'transpile-timeout': number | undefined;
   }): Promise<void> {
     const sourceDir = path.resolve(flags['source-dir']);
     const outputDir = path.resolve(flags['output-dir']);
@@ -521,7 +661,7 @@ export default class MigrateConvert extends Command {
       return;
     }
 
-    const transpiler = await this.buildTranspiler(sourceDir);
+    const transpiler = await this.buildTranspiler(sourceDir, flags['transpile-timeout']);
 
     // Select the per-migration conversion: inline-baking (live DB, CodeGen baked natively) or
     // the default transpile-only path (CodeGen regenerated by `mj codegen` at deploy).
@@ -685,14 +825,15 @@ export default class MigrateConvert extends Command {
   }
 
   /**
-   * The legacy path's run-wide boolean-column registry, seeded from the latest baseline in
-   * `sourceDir` (a cumulative schema snapshot, so it declares every table that exists before the
-   * files being converted). Empty when the folder has no baseline.
+   * The legacy path's run-wide boolean-column registry, seeded from the latest baseline across
+   * `sourceDir` (and sibling `v*` era directories when applicable) — a cumulative schema snapshot,
+   * so it declares every table that exists before the files being converted. Empty when no
+   * baseline is found.
    */
   private buildLegacyColumnRegistry(sourceDir: string): TableColumnRegistry {
-    const latest = LatestBaseline(fs.readdirSync(sourceDir));
+    const latest = FindLatestBaselineAcrossEras(sourceDir);
     if (!latest) return new Map();
-    return CollectTSQLBitColumns(fs.readFileSync(path.join(sourceDir, latest), 'utf8'));
+    return CollectTSQLBitColumns(fs.readFileSync(latest.fullPath, 'utf8'));
   }
 
   /**
@@ -702,36 +843,36 @@ export default class MigrateConvert extends Command {
    * tables defined outside the migration being converted. Fails fast with install
    * guidance when Python/sqlglot is unavailable.
    */
-  private async buildTranspiler(sourceDir: string): Promise<MJPostgresTranspiler> {
-    const probe = new MJPostgresTranspiler();
+  private async buildTranspiler(sourceDir: string, timeoutMs?: number): Promise<MJPostgresTranspiler> {
+    const probe = new MJPostgresTranspiler({ timeoutMs });
     try {
       await probe.preflight();
     } catch (err) {
       this.error(err instanceof Error ? err.message : String(err));
     }
 
-    // Only the LATEST baseline feeds the cross-file BIT registry. A baseline is a full
-    // cumulative schema snapshot, so the newest one already contains every current
-    // table's BIT columns; older baselines only add stale/dropped columns. Collecting
-    // from ALL baselines both (a) bloats the registry with dead entries and (b) — since
-    // it is passed to the sqlglot subprocess as the MJ_EXTRA_BIT_COLS *environment
+    // Only the LATEST baseline (across sibling v* era folders when applicable) feeds the
+    // cross-file BIT registry. A baseline is a full cumulative schema snapshot, so the newest one
+    // already contains every current table's BIT columns; older baselines only add stale/dropped
+    // columns. Collecting from ALL baselines both (a) bloats the registry with dead entries and
+    // (b) — since it is passed to the sqlglot subprocess as the MJ_EXTRA_BIT_COLS *environment
     // variable* — pushes past the OS single-arg/env limit (Linux MAX_ARG_STRLEN, 128 KB)
     // once enough baselines accumulate, making every spawn fail with `spawn E2BIG`.
     // (Threshold first crossed at v5.46: 5 baselines = 4060 entries ≈ 134 KB. Latest
     // baseline alone ≈ 1023 entries ≈ 34 KB.)
-    const latestBaseline = LatestBaseline(fs.readdirSync(sourceDir));
+    const latestBaseline = FindLatestBaselineAcrossEras(sourceDir);
     const bitColumns: BitColumnRef[] = [];
     if (latestBaseline) {
       try {
-        const cols = await probe.collectBitColumns(fs.readFileSync(path.join(sourceDir, latestBaseline), 'utf8'));
+        const cols = await probe.collectBitColumns(fs.readFileSync(latestBaseline.fullPath, 'utf8'));
         bitColumns.push(...cols);
       } catch (err) {
         // A baseline that fails bit-column collection degrades 1/0→TRUE/FALSE
         // coercion for tables it declares — warn loudly, don't proceed silently.
-        this.warn(`Bit-column collection failed for ${latestBaseline}: ${err instanceof Error ? err.message : String(err)}`);
+        this.warn(`Bit-column collection failed for ${latestBaseline.file}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    return new MJPostgresTranspiler({ extraBitColumns: bitColumns });
+    return new MJPostgresTranspiler({ extraBitColumns: bitColumns, timeoutMs });
   }
 
   /**
@@ -792,7 +933,7 @@ export default class MigrateConvert extends Command {
         // `CodeGenConnection.query` takes SQL only — no parameter array — so the two schema names are
         // inlined as literals. They are configuration identifiers rather than user input, and are
         // escaped by doubling any single quote so a schema name cannot terminate the literal.
-        const schemaList = [MJ_CORE_SCHEMA, schema].map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
+        const schemaList = [...new Set([coreSchema, schema])].map((n) => `'${n.replaceAll("'", "''")}'`).join(', ');
         const { recordset } = await ds.connection.query(
           `SELECT table_name, column_name
              FROM information_schema.columns
@@ -824,26 +965,34 @@ export default class MigrateConvert extends Command {
       refreshMetadata: async () => {
         await ds.provider.Refresh();
       },
-      captureEntity: async (name: string) => {
-        const entity = ds.provider.EntityByName(name);
-        if (!entity) throw new Error(`--bake-codegen: entity not found in working-DB metadata: ${name}`);
-        const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
-          pool: ds.connection,
-          entity,
-          directory: os.tmpdir(), // inert — writeFiles is false
-          onlyPermissions: false,
-          writeFiles: false,
-          skipExecution: false,
-        });
-        // generateSingleEntitySQLToSeparateFiles only GENERATES — it never executes, whatever
-        // skipExecution says. Apply the captured objects here so the working DB stays current:
-        // a later migration in the same run selects from these views and calls these routines,
-        // and without this its bake runs against a database that has none of them.
-        if (r.sql?.trim()) {
-          await ds.connection.query(r.sql);
-        }
-        return { sql: r.sql ?? '', permissionsSQL: r.permissionsSQL ?? '' };
-      },
+      captureEntity: async (name: string) =>
+        CaptureEntityForBake({
+          name,
+          lookup: (n) => ds.provider.EntityByName(n),
+          refreshMetadata: async () => {
+            await ds.provider.Refresh();
+          },
+          warn: (msg) => this.warn(msg),
+          context: '--bake-codegen',
+          capture: async (entity) => {
+            const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
+              pool: ds.connection,
+              entity,
+              directory: os.tmpdir(), // inert — writeFiles is false
+              onlyPermissions: false,
+              writeFiles: false,
+              skipExecution: false,
+            });
+            // generateSingleEntitySQLToSeparateFiles only GENERATES — it never executes, whatever
+            // skipExecution says. Apply the captured objects here so the working DB stays current:
+            // a later migration in the same run selects from these views and calls these routines,
+            // and without this its bake runs against a database that has none of them.
+            if (r.sql?.trim()) {
+              await ds.connection.query(r.sql);
+            }
+            return { sql: r.sql ?? '', permissionsSQL: r.permissionsSQL ?? '' };
+          },
+        }),
       // The CodeGen entity set for the baker's target schema — mirrors sql_codegen.ts's baseline
       // filter (`IncludeInAPI`, minus configured excludeSchemas), scoped to that schema so an Open
       // App's baseline does not capture core's or its dependencies' objects (issue #5364).
@@ -975,13 +1124,15 @@ export default class MigrateConvert extends Command {
       this.error(`--file ${specificFile} not found in ${sourceDir}`);
     }
 
-    // A named --file is converted as asked; otherwise migrations older than the oldest baseline
-    // are already inside it and are not candidates (#3345 item 1).
+    // A named --file is converted as asked; otherwise migrations at or older than the highest
+    // baseline (across sibling v* era folders when applicable) are already inside it and are
+    // not candidates (#3345 item 1).
+    const latestBaseline = specificFile ? undefined : FindLatestBaselineAcrossEras(sourceDir);
     const { kept, skipped } = specificFile
       ? { kept: allSourceFiles, skipped: [] as string[] }
-      : FilterPreBaselineMigrations(allSourceFiles);
+      : FilterPreBaselineMigrations(allSourceFiles, latestBaseline?.version);
     if (skipped.length > 0) {
-      this.log(`Skipped ${skipped.length} migration(s) older than the oldest baseline (already inside it).`);
+      this.log(`Skipped ${skipped.length} migration(s) at or older than the latest baseline (already inside it).`);
     }
     const sourceFiles = kept;
 

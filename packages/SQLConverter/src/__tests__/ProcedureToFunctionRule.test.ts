@@ -1066,3 +1066,43 @@ END`;
     expect(result).not.toContain('WHERE 1=0');
   });
 });
+
+describe('ProcedureToFunctionRule — ReDoS resistance (#6479)', () => {
+  it('handles 55 KB+ crafted non-matching procedure inputs in under 50ms each', () => {
+    const pad = ' '.repeat(55000);
+    const wrap = (body: string, params = ''): string =>
+      `CREATE PROCEDURE [__mj].[spAdversarial]${params ? `\n    ${params}` : ''}\nAS\nBEGIN\n${body}\nEND`;
+
+    const cases: string[] = [
+      // Unmatched header without AS (L81 / L87)
+      `CREATE PROCEDURE [__mj].[spNoAs]${pad}!`,
+      // Boolean parameter extraction (L385)
+      wrap('    SELECT 1', `@Flag${pad}bit`),
+      // Scalar DECLARE patterns (L439 / L463)
+      wrap(`    DECLARE @X${pad}NVARCHAR(100) = ${pad}1`),
+      // SET assignment (L479)
+      wrap(`    SET @X = ${pad}1`),
+      // TRY_CONVERT / CONVERT unmatched parens (L649 / L657)
+      wrap(`    SELECT TRY_CONVERT(${pad}INT, @X\n    SELECT CONVERT(${pad}INT, @X`),
+      // Semicolon-adding DELETE / UPDATE / WHERE / RETURN QUERY (L671 / L676 / L689 / L701 / L707)
+      wrap(`    DELETE FROM [__mj].[T] WHERE [ID] = @X${pad}\n    UPDATE [__mj].[T] SET [A] = 1${pad}`),
+      // Return-type view & AS [ID] detection (L756 / L778)
+      wrap(`    SELECT ${'a, '.repeat(18500)}b`),
+      wrap(`    SELECT ${pad}1`),
+      // IF block conversion (L1174 / L1180)
+      wrap(`    IF ${pad}1 = 1\n        SELECT 1`),
+      // EXEC call conversion (L1382)
+      wrap(`    EXEC [__mj].[spOther]${pad}`),
+      // Base-table return select (L1453)
+      wrap(`    IF @@ROWCOUNT = 0\n        SELECT TOP 0 [ID], [__mj_UpdatedAt] FROM [__mj].[T] WHERE 1=0\n    ELSE\n        SELECT [ID], [__mj_UpdatedAt] FROM [__mj].[T] WHERE [ID] = @ID${pad}`),
+    ];
+
+    for (const input of cases) {
+      expect(input.length).toBeGreaterThan(50000);
+      const start = performance.now();
+      convert(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(50);
+    }
+  });
+});

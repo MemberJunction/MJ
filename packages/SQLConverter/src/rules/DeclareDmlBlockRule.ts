@@ -23,6 +23,7 @@ import {
   CastBooleanInsertValues, ConvertBooleanLiteralComparisons,
 } from './ExpressionHelpers.js';
 import { ResolveType } from './TypeResolver.js';
+import { FoldSchemaRegistrationLiterals } from './InsertRule.js';
 
 export class DeclareDmlBlockRule implements IConversionRule {
   Name = 'DeclareDmlBlockRule';
@@ -102,6 +103,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // integer literals and PG rejects them ("column is of type boolean but expression
     // is of type integer"). castBooleanInsertValues rewrites every INSERT in the block.
     result = CastBooleanInsertValues(result, context.TableColumns);
+    result = FoldSchemaRegistrationLiterals(result);
     result = ConvertBooleanLiteralComparisons(result, context.TableColumns);
 
     // Convert IF condition BEGIN ... END → IF condition THEN ... END IF;
@@ -119,11 +121,15 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // Convert RETURN; to RETURN; (same in PL/pgSQL)
     // (already valid syntax)
 
-    // Convert T-SQL types in remaining positions
-    result = result.replace(/\bUNIQUEIDENTIFIER\b/gi, 'UUID');
-    result = result.replace(/\bNVARCHAR\s*\(\s*MAX\s*\)/gi, 'TEXT');
-    result = result.replace(/\bNVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'VARCHAR($1)');
-    result = result.replace(/(?<![\w"])BIT(?![\w"])/gi, 'BOOLEAN');
+    // Convert T-SQL types in remaining positions — code only so string literals
+    // like 'nvarchar', 'bit', 'uniqueidentifier' survive byte-for-byte (#5567 item 3).
+    result = TransformCodeOnly(result, (code) => {
+      code = code.replace(/\bUNIQUEIDENTIFIER\b/gi, 'UUID');
+      code = code.replace(/\bNVARCHAR\s*\(\s*MAX\s*\)/gi, 'TEXT');
+      code = code.replace(/\bNVARCHAR\s*\(\s*(\d+)\s*\)/gi, 'VARCHAR($1)');
+      code = code.replace(/(?<![\w"])BIT(?![\w"])/gi, 'BOOLEAN');
+      return code;
+    });
 
     // Wrap in DO $$ block
     result = this.wrapInDoBlock(result);
@@ -144,18 +150,179 @@ export class DeclareDmlBlockRule implements IConversionRule {
    * `column "v_x" does not exist`.
    */
   private convertDeclare(sql: string): string {
-    return sql.replace(
-      // Indent is horizontal whitespace only: `\s*` also matches the newline of a
-      // preceding blank line, which put a blank line between the emitted DECLARE and
-      // its declarations — and wrapInDoBlock treats a blank line as the end of the
-      // DECLARE section, so the declaration was emitted in the body instead.
-      /^([ \t]*)DECLARE\s+(.+?);\s*$/gim,
-      (_match, indent: string, varList: string) => {
-        const vars = this.splitTopLevel(varList, ',');
-        const converted = vars.map(v => this.convertDeclareItem(v.trim(), indent));
-        return `${indent}DECLARE\n${converted.join('\n')}`;
+    let out = '';
+    let i = 0;
+
+    while (i < sql.length) {
+      // Skip -- line comments verbatim
+      if (sql[i] === '-' && sql[i + 1] === '-') {
+        const end = sql.indexOf('\n', i);
+        const stop = end < 0 ? sql.length : end + 1;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
       }
-    );
+      // Skip /* block comments */ verbatim
+      if (sql[i] === '/' && sql[i + 1] === '*') {
+        const end = sql.indexOf('*/', i + 2);
+        const stop = end < 0 ? sql.length : end + 2;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
+      }
+      // Skip single-quoted strings verbatim
+      if (sql[i] === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === "'") {
+            if (sql[j + 1] === "'") { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      // Match DECLARE at start of line (horizontal indent only — `\s*` would swallow
+      // a preceding blank line and break wrapInDoBlock's DECLARE-section assembly).
+      // Handles trailing `;`, omitted `;`, inline initializers, and multi-line lists (#5567 item 5).
+      const atLineStart = i === 0 || sql[i - 1] === '\n';
+      if (atLineStart) {
+        const declHead = sql.slice(i).match(/^([ \t]*)DECLARE(?=[ \t\r\n]+@)/i);
+        if (declHead) {
+          const indent = declHead[1];
+          const bodyStart = i + declHead[0].length;
+          const { endPos, consumedSemi } = this.findDeclareStatementEnd(sql, bodyStart);
+          const rawVarList = sql.slice(bodyStart, consumedSemi ? endPos - 1 : endPos);
+          const cleanedVarList = this.stripCommentsOutsideStrings(rawVarList).trim();
+          const vars = this.splitTopLevel(cleanedVarList, ',').map(v => v.trim()).filter(Boolean);
+          const converted = vars.map(v => this.convertDeclareItem(v, indent));
+          out += `${indent}DECLARE\n${converted.join('\n')}`;
+          i = endPos;
+          continue;
+        }
+      }
+
+      out += sql[i++];
+    }
+
+    return out;
+  }
+
+  /**
+   * Find the end of a T-SQL `DECLARE ...` statement starting right after `DECLARE`.
+   * Terminates at a top-level `;`, or at a newline when paren depth is 0, not inside a string,
+   * the line does not end with a trailing comma, and the next non-blank line does not start with `@`.
+   */
+  private findDeclareStatementEnd(sql: string, start: number): { endPos: number; consumedSemi: boolean } {
+    let depth = 0;
+    let inStr = false;
+    let i = start;
+    let lineCode = '';
+
+    while (i < sql.length) {
+      const c = sql[i];
+      if (inStr) {
+        lineCode += c;
+        if (c === "'") {
+          if (sql[i + 1] === "'") { lineCode += sql[++i]; }
+          else { inStr = false; }
+        }
+        i++;
+        continue;
+      }
+      if (c === '-' && sql[i + 1] === '-') {
+        const nl = sql.indexOf('\n', i);
+        i = nl < 0 ? sql.length : nl;
+        continue;
+      }
+      if (c === '/' && sql[i + 1] === '*') {
+        const close = sql.indexOf('*/', i + 2);
+        i = close < 0 ? sql.length : close + 2;
+        continue;
+      }
+      if (c === "'") {
+        inStr = true;
+        lineCode += c;
+        i++;
+        continue;
+      }
+      if (c === '(') { depth++; lineCode += c; i++; continue; }
+      if (c === ')') { depth--; lineCode += c; i++; continue; }
+      if (c === ';' && depth === 0) {
+        return { endPos: i + 1, consumedSemi: true };
+      }
+      if (c === '\n' && depth === 0) {
+        const trimmedLine = lineCode.trim();
+        const continues = trimmedLine === '' || trimmedLine.endsWith(',') || this.nextNonBlankStartsWithAt(sql, i + 1);
+        if (!continues) {
+          return { endPos: i, consumedSemi: false };
+        }
+        lineCode = '';
+        i++;
+        continue;
+      }
+      if (c !== '\r') lineCode += c;
+      i++;
+    }
+    return { endPos: sql.length, consumedSemi: false };
+  }
+
+  /** True when the next non-blank, non-comment line after `from` begins with `@` (multi-line DECLARE). */
+  private nextNonBlankStartsWithAt(sql: string, from: number): boolean {
+    let i = from;
+    while (i < sql.length) {
+      if (sql[i] === ' ' || sql[i] === '\t' || sql[i] === '\r' || sql[i] === '\n') { i++; continue; }
+      if (sql[i] === '-' && sql[i + 1] === '-') {
+        const nl = sql.indexOf('\n', i);
+        i = nl < 0 ? sql.length : nl + 1;
+        continue;
+      }
+      if (sql[i] === '/' && sql[i + 1] === '*') {
+        const close = sql.indexOf('*/', i + 2);
+        i = close < 0 ? sql.length : close + 2;
+        continue;
+      }
+      return sql[i] === '@';
+    }
+    return false;
+  }
+
+  /** Strip `--` and `/* *\/` comments while keeping single-quoted string literals intact. */
+  private stripCommentsOutsideStrings(sql: string): string {
+    let out = '';
+    let i = 0;
+    while (i < sql.length) {
+      if (sql[i] === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === "'") {
+            if (sql[j + 1] === "'") { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (sql[i] === '-' && sql[i + 1] === '-') {
+        const nl = sql.indexOf('\n', i);
+        i = nl < 0 ? sql.length : nl;
+        continue;
+      }
+      if (sql[i] === '/' && sql[i + 1] === '*') {
+        const close = sql.indexOf('*/', i + 2);
+        i = close < 0 ? sql.length : close + 2;
+        continue;
+      }
+      out += sql[i++];
+    }
+    return out;
   }
 
   /** Convert one `@var TYPE[ = expr]` DECLARE item to its PL/pgSQL declaration line. */
@@ -164,13 +331,13 @@ export class DeclareDmlBlockRule implements IConversionRule {
     const decl = eq >= 0 ? item.slice(0, eq).trim() : item;
     const init = eq >= 0 ? item.slice(eq + 1).trim() : null;
 
-    const m = decl.match(/^@(\w+)\s+([\w\s(),]+)$/i);
+    const m = decl.match(/^@(\w+)\s+(?:AS\s+)?([\w\s(),"]+)$/i);
     // The declaration is dropped and a marker left in its place. Emitted via the shared
     // GAP_MARKER_UNPARSED (identical text) so `convertFile`'s gap scan and this emitter
     // cannot drift — a drifted marker is an uncounted gap, i.e. issue #3857 again.
     if (!m) return `${indent}  ${GAP_MARKER_UNPARSED}: ${item}`;
 
-    const pgType = ResolveType(m[2].trim());
+    const pgType = ResolveType(m[2].replace(/"/g, '').trim());
     if (!init) return `${indent}v_${m[1]} ${pgType};`;
 
     // The initializer is an expression the block's other passes never see — the whole item used
@@ -314,21 +481,232 @@ export class DeclareDmlBlockRule implements IConversionRule {
   }
 
   /**
-   * Convert single-statement IF bodies to IF...THEN...END IF; form.
-   *   IF cond EXECUTE ...;     →  IF cond THEN EXECUTE ...; END IF;
-   *   IF cond UPDATE ...;      →  IF cond THEN UPDATE ...; END IF;
+   * Convert single-statement IF bodies (without BEGIN/END) to PL/pgSQL `IF ... THEN ... END IF;` form.
+   * Handles same-line, next-line (indented or unindented), multi-line conditions, multi-line statements,
+   * and statements with or without trailing semicolons (issue #5567 item 5).
    *
    * Only converts IF statements that don't already have THEN (to avoid double-conversion).
    */
   private convertSingleStatementIf(sql: string): string {
-    return sql.replace(
-      /^(\s*)IF\s+([\s\S]+?)\n\s+((?:EXECUTE|UPDATE|INSERT|DELETE|SELECT|RAISE)\s[^;]*;)/gmi,
-      (match, indent: string, cond: string, stmt: string) => {
-        // Skip if already converted (has THEN)
-        if (/\bTHEN\b/i.test(cond)) return match;
-        return `${indent}IF ${cond.trim()} THEN\n${indent}  ${stmt}\n${indent}END IF;`;
+    // Keywords that can start the body statement of a bare `IF <cond> <stmt>` at paren depth 0.
+    // `SELECT` is safe here because any subquery inside `<cond>` sits at paren depth >= 1.
+    const bodyStartRe = /^(?:INSERT|UPDATE|DELETE|EXECUTE|EXEC|SELECT|RAISE|PERFORM|RETURN|CREATE|DROP|ALTER|MERGE)\b|^v_\w+\s*:=/i;
+    // Statement starters that terminate a semicolon-less body on a subsequent line.
+    // `INSERT ... SELECT` keeps `SELECT` as part of the INSERT statement.
+    const nextStmtForInsertRe = /^(?:IF|ELSE|END|DECLARE|INSERT|UPDATE|DELETE|EXECUTE|EXEC|RAISE|PERFORM|RETURN|CREATE|DROP|ALTER|MERGE)\b|^v_\w+\s*:=/i;
+    const nextStmtGeneralRe = /^(?:IF|ELSE|END|DECLARE|INSERT|UPDATE|DELETE|EXECUTE|EXEC|SELECT|RAISE|PERFORM|RETURN|CREATE|DROP|ALTER|MERGE)\b|^v_\w+\s*:=/i;
+
+    let out = '';
+    let i = 0;
+
+    while (i < sql.length) {
+      // Skip comments and single-quoted string literals verbatim
+      if (sql[i] === '-' && sql[i + 1] === '-') {
+        const e = sql.indexOf('\n', i);
+        const stop = e < 0 ? sql.length : e + 1;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
       }
-    );
+      if (sql[i] === '/' && sql[i + 1] === '*') {
+        const e = sql.indexOf('*/', i + 2);
+        const stop = e < 0 ? sql.length : e + 2;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
+      }
+      if (sql[i] === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === "'") {
+            if (sql[j + 1] === "'") { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      const atLineStart = i === 0 || sql[i - 1] === '\n';
+      if (atLineStart) {
+        const ifHead = sql.slice(i).match(/^([ \t]*)IF\s+/i);
+        if (ifHead) {
+          const indent = ifHead[1];
+          const condStart = i + ifHead[0].length;
+          const bodyStart = this.findBareIfBodyStart(sql, condStart, bodyStartRe);
+          if (bodyStart !== null) {
+            const cond = sql.slice(condStart, bodyStart).trim();
+            const isInsertBody = /^INSERT\b/i.test(sql.slice(bodyStart));
+            const nextStmtRe = isInsertBody ? nextStmtForInsertRe : nextStmtGeneralRe;
+            const stmtEnd = this.findSingleStatementEnd(sql, bodyStart, nextStmtRe);
+            const rawStmt = sql.slice(bodyStart, stmtEnd).trimEnd();
+            const stmtWithSemi = this.ensureStatementSemicolon(rawStmt);
+            const indentedStmt = stmtWithSemi
+              .split('\n')
+              .map((line) => `${indent}  ${line.trimStart()}`)
+              .join('\n');
+            out += `${indent}IF ${cond} THEN\n${indentedStmt}\n${indent}END IF;`;
+            i = stmtEnd;
+            continue;
+          }
+        }
+      }
+
+      out += sql[i++];
+    }
+
+    return out;
+  }
+
+  /**
+   * Scan forward from `condStart` at paren depth 0 to locate the start of a bare `IF` body statement.
+   * Returns `null` if the `IF` already has `THEN`, hits `ELSE`/`END`/`;`, or has no body statement.
+   */
+  private findBareIfBodyStart(sql: string, condStart: number, bodyStartRe: RegExp): number | null {
+    let depth = 0;
+    let inStr = false;
+    let seenCondToken = false;
+    let i = condStart;
+
+    while (i < sql.length) {
+      const c = sql[i];
+      if (inStr) {
+        if (c === "'") {
+          if (sql[i + 1] === "'") i += 2;
+          else { inStr = false; i++; }
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (c === '-' && sql[i + 1] === '-') {
+        const e = sql.indexOf('\n', i);
+        i = e < 0 ? sql.length : e + 1;
+        continue;
+      }
+      if (c === '/' && sql[i + 1] === '*') {
+        const e = sql.indexOf('*/', i + 2);
+        i = e < 0 ? sql.length : e + 2;
+        continue;
+      }
+      if (c === "'") { inStr = true; seenCondToken = true; i++; continue; }
+      if (c === '(') { depth++; seenCondToken = true; i++; continue; }
+      if (c === ')') { depth--; seenCondToken = true; i++; continue; }
+
+      if (depth === 0) {
+        if (c === ';') return null;
+        if (/\s/.test(c)) { i++; continue; }
+        // At a token boundary at depth 0
+        const prevIsWord = i > condStart && /\w/.test(sql[i - 1]);
+        if (!prevIsWord) {
+          const rest = sql.slice(i);
+          if (/^THEN\b/i.test(rest)) return null;
+          if (/^(?:ELSE|END)\b/i.test(rest)) return null;
+          if (seenCondToken && bodyStartRe.test(rest)) {
+            return i;
+          }
+        }
+        seenCondToken = true;
+      }
+      i++;
+    }
+    return null;
+  }
+
+  /**
+   * Find the end of a single SQL statement starting at `start` (respecting parens, strings, and comments).
+   * Stops after a top-level `;`, or before a subsequent line starting a new statement, or at EOF.
+   */
+  private findSingleStatementEnd(sql: string, start: number, nextStmtRe: RegExp): number {
+    let depth = 0;
+    let inStr = false;
+    let i = start;
+
+    while (i < sql.length) {
+      const c = sql[i];
+      if (inStr) {
+        if (c === "'") {
+          if (sql[i + 1] === "'") i += 2;
+          else { inStr = false; i++; }
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (c === '-' && sql[i + 1] === '-') {
+        const e = sql.indexOf('\n', i);
+        i = e < 0 ? sql.length : e;
+        continue;
+      }
+      if (c === '/' && sql[i + 1] === '*') {
+        const e = sql.indexOf('*/', i + 2);
+        i = e < 0 ? sql.length : e + 2;
+        continue;
+      }
+      if (c === "'") { inStr = true; i++; continue; }
+      if (c === '(') { depth++; i++; continue; }
+      if (c === ')') { depth--; i++; continue; }
+      if (c === ';' && depth === 0) {
+        return i + 1;
+      }
+      if (c === '\n' && depth === 0) {
+        // Peek past blank lines and comments to check if the next code line starts a new statement
+        let k = i + 1;
+        while (k < sql.length) {
+          if (sql[k] === ' ' || sql[k] === '\t' || sql[k] === '\r' || sql[k] === '\n') { k++; continue; }
+          if (sql[k] === '-' && sql[k + 1] === '-') {
+            const e = sql.indexOf('\n', k);
+            k = e < 0 ? sql.length : e + 1;
+            continue;
+          }
+          if (sql[k] === '/' && sql[k + 1] === '*') {
+            const e = sql.indexOf('*/', k + 2);
+            k = e < 0 ? sql.length : e + 2;
+            continue;
+          }
+          break;
+        }
+        if (k >= sql.length || nextStmtRe.test(sql.slice(k))) {
+          return i;
+        }
+      }
+      i++;
+    }
+    return sql.length;
+  }
+
+  /** Ensure a PL/pgSQL statement ends with `;`, placing it before any trailing `--` comment. */
+  private ensureStatementSemicolon(stmt: string): string {
+    const trimmed = stmt.trimEnd();
+    if (trimmed.endsWith(';')) return trimmed;
+    // Check if the final line ends with an inline `--` comment outside string literals
+    const lastNl = trimmed.lastIndexOf('\n');
+    const lastLine = lastNl >= 0 ? trimmed.slice(lastNl + 1) : trimmed;
+    let inStr = false;
+    let commentIdx = -1;
+    for (let i = 0; i < lastLine.length; i++) {
+      if (inStr) {
+        if (lastLine[i] === "'") {
+          if (lastLine[i + 1] === "'") i++;
+          else inStr = false;
+        }
+      } else if (lastLine[i] === "'") {
+        inStr = true;
+      } else if (lastLine[i] === '-' && lastLine[i + 1] === '-') {
+        commentIdx = i;
+        break;
+      }
+    }
+    if (commentIdx >= 0) {
+      const beforeComment = lastLine.slice(0, commentIdx).trimEnd();
+      if (beforeComment.endsWith(';')) return trimmed;
+      const prefix = lastNl >= 0 ? trimmed.slice(0, lastNl + 1) : '';
+      return `${prefix}${beforeComment}; ${lastLine.slice(commentIdx)}`;
+    }
+    return `${trimmed};`;
   }
 
   /** Convert IF cond BEGIN ... END to IF cond THEN ... END IF; */
@@ -579,22 +957,24 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // Must reference sys.default_constraints somewhere
     if (!/sys\.default_constraints/i.test(sql)) return null;
 
-    // Extract all ADD DEFAULT ... FOR ... lines
+    // Extract all ADD [CONSTRAINT <name>] DEFAULT <expr> FOR <col> lines
     const defaultMatches = [...sql.matchAll(
-      /ALTER\s+TABLE\s+(\S+)\s+ADD\s+DEFAULT\s+(.+?)\s+FOR\s+(\w+)\s*;?/gi
+      /ALTER\s+TABLE\s+(\S+)\s+ADD\s+(?:CONSTRAINT\s+(?:\[[^\]]+\]|"[^"]+"|\w+)\s+)?DEFAULT\s+(.+?)\s+FOR\s+(?:\[([^\]]+)\]|"([^"]+)"|(\w+))\s*;?/gi
     )];
     if (defaultMatches.length === 0) return null;
 
     // Convert bracket/schema identifiers in the table reference
     const lines: string[] = [];
     for (const m of defaultMatches) {
-      let table = m[1];
-      const value = m[2].replace(/^\(+|\)+$/g, '').trim(); // strip wrapping parens
-      const col = m[3];
+      let table = ConvertIdentifiers(m[1]);
+      // Quote unquoted PascalCase table name after schema qualifier (e.g. __mj.Foo → __mj."Foo")
+      table = table.replace(/^((?:\$\{[\w:.-]+\}|\w+)\.)([A-Z]\w*)$/, '$1"$2"');
 
-      // Convert [schema].[table] or ${flyway:defaultSchema}.table → __mj."table"
-      table = ConvertIdentifiers(table);
+      let value = RemoveNPrefix(m[2].trim());
+      value = ConvertCommonFunctions(value);
+      value = DeclareDmlBlockRule.stripBalancedOuterParens(value);
 
+      const col = m[3] ?? m[4] ?? m[5];
       const quotedCol = col.startsWith('"') ? col : `"${col}"`;
       lines.push(`ALTER TABLE ${table} ALTER COLUMN ${quotedCol} SET DEFAULT ${value};`);
     }
@@ -606,6 +986,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
       dml = RemoveNPrefix(dml);
       dml = ConvertCommonFunctions(dml);
       dml = QuotePascalCaseIdentifiers(dml);
+      dml = FoldSchemaRegistrationLiterals(dml);
       lines.push('');
       lines.push(dml.trim());
     }
@@ -613,79 +994,111 @@ export class DeclareDmlBlockRule implements IConversionRule {
     return lines.join('\n');
   }
 
+  /** Strip balanced outer wrapping parentheses, e.g. `((NOW()))` → `NOW()`, without breaking `(1) + (2)`. */
+  private static stripBalancedOuterParens(expr: string): string {
+    let s = expr.trim();
+    while (s.startsWith('(') && s.endsWith(')')) {
+      const close = DeclareDmlBlockRule.findCloseParen(s, 0);
+      if (close !== s.length - 1) break;
+      s = s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
   /**
-   * Rewrite the T-SQL dynamic CHECK-constraint lookup query to PostgreSQL.
+   * Rewrite T-SQL dynamic CHECK-constraint lookup queries to PostgreSQL.
    *
    * SQL Server discovers a system-generated CHECK constraint's name via
-   * sys.check_constraints (+ optionally sys.columns) keyed on OBJECT_ID / column,
-   * so it can DROP it before re-adding a widened constraint. Two source shapes appear:
-   *
-   *   Form A (COL_NAME):
-   *     SELECT @c = name FROM sys.check_constraints
-   *     WHERE parent_object_id = OBJECT_ID('[schema].[Tbl]')
-   *       AND COL_NAME(parent_object_id, parent_column_id) = 'Col';
-   *
-   *   Form B (aliased JOIN sys.columns):
-   *     SELECT @c = cc.name FROM sys.check_constraints cc
-   *     JOIN sys.columns c ON cc.parent_object_id = c.object_id AND cc.parent_column_id = c.column_id
-   *     WHERE c.name = 'Col' AND cc.parent_object_id = OBJECT_ID('schema.Tbl');
-   *
-   * Both map to pg_constraint (contype='c') joined to pg_attribute on conkey:
-   *
-   *     SELECT @c = con.conname FROM pg_constraint con
-   *     JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY(con.conkey)
-   *     WHERE con.conrelid = 'schema."Tbl"'::regclass AND a.attname = 'Col' AND con.contype = 'c';
-   *
-   * The `@var =` assignment is preserved so the generic convertSelectInto /
-   * convertVariableRefs passes rename it to `SELECT ... INTO v_var`. If no column
-   * filter is present the pg_attribute join is omitted (any CHECK on the table).
-   * Returns the SQL unchanged when the pattern isn't present or can't be parsed.
+   * sys.check_constraints (+ optionally sys.columns) keyed on OBJECT_ID / column / name,
+   * so it can DROP it before re-adding a widened constraint. Multiple lookups in one block
+   * are all converted (global match), `to_regclass(...)` is used so absent tables do not
+   * error, and constraint name comparisons use `LOWER(con.conname) = LOWER(...)` so
+   * baseline lowercase constraints (`ck_*`) match mixed-case lookups (issue #6252 item 4).
    */
   private convertCheckConstraintLookup(sql: string): string {
     if (!/sys\.check_constraints/i.test(sql)) return sql;
 
-    // Capture the whole `SELECT @var = [alias.]name ... FROM sys.check_constraints ... ;` statement.
-    const stmtRe = /SELECT\s+(?:TOP\s+\d+\s+)?(@\w+)\s*=\s*[\w.]*\bname\b[\s\S]*?FROM\s+sys\.check_constraints\b[\s\S]*?;/i;
-    const m = sql.match(stmtRe);
-    if (!m) return sql;
-    const stmt = m[0];
-    const varName = m[1];
+    // Match every `SELECT @var = [alias.]name ... FROM sys.check_constraints ... [;]` in the block.
+    // Semicolon is optional: if omitted, stop right before the next statement-starting line or EOF.
+    const stmtRe = /SELECT\s+(?:TOP\s+\d+\s+)?(@\w+)\s*=\s*[\w.]*\bname\b[\s\S]*?FROM\s+sys\.check_constraints\b[\s\S]*?(?:;|(?=\r?\n[ \t]*(?:IF|DECLARE|SET|SELECT|EXEC(?:UTE)?|ALTER|UPDATE|DELETE|INSERT|PRINT|END|BEGIN|RETURN)\b)|$)/gi;
+    const reservedAliases = new Set(['WHERE', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'CROSS', 'ON', 'AND', 'OR', 'ORDER', 'GROUP']);
 
-    // Target table from OBJECT_ID('<tableref>').
-    const objIdM = stmt.match(/OBJECT_ID\s*\(\s*'([^']+)'\s*\)/i);
-    if (!objIdM) return sql;
-    const regclass = this.tableRefToRegclassLiteral(objIdM[1]);
+    return sql.replace(stmtRe, (stmt: string, varName: string) => {
+      // Target table from OBJECT_ID(N'<tableref>')
+      const objIdM = stmt.match(/OBJECT_ID\s*\(\s*N?'([^']+)'\s*\)/i);
+      const regclass = objIdM ? this.tableRefToRegclassLiteral(objIdM[1]) : null;
 
-    // Target column: Form A uses COL_NAME(...) = '<col>'; Form B compares the
-    // sys.columns alias's `name` to '<col>'.
-    let col: string | null = null;
-    const colNameM = stmt.match(/COL_NAME\s*\([^)]*\)\s*=\s*'([^']+)'/i);
-    if (colNameM) {
-      col = colNameM[1];
-    } else {
-      const joinAliasM = stmt.match(/JOIN\s+sys\.columns\s+(\w+)\b/i);
-      if (joinAliasM) {
-        const alias = joinAliasM[1];
+      // Optional aliases on sys.check_constraints and sys.columns
+      const ccAliasM = stmt.match(/FROM\s+sys\.check_constraints(?:\s+(?:AS\s+)?(\w+))?/i);
+      const ccAlias = ccAliasM?.[1] && !reservedAliases.has(ccAliasM[1].toUpperCase()) ? ccAliasM[1] : null;
+
+      const joinAliasM = stmt.match(/JOIN\s+sys\.columns\s+(?:AS\s+)?(\w+)\b/i);
+      const colAlias = joinAliasM?.[1] && !reservedAliases.has(joinAliasM[1].toUpperCase()) ? joinAliasM[1] : null;
+
+      // Target column: Form A uses COL_NAME(...) = N'<col>'; Form B compares the
+      // sys.columns alias's `name` to N'<col>'.
+      let col: string | null = null;
+      const colNameM = stmt.match(/COL_NAME\s*\([^)]*\)\s*=\s*N?'([^']+)'/i);
+      if (colNameM) {
+        col = colNameM[1];
+      } else if (colAlias) {
         const cM =
-          stmt.match(new RegExp(`\\b${alias}\\.name\\s*=\\s*'([^']+)'`, 'i')) ||
-          stmt.match(new RegExp(`'([^']+)'\\s*=\\s*\\b${alias}\\.name`, 'i'));
+          stmt.match(new RegExp(`\\b${colAlias}\\.name\\s*=\\s*N?'([^']+)'`, 'i')) ||
+          stmt.match(new RegExp(`N?'([^']+)'\\s*=\\s*\\b${colAlias}\\.name`, 'i'));
         if (cM) col = cM[1];
       }
-    }
 
-    const lines = [`SELECT ${varName} = con.conname`, `FROM pg_constraint con`];
-    if (col) {
-      // lowercase `any` so the later PascalCase-identifier quoting pass doesn't turn
-      // `= ANY(...)` into a `"ANY"(...)` function call (which has no such function in PG).
-      lines.push(`JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = any(con.conkey)`);
-      lines.push(`WHERE con.conrelid = ${regclass}::regclass`);
-      lines.push(`  AND a.attname = '${col}'`);
-      lines.push(`  AND con.contype = 'c';`);
-    } else {
-      lines.push(`WHERE con.conrelid = ${regclass}::regclass`);
-      lines.push(`  AND con.contype = 'c';`);
-    }
-    return sql.replace(stmt, lines.join('\n'));
+      // Optional constraint name filter in WHERE (either `cc.name = N'...'`, bare `name = N'...'`,
+      // or `LIKE N'...'`). Case-insensitive via LOWER() to match folded baseline names (#6252 item 4).
+      const whereIdx = stmt.search(/\bWHERE\b/i);
+      const wherePart = whereIdx >= 0 ? stmt.slice(whereIdx) : '';
+      let nameFilter: { op: '=' | 'LIKE'; value: string } | null = null;
+      if (ccAlias) {
+        const eqM =
+          wherePart.match(new RegExp(`\\b${ccAlias}\\.name\\s*=\\s*N?'([^']+)'`, 'i')) ||
+          wherePart.match(new RegExp(`N?'([^']+)'\\s*=\\s*\\b${ccAlias}\\.name`, 'i'));
+        const likeM = wherePart.match(new RegExp(`\\b${ccAlias}\\.name\\s+LIKE\\s+N?'([^']+)'`, 'i'));
+        if (eqM) nameFilter = { op: '=', value: eqM[1] };
+        else if (likeM) nameFilter = { op: 'LIKE', value: likeM[1] };
+      }
+      if (!nameFilter) {
+        const eqM =
+          wherePart.match(/(?<![.\w])name\s*=\s*N?'([^']+)'/i) ||
+          wherePart.match(/N?'([^']+)'\s*=\s*(?<![.\w])name\b/i);
+        const likeM = wherePart.match(/(?<![.\w])name\s+LIKE\s+N?'([^']+)'/i);
+        if (eqM) nameFilter = { op: '=', value: eqM[1] };
+        else if (likeM) nameFilter = { op: 'LIKE', value: likeM[1] };
+      }
+
+      // Must have at least a table or constraint name filter to rewrite safely
+      if (!regclass && !nameFilter) return stmt;
+
+      const lines = [`SELECT ${varName} = con.conname`, `FROM pg_constraint con`];
+      if (col) {
+        // lowercase `any` so the later PascalCase-identifier quoting pass doesn't turn
+        // `= ANY(...)` into a `"ANY"(...)` function call (which has no such function in PG).
+        lines.push(`JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = any(con.conkey)`);
+      }
+
+      const conditions: string[] = [];
+      if (regclass) conditions.push(`con.conrelid = to_regclass(${regclass})`);
+      if (col) conditions.push(`a.attname = '${col.replace(/'/g, "''")}'`);
+      if (nameFilter) {
+        const escaped = nameFilter.value.replace(/'/g, "''");
+        conditions.push(`LOWER(con.conname) ${nameFilter.op} LOWER('${escaped}')`);
+      }
+      conditions.push(`con.contype = 'c'`);
+
+      lines.push(`WHERE ${conditions[0]}`);
+      for (let idx = 1; idx < conditions.length; idx++) {
+        const suffix = idx === conditions.length - 1 ? ';' : '';
+        lines.push(`  AND ${conditions[idx]}${suffix}`);
+      }
+      if (conditions.length === 1) {
+        lines[lines.length - 1] += ';';
+      }
+      return lines.join('\n');
+    });
   }
 
   /**

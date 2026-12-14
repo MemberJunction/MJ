@@ -159,27 +159,82 @@ describe('AlterTableRule', () => {
     });
   });
 
-  describe('ALTER COLUMN nullability', () => {
-    it('should convert ALTER COLUMN TYPE NOT NULL → SET NOT NULL', () => {
+  describe('ALTER COLUMN type + nullability (#5539, #3345)', () => {
+    it('should emit BOTH TYPE and SET NOT NULL for ALTER COLUMN TYPE NOT NULL', () => {
       const sql = `ALTER TABLE [__mj].[Foo] ALTER COLUMN [Status] [nvarchar](20) NOT NULL`;
       const result = convert(sql);
-      expect(result).toContain('SET NOT NULL');
+      expect(result).toContain('ALTER COLUMN "Status" TYPE VARCHAR(20), ALTER COLUMN "Status" SET NOT NULL');
       expect(result).not.toMatch(/nvarchar.*NOT NULL/i);
     });
 
-    it('should convert ALTER COLUMN TYPE NULL → DROP NOT NULL', () => {
+    it('should emit BOTH TYPE and DROP NOT NULL for ALTER COLUMN TYPE NULL', () => {
       const sql = `ALTER TABLE [__mj].[DuplicateRun] ALTER COLUMN [SourceListID] [uniqueidentifier] NULL`;
       const result = convert(sql);
-      expect(result).toContain('DROP NOT NULL');
-      expect(result).toContain('"SourceListID"');
+      expect(result).toContain('ALTER COLUMN "SourceListID" TYPE UUID, ALTER COLUMN "SourceListID" DROP NOT NULL');
       expect(result).not.toMatch(/uniqueidentifier.*NULL/i);
     });
 
-    it('should convert ALTER COLUMN with sized type and NULL', () => {
+    it('should emit BOTH TYPE and DROP NOT NULL for ALTER COLUMN with sized type and NULL', () => {
       const sql = `ALTER TABLE [__mj].[Foo] ALTER COLUMN [Name] [nvarchar](100) NULL`;
       const result = convert(sql);
-      expect(result).toContain('DROP NOT NULL');
-      expect(result).toContain('"Name"');
+      expect(result).toContain('ALTER COLUMN "Name" TYPE VARCHAR(100), ALTER COLUMN "Name" DROP NOT NULL');
+    });
+
+    it('should default omitted nullability in T-SQL ALTER COLUMN to DROP NOT NULL', () => {
+      const sql = `ALTER TABLE [__mj].[T] ALTER COLUMN [C] NVARCHAR(500);`;
+      const result = convert(sql);
+      expect(result).toContain('ALTER COLUMN "C" TYPE VARCHAR(500), ALTER COLUMN "C" DROP NOT NULL');
+    });
+
+    it('should preserve multi-word PostgreSQL types without truncating', () => {
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [Price] DOUBLE PRECISION NOT NULL'))
+        .toContain('ALTER COLUMN "Price" TYPE DOUBLE PRECISION, ALTER COLUMN "Price" SET NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [Bio] CHARACTER VARYING(250) NULL'))
+        .toContain('ALTER COLUMN "Bio" TYPE CHARACTER VARYING(250), ALTER COLUMN "Bio" DROP NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [At1] TIMESTAMP WITH TIME ZONE NOT NULL'))
+        .toContain('ALTER COLUMN "At1" TYPE TIMESTAMP WITH TIME ZONE, ALTER COLUMN "At1" SET NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [At2] TIMESTAMP WITHOUT TIME ZONE NULL'))
+        .toContain('ALTER COLUMN "At2" TYPE TIMESTAMP WITHOUT TIME ZONE, ALTER COLUMN "At2" DROP NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [T1] TIME WITH TIME ZONE NOT NULL'))
+        .toContain('ALTER COLUMN "T1" TYPE TIME WITH TIME ZONE, ALTER COLUMN "T1" SET NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [T2] TIME WITHOUT TIME ZONE'))
+        .toContain('ALTER COLUMN "T2" TYPE TIME WITHOUT TIME ZONE, ALTER COLUMN "T2" DROP NOT NULL');
+    });
+
+    it('should clamp DATETIME2(7) / DATETIMEOFFSET(7) precision to 6 and keep DATETIME2 → TIMESTAMPTZ', () => {
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [A] DATETIME2(7) NOT NULL'))
+        .toContain('ALTER COLUMN "A" TYPE TIMESTAMPTZ(6), ALTER COLUMN "A" SET NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [B] DATETIMEOFFSET(7) NULL'))
+        .toContain('ALTER COLUMN "B" TYPE TIMESTAMPTZ(6), ALTER COLUMN "B" DROP NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [C] DATETIME2 NOT NULL'))
+        .toContain('ALTER COLUMN "C" TYPE TIMESTAMPTZ, ALTER COLUMN "C" SET NOT NULL');
+      expect(convert('ALTER TABLE [__mj].[T] ALTER COLUMN [D] DATETIME2(3) NULL'))
+        .toContain('ALTER COLUMN "D" TYPE TIMESTAMPTZ(3), ALTER COLUMN "D" DROP NOT NULL');
+    });
+
+    it('should prepend dependent-view drop DO $$ block for ALTER COLUMN ... TYPE and DROP COLUMN (#5539 AC 5, #3345)', () => {
+      const alterRes = convert('ALTER TABLE [__mj].[User] ALTER COLUMN [Email] NVARCHAR(500) NOT NULL;');
+      expect(alterRes).toContain('DO $$');
+      expect(alterRes).toContain('pg_depend');
+      expect(alterRes).toContain('pg_rewrite');
+      expect(alterRes).toContain('pg_attribute');
+      expect(alterRes).toContain("tc.relname = 'User'");
+      expect(alterRes).toContain("a.attname = 'Email'");
+      expect(alterRes).toContain('RAISE WARNING');
+      expect(alterRes).toContain('DROP VIEW IF EXISTS %I.%I CASCADE');
+      expect(alterRes.indexOf('DO $$')).toBeLessThan(alterRes.indexOf('ALTER TABLE __mj."User"'));
+
+      const dropRes = convert('ALTER TABLE [__mj].[Action] DROP COLUMN [OldField];');
+      expect(dropRes).toContain('DO $$');
+      expect(dropRes).toContain("tc.relname = 'Action'");
+      expect(dropRes).toContain("a.attname = 'OldField'");
+      expect(dropRes).toContain('DROP VIEW IF EXISTS %I.%I CASCADE');
+      expect(dropRes.indexOf('DO $$')).toBeLessThan(dropRes.indexOf('ALTER TABLE __mj."Action"'));
+    });
+
+    it('should NOT prepend a dependent-view DO $$ block for ADD COLUMN or ADD CONSTRAINT', () => {
+      const addRes = convert('ALTER TABLE [__mj].[Foo] ADD [Bar] NVARCHAR(100) NULL;');
+      expect(addRes).not.toContain('DO $$');
     });
   });
 
@@ -284,10 +339,12 @@ describe('AlterTableRule', () => {
       expect(result).not.toContain('DF_Foo_Status');
     });
 
-    it('should convert DROP CONSTRAINT DF_* to DROP CONSTRAINT IF EXISTS', () => {
+    it('should convert DROP CONSTRAINT DF_* to dual-case DROP CONSTRAINT IF EXISTS (#6252)', () => {
       const sql = `ALTER TABLE [__mj].[AIAgentUserPolicy] DROP CONSTRAINT [DF_AIAgentUserPolicy_CoordinationMode];`;
       const result = convert(sql);
-      expect(result).toContain('ALTER TABLE __mj."AIAgentUserPolicy" DROP CONSTRAINT IF EXISTS "DF_AIAgentUserPolicy_CoordinationMode";');
+      expect(result).toContain(
+        'ALTER TABLE __mj."AIAgentUserPolicy" DROP CONSTRAINT IF EXISTS "DF_AIAgentUserPolicy_CoordinationMode", DROP CONSTRAINT IF EXISTS df_aiagentuserpolicy_coordinationmode;'
+      );
       expect(result).not.toMatch(/DROP\s+CONSTRAINT\s+"DF_/i);
     });
 
@@ -295,7 +352,37 @@ describe('AlterTableRule', () => {
       const sql = `ALTER TABLE [__mj].[AIAgentUserPolicy] DROP CONSTRAINT IF EXISTS [DF_AIAgentUserPolicy_CoordinationMode];`;
       const result = convert(sql);
       expect(result).toContain('DROP CONSTRAINT IF EXISTS "DF_AIAgentUserPolicy_CoordinationMode"');
+      expect(result).toContain('DROP CONSTRAINT IF EXISTS df_aiagentuserpolicy_coordinationmode');
       expect(result).not.toContain('IF EXISTS IF EXISTS');
+    });
+
+    it('should emit dual-case DROP CONSTRAINT IF EXISTS for mixed-case constraints and single drop for lowercase (#6252 item 4)', () => {
+      const mixed = convert('ALTER TABLE [__mj].[Foo] DROP CONSTRAINT [CK_Foo_Bar];');
+      expect(mixed).toContain(
+        'ALTER TABLE __mj."Foo" DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar;'
+      );
+
+      const lower = convert('ALTER TABLE [__mj].[Foo] DROP CONSTRAINT [ck_foo_bar];');
+      expect(lower).toContain('DROP CONSTRAINT "ck_foo_bar";');
+      expect(lower).not.toContain(', DROP CONSTRAINT');
+    });
+  });
+
+  describe('string literal preservation (#5567 item 3)', () => {
+    it('preserves T-SQL type names and keywords inside DEFAULT string literals', () => {
+      const sql = `ALTER TABLE [__mj].[EntityField] ADD [TypeName] [NVARCHAR](50) NOT NULL DEFAULT 'nvarchar', [Kind] [NVARCHAR](50) NOT NULL DEFAULT 'bit', [When] [NVARCHAR](50) NOT NULL DEFAULT 'datetime', [Img] [NVARCHAR](50) NOT NULL DEFAULT 'image'`;
+      const result = convert(sql);
+      expect(result).toContain("DEFAULT 'nvarchar'");
+      expect(result).toContain("DEFAULT 'bit'");
+      expect(result).toContain("DEFAULT 'datetime'");
+      expect(result).toContain("DEFAULT 'image'");
+      expect(result).toContain('VARCHAR(50)');
+    });
+
+    it('preserves CLUSTERED/NONCLUSTERED/ON PRIMARY/GETUTCDATE inside string literals', () => {
+      const sql = `ALTER TABLE [__mj].[Log] ADD [Note] NVARCHAR(200) DEFAULT 'NONCLUSTERED ON PRIMARY GETUTCDATE()'`;
+      const result = convert(sql);
+      expect(result).toContain("DEFAULT 'NONCLUSTERED ON PRIMARY GETUTCDATE()'");
     });
   });
 

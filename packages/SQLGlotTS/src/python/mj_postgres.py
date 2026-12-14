@@ -40,6 +40,8 @@ from sqlglot.dialects.tsql import TSQL
 # AttributeError on every statement reaching the plain-SQL path. Resolve whichever names
 # exist ONCE at import, so the isinstance guard is version-tolerant (issue #3252 review).
 _IF_NODE_TYPES = tuple(t for t in (getattr(exp, "If", None), getattr(exp, "IfBlock", None)) if t is not None)
+_SHA2_NODE_TYPES = tuple(t for t in (getattr(exp, "SHA2", None), getattr(exp, "SHA2Digest", None)) if t is not None)
+_EXECUTE_NODE_TYPES = tuple(t for t in (getattr(exp, "Execute", None),) if t is not None)
 
 # The Flyway / Open App schema templating macros are not SQL; protect them to
 # word-character sentinel identifiers for the parse, then restore them verbatim.
@@ -139,11 +141,11 @@ class MJPostgres(Postgres):
             # arithmetic over timestamps (fractional days truncated), which disagrees with SS
             # across midnight. Subtracting dates matches SS and the legacy converter (#6348).
             exp.DateDiff: lambda self, e: _datediff_sql(self, e),
-            # SS HASHBYTES('SHA2_256'|'SHA2_512', x) parses to SHA2. PG's sha256/sha512 take
-            # bytea, so the text argument is encoded first (#6538 item 3).
-            exp.SHA2: lambda self, e: _sha2_sql(self, e),
+            # SS HASHBYTES('SHA2_256'|'SHA2_512', x) parses to SHA2 (27.x) or SHA2Digest (30.x).
+            # PG's sha256/sha512 take bytea, so the text argument is encoded first (#6538 item 3).
+            **{t: (lambda self, e: _sha2_sql(self, e)) for t in _SHA2_NODE_TYPES},
             # SS HASHBYTES('MD5', x) parses to MD5 and returns bytes; PG md5() returns hex text.
-            exp.MD5: lambda self, e: f"DECODE(MD5({self.sql(e, 'this')}), 'hex')",
+            exp.MD5: lambda self, e: _md5_sql(self, e),
         }
         TYPE_MAPPING = {
             **Postgres.Generator.TYPE_MAPPING,
@@ -282,6 +284,30 @@ class MJPostgres(Postgres):
                 if params and isinstance(params[0].this, exp.Literal) and not params[0].this.is_string:
                     precision = int(params[0].name)
                 return "REAL" if (precision is not None and precision <= 24) else "DOUBLE PRECISION"
+            # Precision clamping for DATETIME2/DATETIMEOFFSET/TIMESTAMP/TIMESTAMPTZ (#7675):
+            # PostgreSQL caps fractional seconds at 6 (T-SQL allows 7, which fails on PG).
+            # Inside CAST/TRY_CAST/CONVERT, DATETIME2 has no timezone semantics so it maps to
+            # TIMESTAMP[(min(n, 6))]; in DDL column definitions, DATETIME2 preserves MJ's
+            # TIMESTAMPTZ convention while clamping precision > 6.
+            if expression.this in (
+                exp.DataType.Type.DATETIME2,
+                exp.DataType.Type.TIMESTAMPTZ,
+                exp.DataType.Type.TIMESTAMP,
+            ):
+                params = [e for e in expression.expressions if isinstance(e, exp.DataTypeParam)]
+                prec = None
+                if params and isinstance(params[0].this, exp.Literal) and not params[0].this.is_string:
+                    try:
+                        prec = min(int(params[0].name), 6)
+                    except ValueError:
+                        prec = None
+                if expression.this == exp.DataType.Type.DATETIME2:
+                    in_cast = isinstance(expression.parent, (exp.Cast, exp.TryCast, exp.Convert))
+                    base_type = "TIMESTAMP" if in_cast else "TIMESTAMPTZ"
+                    return f"{base_type}({prec})" if prec is not None else base_type
+                if prec is not None:
+                    base_type = "TIMESTAMPTZ" if expression.this == exp.DataType.Type.TIMESTAMPTZ else "TIMESTAMP"
+                    return f"{base_type}({prec})"
             return super().datatype_sql(expression)
 
 
@@ -359,11 +385,40 @@ def _datediff_sql(self, expression: exp.DateDiff) -> str:
     return f"(CAST({end} AS DATE) - CAST({start} AS DATE))"
 
 
+def _unwrap_varbinary_cast(node: exp.Expression | None) -> exp.Expression | None:
+    """Unwrap T-SQL `CONVERT(VARBINARY(n), text_expr)` / `CAST(text_expr AS VARBINARY(n))`
+    inside HASHBYTES so PG does not pass `BYTEA` into `CONVERT_TO(text, 'UTF8')` or
+    `MD5(text)` (#6538 item 3). Supports both sqlglot 27.x (`Cast`) and 30.x (`Convert`)."""
+    inner = _unwrap_paren(node) if node is not None else None
+    if isinstance(inner, (exp.Cast, exp.TryCast)) and inner.to is not None and inner.to.this in (
+        exp.DataType.Type.VARBINARY,
+        exp.DataType.Type.BINARY,
+    ):
+        return inner.this
+    convert_type = getattr(exp, "Convert", None)
+    if (
+        convert_type is not None
+        and isinstance(inner, convert_type)
+        and isinstance(inner.this, exp.DataType)
+        and inner.this.this in (exp.DataType.Type.VARBINARY, exp.DataType.Type.BINARY)
+        and inner.expression is not None
+    ):
+        return inner.expression
+    return node
+
+
 def _sha2_sql(self, expression: exp.SHA2) -> str:
     """SHA2(x, 256|512) → `SHA256|SHA512(CONVERT_TO(x, 'UTF8'))`."""
     length = expression.text("length") or "256"
     fn = "SHA512" if length == "512" else "SHA256"
-    return f"{fn}(CONVERT_TO({self.sql(expression, 'this')}, 'UTF8'))"
+    arg = _unwrap_varbinary_cast(expression.this)
+    return f"{fn}(CONVERT_TO({self.sql(arg)}, 'UTF8'))"
+
+
+def _md5_sql(self, expression: exp.MD5) -> str:
+    """MD5(x) → `DECODE(MD5(x), 'hex')` (unwrapping redundant VARBINARY cast)."""
+    arg = _unwrap_varbinary_cast(expression.this)
+    return f"DECODE(MD5({self.sql(arg)}), 'hex')"
 
 
 def _is_unique_index_params(params: exp.IndexParameters) -> bool:
@@ -380,11 +435,253 @@ def _is_unique_index_params(params: exp.IndexParameters) -> bool:
 # Nodes that produce binary (varbinary) values: HASHBYTES parses to these, and an explicit cast.
 def _is_binary_expr(x: exp.Expression) -> bool:
     x = _unwrap_paren(x)
-    if isinstance(x, (exp.SHA2, exp.MD5, exp.SHA)):
+    if isinstance(x, (*_SHA2_NODE_TYPES, exp.MD5, exp.SHA)):
         return True
     if isinstance(x, exp.Cast) and x.to is not None and x.to.this in (exp.DataType.Type.VARBINARY, exp.DataType.Type.BINARY):
         return True
     return False
+
+
+# --- Issue #7675: SWITCHOFFSET, DATETIME2 UTC date cast, DATEADD/DATEDIFF truncation ---
+_SWITCHOFFSET_OFFSET_RE = _re.compile(r"^([+-]?)(\d{1,2}):(\d{2})$")
+_DATE_TRUNC_UNITS: dict[str, str] = {
+    "YEAR": "year", "YY": "year", "YYYY": "year",
+    "MONTH": "month", "MM": "month", "M": "month",
+    "DAY": "day", "DD": "day", "D": "day",
+    "HOUR": "hour", "HH": "hour",
+    "MINUTE": "minute", "MI": "minute", "N": "minute",
+}
+_TRUNC_BASE_DATE_RE = _re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00(?::00(?:\.0+)?)?)?$")
+_TRUNC_BASE_DTYPES = (
+    exp.DataType.Type.DATE,
+    exp.DataType.Type.DATETIME,
+    exp.DataType.Type.DATETIME2,
+    exp.DataType.Type.SMALLDATETIME,
+    exp.DataType.Type.TIMESTAMP,
+    exp.DataType.Type.TIMESTAMPTZ,
+)
+
+
+def _is_switchoffset(node: exp.Expression) -> bool:
+    return isinstance(node, exp.Anonymous) and (node.name or "").upper() == "SWITCHOFFSET"
+
+
+def _parse_switchoffset_minutes(expr: exp.Expression) -> int | None:
+    """Parse a literal T-SQL SWITCHOFFSET offset ('+00:00', '-07:00', 'UTC', 0, 330, -420)
+    into signed integer minutes in [-840, 840], or None if dynamic / unrecognized (#7675)."""
+    cur = _unwrap_paren(expr)
+    if isinstance(cur, exp.Neg):
+        inner = _unwrap_paren(cur.this)
+        if isinstance(inner, exp.Literal) and not inner.is_string:
+            try:
+                val = -int(inner.name)
+            except ValueError:
+                return None
+            return val if -840 <= val <= 840 else None
+        return None
+    if isinstance(cur, exp.Literal) and not cur.is_string:
+        try:
+            val = int(cur.name)
+        except ValueError:
+            return None
+        return val if -840 <= val <= 840 else None
+    if isinstance(cur, exp.National) or (isinstance(cur, exp.Literal) and cur.is_string):
+        raw = (cur.name or "").strip()
+        if raw.upper() in ("UTC", "Z"):
+            return 0
+        m = _SWITCHOFFSET_OFFSET_RE.match(raw)
+        if not m:
+            return None
+        sign = -1 if m.group(1) == "-" else 1
+        hours, mins = int(m.group(2)), int(m.group(3))
+        if hours > 14 or mins >= 60 or hours * 60 + mins > 840:
+            return None
+        return sign * (hours * 60 + mins)
+    return None
+
+
+def _has_dynamic_switchoffset(stmt: exp.Expression) -> bool:
+    """True if `stmt` calls SWITCHOFFSET with a non-literal / unsupported offset (#7675)."""
+    for node in stmt.find_all(exp.Anonymous):
+        if _is_switchoffset(node):
+            args = node.expressions or []
+            if len(args) != 2 or _parse_switchoffset_minutes(args[1]) is None:
+                return True
+    return False
+
+
+def _rewrite_switchoffset(node: exp.Expression) -> exp.Expression:
+    """Rewrite T-SQL `SWITCHOFFSET(x, offset)` to PG `AT TIME ZONE` + interval (#7675).
+
+    * Zero / UTC offset ('+00:00', '-00:00', '00:00', '+0:00', '-0:00', 'UTC', 0)
+      → `(x AT TIME ZONE 'UTC')`.
+    * Non-zero literal offset ('+05:30', '-07:00', 330, -420)
+      → `((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')` / `- INTERVAL '7 hours'`.
+      Using `AT TIME ZONE 'UTC'` + interval avoids PostgreSQL's POSIX sign-inversion trap
+      on `AT TIME ZONE '+05:00'` and yields the exact wall-clock TIMESTAMP at the target offset.
+    """
+    if not _is_switchoffset(node):
+        return node
+    args = node.expressions or []
+    if len(args) != 2:
+        return node
+    total_mins = _parse_switchoffset_minutes(args[1])
+    if total_mins is None:
+        return node
+    utc = exp.Paren(this=exp.AtTimeZone(this=args[0].copy(), zone=exp.Literal.string("UTC")))
+    if total_mins == 0:
+        return utc
+    hours, mins = divmod(abs(total_mins), 60)
+    if hours and mins:
+        iv_text = f"{hours} hours {mins} minutes"
+    elif hours:
+        iv_text = f"{hours} hours"
+    else:
+        iv_text = f"{mins} minutes"
+    iv = exp.Interval(this=exp.Literal.string(iv_text))
+    shifted = exp.Add(this=utc, expression=iv) if total_mins > 0 else exp.Sub(this=utc, expression=iv)
+    return exp.Paren(this=shifted)
+
+
+def _is_utc_at_time_zone(expr: exp.Expression) -> bool:
+    """True when `expr` is `(x AT TIME ZONE 'UTC')` (from rewritten SWITCHOFFSET UTC)."""
+    inner = _unwrap_paren(expr)
+    return (
+        isinstance(inner, exp.AtTimeZone)
+        and isinstance(inner.args.get("zone"), exp.Literal)
+        and inner.args["zone"].is_string
+        and (inner.args["zone"].name or "").upper() == "UTC"
+    )
+
+
+def _simplify_utc_datetime2_to_date(node: exp.Expression) -> exp.Expression:
+    """Simplify `CAST(CAST((x AT TIME ZONE 'UTC') AS DATETIME2[(n)]) AS DATE)` to
+    `CAST((x AT TIME ZONE 'UTC') AS DATE)` (#7675)."""
+    if not isinstance(node, exp.Cast) or node.to is None or node.to.this != exp.DataType.Type.DATE:
+        return node
+    inner = _unwrap_paren(node.this)
+    if (
+        isinstance(inner, exp.Cast)
+        and inner.to is not None
+        and inner.to.this == exp.DataType.Type.DATETIME2
+        and _is_utc_at_time_zone(inner.this)
+    ):
+        return exp.Cast(this=inner.this.copy(), to=node.to.copy())
+    return node
+
+
+def _normalize_trunc_base(expr: exp.Expression, unit: str) -> str | None:
+    """Normalize a constant fixed-point date base in `DATEADD(u, DATEDIFF(u, base, x), base)`
+    to a canonical `'YYYY-MM-DD'` key, or None if non-constant / misaligned with `unit` (#7675)."""
+    cur = _unwrap_time_str(_unwrap_paren(expr))
+    if isinstance(cur, exp.Cast) and cur.to is not None and cur.to.this in _TRUNC_BASE_DTYPES:
+        cur = _unwrap_paren(cur.this)
+    elif isinstance(cur, exp.Convert) and isinstance(cur.this, exp.DataType) and cur.this.this in _TRUNC_BASE_DTYPES:
+        cur = _unwrap_paren(cur.expression)
+    if isinstance(cur, exp.Literal) and not cur.is_string and cur.name == "0":
+        return "1900-01-01"
+    if isinstance(cur, exp.National) or (isinstance(cur, exp.Literal) and cur.is_string):
+        m = _TRUNC_BASE_DATE_RE.match((cur.name or "").strip())
+        if not m:
+            return None
+        year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if unit == "year" and (month != 1 or day != 1):
+            return None
+        if unit == "month" and day != 1:
+            return None
+        return f"{year:04d}-{month:02d}-{day:02d}"
+    return None
+
+
+def _rewrite_dateadd_datediff_trunc(node: exp.Expression) -> exp.Expression:
+    """Rewrite T-SQL's `DATEADD(<unit>, DATEDIFF(<unit>, <base>, x), <base>)` truncation idiom
+    to PostgreSQL `DATE_TRUNC('<unit>', x)` when both units canonically match and both `<base>`
+    expressions denote the same fixed reference point (#7675)."""
+    if not isinstance(node, exp.DateAdd):
+        return node
+    add_unit = _DATE_TRUNC_UNITS.get((node.text("unit") or "").upper())
+    if not add_unit:
+        return node
+    diff = _unwrap_paren(node.expression)
+    if not isinstance(diff, exp.DateDiff):
+        return node
+    diff_unit = _DATE_TRUNC_UNITS.get((diff.text("unit") or "").upper())
+    if diff_unit != add_unit:
+        return node
+    base1 = _normalize_trunc_base(node.this, add_unit)
+    base2 = _normalize_trunc_base(diff.expression, add_unit)
+    if base1 is None or base1 != base2:
+        return node
+    target = _unwrap_time_str(diff.this).copy()
+    return exp.Anonymous(this="DATE_TRUNC", expressions=[exp.Literal.string(add_unit), target])
+
+
+def _drop_targets(drop_node: exp.Drop) -> list[exp.Expression]:
+    """Return the target node(s) of an `exp.Drop` across sqlglot 27.x (`this`) and 30.x (`tables`)."""
+    if drop_node.this is not None:
+        return [drop_node.this]
+    return list(drop_node.args.get("tables") or [])
+
+
+def _drop_target_with_name(target: exp.Expression, new_name: str) -> exp.Expression:
+    """Clone a Drop target (`Table`, `Column`, or `Identifier`) with a new identifier name."""
+    clone = target.copy()
+    ident = exp.to_identifier(new_name, quoted=True)
+    if isinstance(clone, exp.Identifier):
+        return ident
+    clone.set("this", ident)
+    return clone
+
+
+def _rewrite_dual_case_drop_constraint(node: exp.Expression) -> exp.Expression:
+    """For `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] <Name>` where `<Name>` has uppercase
+    letters, emit an idempotent dual-case drop (`DROP CONSTRAINT IF EXISTS "Name",
+    DROP CONSTRAINT IF EXISTS "name"`) so baseline lowercase PG constraints are dropped cleanly
+    alongside mixed-case ones (#6252 item 4)."""
+    if not isinstance(node, exp.Alter):
+        return node
+    actions = node.args.get("actions") or []
+    new_actions: list[exp.Expression] = []
+    changed = False
+    for action in actions:
+        if isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "CONSTRAINT":
+            targets = _drop_targets(action)
+            uses_this = action.this is not None
+            expanded: list[exp.Expression] = []
+            any_upper = False
+            for t in targets:
+                cname = t.name or ""
+                if cname and cname != cname.lower():
+                    any_upper = True
+                    for variant in (cname, cname.lower()):
+                        d = action.copy()
+                        d.set("exists", True)
+                        renamed = _drop_target_with_name(t, variant)
+                        if uses_this:
+                            d.set("this", renamed)
+                        else:
+                            d.set("tables", [renamed])
+                        expanded.append(d)
+                else:
+                    if len(targets) > 1:
+                        d = action.copy()
+                        if uses_this:
+                            d.set("this", t.copy())
+                        else:
+                            d.set("tables", [t.copy()])
+                        expanded.append(d)
+                    else:
+                        expanded.append(action)
+            if any_upper:
+                new_actions.extend(expanded)
+                changed = True
+            else:
+                new_actions.append(action)
+        else:
+            new_actions.append(action)
+    if changed:
+        node.set("actions", new_actions)
+    return node
 
 
 def _convert_style(node: exp.Convert) -> str | None:
@@ -1007,7 +1304,9 @@ def _strip_default_constraint_names(node: exp.Expression) -> exp.Expression:
 
 
 # `GO` is a batch separator (SSMS/sqlcmd tooling), not SQL — split on it before parsing.
-_GO_SPLIT = _re.compile(r"(?im)^\s*GO\s*;?\s*$")
+# Use horizontal whitespace `[ \t]*` and anchored `(?:;[ \t]*)?` so multi-line blank runs
+# never backtrack quadratically across newlines (#6479).
+_GO_SPLIT = _re.compile(r"(?im)^[ \t]*GO[ \t]*(?:;[ \t]*)?\r?$")
 
 
 def _first_keyword(text: str) -> str:
@@ -1052,9 +1351,10 @@ _CODEGEN_OBJECT_NAME = _re.compile(r"^(spCreate|spUpdate|spDelete|spRecompile|vw
 # (end-of-input, a GO separator, or the END of a surrounding BEGIN block) — T-SQL does
 # not require it, and a missing `;` must not skip the comment. Args are lazy so the
 # match stops at the first such boundary rather than swallowing following statements.
+# O(1) terminator lookahead avoids `\s*` re-scanning at every character step (#6479).
 _SP_EXTPROP = _re.compile(
     r"EXEC(?:UTE)?\s+sp_(?:add|update)extendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
-    r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
+    r"(?:;|(?=\Z|\b(?:GO|END)\b))",
     _re.IGNORECASE | _re.DOTALL,
 )
 # IF [NOT] EXISTS (<select>) BEGIN <body> END  — the idempotency wrapper.
@@ -1565,9 +1865,13 @@ def _transpile_sp_addextendedproperty(args: str) -> str | None:
 # SET DEFAULT <expr>` — the same "structural envelope" approach used for
 # sp_addextendedproperty / IF EXISTS BEGIN. The trailing `;` is optional because
 # sqlglot's Command node text drops it.
+# Structured table-ref pattern shared by regex-envelope DDL matchers — avoids `.+?` backtracking
+# over whitespace runs on non-matching inputs (#6479).
+_TABLE_REF_RE = r"(?:\[[^\]]+\]|\"[^\"]+\"|[^\s.,;]+)(?:\s*\.\s*(?:\[[^\]]+\]|\"[^\"]+\"|[^\s.,;]+))*"
+
 _DEFAULT_CONSTRAINT = _re.compile(
-    r"^\s*ALTER\s+TABLE\s+(?P<tbl>.+?)\s+ADD\s+CONSTRAINT\s+(?:\[[^\]]+\]|\"[^\"]+\"|\S+)\s+"
-    r"DEFAULT\s+(?P<expr>.+?)\s+FOR\s+(?P<col>\[[^\]]+\]|\"[^\"]+\"|\w+)\s*;?\s*$",
+    r"^\s*ALTER\s+TABLE\s+(?P<tbl>" + _TABLE_REF_RE + r")\s+ADD\s+CONSTRAINT\s+(?:\[[^\]]+\]|\"[^\"]+\"|\S+)\s+"
+    r"DEFAULT\s+(?P<expr>\S.*?)(?<=\S)\s+FOR\s+(?P<col>\[[^\]]+\]|\"[^\"]+\"|\w+)\s*(?:;\s*)?$",
     _re.IGNORECASE | _re.DOTALL,
 )
 # Identifier tokens inside a table reference: bracketed, double-quoted, a raw schema
@@ -1667,7 +1971,8 @@ def _transpile_default_constraint(txt: str) -> str | None:
 # Dropped silently today, so a post-baseline column type/nullability change would
 # no-op; emit the PG form (reusing the dialect's type mapping).
 _ALTER_COLUMN = _re.compile(
-    r"^\s*ALTER\s+TABLE\s+(?P<tbl>.+?)\s+ALTER\s+COLUMN\s+(?P<col>\[[^\]]+\]|\"[^\"]+\"|\w+)\s+(?P<rest>.+?)\s*;?\s*$",
+    r"^\s*ALTER\s+TABLE\s+(?P<tbl>" + _TABLE_REF_RE + r")\s+ALTER\s+COLUMN\s+(?P<col>\[[^\]]+\]|\"[^\"]+\"|\w+)\s+"
+    r"(?P<rest>\S[^;]*?)(?<=\S)\s*(?:;\s*)?$",
     _re.IGNORECASE | _re.DOTALL,
 )
 
@@ -1677,7 +1982,8 @@ _ALTER_COLUMN = _re.compile(
 # parse the T-SQL form (a parse-error gap) and 30.x passes it through as invalid PG; both now get
 # the PG form. One index per statement — a comma list falls through to the existing gap.
 _DROP_INDEX = _re.compile(
-    r"^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?P<name>\[[^\]]+\]|\"[^\"]+\"|\w+)\s+ON\s+(?P<tbl>[^,;]+?)\s*;?\s*$",
+    r"^\s*DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?P<name>\[[^\]]+\]|\"[^\"]+\"|\w+)\s+ON\s+"
+    r"(?P<tbl>" + _TABLE_REF_RE + r")\s*(?:;\s*)?$",
     _re.IGNORECASE | _re.DOTALL,
 )
 
@@ -1709,7 +2015,7 @@ _CORE_REFRESH_PROCS = {
 _CORE_REFRESH_PROCS_WITH_ENTITY_IDS = {"spUpdateExistingEntityFieldsFromSchema", "spDeleteUnneededEntityFields"}
 _CORE_EXEC = _re.compile(
     r"^\s*EXEC(?:UTE)?\s+(?P<schema>\[[^\]]+\]|\"[^\"]+\"|\$\{[\w:]+\}|" + _re.escape(FLYWAY_SENTINEL) + r"|\w+)\s*\.\s*"
-    r"(?P<proc>\[[^\]]+\]|\"[^\"]+\"|\w+)(?P<args>(?:\s+[\s\S]*?)?)\s*;?\s*$",
+    r"(?P<proc>\[[^\]]+\]|\"[^\"]+\"|\w+)(?P<args>(?:\s+\S[\s\S]*?(?<=\S))?)\s*(?:;\s*)?$",
     _re.IGNORECASE,
 )
 _NAMED_ARG = _re.compile(r"^\s*@(?P<name>\w+)\s*=\s*(?P<value>N?'(?:[^']|'')*'|NULL)\s*$", _re.IGNORECASE)
@@ -1808,7 +2114,7 @@ def _transpile_core_refresh_exec(txt: str) -> str | None:
 # cannot carry it: it is reported as a named warning so the view is rebuilt by hand (issue #5649,
 # decision pg.5), not dropped without a trace.
 _SP_REFRESHVIEW = _re.compile(
-    r"^\s*EXEC(?:UTE)?\s+(?:\[?sys\]?\.)?\[?sp_refreshview\]?\s+(?:@viewname\s*=\s*)?N?'(?P<view>[^']+)'\s*;?\s*$",
+    r"^\s*EXEC(?:UTE)?\s+(?:\[?sys\]?\.)?\[?sp_refreshview\]?\s+(?:@viewname\s*=\s*)?N?'(?P<view>[^']+)'\s*(?:;\s*)?$",
     _re.IGNORECASE,
 )
 
@@ -1819,6 +2125,19 @@ def _refreshview_target(txt: str) -> str | None:
     if not m:
         return None
     return _restore_schema_macros(m.group("view"))
+
+
+def _alter_column_not_null_table(txt: str) -> str | None:
+    """If `txt` is `ALTER TABLE <tbl> ALTER COLUMN <col> ... NOT NULL`, return the lowercased
+    bare table name; otherwise None (#6538 item 2)."""
+    m = _ALTER_COLUMN.match(txt.strip())
+    if not m:
+        return None
+    if not _re.search(r"\bNOT\s+NULL\b", m.group("rest"), _re.IGNORECASE):
+        return None
+    toks = _IDENT_TOKEN.findall(m.group("tbl"))
+    bare_tbl = toks[-1].strip().strip('[]"') if toks else m.group("tbl").strip().split(".")[-1].strip().strip('[]"')
+    return bare_tbl.lower() if bare_tbl else None
 
 
 def _transpile_alter_column(txt: str) -> str | None:
@@ -1848,8 +2167,10 @@ def _transpile_alter_column(txt: str) -> str | None:
     # no-op restate, which SS produces on every ALTER COLUMN) while a view depends on the
     # column, so drop dependent CodeGen views first (regenerated by `mj codegen`).
     actions = [f'ALTER COLUMN "{col}" TYPE {pgtype}', nullability]
-    bare_tbl = m.group("tbl").strip().split(".")[-1].strip().strip('[]"')
-    return _drop_dependent_views_block(bare_tbl, col) + "\n" + f'ALTER TABLE {tbl_ref} ' + ", ".join(actions)
+    toks = _IDENT_TOKEN.findall(m.group("tbl"))
+    bare_tbl = toks[-1].strip().strip('[]"') if toks else m.group("tbl").strip().split(".")[-1].strip().strip('[]"')
+    schema = toks[-2].strip().strip('[]"') if len(toks) >= 2 else None
+    return _drop_dependent_views_block(bare_tbl, col, schema=schema) + "\n" + f'ALTER TABLE {tbl_ref} ' + ", ".join(actions)
 
 
 def _drop_column_prelude(stmt: exp.Expression) -> str:
@@ -1861,31 +2182,44 @@ def _drop_column_prelude(stmt: exp.Expression) -> str:
     tbl = stmt.this
     if not isinstance(tbl, exp.Table):
         return ""
-    blocks = [
-        _drop_dependent_views_block(tbl.name, a.this.name)
-        for a in (stmt.args.get("actions") or [])
-        if isinstance(a, exp.Drop) and (a.args.get("kind") or "").upper() == "COLUMN" and a.this is not None
-    ]
+    schema = tbl.db or None
+    blocks: list[str] = []
+    for a in (stmt.args.get("actions") or []):
+        if isinstance(a, exp.Drop) and (a.args.get("kind") or "").upper() == "COLUMN":
+            for target in _drop_targets(a):
+                if target.name:
+                    blocks.append(_drop_dependent_views_block(tbl.name, target.name, schema=schema))
     return "\n".join(blocks)
 
 
-def _drop_dependent_views_block(table: str, col: str) -> str:
+def _drop_dependent_views_block(table: str, col: str, schema: str | None = None) -> str:
     """DO block that drops every view depending on <table>.<col> (CodeGen regenerates them).
-    Deterministic and a no-op when nothing depends on the column."""
+    Deterministic and a no-op when nothing depends on the column. Filters `tc` by schema when
+    provided and warns before CASCADE if any routine depends on the dropped view (#5835)."""
     tbl = table.replace("'", "''")
     cn = col.replace("'", "''")
+    schema_filter = f" AND tc.relnamespace = to_regnamespace('{_guard_schema_ident(schema)}')" if schema else ""
     return (
-        "DO $$\nDECLARE r RECORD;\nBEGIN\n"
+        "DO $$\nDECLARE r RECORD;\n  dep RECORD;\nBEGIN\n"
         "  FOR r IN\n"
-        "    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw\n"
+        "    SELECT DISTINCT ns.nspname AS sch, dv.relname AS vw, dv.oid AS vw_oid, dv.reltype AS vw_reltype\n"
         "    FROM pg_depend d\n"
         "    JOIN pg_rewrite rw ON rw.oid = d.objid\n"
         "    JOIN pg_class dv ON dv.oid = rw.ev_class AND dv.relkind = 'v'\n"
         "    JOIN pg_namespace ns ON ns.oid = dv.relnamespace\n"
         "    JOIN pg_class tc ON tc.oid = d.refobjid\n"
         "    JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = d.refobjsubid\n"
-        f"    WHERE tc.relname = '{tbl}' AND a.attname = '{cn}'\n"
+        f"    WHERE tc.relname = '{tbl}' AND a.attname = '{cn}'{schema_filter}\n"
         "  LOOP\n"
+        "    FOR dep IN\n"
+        "      SELECT DISTINCT pn.nspname AS psch, p.proname AS pname\n"
+        "      FROM pg_depend pd\n"
+        "      JOIN pg_proc p ON p.oid = pd.objid AND pd.classid = 'pg_proc'::regclass\n"
+        "      JOIN pg_namespace pn ON pn.oid = p.pronamespace\n"
+        "      WHERE pd.refobjid IN (r.vw_reltype, r.vw_oid)\n"
+        "    LOOP\n"
+        "      RAISE WARNING 'Dropping view %.% CASCADE also drops dependent routine %.%', r.sch, r.vw, dep.psch, dep.pname;\n"
+        "    END LOOP;\n"
         "    EXECUTE format('DROP VIEW IF EXISTS %I.%I CASCADE', r.sch, r.vw);\n"
         "  END LOOP;\nEND $$;"
     )
@@ -1894,10 +2228,10 @@ def _drop_dependent_views_block(table: str, col: str) -> str:
 # EXEC sp_dropextendedproperty @name=N'MS_Description', … @level1name=…, @level2name=… ;
 # Same envelope shape as sp_addextendedproperty but with NO @value (it removes a comment).
 # Map to `COMMENT ON … IS NULL`; dropped today, so 7 stale column comments survive.
-# Terminator semantics match _SP_EXTPROP (optional at chunk boundaries).
+# Terminator semantics match _SP_EXTPROP (optional at chunk boundaries; O(1) lookahead, #6479).
 _SP_DROPEXTPROP = _re.compile(
     r"EXEC(?:UTE)?\s+sp_dropextendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
-    r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
+    r"(?:;|(?=\Z|\b(?:GO|END)\b))",
     _re.IGNORECASE | _re.DOTALL,
 )
 
@@ -2031,7 +2365,7 @@ _WITH_CHECK_ADD = _re.compile(r"\bWITH\s+(?:NOCHECK|CHECK)\s+(?=ADD\b)", _re.IGN
 def _delete_cte_target(stmt: exp.Delete) -> exp.CTE | None:
     """The CTE a `WITH c AS (…) DELETE FROM c …` deletes through, or None for a plain DELETE."""
     target = stmt.this
-    with_ = stmt.args.get("with")
+    with_ = stmt.args.get("with_") or stmt.args.get("with")
     if not isinstance(target, exp.Table) or target.args.get("db") or with_ is None:
         return None
     for cte in with_.expressions:
@@ -2050,7 +2384,7 @@ def _rewrite_delete_from_cte(stmt: exp.Delete, cte: exp.CTE) -> exp.Delete | Non
     sel = cte.this
     if not isinstance(sel, exp.Select) or sel.args.get("joins") or sel.args.get("distinct") or sel.args.get("group"):
         return None
-    from_ = sel.args.get("from")
+    from_ = sel.args.get("from_") or sel.args.get("from")
     base = from_.this if from_ is not None else None
     if not isinstance(base, exp.Table) or len(from_.expressions or []) > 0:
         return None
@@ -2184,6 +2518,85 @@ def _has_computed_column(stmt: exp.Expression) -> bool:
     return False
 
 
+# Tables targeted by an unhandled UPDATE earlier in the same migration (#6538 item 2).
+# Cleared at the start of every `mj_transpile` call; if a later statement runs
+# `ALTER TABLE <same_table> ALTER COLUMN ... SET NOT NULL`, we emit an explicit gap
+# rather than letting NOT NULL apply without the backfill that populates the column.
+_UNHANDLED_UPDATE_TABLES: set[str] = set()
+_RAW_UPDATE_HEAD = _re.compile(
+    r"^\s*UPDATE\s+(?P<tgt>" + _TABLE_REF_RE + r")\b",
+    _re.IGNORECASE,
+)
+_RAW_FROM_ALIAS = _re.compile(
+    r"\bFROM\s+(?P<tbl>" + _TABLE_REF_RE + r")(?:\s+(?:AS\s+)?(?P<alias>\[[^\]]+\]|\"[^\"]+\"|\w+))?",
+    _re.IGNORECASE,
+)
+
+
+def _update_target_table_name(stmt: exp.Update) -> str | None:
+    """Resolve the real (lowercased) base table name targeted by an `exp.Update`, resolving
+    self-aliased `UPDATE a SET ... FROM Target AS a ...` to `'target'` (#6538 item 2)."""
+    tgt = stmt.this
+    if not isinstance(tgt, exp.Table) or not tgt.name:
+        return None
+    tgt_low = tgt.name.lower()
+    frm = stmt.args.get(_UPDATE_FROM_KEY)
+    if frm is not None and isinstance(frm.this, exp.Table):
+        base = frm.this
+        if (base.alias or "").lower() == tgt_low and base.name:
+            return base.name.lower()
+        for j in (base.args.get("joins") or []):
+            jt = j.this
+            if isinstance(jt, exp.Table) and (jt.alias or "").lower() == tgt_low and jt.name:
+                return jt.name.lower()
+    for j in (stmt.args.get("joins") or []):
+        jt = j.this
+        if isinstance(jt, exp.Table) and (jt.alias or "").lower() == tgt_low and jt.name:
+            return jt.name.lower()
+    return tgt_low
+
+
+def _extract_raw_update_table(txt: str) -> str | None:
+    """Best-effort base table name from raw text of a failed/Command UPDATE statement."""
+    cleaned = _strip_leading_sql_comments(txt)
+    m = _RAW_UPDATE_HEAD.match(cleaned)
+    if not m:
+        return None
+    tgt_toks = _IDENT_TOKEN.findall(m.group("tgt"))
+    tgt_name = (tgt_toks[-1].strip('[]"') if tgt_toks else m.group("tgt").strip('[]"')).lower()
+    fm = _RAW_FROM_ALIAS.search(cleaned[m.end():])
+    if fm and fm.group("alias"):
+        alias = fm.group("alias").strip('[]"').lower()
+        if alias == tgt_name:
+            from_toks = _IDENT_TOKEN.findall(fm.group("tbl"))
+            if from_toks:
+                return from_toks[-1].strip('[]"').lower()
+    return tgt_name or None
+
+
+def _record_unhandled_update(stmt: exp.Expression | None, raw: str = "") -> None:
+    """Record the target table when an UPDATE statement is routed to unhandled (#6538 item 2)."""
+    if isinstance(stmt, exp.Update):
+        tname = _update_target_table_name(stmt)
+        if tname:
+            _UNHANDLED_UPDATE_TABLES.add(tname)
+    elif stmt is None or isinstance(stmt, exp.Command):
+        tname = _extract_raw_update_table(raw or (stmt.sql(dialect="tsql") if stmt is not None else ""))
+        if tname:
+            _UNHANDLED_UPDATE_TABLES.add(tname)
+
+
+def _ast_alter_sets_not_null(stmt: exp.Alter) -> bool:
+    """True if an `exp.Alter` statement enforces NOT NULL on a column."""
+    for a in (stmt.args.get("actions") or []):
+        if isinstance(a, exp.AlterColumn):
+            if a.args.get("allow_null") is False:
+                return True
+            if _re.search(r"\bNOT\s+NULL\b", a.sql(dialect="tsql"), _re.IGNORECASE):
+                return True
+    return False
+
+
 def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], list[dict]]:
     """Transpile a chunk of regular SQL via the AST dialect; report unparseable bits.
 
@@ -2224,6 +2637,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             if di is not None:
                 out.append(di)
                 continue
+            _record_unhandled_update(None, raw)
             unhandled.append({"kind": "parse-error", "snippet": _gap_snippet(raw.strip())})
             continue
         # A T-SQL `IF …` statement that the IF-EXISTS envelope did NOT capture (e.g. a
@@ -2275,6 +2689,28 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             })
             swallow_routine_end = True
             continue
+        # sqlglot 30.x parses `EXEC proc @arg=...` as `exp.Execute` (with `exp.Parameter` args)
+        # instead of `exp.Command`. Handle core refresh EXECs and sp_refreshview BEFORE the
+        # Parameter guard below so 27.x and 30.x behave identically.
+        if _EXECUTE_NODE_TYPES and isinstance(stmt, _EXECUTE_NODE_TYPES):
+            txt = _strip_leading_sql_comments(raw or stmt.sql(dialect="tsql"))
+            cr = _transpile_core_refresh_exec(txt)
+            if cr is not None:
+                out.append(cr)
+                continue
+            rv = _refreshview_target(txt)
+            if rv is not None:
+                dropped.append({"kind": "SP-REFRESHVIEW", "snippet": rv})
+                continue
+            unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
+            continue
+        # Dynamic/non-literal SWITCHOFFSET(x, col/@tz) has no safe mechanical PG rewrite;
+        # check BEFORE the Parameter guard so `SWITCHOFFSET(x, @tz)` emits the named gap (#7675).
+        if _has_dynamic_switchoffset(stmt):
+            txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
+            unhandled.append({"kind": "SWITCHOFFSET-DYNAMIC", "snippet": _gap_snippet(txt)})
+            continue
         # T-SQL procedural glue with no standalone PG equivalent — DECLARE @v / SET @v /
         # SELECT @v = ... / IF @v ... EXEC('...'). In Category-B (regular DDL/DML) these
         # only appear as leaked imperative logic (e.g. dynamic auto-named-constraint
@@ -2290,18 +2726,22 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # (see `_strip_collate`); report so the migration falls back to a hand-authored PG form.
         if isinstance(stmt, exp.Declare) or stmt.find(exp.Parameter) is not None or stmt.find(exp.Collate) is not None:
             txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
             unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
             continue
         # Self-aliased UPDATE…FROM with an outer join: no semantics-preserving PG
         # rewrite exists (see `_update_alias_outer_join`) — report, don't emit.
         if isinstance(stmt, exp.Update) and _update_alias_outer_join(stmt):
             txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
             unhandled.append({"kind": "UPDATE-OUTER-JOIN", "snippet": _gap_snippet(txt)})
             continue
         # CONVERT of a binary value (HASHBYTES, a VARBINARY cast) with a style other than 1/2:
         # no mechanical PG form, and the stock output reads the style as a date format.
         if _unsupported_binary_convert(stmt):
-            unhandled.append({"kind": "CONVERT-BINARY-STYLE", "snippet": _gap_snippet(stmt.sql(dialect="tsql"))})
+            txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
+            unhandled.append({"kind": "CONVERT-BINARY-STYLE", "snippet": _gap_snippet(txt)})
             continue
         # T-SQL `DELETE TOP (n) FROM t` misparses on BOTH versions into a spurious multi-table
         # DELETE (`DELETE "TOP" AS _t0(n) FROM t`) — invalid PG with no mechanical rewrite (PG
@@ -2339,6 +2779,12 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
                 out.append(dc)
                 continue
             # T-SQL `ALTER TABLE … ALTER COLUMN c <type> [NOT] NULL` — also a Command.
+            # If an earlier UPDATE targeting the same table was unhandled, setting NOT NULL
+            # would fail against unbackfilled NULLs — surface an explicit gap (#6538 item 2).
+            ac_nn_tbl = _alter_column_not_null_table(txt)
+            if ac_nn_tbl is not None and ac_nn_tbl in _UNHANDLED_UPDATE_TABLES:
+                unhandled.append({"kind": "DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE", "snippet": _gap_snippet(txt)})
+                continue
             ac = _transpile_alter_column(txt)
             if ac is not None:
                 out.append(ac)
@@ -2359,6 +2805,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             if _re.match(r"^\s*(BEGIN\s+TRY|END\s+TRY|BEGIN\s+CATCH|END\s+CATCH|SET\s+NOEXEC|GO)\b", txt, _re.IGNORECASE):
                 dropped.append({"kind": "BATCH-CONTROL", "snippet": _gap_snippet(txt)})
                 continue
+            _record_unhandled_update(stmt, txt)
             unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
             continue
         # T-SQL `SET IDENTITY_INSERT t ON/OFF` — no PG equivalent (PG uses OVERRIDING SYSTEM
@@ -2387,6 +2834,13 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # it through the same structured emission as those, so it gets the dependent-view
         # drop and T-SQL's implied nullability reset (omitting the spec → NULLable).
         if isinstance(stmt, exp.Alter):
+            alter_tbl = _table_name_of(stmt)
+            if alter_tbl and alter_tbl in _UNHANDLED_UPDATE_TABLES and _ast_alter_sets_not_null(stmt):
+                unhandled.append({
+                    "kind": "DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE",
+                    "snippet": _gap_snippet(stmt.sql(dialect="tsql")),
+                })
+                continue
             acts = stmt.args.get("actions") or []
             if len(acts) == 1 and isinstance(acts[0], exp.AlterColumn) and acts[0].args.get("dtype"):
                 ac = _transpile_alter_column(stmt.sql(dialect="tsql"))
@@ -2425,6 +2879,9 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         stmt = (
             stmt.transform(_rewrite_update_outer_join, copy=False)  # LEFT-join self-aliased UPDATE → ctid self-join
             .transform(_rewrite_update_from_alias, copy=False)  # restructures UPDATE before other rewrites
+            .transform(_rewrite_dateadd_datediff_trunc, copy=False)  # DATEADD/DATEDIFF truncation → DATE_TRUNC (#7675)
+            .transform(_rewrite_switchoffset, copy=False)  # SWITCHOFFSET → AT TIME ZONE 'UTC' [± INTERVAL] (#7675)
+            .transform(_simplify_utc_datetime2_to_date, copy=False)  # CAST(CAST(UTC AS DATETIME2) AS DATE) → CAST(UTC AS DATE)
             .transform(_rewrite_binary_convert, copy=False)  # CONVERT(VARCHAR, <binary>, 1|2) → hex text
             .transform(_unique_constraints_nulls_not_distinct, copy=False)  # SS NULL semantics on UNIQUE
             .transform(_rewrite_insert_booleans, copy=False)  # seed-INSERT 1/0 → TRUE/FALSE for bit cols
@@ -2441,6 +2898,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             .transform(_fold_clustered_constraints, copy=False)
             .transform(_strip_nulls_ordering, copy=False)
             .transform(_column_fk_to_reference, copy=False)
+            .transform(_rewrite_dual_case_drop_constraint, copy=False)  # dual-case DROP CONSTRAINT (#6252)
             .transform(_split_multi_add_constraint, copy=False)  # PG needs ADD per constraint; run last
             .transform(_sanitize_nested_comments, copy=False)  # break /* */ in comments (pin version-skew)
         )
@@ -2462,6 +2920,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # count reflects type-correctness, not just parseability.
         residual = _residual_boolean_int(stmt)
         if residual:
+            _record_unhandled_update(stmt)
             unhandled.append({"kind": "BOOL-INT-RESIDUAL", "snippet": _gap_snippet("; ".join(residual), limit=120)})
             continue
         # EMPTY-EMISSION postcondition (issue #3252 1b): sqlglot's generator treats an
@@ -2472,6 +2931,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         rendered = stmt.sql(dialect=MJPostgres, pretty=pretty, identify=True)
         if not rendered.strip().strip(";").strip():
             txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
             unhandled.append({"kind": "EMPTY-EMISSION", "snippet": _gap_snippet(txt)})
             continue
         prelude = _drop_column_prelude(stmt)
@@ -2638,17 +3098,50 @@ def _transpile_extprop_segment(text: str, pretty: bool = False) -> tuple[str, li
 # on PG; the common shapes are translated to PG catalog equivalents, the rest reported.
 _SYS_CATALOG_REF = _re.compile(r"\bsys\s*\.\s*\w+|\bOBJECT_ID\s*\(", _re.IGNORECASE)
 _SYS_TABLE = _re.compile(r"\bsys\s*\.\s*(\w+)", _re.IGNORECASE)
+_OBJECT_ID_PRED = _re.compile(
+    r"\b(?P<col>(?:\w+\s*\.\s*)?(?:parent_object_id|object_id))\s*=\s*"
+    r"OBJECT_ID\s*\(\s*N?'(?P<obj>[^']+)'\s*(?:,\s*N?'(?P<type>[^']*)'\s*)?\)",
+    _re.IGNORECASE,
+)
 _OBJECT_ID_ARG = _re.compile(
     r"\bOBJECT_ID\s*\(\s*N?'(?P<obj>[^']+)'\s*(?:,\s*N?'(?P<type>[^']*)'\s*)?\)", _re.IGNORECASE
 )
-_NAME_EQ = _re.compile(r"\bname\s*=\s*N?'(?P<name>[^']+)'", _re.IGNORECASE)
+_NAME_EQ = _re.compile(r"(?:\bname|\[name\])\s*=\s*N?'(?P<name>[^']+)'", _re.IGNORECASE)
+_SYS_TYPE_PRED = _re.compile(
+    r"\b(?:\w+\s*\.\s*)?type\s*(?:=\s*N?'(?P<single>[A-Za-z]+)'|IN\s*\(\s*(?P<list>N?'[A-Za-z]+'(?:\s*,\s*N?'[A-Za-z]+')*)\s*\))",
+    _re.IGNORECASE,
+)
+_SYS_CONSTRAINT_VIEWS: dict[str, str] = {
+    "check_constraints": " AND con.contype = 'c'",
+    "foreign_keys": " AND con.contype = 'f'",
+    "key_constraints": " AND con.contype IN ('p', 'u')",
+    "default_constraints": "",
+}
+_SYS_OBJECT_CONSTRAINT_CONTYPES: dict[str, str | None] = {
+    "C": "c",
+    "F": "f",
+    "UQ": "u",
+    "PK": "p",
+    "D": None,
+}
 # Predicate shapes the translator understands; anything left over in the WHERE clause
 # beyond these (plus AND/whitespace/parens) makes the guard untranslatable.
 _KNOWN_SYS_PREDS = (
     _re.compile(r"\b\w+(?:\s*\.\s*\w+)?\s*=\s*OBJECT_ID\s*\([^)]*\)", _re.IGNORECASE),
-    _re.compile(r"\b(?:\w+\s*\.\s*)?name\s*=\s*N?'[^']*'", _re.IGNORECASE),
-    _re.compile(r"\btype\s*(?:=\s*N?'U'|IN\s*\(\s*N?'U'\s*\))", _re.IGNORECASE),
+    _re.compile(r"(?:\b(?:\w+\s*\.\s*)?name|(?:\w+\s*\.\s*)?\[name\])\s*=\s*N?'[^']*'", _re.IGNORECASE),
+    _re.compile(
+        r"\b(?:\w+\s*\.\s*)?type\s*(?:=\s*N?'(?:U|C|F|UQ|PK|D)'|IN\s*\(\s*N?'(?:U|C|F|UQ|PK|D)'(?:\s*,\s*N?'(?:U|C|F|UQ|PK|D)')*\s*\))",
+        _re.IGNORECASE,
+    ),
     _re.compile(r"\bschema_id\s*=\s*SCHEMA_ID\s*\([^)]*\)", _re.IGNORECASE),
+)
+_SYS_ALIAS_BINDING = _re.compile(
+    r"\bsys\s*\.\s*(?P<view>check_constraints|foreign_keys|key_constraints|default_constraints|tables|schemas)\s+(?:AS\s+)?(?P<alias>\w+)\b",
+    _re.IGNORECASE,
+)
+_ALIAS_NAME_EQ = _re.compile(
+    r"\b(?P<alias>\w+)\s*\.\s*(?:name|\[name\])\s*=\s*N?'(?P<val>[^']+)'",
+    _re.IGNORECASE,
 )
 
 
@@ -2688,16 +3181,88 @@ def _guard_schema_subquery(raw_schema: str) -> str:
     return f"(SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_guard_schema_ident(raw_schema)}'))"
 
 
-def _sys_guard_residue_ok(cond: str) -> bool:
+def _sys_guard_residue_ok(cond: str, allow_join: bool = False) -> bool:
     """True when the guard's WHERE clause consists only of recognized predicates joined
     by AND — i.e. nothing semantically load-bearing would be dropped in translation."""
     parts = _re.split(r"\bWHERE\b", cond, maxsplit=1, flags=_re.IGNORECASE)
-    if len(parts) != 2 or _re.search(r"\bJOIN\b", cond, _re.IGNORECASE):
+    if len(parts) != 2 or (not allow_join and _re.search(r"\bJOIN\b", cond, _re.IGNORECASE)):
         return False
     residue = parts[1]
     for p in _KNOWN_SYS_PREDS:
         residue = p.sub(" ", residue)
     return not _re.search(r"[=<>']|\b(?:OR|IN|LIKE|EXISTS|NOT|SELECT)\b", residue, _re.IGNORECASE)
+
+
+def _extract_sys_object_types(cond: str, obj_type_arg: str) -> set[str]:
+    """Extract uppercased SQL Server `sys.objects.type` codes from OBJECT_ID's 2nd arg and/or
+    a `type = '...'` / `type IN (...)` predicate."""
+    types: set[str] = set()
+    if obj_type_arg:
+        types.add(obj_type_arg.strip().upper())
+    tm = _SYS_TYPE_PRED.search(cond)
+    if tm:
+        if tm.group("single"):
+            types.add(tm.group("single").strip().upper())
+        elif tm.group("list"):
+            for lit in _re.findall(r"N?'([A-Za-z]+)'", tm.group("list")):
+                types.add(lit.strip().upper())
+    return types
+
+
+def _pg_constraint_guard(
+    exists: str,
+    con_name: str,
+    contype_clause: str,
+    *,
+    parent_schema: str | None = None,
+    parent_table: str | None = None,
+    con_schema: str | None = None,
+) -> str:
+    """Build a case-insensitive `pg_catalog.pg_constraint` existence check (#6252 item 4)."""
+    con_lit = con_name.replace("'", "''")
+    if parent_table is not None:
+        sch = parent_schema or FLYWAY_MACRO
+        scope = f"cls.oid = to_regclass('{_guard_regclass_arg(sch, parent_table)}')"
+    else:
+        sch = con_schema or FLYWAY_MACRO
+        scope = f"con.connamespace = to_regnamespace('{_guard_schema_ident(sch)}')"
+    return (
+        f"{exists} (SELECT 1 FROM pg_catalog.pg_constraint con "
+        f"JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid "
+        f"WHERE {scope} AND LOWER(con.conname) = LOWER('{con_lit}'){contype_clause})"
+    )
+
+
+def _translate_joined_constraint_guard(cond: str, sys_tables: set[str], exists: str) -> str | None:
+    """Translate `SELECT 1 FROM sys.<constraint_view> cc JOIN sys.tables t ... JOIN sys.schemas s ...
+    WHERE s.name = ... AND t.name = ... AND cc.name = ...` to `pg_catalog.pg_constraint`."""
+    cviews = sys_tables - {"tables", "schemas"}
+    if len(cviews) != 1 or not {"tables", "schemas"}.issubset(sys_tables):
+        return None
+    cview = next(iter(cviews))
+    if cview not in _SYS_CONSTRAINT_VIEWS:
+        return None
+    if not _sys_guard_residue_ok(cond, allow_join=True):
+        return None
+    from_part, where_part = _re.split(r"\bWHERE\b", cond, maxsplit=1, flags=_re.IGNORECASE)
+    aliases: dict[str, str] = {}
+    for bm in _SYS_ALIAS_BINDING.finditer(from_part):
+        aliases[bm.group("view").lower()] = bm.group("alias").lower()
+    if not {cview, "tables", "schemas"}.issubset(aliases):
+        return None
+    vals = {am.group("alias").lower(): am.group("val") for am in _ALIAS_NAME_EQ.finditer(where_part)}
+    con_name = vals.get(aliases[cview])
+    tbl_name = vals.get(aliases["tables"])
+    sch_name = vals.get(aliases["schemas"])
+    if not (con_name and tbl_name and sch_name):
+        return None
+    return _pg_constraint_guard(
+        exists,
+        con_name,
+        _SYS_CONSTRAINT_VIEWS[cview],
+        parent_schema=sch_name,
+        parent_table=tbl_name,
+    )
 
 
 def _translate_sys_guard(cond: str, neg: bool) -> str | None:
@@ -2706,12 +3271,18 @@ def _translate_sys_guard(cond: str, neg: bool) -> str | None:
       * sys.columns + OBJECT_ID(tbl) + name='col' → EXISTS (information_schema.columns …)
       * sys.tables / sys.objects table existence  → to_regclass(…) IS [NOT] NULL
       * sys.indexes + OBJECT_ID(tbl) + name='idx' → EXISTS (pg_indexes …)
+      * sys.check_constraints / key_constraints / foreign_keys / default_constraints
+        and sys.objects constraint types ('C','F','UQ','PK','D') → EXISTS (pg_constraint …)
     Returns None when the shape isn't confidently recognized — the caller then routes the
     whole IF block to unhandled rather than emitting sys.* references PG rejects."""
     sys_tables = {t.lower() for t in _SYS_TABLE.findall(cond)}
     obj = _OBJECT_ID_ARG.search(cond)
+    obj_pred = _OBJECT_ID_PRED.search(cond)
     name = _NAME_EQ.search(cond)
     exists = "NOT EXISTS" if neg else "EXISTS"
+    # Joined constraint guard (`sys.check_constraints cc JOIN sys.tables t JOIN sys.schemas s`).
+    if _re.search(r"\bJOIN\b", cond, _re.IGNORECASE):
+        return _translate_joined_constraint_guard(cond, sys_tables, exists)
     if not _sys_guard_residue_ok(cond):
         return None
     if sys_tables == {"columns"} and obj and name:
@@ -2730,14 +3301,54 @@ def _translate_sys_guard(cond: str, neg: bool) -> str | None:
             f"{exists} (SELECT 1 FROM pg_indexes WHERE schemaname = {_guard_schema_subquery(sch)} "
             f"AND tablename = '{tbl_lit}' AND indexname = '{idx_lit}')"
         )
+    if len(sys_tables) == 1 and next(iter(sys_tables)) in _SYS_CONSTRAINT_VIEWS and obj:
+        cview = next(iter(sys_tables))
+        contype_clause = _SYS_CONSTRAINT_VIEWS[cview]
+        col_lhs = (obj_pred.group("col") or "").lower() if obj_pred else ""
+        if col_lhs.endswith("parent_object_id"):
+            if not name:
+                return None
+            sch, tbl = _qualified_obj(obj.group("obj"))
+            return _pg_constraint_guard(
+                exists,
+                name.group("name"),
+                contype_clause,
+                parent_schema=sch,
+                parent_table=tbl,
+            )
+        sch, con_name = _qualified_obj(obj.group("obj"))
+        return _pg_constraint_guard(exists, con_name, contype_clause, con_schema=sch)
     if sys_tables == {"objects"} and obj:
-        # Only a user-table check ('U' — in OBJECT_ID's 2nd arg or a type predicate) maps
-        # to to_regclass; procs/views/triggers are CodeGen objects handled out of band.
-        type_arg = (obj.group("type") or "").strip().upper()
-        if type_arg != "U" and not _re.search(r"\btype\s*(?:=\s*N?'U'|IN\s*\(\s*N?'U'\s*\))", cond, _re.IGNORECASE):
+        types = _extract_sys_object_types(cond, obj.group("type") or "")
+        if not types:
             return None
-        sch, tbl = _qualified_obj(obj.group("obj"))
-        return f"to_regclass('{_guard_regclass_arg(sch, tbl)}') IS {'NULL' if neg else 'NOT NULL'}"
+        if types == {"U"}:
+            sch, tbl = _qualified_obj(obj.group("obj"))
+            return f"to_regclass('{_guard_regclass_arg(sch, tbl)}') IS {'NULL' if neg else 'NOT NULL'}"
+        if types.issubset(_SYS_OBJECT_CONSTRAINT_CONTYPES):
+            mapped = [_SYS_OBJECT_CONSTRAINT_CONTYPES[t] for t in sorted(types)]
+            if any(m is None for m in mapped):
+                contype_clause = ""
+            elif len(mapped) == 1:
+                contype_clause = f" AND con.contype = '{mapped[0]}'"
+            else:
+                quoted = ", ".join(f"'{m}'" for m in mapped)
+                contype_clause = f" AND con.contype IN ({quoted})"
+            col_lhs = (obj_pred.group("col") or "").lower() if obj_pred else ""
+            if col_lhs.endswith("parent_object_id"):
+                if not name:
+                    return None
+                sch, tbl = _qualified_obj(obj.group("obj"))
+                return _pg_constraint_guard(
+                    exists,
+                    name.group("name"),
+                    contype_clause,
+                    parent_schema=sch,
+                    parent_table=tbl,
+                )
+            sch, con_name = _qualified_obj(obj.group("obj"))
+            return _pg_constraint_guard(exists, con_name, contype_clause, con_schema=sch)
+        return None
     if sys_tables == {"tables"} and (obj or name):
         if obj:
             sch, tbl = _qualified_obj(obj.group("obj"))
@@ -2834,7 +3445,8 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
 
 
 _PG_ROUTINE_DCL = _re.compile(
-    r"^\s*(?P<verb>GRANT|REVOKE)\s+EXECUTE\s+ON\s+ROUTINE\s+.+?\s+(?P<prep>TO|FROM)\s+(?P<principals>.+?)\s*;?\s*$",
+    r"^\s*(?P<verb>GRANT|REVOKE)\s+EXECUTE\s+ON\s+ROUTINE\s+\S.*?(?<=\S)\s+(?P<prep>TO|FROM)\s+"
+    r"(?P<principals>\S[^;]*?)(?<=\S)\s*(?:;\s*)?$",
     _re.IGNORECASE | _re.DOTALL,
 )
 
@@ -2934,7 +3546,8 @@ def mj_transpile(sql: str, *, pretty: bool = True, identify: bool = True) -> dic
     # boolean columns of tables declared OUTSIDE this file (the baseline / earlier
     # migrations), supplied as JSON [["table","col"],…] in MJ_EXTRA_BIT_COLS — needed to
     # coerce 1/0 → TRUE/FALSE in seed INSERTs that target core tables (e.g. User.IsActive).
-    global _BIT_COLS
+    global _BIT_COLS, _UNHANDLED_UPDATE_TABLES
+    _UNHANDLED_UPDATE_TABLES = set()
     _BIT_COLS = _collect_bit_columns(sql)
     # Registry transport: prefer a file path (MJ_EXTRA_BIT_COLS_FILE) so a large
     # registry never has to ride an env var (which caps at ~128 KB and fails the

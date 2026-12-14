@@ -36,6 +36,7 @@ import { SP_REFRESHVIEW_CALL, DescribeRefreshView } from './rules/StatementClass
 import { GetPGCatalogViewDefinition } from './rules/CatalogViewRule.js';
 import { ConvertFile } from './rules/BatchConverter.js';
 import { GetTSQLToPostgresRules } from './rules/TSQLToPostgresRules.js';
+import { FoldSchemaRegistrationLiterals } from './rules/InsertRule.js';
 
 export type ConversionStatus =
   /** Category-B content was transpiled into `pgSQL`. */
@@ -417,6 +418,7 @@ export async function ConvertMigration(
 
     const unhandled: UnhandledStatement[] = [...kept.classificationGaps];
     const notes = [...kept.notes];
+    for (const w of warnings) notes.push(`WARNING: ${w}`);
     if (suspiciousEmptyOutput) {
       unhandled.push({
         kind: 'RECONCILIATION-EMPTY-OUTPUT',
@@ -429,17 +431,21 @@ export async function ConvertMigration(
       );
     }
 
+    const baseMarker = suspiciousEmptyOutput
+      ? emptyDropGapMarker(kept, stmts)
+      : unhandled.length > 0
+        ? `${regenOnlyMarker(kept)}\n${gapCommentBlock(unhandled)}`
+        : regenOnlyMarker(kept);
+    const warnBlock = warningComments(warnings);
+    const markerPgSQL = warnBlock ? `${baseMarker}${warnBlock}\n` : baseMarker;
+
     return {
       fileName: kept.fileName,
       // A silent-drop marker must NOT masquerade as a clean reseed/regen file: promote it to
       // needs-hand-authoring so the CLI writes `.needs-hand` (never a discoverable `.pg.sql` that
       // Skyway could apply) and the bake batch halts on it.
       status: suspiciousEmptyOutput || unhandled.length > 0 ? 'needs-hand-authoring' : kept.status,
-      pgSQL: suspiciousEmptyOutput
-        ? emptyDropGapMarker(kept, stmts)
-        : unhandled.length > 0
-          ? `${regenOnlyMarker(kept)}\n${gapCommentBlock(unhandled)}`
-          : regenOnlyMarker(kept),
+      pgSQL: markerPgSQL,
       split: kept.split,
       droppedCodeGenLines: kept.droppedCodeGenLines,
       unhandled,
@@ -490,12 +496,30 @@ export async function ConvertMigration(
 
   const unhandled: UnhandledStatement[] = [...kept.classificationGaps, ...transpiled.unhandled];
   const notes = [...kept.notes];
+  for (const w of warnings) notes.push(`WARNING: ${w}`);
   if (suspiciousEmptyOutput) {
     unhandled.push({
       kind: 'RECONCILIATION-EMPTY-OUTPUT',
       snippet: `${sourceStatements} source statement(s) classified as translatable produced NO PG output and NO reported gap — content vanished; hand-author the PG form.`,
     });
     notes.push('Reconciliation: kept T-SQL produced empty output with no reported gap — surfaced as a conversion gap.');
+  }
+
+  // Detect ALTER TABLE <T> ... SET NOT NULL depending on an unhandled UPDATE backfill on the
+  // same table (issue #6538 item 2). Also honors DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE
+  // emitted directly by the AST dialect.
+  const dependentNotNullGaps = detectDependentNotNullAfterUnhandledUpdate(unhandled, transpiled.sql);
+  if (dependentNotNullGaps.length > 0) {
+    unhandled.push(...dependentNotNullGaps);
+  }
+  const hasDependentNotNull = unhandled.some(
+    (u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE',
+  );
+  if (hasDependentNotNull) {
+    notes.push(
+      'Reconciliation: ALTER TABLE ... SET NOT NULL depends on an unhandled UPDATE backfill on the same table — ' +
+        'written as .needs-hand rather than a .pg.sql that would fail on NOT NULL violation.',
+    );
   }
 
   /**
@@ -534,15 +558,21 @@ export async function ConvertMigration(
     );
   }
 
-  const pgSQL = assemblePgSQL(kept, { ...transpiled, unhandled }, schema, options.includeHeader ?? true, coreSchema);
+  const pgSQL = assemblePgSQL(
+    kept,
+    { ...transpiled, unhandled },
+    schema,
+    options.includeHeader ?? true,
+    coreSchema,
+    warnings,
+  );
 
   return {
     fileName: kept.fileName,
     // A hollow body must not masquerade as a clean conversion — see `fullyGapped` above. Vanished
-    // content is promoted for the same reason and stated separately rather than folded in, so both
-    // routes to `.needs-hand` are visible here and neither borrows the other's explanation. This
-    // matches the empty-marker path, which already promotes on `suspiciousEmptyOutput` alone.
-    status: fullyGapped || suspiciousEmptyOutput ? 'needs-hand-authoring' : kept.status,
+    // content and dependent SET NOT NULL after an unhandled UPDATE backfill are promoted for the
+    // same reason so they are written as `.needs-hand` rather than a broken/incomplete `.pg.sql`.
+    status: fullyGapped || suspiciousEmptyOutput || hasDependentNotNull ? 'needs-hand-authoring' : kept.status,
     pgSQL,
     split: kept.split,
     droppedCodeGenLines: kept.droppedCodeGenLines,
@@ -631,6 +661,8 @@ function convertSyncLogInline(
     .replaceAll('${mjSchema}', () => coreSchema);
   const parts: string[] = [];
   if (options.includeHeader ?? true) parts.push(pgHeader(kept.fileName, body));
+  const warnBlock = warningComments(warnings);
+  if (warnBlock) parts.push(warnBlock);
   const gaps = gapComments([], unhandled);
   if (gaps) parts.push(gaps);
   parts.push(`-- mj-sync log converted inline (one DO block per save).\n${body}`);
@@ -644,7 +676,10 @@ function convertSyncLogInline(
     unhandled,
     handProcedural: [],
     droppedObjects: [],
-    notes: [`mj-sync log converted inline: ${emittedStatements} save block(s).`],
+    notes: [
+      `mj-sync log converted inline: ${emittedStatements} save block(s).`,
+      ...warnings.map((w) => `WARNING: ${w}`),
+    ],
     reconciliation: {
       sourceStatements: (sql.match(/^[ \t]*-- Save\b/gm) ?? []).length,
       emittedStatements,
@@ -707,13 +742,14 @@ export async function convertMigration(
   return ConvertMigration(sql, fileName, options);
 }
 
-/** Assemble the final `.pg.sql` text: header, gap comments, transpiled body. */
+/** Assemble the final `.pg.sql` text: header, warnings, gap comments, transpiled body. */
 function assemblePgSQL(
   kept: KeptTSQL,
   transpiled: MJTranspileResult,
   schema: string,
   includeHeader: boolean,
   coreSchema: string,
+  warnings: string[] = [],
 ): string {
   const body = transpiled.sql
     .map((s) => (s.trim().endsWith(';') ? s : `${s};`))
@@ -722,6 +758,9 @@ function assemblePgSQL(
   const parts: string[] = [];
   // Built from the body so it emits only the extensions the body calls into.
   if (includeHeader) parts.push(pgHeader(kept.fileName, body));
+
+  const warnBlock = warningComments(warnings);
+  if (warnBlock) parts.push(warnBlock);
 
   const gaps = gapComments(kept.handProcedural, transpiled.unhandled);
   if (gaps) parts.push(gaps);
@@ -749,7 +788,94 @@ function assemblePgSQL(
   // `schema.Table` reference whose schema is word characters; until the replacements above run,
   // the table is still `${flyway:defaultSchema}."Entity"`, which is not a word-character token, so
   // an earlier call matches nothing and silently returns the body unchanged.
-  return castCoreMetadataBooleans(MakeDropDefaultConstraintIdempotent(rendered)).concat('\n');
+  return FoldSchemaRegistrationLiterals(
+    castCoreMetadataBooleans(MakeDropDefaultConstraintIdempotent(rendered)),
+  ).concat('\n');
+}
+
+/** Render non-blocking conversion warnings (e.g. `sp_refreshview`) as `-- WARNING: ...` lines (#6538 item 1). */
+function warningComments(warnings: string[]): string {
+  if (warnings.length === 0) return '';
+  return warnings.map((w) => `-- WARNING: ${w}`).join('\n');
+}
+
+/**
+ * Extract the target table name (lowercased) from an unhandled UPDATE snippet, handling both
+ * direct `UPDATE [s].[Table] SET ...` and aliased `UPDATE t SET ... FROM [s].[Table] [AS] t ...`.
+ */
+function extractUpdateTargetTable(snippet: string): string | null {
+  const code = StripComments(snippet).trim();
+  const updateHead = code.match(
+    /\bUPDATE\s+(?:TOP\s*\([^)]*\)\s+)?((?:(?:\[[^\]]+\]|"[^"]+"|[\w${}:.-]+)\.)?(?:\[[^\]]+\]|"[^"]+"|\w+))\s+SET\b/i,
+  );
+  if (!updateHead) return null;
+  const rawTarget = updateHead[1];
+  const dotIdx = rawTarget.lastIndexOf('.');
+  if (dotIdx >= 0) {
+    return rawTarget.slice(dotIdx + 1).replace(/^[\["]|[\]"]$/g, '').toLowerCase();
+  }
+  const bareTarget = rawTarget.replace(/^[\["]|[\]"]$/g, '');
+  const escapedAlias = bareTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Bare name may be a FROM-clause alias (e.g. `UPDATE t SET ... FROM [s].[MyTable] t LEFT JOIN ...`)
+  const aliasFrom = code.match(
+    new RegExp(
+      `\\bFROM\\s+(?:(?:\\[[^\\]]+\\]|"[^"]+"|[\\w\${}:.-]+)\\.)?(?:\\[([^\\]]+)\\]|"([^"]+)"|(\\w+))\\s+(?:AS\\s+)?${escapedAlias}\\b`,
+      'i',
+    ),
+  );
+  if (aliasFrom) {
+    return (aliasFrom[1] ?? aliasFrom[2] ?? aliasFrom[3]).toLowerCase();
+  }
+  return bareTarget.toLowerCase();
+}
+
+/**
+ * Detect when an unhandled UPDATE backfill targeting table `T` is followed by
+ * `ALTER TABLE T ... SET NOT NULL` in the transpiled PG SQL (issue #6538 item 2).
+ * Applying the SET NOT NULL without the backfill fails with a NOT NULL violation, so we record
+ * a `DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE` gap (if not already emitted by the dialect) so
+ * the migration promotes to `needs-hand-authoring` (`.needs-hand`).
+ */
+function detectDependentNotNullAfterUnhandledUpdate(
+  unhandled: UnhandledStatement[],
+  emittedSql: string[],
+): UnhandledStatement[] {
+  if (unhandled.some((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')) {
+    return [];
+  }
+  const unhandledUpdateTables = new Set<string>();
+  for (const u of unhandled) {
+    const isUpdateKind = /\bUPDATE\b/i.test(u.kind);
+    const stripped = StripComments(u.snippet).trim();
+    const startsWithUpdate = /^(?:;?\s*WITH\b[\s\S]*?\b)?UPDATE\b/i.test(stripped);
+    if (!isUpdateKind && !startsWithUpdate) continue;
+    const table = extractUpdateTargetTable(u.snippet);
+    if (table) unhandledUpdateTables.add(table);
+  }
+  if (unhandledUpdateTables.size === 0) return [];
+
+  const setNotNullRe =
+    /\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?:"[^"]+"|\[[^\]]+\]|[\w${}:.-]+)\.)?(?:"([^"]+)"|\[([^\]]+)\]|(\w+))\s+[\s\S]*?\bSET\s+NOT\s+NULL\b/gi;
+  const reported = new Set<string>();
+  const gaps: UnhandledStatement[] = [];
+  for (const stmt of emittedSql) {
+    let m: RegExpExecArray | null;
+    setNotNullRe.lastIndex = 0;
+    while ((m = setNotNullRe.exec(stmt)) !== null) {
+      const displayName = m[1] ?? m[2] ?? m[3];
+      const lower = displayName.toLowerCase();
+      if (unhandledUpdateTables.has(lower) && !reported.has(lower)) {
+        reported.add(lower);
+        gaps.push({
+          kind: 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE',
+          snippet:
+            `ALTER TABLE "${displayName}" ... SET NOT NULL depends on an unhandled UPDATE backfill on the same table — ` +
+            'applying without the backfill fails with a NOT NULL violation; hand-author the UPDATE and apply together.',
+        });
+      }
+    }
+  }
+  return gaps;
 }
 
 /**

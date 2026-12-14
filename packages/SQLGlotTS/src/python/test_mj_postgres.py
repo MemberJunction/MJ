@@ -1808,6 +1808,325 @@ check_7618(
     ],
 )
 
+# ==============================================================================
+# Issue #7675: SWITCHOFFSET, DATETIME2 precision/cast mapping, DATEADD/DATEDIFF
+# truncation idiom, and vwAIUsageFacts end-to-end verification
+# ==============================================================================
+
+for _utc_lit in ("'+00:00'", "'-00:00'", "'00:00'", "'+0:00'", "'-0:00'", "'UTC'", "0"):
+    check(
+        f"issue #7675: SWITCHOFFSET(x, {_utc_lit}) → (x AT TIME ZONE 'UTC')",
+        f"SELECT SWITCHOFFSET(p.RunAt, {_utc_lit}) AS UtcAt FROM ${{flyway:defaultSchema}}.T p;",
+        must_contain=['("p"."RunAt" AT TIME ZONE \'UTC\')'],
+        must_not_contain=["SWITCHOFFSET"],
+    )
+
+check(
+    "issue #7675: SWITCHOFFSET non-zero literal offsets use AT TIME ZONE 'UTC' ± INTERVAL (no POSIX sign trap)",
+    "SELECT SWITCHOFFSET(p.RunAt, '+05:30') AS A, SWITCHOFFSET(p.RunAt, '-07:00') AS B, "
+    "SWITCHOFFSET(p.RunAt, 330) AS C, SWITCHOFFSET(p.RunAt, -420) AS D, "
+    "SWITCHOFFSET(p.RunAt, '+00:30') AS E, SWITCHOFFSET(p.RunAt, -30) AS F "
+    "FROM ${flyway:defaultSchema}.T p;",
+    must_contain=[
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS "A"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS "B"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS "C"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS "D"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'30 minutes\') AS "E"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'30 minutes\') AS "F"',
+    ],
+    must_not_contain=["SWITCHOFFSET"],
+)
+
+for _dyn_label, _dyn_sql in (
+    ("column offset", "SELECT SWITCHOFFSET(p.RunAt, p.TzOffset) FROM ${flyway:defaultSchema}.T p;"),
+    ("parameter offset", "SELECT SWITCHOFFSET(p.RunAt, @tz) FROM ${flyway:defaultSchema}.T p;"),
+):
+    _dyn_res = mj_transpile(_dyn_sql)
+    if (
+        len(_dyn_res["unhandled"]) != 1
+        or _dyn_res["unhandled"][0]["kind"] != "SWITCHOFFSET-DYNAMIC"
+        or _dyn_res["sql"]
+    ):
+        _failures += 1
+        print(f"FAIL issue #7675: SWITCHOFFSET dynamic ({_dyn_label}) → SWITCHOFFSET-DYNAMIC gap: {_dyn_res}")
+    else:
+        print(f"ok   issue #7675: SWITCHOFFSET dynamic ({_dyn_label}) → SWITCHOFFSET-DYNAMIC gap")
+
+check(
+    "issue #7675: DATETIME2 in CAST maps to TIMESTAMP[(min(n,6))], while DDL keeps TIMESTAMPTZ[(min(n,6))]",
+    "CREATE TABLE ${flyway:defaultSchema}.DtTest (A DATETIME2 NULL, B DATETIME2(7) NULL, C DATETIMEOFFSET(7) NULL, D DATETIME2(3) NULL);\nGO\n"
+    "SELECT CAST(x AS DATETIME2(7)) AS C7, CAST(x AS DATETIME2(0)) AS C0, CAST(x AS DATETIME2) AS CBare FROM ${flyway:defaultSchema}.DtTest;",
+    must_contain=[
+        '"A" TIMESTAMPTZ NULL',
+        '"B" TIMESTAMPTZ(6) NULL',
+        '"C" TIMESTAMPTZ(6) NULL',
+        '"D" TIMESTAMPTZ(3) NULL',
+        'CAST("x" AS TIMESTAMP(6)) AS "C7"',
+        'CAST("x" AS TIMESTAMP(0)) AS "C0"',
+        'CAST("x" AS TIMESTAMP) AS "CBare"',
+    ],
+    must_not_contain=["TIMESTAMPTZ(7)", "TIMESTAMP(7)", "DATETIME2"],
+)
+
+check(
+    "issue #7675: CAST(CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME2(7)) AS DATE) simplifies to CAST((x AT TIME ZONE 'UTC') AS DATE)",
+    "SELECT CAST(CAST(SWITCHOFFSET(p.RunAt, '+00:00') AS DATETIME2(7)) AS DATE) AS DayBucket FROM ${flyway:defaultSchema}.T p;",
+    must_contain=['CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS DATE) AS "DayBucket"'],
+    must_not_contain=["SWITCHOFFSET", "TIMESTAMP(6)", "TIMESTAMPTZ"],
+)
+
+check(
+    "issue #7675: DATEADD/DATEDIFF truncation idiom → DATE_TRUNC across units and matching bases",
+    "SELECT "
+    "DATEADD(hour, DATEDIFF(hour, CAST('2000-01-01' AS DATETIME2(0)), p.RunAt), CAST('2000-01-01' AS DATETIME2(0))) AS H1, "
+    "DATEADD(hh, DATEDIFF(hour, '2000-01-01', p.RunAt), '2000-01-01') AS H2, "
+    "DATEADD(day, DATEDIFF(dd, 0, p.RunAt), 0) AS D1, "
+    "DATEADD(d, DATEDIFF(day, CAST('1900-01-01' AS DATETIME), p.RunAt), CAST('1900-01-01' AS DATETIME)) AS D2, "
+    "DATEADD(mi, DATEDIFF(minute, 0, p.RunAt), 0) AS M1, "
+    "DATEADD(n, DATEDIFF(mi, '2000-01-01', p.RunAt), '2000-01-01') AS M2, "
+    "DATEADD(mm, DATEDIFF(month, 0, p.RunAt), 0) AS Mo1, "
+    "DATEADD(yyyy, DATEDIFF(yy, 0, p.RunAt), 0) AS Y1 "
+    "FROM ${flyway:defaultSchema}.T p;",
+    must_contain=[
+        "DATE_TRUNC('hour', \"p\".\"RunAt\") AS \"H1\"",
+        "DATE_TRUNC('hour', \"p\".\"RunAt\") AS \"H2\"",
+        "DATE_TRUNC('day', \"p\".\"RunAt\") AS \"D1\"",
+        "DATE_TRUNC('day', \"p\".\"RunAt\") AS \"D2\"",
+        "DATE_TRUNC('minute', \"p\".\"RunAt\") AS \"M1\"",
+        "DATE_TRUNC('minute', \"p\".\"RunAt\") AS \"M2\"",
+        "DATE_TRUNC('month', \"p\".\"RunAt\") AS \"Mo1\"",
+        "DATE_TRUNC('year', \"p\".\"RunAt\") AS \"Y1\"",
+    ],
+    must_not_contain=["INTERVAL '1 HOUR'", "DATEADD"],
+)
+
+check(
+    "issue #7675: DATEADD/DATEDIFF with differing or non-constant bases does NOT rewrite to DATE_TRUNC",
+    "SELECT "
+    "DATEADD(year, DATEDIFF(year, '2000-01-01', p.RunAt), '1999-01-01') AS DiffBase, "
+    "DATEADD(day, DATEDIFF(day, p.BaseDate, p.RunAt), p.BaseDate) AS ColBase "
+    "FROM ${flyway:defaultSchema}.T p;",
+    must_not_contain=["DATE_TRUNC"],
+)
+
+with open(str(Path(__file__).parents[4] / "migrations" / "v6"
+               / "V202609291625__v6.2.x__AIPromptRun_Attribution_And_Cost_Precision.sql")) as _f:
+    _v625_txt = _f.read()
+_v625_start = _v625_txt.index("CREATE VIEW [${flyway:defaultSchema}].[vwAIUsageFacts]")
+_v625_view = _v625_txt[_v625_start:_v625_txt.index("GO", _v625_start)]
+check(
+    "issue #7675: V202609291625 vwAIUsageFacts transpiles cleanly with zero gaps",
+    _v625_view,
+    must_contain=[
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6)) AS "RunAtUTC"',
+        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6))) AS "HourBucket"',
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS DATE) AS "DayBucket"',
+    ],
+    must_not_contain=["SWITCHOFFSET", "TIMESTAMPTZ(7)", "TIMESTAMP(7)"],
+    expect_unhandled=0,
+)
+
+with open(str(Path(__file__).parents[4] / "migrations" / "v6"
+               / "V202612132100__v6.3.x__AIUsageFacts_Read_Entity_Base_Views.sql")) as _f:
+    _v630_txt = _f.read()
+check(
+    "issue #7675: V202612132100 vwAIUsageFacts migration transpiles cleanly with zero gaps",
+    _v630_txt,
+    must_contain=[
+        'CREATE OR REPLACE VIEW ${flyway:defaultSchema}."vwAIUsageFacts"',
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6)) AS "RunAtUTC"',
+        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6))) AS "HourBucket"',
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS DATE) AS "DayBucket"',
+    ],
+    must_not_contain=["SWITCHOFFSET", "TIMESTAMPTZ(7)", "TIMESTAMP(7)"],
+    expect_unhandled=0,
+)
+
+# ==============================================================================
+# Issue #6252 item 4: constraint sys.* guards (pg_constraint, case-insensitive) +
+# idempotent dual-case DROP CONSTRAINT
+# ==============================================================================
+
+check(
+    "issue #6252: sys.check_constraints / foreign_keys / key_constraints / default_constraints → pg_constraint",
+    "IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_Foo_Status' AND parent_object_id = OBJECT_ID('${flyway:defaultSchema}.Foo')) "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT CK_Foo_Status; END\nGO\n"
+    "IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = 'FK_Foo_Bar' AND parent_object_id = OBJECT_ID('[${flyway:defaultSchema}].[Foo]')) "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT FK_Foo_Bar; END\nGO\n"
+    "IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = 'UQ_Foo_Code' AND parent_object_id = OBJECT_ID('${flyway:defaultSchema}.Foo')) "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT UQ_Foo_Code; END\nGO\n"
+    "IF EXISTS (SELECT 1 FROM sys.default_constraints WHERE name = 'DF_Foo_X' AND parent_object_id = OBJECT_ID('${flyway:defaultSchema}.Foo')) "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT DF_Foo_X; END",
+    must_contain=[
+        "FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class cls ON cls.oid = con.conrelid",
+        "cls.oid = to_regclass('${flyway:defaultSchema}.\"Foo\"')",
+        "LOWER(con.conname) = LOWER('CK_Foo_Status') AND con.contype = 'c'",
+        "LOWER(con.conname) = LOWER('FK_Foo_Bar') AND con.contype = 'f'",
+        "LOWER(con.conname) = LOWER('UQ_Foo_Code') AND con.contype IN ('p', 'u')",
+        "LOWER(con.conname) = LOWER('DF_Foo_X')",
+        'DROP CONSTRAINT IF EXISTS "CK_Foo_Status", DROP CONSTRAINT IF EXISTS "ck_foo_status"',
+        'DROP CONSTRAINT IF EXISTS "FK_Foo_Bar", DROP CONSTRAINT IF EXISTS "fk_foo_bar"',
+    ],
+    must_not_contain=["sys."],
+)
+
+check(
+    "issue #6252: sys.objects constraint types ('C','F','UQ','PK','D') → pg_constraint",
+    "IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID('${flyway:defaultSchema}.CK_MyCheck') AND type IN ('C', 'F')) "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT CK_MyCheck; END\nGO\n"
+    "IF EXISTS (SELECT 1 FROM sys.objects WHERE parent_object_id = OBJECT_ID('${flyway:defaultSchema}.Foo') AND name = 'PK_Foo' AND type = 'PK') "
+    "BEGIN ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT PK_Foo; END",
+    must_contain=[
+        "con.connamespace = to_regnamespace('${flyway:defaultSchema}') AND LOWER(con.conname) = LOWER('CK_MyCheck') AND con.contype IN ('c', 'f')",
+        "cls.oid = to_regclass('${flyway:defaultSchema}.\"Foo\"') AND LOWER(con.conname) = LOWER('PK_Foo') AND con.contype = 'p'",
+    ],
+    must_not_contain=["sys."],
+)
+
+check(
+    "issue #6252: joined sys.check_constraints + sys.tables + sys.schemas guard → pg_constraint",
+    "IF EXISTS (SELECT 1 FROM sys.check_constraints cc JOIN sys.tables t ON cc.parent_object_id = t.object_id "
+    "JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = '${flyway:defaultSchema}' AND t.name = 'RecordChange' AND cc.name = 'CHK_RecordChange_Source') "
+    "BEGIN ALTER TABLE [${flyway:defaultSchema}].[RecordChange] DROP CONSTRAINT [CHK_RecordChange_Source]; END",
+    must_contain=[
+        "cls.oid = to_regclass('${flyway:defaultSchema}.\"RecordChange\"') AND LOWER(con.conname) = LOWER('CHK_RecordChange_Source') AND con.contype = 'c'",
+        'DROP CONSTRAINT IF EXISTS "CHK_RecordChange_Source", DROP CONSTRAINT IF EXISTS "chk_recordchange_source"',
+    ],
+    must_not_contain=["sys."],
+)
+
+check(
+    "issue #6252: already-lowercase DROP CONSTRAINT is not duplicated",
+    "ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT ck_already_lower;",
+    must_contain=['ALTER TABLE ${flyway:defaultSchema}."Foo" DROP CONSTRAINT "ck_already_lower"'],
+    must_not_contain=[", DROP CONSTRAINT"],
+)
+
+# ==============================================================================
+# Issue #6538 item 2: DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE gap
+# ==============================================================================
+
+_dep_nn_res = mj_transpile(
+    "UPDATE t SET t.Flag = o.F FROM ${flyway:defaultSchema}.Target AS t "
+    "RIGHT JOIN ${flyway:defaultSchema}.Other o ON o.TargetID = t.ID;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.Target ALTER COLUMN Flag INT NOT NULL;"
+)
+if (
+    [u["kind"] for u in _dep_nn_res["unhandled"]] != ["UPDATE-OUTER-JOIN", "DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE"]
+    or _dep_nn_res["sql"]
+):
+    _failures += 1
+    print(f"FAIL issue #6538: ALTER COLUMN NOT NULL after unhandled RIGHT JOIN UPDATE emits explicit gap: {_dep_nn_res}")
+else:
+    print("ok   issue #6538: ALTER COLUMN NOT NULL after unhandled RIGHT JOIN UPDATE emits explicit gap")
+
+_dep_nn_param = mj_transpile(
+    "UPDATE ${flyway:defaultSchema}.Widget SET Code = @defaultCode WHERE Code IS NULL;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.Widget ALTER COLUMN Code NVARCHAR(50) NOT NULL;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.Widget ALTER COLUMN Notes NVARCHAR(200) NULL;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.OtherTable ALTER COLUMN Code NVARCHAR(50) NOT NULL;"
+)
+if (
+    [u["kind"] for u in _dep_nn_param["unhandled"]] != ["UPDATE", "DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE"]
+    or 'ALTER TABLE ${flyway:defaultSchema}."Widget" ALTER COLUMN "Notes" TYPE VARCHAR(200), ALTER COLUMN "Notes" DROP NOT NULL' not in "\n".join(_dep_nn_param["sql"])
+    or 'ALTER TABLE ${flyway:defaultSchema}."OtherTable" ALTER COLUMN "Code" TYPE VARCHAR(50), ALTER COLUMN "Code" SET NOT NULL' not in "\n".join(_dep_nn_param["sql"])
+):
+    _failures += 1
+    print(f"FAIL issue #6538: dependent NOT NULL gap scopes strictly to same table + NOT NULL: {_dep_nn_param}")
+else:
+    print("ok   issue #6538: dependent NOT NULL gap scopes strictly to same table + NOT NULL")
+
+check(
+    "issue #6538: handled LEFT JOIN UPDATE followed by ALTER COLUMN NOT NULL transpiles cleanly",
+    "UPDATE t SET t.Flag = 1 FROM ${flyway:defaultSchema}.Target AS t "
+    "LEFT JOIN ${flyway:defaultSchema}.Other o ON o.TargetID = t.ID WHERE o.ID IS NULL;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.Target ALTER COLUMN Flag INT NOT NULL;",
+    must_contain=['"t"."ctid" = "t_mj"."ctid"', 'ALTER COLUMN "Flag" SET NOT NULL'],
+    expect_unhandled=0,
+)
+
+# ==============================================================================
+# Issue #5835: _drop_dependent_views_block schema filter + dependent routine warning
+# ==============================================================================
+
+check(
+    "issue #5835: ALTER COLUMN and DROP COLUMN filter tc by schema and warn on dependent routines before CASCADE",
+    "ALTER TABLE [__mj_UDT].[Widget] ALTER COLUMN [Label] NVARCHAR(200) NULL;\nGO\n"
+    "ALTER TABLE ${flyway:defaultSchema}.Widget DROP COLUMN OldCol;\nGO\n"
+    "ALTER TABLE BareTable DROP COLUMN LegacyCol;",
+    must_contain=[
+        "WHERE tc.relname = 'Widget' AND a.attname = 'Label' AND tc.relnamespace = to_regnamespace('\"__mj_UDT\"')",
+        "WHERE tc.relname = 'Widget' AND a.attname = 'OldCol' AND tc.relnamespace = to_regnamespace('${flyway:defaultSchema}')",
+        "WHERE tc.relname = 'BareTable' AND a.attname = 'LegacyCol'",
+        "JOIN pg_proc p ON p.oid = pd.objid AND pd.classid = 'pg_proc'::regclass",
+        "RAISE WARNING 'Dropping view %.% CASCADE also drops dependent routine %.%', r.sch, r.vw, dep.psch, dep.pname;",
+    ],
+    expect_unhandled=0,
+)
+
+# ==============================================================================
+# Issue #3345 item 4: unbracketed GRANT EXECUTE quotes mixed-case routine name
+# ==============================================================================
+
+check(
+    "issue #3345 item 4: unbracketed GRANT EXECUTE quotes mixed-case routine name and adds ON ROUTINE",
+    "GRANT EXECUTE ON __mj.spCreateList TO cdp_UI;\n"
+    "GRANT EXECUTE ON ${flyway:defaultSchema}.spCreateList TO cdp_UI;",
+    must_contain=[
+        'GRANT EXECUTE ON ROUTINE "__mj"."spCreateList" TO "cdp_UI"',
+        'GRANT EXECUTE ON ROUTINE ${flyway:defaultSchema}."spCreateList" TO "cdp_UI"',
+    ],
+    expect_unhandled=0,
+)
+
+# ==============================================================================
+# Issue #6479: ReDoS hardening timing tests (50KB+ non-matching inputs < 50ms)
+# ==============================================================================
+
+def check_redos_hardening():
+    global _failures
+    import time as _time
+    import mj_postgres as _mjp
+    n = 55_000
+    cases = [
+        ("_DROP_INDEX", _mjp._DROP_INDEX.match, "DROP INDEX IX_Foo ON a" + " " * n + ","),
+        ("_DEFAULT_CONSTRAINT", _mjp._DEFAULT_CONSTRAINT.match, "ALTER TABLE a ADD CONSTRAINT df DEFAULT x" + " " * n + "FOR"),
+        ("_ALTER_COLUMN", _mjp._ALTER_COLUMN.match, "ALTER TABLE a ALTER COLUMN c INT" + " " * n + "; x"),
+        ("_PG_ROUTINE_DCL", _mjp._PG_ROUTINE_DCL.match, "GRANT EXECUTE ON ROUTINE a TO b" + " " * n + "; x"),
+        ("_CORE_EXEC", _mjp._CORE_EXEC.match, "EXEC __mj.spFoo a" + " " * n + "; x"),
+        ("_GO_SPLIT newlines", _mjp._GO_SPLIT.split, "\n" * n + "SELECT 1"),
+        ("_GO_SPLIT spaces", _mjp._GO_SPLIT.split, "GO" + " " * n + "X"),
+        ("_SP_REFRESHVIEW", _mjp._SP_REFRESHVIEW.match, "EXEC sp_refreshview 'vwFoo'" + " " * n + "x"),
+        ("_SP_EXTPROP", _mjp._SP_EXTPROP.search, "EXEC sp_addextendedproperty " + " " * n + "'"),
+        ("_SP_DROPEXTPROP", _mjp._SP_DROPEXTPROP.search, "EXEC sp_dropextendedproperty " + " " * n + "'"),
+    ]
+    for label, fn, payload in cases:
+        t0 = _time.perf_counter()
+        fn(payload)
+        elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+        if elapsed_ms >= 50.0:
+            _failures += 1
+            print(f"FAIL issue #6479 ReDoS {label}: {elapsed_ms:.2f}ms >= 50ms on {len(payload)} bytes")
+        else:
+            print(f"ok   issue #6479 ReDoS {label}: {elapsed_ms:.2f}ms on {len(payload)} bytes")
+
+
+check_redos_hardening()
+
+# Issue #6538 item 3: HASHBYTES with CONVERT(VARBINARY(n), text) unwraps the redundant BYTEA cast
+# so PG receives CONVERT_TO(text, 'UTF8') instead of invalid CONVERT_TO(bytea, 'UTF8').
+check(
+    "HASHBYTES unwraps CONVERT(VARBINARY, text) before CONVERT_TO (#6538)",
+    """
+    SELECT UPPER(SUBSTRING(CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', CONVERT(VARBINARY(400), LOWER(t.[Name]))), 2), 1, 8))
+    FROM [${flyway:defaultSchema}].[ConversationType] t;
+    """,
+    must_contain=["SHA256(CONVERT_TO(LOWER(", "ENCODE(", "'hex'"],
+    must_not_contain=["CONVERT_TO(CAST(", "HASHBYTES"],
+    expect_unhandled=0,
+)
+
 check_exp_attribute_references()
 
 

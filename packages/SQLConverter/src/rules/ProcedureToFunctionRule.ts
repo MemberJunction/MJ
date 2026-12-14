@@ -64,7 +64,7 @@ export class ProcedureToFunctionRule implements IConversionRule {
     // app procedure is left for a person to author rather than run through generic conversion
     // (issue #5364 item 8).
     if (schema && schema.toLowerCase() !== '__mj') {
-      const name = StripComments(normalized).match(/\bCREATE\s+PROC(?:EDURE)?\s+\S+?\.\s*\[?"?(\w+)/i)?.[1] ?? '';
+      const name = StripComments(normalized).match(/\bCREATE\s+PROC(?:EDURE)?\s+[^\s.]+\.\s*\[?"?(\w+)/i)?.[1] ?? '';
       if (!/^sp(?:Create|Update|Delete)\w+$/i.test(name)) {
         return NeedsHandAuthoring('procedure', `${name} is a hand-written procedure in schema ${schema}`, originalSQL);
       }
@@ -76,26 +76,21 @@ export class ProcedureToFunctionRule implements IConversionRule {
 
   /** Convert a procedure created in MJ core's `__mj` schema (the shape every pattern below assumes). */
   private convertCoreSchemaProcedure(sql: string, context: ConversionContext): string {
-    // Extract proc name via regex
-    let procMatch = sql.match(
-      /CREATE\s+PROC(?:EDURE)?\s+\[?__mj\]?\.\[?(\w+)\]?\s*(.*?)(?:\bAS\b)/is
-    );
-
-    if (!procMatch) {
-      // Try alternate format with multiline ^AS$
-      procMatch = sql.match(
-        /CREATE\s+PROC(?:EDURE)?\s+\[?__mj\]?\.\[?(\w+)\]?\s*\n(.*?)(?:^AS$)/ims
-      );
-    }
-
-    if (!procMatch) {
+    // Linear-time header extraction: avoids polynomial backtracking on `(.*?)(?:\bAS\b)` (issue #6479).
+    const headMatch = /CREATE\s+PROC(?:EDURE)?\s+\[?__mj\]?\.\[?(\w+)\]?/i.exec(sql);
+    if (!headMatch) {
       return `-- SKIPPED: procedure (auto-conversion not supported)\n-- ${sql.slice(0, 200).replace(/\n/g, '\n-- ')}...\n`;
     }
 
-    const procName = procMatch[1];
-    const paramsBlock = procMatch[2].trim();
-    const bodyStart = procMatch.index! + procMatch[0].length;
-    const body = sql.slice(bodyStart).trim();
+    const afterHeader = sql.slice(headMatch.index + headMatch[0].length);
+    const asMatch = /\bAS\b/i.exec(afterHeader);
+    if (!asMatch) {
+      return `-- SKIPPED: procedure (auto-conversion not supported)\n-- ${sql.slice(0, 200).replace(/\n/g, '\n-- ')}...\n`;
+    }
+
+    const procName = headMatch[1];
+    const paramsBlock = afterHeader.slice(0, asMatch.index).trim();
+    const body = afterHeader.slice(asMatch.index + asMatch[0].length).trim();
 
     // PostgreSQL can't create a function whose arg count exceeds FUNC_MAX_ARGS.
     // MJ switches wide entities to a single-JSONB-arg sproc above
@@ -361,8 +356,11 @@ $$ LANGUAGE plpgsql;
    * Delegates to the centralized TypeResolver, with local COLLATE stripping.
    */
   private mapType(typeStr: string): string {
-    // Strip COLLATE clause before resolving
-    const cleaned = typeStr.trim().replace(/\s+COLLATE\s+\S+/gi, '');
+    // Strip COLLATE clause before resolving (linear time, avoids leading `\s+` backtracking)
+    const trimmed = typeStr.trim();
+    const cleaned = /\bCOLLATE\b/i.test(trimmed)
+      ? trimmed.replace(/(?<!\s)\s+COLLATE\s+\S+/gi, '')
+      : trimmed;
     return ResolveType(cleaned);
   }
 
@@ -382,12 +380,10 @@ $$ LANGUAGE plpgsql;
     for (const rawParam of paramList) {
       const param = rawParam.trim();
       if (!param) continue;
-      const m = param.match(/@(\w+)\s+([\w(),\s]+)/i);
-      if (m) {
-        const typeName = m[2].trim().toUpperCase();
-        if (typeName === 'BIT') {
-          boolParams.add(`p_${m[1]}`);
-        }
+      // Linear-time parse via parseProcParam (avoids polynomial `\s+[\w(),\s]+`, issue #6479).
+      const parsed = parseProcParam(param);
+      if (parsed && parsed.Type.trim().toUpperCase() === 'BIT') {
+        boolParams.add(`p_${parsed.Name}`);
       }
     }
     return boolParams;
@@ -403,14 +399,17 @@ $$ LANGUAGE plpgsql;
     // Remove SET NOCOUNT ON
     sql = sql.replace(/\bSET\s+NOCOUNT\s+ON\s*;?/gi, '');
 
-    // Remove outer BEGIN/END if present
+    // Remove outer BEGIN/END if present (linear time, avoids `\s*END\s*;?\s*$`)
     sql = sql.trim();
-    if (
-      sql.toUpperCase().startsWith('BEGIN') &&
-      sql.toUpperCase().trimEnd().replace(/;$/, '').endsWith('END')
-    ) {
-      sql = sql.replace(/^\s*BEGIN\s*/i, '');
-      sql = sql.replace(/\s*END\s*;?\s*$/i, '');
+    const upperTrimmed = sql.toUpperCase().trimEnd();
+    const upperNoSemi = upperTrimmed.endsWith(';') ? upperTrimmed.slice(0, -1).trimEnd() : upperTrimmed;
+    if (upperTrimmed.startsWith('BEGIN') && upperNoSemi.endsWith('END')) {
+      sql = sql.replace(/^BEGIN\s*/i, '');
+      let endCut = sql.trimEnd();
+      if (endCut.endsWith(';')) endCut = endCut.slice(0, -1).trimEnd();
+      if (endCut.toUpperCase().endsWith('END')) {
+        sql = endCut.slice(0, -3).trimEnd();
+      }
     }
 
     // Convert identifiers
@@ -431,42 +430,9 @@ $$ LANGUAGE plpgsql;
     // Convert @variable → p_variable
     sql = sql.replace(/@(\w+)/g, 'p_$1');
 
-    // DECLARE @var type → plpgsql DECLARE block
+    // DECLARE @var type → plpgsql DECLARE block (linear-time extraction, issue #6479)
     const declares: string[] = [];
-
-    // Pattern 1: DECLARE with semicolons
-    sql = sql.replace(
-      /DECLARE\s+p_(\w+)\s+([\w(),\s]+?)(?:\s*=\s*(.+?))?\s*;/gi,
-      (_match: string, varName: string, varType: string, defaultVal: string | undefined) => {
-        const pgType = this.mapType(varType.trim());
-        let decl = `    p_${varName} ${pgType}`;
-        if (defaultVal) {
-          decl += ` := ${convertDefault(defaultVal)}`;
-        }
-        decl += ';';
-        declares.push(decl);
-        return '';
-      }
-    );
-
-    // Pattern 2: DECLARE without semicolons (at end of line)
-    sql = sql.replace(
-      /^(\s*)DECLARE\s+p_(\w+)\s+([\w]+(?:\s*\(\s*(?:\d+|MAX)\s*(?:,\s*\d+\s*)?\))?)\s*$/gim,
-      (_match: string, _indent: string, varName: string, varType: string) => {
-        declares.push(`    p_${varName} ${this.mapType(varType.trim())};`);
-        return '';
-      }
-    );
-
-    // Pattern 3: DECLARE with function call defaults, no semicolon
-    sql = sql.replace(
-      /^\s*DECLARE\s+p_(\w+)\s+([\w]+(?:\s*\(\s*(?:\d+|MAX)\s*(?:,\s*\d+\s*)?\))?)\s*=\s*(.+?)\s*$/gim,
-      (_match: string, varName: string, varType: string, defaultVal: string) => {
-        const pgType = this.mapType(varType.trim());
-        declares.push(`    p_${varName} ${pgType} := ${convertDefault(defaultVal.trim())};`);
-        return '';
-      }
-    );
+    sql = extractScalarDeclares(sql, declares, (t) => this.mapType(t));
 
     // Remove TABLE variable declarations
     sql = sql.replace(
@@ -474,14 +440,12 @@ $$ LANGUAGE plpgsql;
       ''
     );
 
-    // SET p_var = value → p_var := value;
+    // SET p_var = value → p_var := value; (linear time: `[^\n;]+` has no trailing `\s*$` overlap)
     sql = sql.replace(
-      /\bSET\s+(p_\w+)\s*=\s*(.+?)(?:;|\s*$)/gim,
-      (_match: string, varRef: string, value: string) => {
+      /\bSET\s+(p_\w+)\s*=\s*([^\n;]+)(;?)/gi,
+      (match: string, varRef: string, value: string) => {
         const trimmedValue = value.trim();
-        if (trimmedValue.endsWith(';')) {
-          return `${varRef} := ${trimmedValue}`;
-        }
+        if (!trimmedValue) return match;
         return `${varRef} := ${trimmedValue};`;
       }
     );
@@ -579,26 +543,30 @@ $$ LANGUAGE plpgsql;
     sql = sql.replace(/\bERROR_NUMBER\s*\(\s*\)/gi, '0');
     sql = sql.replace(/\bERROR_LINE\s*\(\s*\)/gi, '0');
 
-    // Remove OUTPUT INSERTED patterns
-    sql = sql.replace(/\s*OUTPUT\s+INSERTED\.\*\s+INTO\s+p_\w+/gi, '');
-    sql = sql.replace(/\s*OUTPUT\s+INSERTED\."?\w+"?\s+INTO\s+p_\w+/gi, '');
-    sql = sql.replace(/\s*OUTPUT\s+INSERTED\.\*/gi, '');
+    // Remove OUTPUT INSERTED patterns (linear time: guard + `(?<!\s)` avoids leading `\s*` ReDoS)
+    if (/\bOUTPUT\b/i.test(sql)) {
+      sql = sql.replace(/(?<!\s)\s*OUTPUT\s+INSERTED\.\*\s+INTO\s+p_\w+/gi, '');
+      sql = sql.replace(/(?<!\s)\s*OUTPUT\s+INSERTED\."?\w+"?\s+INTO\s+p_\w+/gi, '');
+      sql = sql.replace(/(?<!\s)\s*OUTPUT\s+INSERTED\.\*/gi, '');
+    }
 
-    // Remove table variable INSERT INTO
-    sql = sql.replace(/\s*INSERT\s+INTO\s+p_\w+\s*\([^)]*\)\s*/gi, '');
+    // Remove table variable INSERT INTO (linear time)
+    if (/\bINSERT\s+INTO\s+p_/i.test(sql)) {
+      sql = sql.replace(/(?<!\s)\s*INSERT\s+INTO\s+p_\w+\s*\([^)]*\)\s*/gi, '');
+    }
 
     // Replace SELECT FROM p_InsertedRow with p_ID
     sql = sql.replace(/SELECT\s+\*\s+FROM\s+p_\w+Row\b/gi, '');
     sql = sql.replace(/\(\s*SELECT\s+"?\w+"?\s+FROM\s+p_\w+Row\b\s*\)/gi, 'p_ID');
     sql = sql.replace(/SELECT\s+"?\w+"?\s+FROM\s+p_\w+Row\b/gi, 'p_ID');
 
-    // Add semicolons after WHERE "ID" = p_ID
+    // Add semicolons after WHERE "ID" = p_ID (non-overlapping `[ \t]*\n` avoids polynomial `\s*\n\s*\n`)
     sql = sql.replace(
-      /(WHERE\s+"ID"\s*=\s*p_\w+)\s*\n(\s*\n\s*(?:--|GET|IF))/gi,
+      /(WHERE\s+"ID"\s*=\s*p_\w+)[ \t]*\n([ \t]*\n[ \t]*(?:--|GET|IF))/gi,
       '$1;\n$2'
     );
     sql = sql.replace(
-      /(DELETE\s+FROM\s+__mj\."\w+"\s+WHERE\s+"ID"\s*=\s*p_\w+)\s*\n(\s*\n\s*(?:--|GET|IF))/gi,
+      /(DELETE\s+FROM\s+__mj\."\w+"\s+WHERE\s+"ID"\s*=\s*p_\w+)[ \t]*\n([ \t]*\n[ \t]*(?:--|GET|IF))/gi,
       '$1;\n$2'
     );
 
@@ -615,13 +583,13 @@ $$ LANGUAGE plpgsql;
 
     // Convert standalone SELECT * FROM → RETURN QUERY SELECT * FROM
     sql = sql.replace(
-      /^(\s+)(SELECT\s+(?:DISTINCT\s+)?\*\s+FROM\s+)/gim,
+      /^([ \t]+)(SELECT\s+(?:DISTINCT\s+)?\*\s+FROM\s+)/gim,
       '$1RETURN QUERY $2'
     );
 
     // Convert SELECT NULL/p_var AS "ID" → RETURN QUERY SELECT
     sql = sql.replace(
-      /^(\s+)(SELECT\s+(?:NULL|p_\w+)\s+AS\s+"?\w+"?)/gim,
+      /^([ \t]+)(SELECT\s+(?:NULL|p_\w+)\s+AS\s+"?\w+"?)/gim,
       '$1RETURN QUERY $2'
     );
 
@@ -644,21 +612,9 @@ $$ LANGUAGE plpgsql;
     sql = sql.replace(/\bsuser_s?name\s*\(\s*\)/gi, 'current_user');
     sql = sql.replace(/\buser_name\s*\(\s*\)/gi, 'current_user');
 
-    // TRY_CONVERT(type, expr) → CAST(expr AS type)
-    sql = sql.replace(
-      /\bTRY_CONVERT\s*\(\s*([\w()\s]+?)\s*,\s*([^,)]+)\s*\)/gi,
-      (_match: string, typeRef: string, expr: string) => {
-        return `CAST(${expr.trim()} AS ${this.mapType(typeRef.trim())})`;
-      }
-    );
-
-    // CONVERT(type, expr) → CAST(expr AS type)
-    sql = sql.replace(
-      /\bCONVERT\s*\(\s*([\w()\s]+?)\s*,\s*([^,)]+)\s*\)/gi,
-      (_match: string, typeRef: string, expr: string) => {
-        return `CAST(${expr.trim()} AS ${this.mapType(typeRef.trim())})`;
-      }
-    );
+    // TRY_CONVERT(type, expr) and CONVERT(type, expr) → CAST(expr AS type) (linear balanced-paren scan, #6479)
+    sql = replaceTwoArgCastCalls(sql, 'TRY_CONVERT', (t) => this.mapType(t));
+    sql = replaceTwoArgCastCalls(sql, 'CONVERT', (t) => this.mapType(t));
 
     // IF ... BEGIN ... END → IF ... THEN ... END IF
     sql = convertIfBlocks(sql);
@@ -666,47 +622,8 @@ $$ LANGUAGE plpgsql;
     // Fix multi-line RETURN QUERY SELECT
     sql = fixCrudIfElsePattern(sql);
 
-    // Add semicolons to standalone DELETE FROM statements
-    sql = sql.replace(
-      /^(\s*DELETE\s+FROM\s+__mj\."?\w+"?\s+WHERE\s+[^\n;]+?)\s*$/gim,
-      '$1;'
-    );
-    // DELETE FROM with subquery (IN clause)
-    sql = sql.replace(
-      /^(\s*DELETE\s+FROM\s+__mj\."?\w+"?\s+WHERE\s+.*\))\s*$/gim,
-      '$1;'
-    );
-
-    // Add semicolons to standalone WHERE lines ending with variable ref
-    // But NOT if next line starts with AND/OR
-    sql = sql.replace(
-      /^(\s*WHERE\s+[^\n;]*p_\w+)\s*$(?!\n\s*AND\b|\n\s*OR\b)/gim,
-      '$1;'
-    );
-
-    // Add semicolons to standalone UPDATE...SET...WHERE on single line
-    sql = sql.replace(
-      /^(\s*UPDATE\s+__mj\."?\w+"?\s+SET\s+.*WHERE\s+[^\n;]+?)\s*$/gim,
-      '$1;'
-    );
-
-    // Add semicolons before ELSE/END IF/comment/RETURN
-    sql = sql.replace(
-      /(\)\s*)\n(\s*(?:ELSE|END IF|--|RETURN|GET))/gi,
-      ');\n$2'
-    );
-
-    // Add semicolons to lines immediately before END;
-    sql = sql.replace(
-      /^([^\n;]+?)\s*\n(\s*END;)/gm,
-      '$1;\n$2'
-    );
-
-    // Add semicolons to RETURN QUERY SELECT lines
-    sql = sql.replace(
-      /(RETURN QUERY\s+SELECT\s+\*\s+FROM\s+__mj\."[\w]+"\s+WHERE\s+[^\n;]+?)\s*$/gim,
-      '$1;'
-    );
+    // Add missing trailing semicolons in linear time (avoids polynomial `[^\n;]+?\s*$`, #6479)
+    sql = addMissingSemicolons(sql);
 
     // If cursor loops generated FOR _rec IN, add _rec RECORD to declares
     if (sql.includes('FOR _rec IN')) {
@@ -751,12 +668,9 @@ $$ LANGUAGE plpgsql;
   // ---------------------------------------------------------------------------
 
   private determineReturnType(body: string, procName: string, context: ConversionContext, paramsBlock = ''): string {
-    // Check for SELECT * FROM __mj.vwViewName → RETURNS SETOF
-    const viewMatch = body.match(
-      /SELECT\s+(?:\*|[\w\s,.*]+)\s+FROM\s+\[?__mj\]?\.\[?(vw\w+)\]?/i
-    );
-    if (viewMatch) {
-      const viewName = viewMatch[1];
+    // Check for SELECT * FROM __mj.vwViewName → RETURNS SETOF (linear scan, #6479)
+    const viewName = findReturnedViewName(body);
+    if (viewName) {
       // A handful of CRUD sprocs reference views for deprecated entities that no
       // migration creates. PG resolves the SETOF return type at CREATE time, so
       // emitting them fails the apply. Skip these specific orphans (gate-approved
@@ -774,8 +688,8 @@ $$ LANGUAGE plpgsql;
       return `RETURNS SETOF __mj."${viewName}" AS`;
     }
 
-    // Delete procs return SELECT @ID AS [ID] or SELECT NULL AS [ID]
-    if (/SELECT\s+.*\s+AS\s+\[?ID\]?/i.test(body)) {
+    // Delete procs return SELECT @ID AS [ID] or SELECT NULL AS [ID] (linear scan, #6479)
+    if (hasSelectAsId(body)) {
       return 'RETURNS TABLE("_result_id" UUID) AS';
     }
 
@@ -1162,32 +1076,284 @@ function simpleHash(str: string): string {
 }
 
 // =============================================================================
+// Linear-time helpers (issue #6479 — guaranteed O(n), no polynomial backtracking)
+// =============================================================================
+
+/** Single SQL type specification (linear, non-overlapping). */
+const SCALAR_TYPE_RE = /^[A-Za-z_]\w*(?:\s*\(\s*(?:\d+|MAX)(?:\s*,\s*\d+)?\s*\))?(?:\s+COLLATE\s+\S+)?$/i;
+
+/**
+ * Extract T-SQL scalar `DECLARE p_var <type> [= <default>][;]` statements into `declares`
+ * in linear time, leaving `DECLARE p_var TABLE (...)` untouched for table-variable stripping.
+ */
+function extractScalarDeclares(
+  sql: string,
+  declares: string[],
+  mapType: (t: string) => string,
+): string {
+  // Pass 1: semicolon-terminated DECLAREs (may appear inline or on their own line)
+  const headRe = /\bDECLARE\s+p_(\w+)\s+/gi;
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = headRe.exec(sql)) !== null) {
+    if (m.index < lastIdx) continue;
+    const afterHead = m.index + m[0].length;
+    const semiIdx = sql.indexOf(';', afterHead);
+    if (semiIdx === -1) continue;
+    const rest = sql.slice(afterHead, semiIdx);
+    const eqIdx = rest.indexOf('=');
+    const typePart = (eqIdx === -1 ? rest : rest.slice(0, eqIdx)).trim();
+    const defaultPart = eqIdx === -1 ? undefined : rest.slice(eqIdx + 1).trim();
+
+    if (
+      !typePart ||
+      /^TABLE\b/i.test(typePart) ||
+      !SCALAR_TYPE_RE.test(typePart) ||
+      (eqIdx !== -1 && (!defaultPart || defaultPart.includes('\n')))
+    ) {
+      continue;
+    }
+
+    const pgType = mapType(typePart);
+    let decl = `    p_${m[1]} ${pgType}`;
+    if (defaultPart !== undefined) {
+      decl += ` := ${convertDefault(defaultPart)}`;
+    }
+    decl += ';';
+    declares.push(decl);
+
+    out += sql.slice(lastIdx, m.index);
+    lastIdx = semiIdx + 1;
+    headRe.lastIndex = lastIdx;
+  }
+  const afterPass1 = lastIdx === 0 ? sql : out + sql.slice(lastIdx);
+
+  // Pass 2: line-based DECLAREs without trailing semicolon (with or without `= default`)
+  const lineDeclRe = /^DECLARE\s+p_(\w+)\s+([A-Za-z_]\w*(?:\s*\(\s*(?:\d+|MAX)(?:\s*,\s*\d+)?\s*\))?)(?:\s*=\s*(.+))?$/i;
+  const lines = afterPass1.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const lm = lineDeclRe.exec(trimmed);
+    if (!lm) continue;
+    const varName = lm[1];
+    const varType = lm[2].trim();
+    if (/^TABLE$/i.test(varType)) continue;
+    const pgType = mapType(varType);
+    const defaultVal = lm[3]?.trim();
+    if (defaultVal) {
+      declares.push(`    p_${varName} ${pgType} := ${convertDefault(defaultVal)};`);
+    } else {
+      declares.push(`    p_${varName} ${pgType};`);
+    }
+    lines[i] = '';
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Replace 2-argument `FUNC(type, expr)` calls (`TRY_CONVERT` / `CONVERT`) with
+ * `CAST(expr AS mappedType)` using a linear balanced-paren scanner (issue #6479).
+ */
+function replaceTwoArgCastCalls(
+  sql: string,
+  funcName: string,
+  mapType: (t: string) => string,
+): string {
+  const re = new RegExp(`\\b${funcName}\\s*\\(`, 'gi');
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(sql)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 1;
+    let inStr = false;
+    let commaIdx = -1;
+    let commaCount = 0;
+    let closeIdx = -1;
+    for (let i = openIdx + 1; i < sql.length; i++) {
+      const ch = sql[i];
+      if (inStr) {
+        if (ch === "'" && sql[i + 1] === "'") { i++; continue; }
+        if (ch === "'") inStr = false;
+        continue;
+      }
+      if (ch === "'") { inStr = true; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) { closeIdx = i; break; }
+      } else if (ch === ',' && depth === 1) {
+        commaCount++;
+        if (commaCount === 1) commaIdx = i;
+      }
+    }
+    if (closeIdx === -1 || commaCount !== 1 || commaIdx === -1) {
+      continue;
+    }
+    const typeRef = sql.slice(openIdx + 1, commaIdx).trim();
+    const expr = sql.slice(commaIdx + 1, closeIdx).trim();
+    if (!typeRef || !expr || !/^[\w(),\s]+$/.test(typeRef)) {
+      continue;
+    }
+    out += sql.slice(lastIdx, m.index) + `CAST(${expr} AS ${mapType(typeRef)})`;
+    lastIdx = closeIdx + 1;
+    re.lastIndex = lastIdx;
+  }
+  return lastIdx === 0 ? sql : out + sql.slice(lastIdx);
+}
+
+/**
+ * Add missing trailing semicolons to standalone DELETE / WHERE / UPDATE / RETURN QUERY
+ * statements and lines preceding ELSE / END IF / END; in strictly linear O(n) time (issue #6479).
+ */
+function addMissingSemicolons(sql: string): string {
+  const lines = sql.split('\n');
+
+  // Pass 1: single-line statement endings
+  for (let i = 0; i < lines.length; i++) {
+    const trimmedEnd = lines[i].trimEnd();
+    if (!trimmedEnd || trimmedEnd.endsWith(';')) continue;
+    const trimmed = trimmedEnd.trimStart();
+
+    // Standalone DELETE FROM __mj."T" WHERE ... (or DELETE FROM with subquery ending in `)`)
+    if (/^DELETE\s+FROM\s+__mj\."?\w+"?\s+WHERE\s+\S/i.test(trimmed)) {
+      if (!trimmedEnd.includes(';') || trimmedEnd.endsWith(')')) {
+        lines[i] = trimmedEnd + ';';
+        continue;
+      }
+    }
+
+    // Standalone WHERE line ending with p_var, unless next line continues with AND/OR
+    if (/^WHERE\s+/i.test(trimmed) && !trimmedEnd.includes(';') && /\bp_\w+$/.test(trimmedEnd)) {
+      const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trimStart() : '';
+      if (!/^(?:AND|OR)\b/i.test(nextTrimmed)) {
+        lines[i] = trimmedEnd + ';';
+        continue;
+      }
+    }
+
+    // Standalone single-line UPDATE __mj."T" SET ... WHERE ...
+    if (
+      /^UPDATE\s+__mj\."?\w+"?\s+SET\s+/i.test(trimmed) &&
+      !trimmedEnd.includes(';') &&
+      /\bWHERE\s+\S/i.test(trimmed)
+    ) {
+      lines[i] = trimmedEnd + ';';
+      continue;
+    }
+
+    // RETURN QUERY SELECT * FROM __mj."T" WHERE ...
+    if (
+      /\bRETURN\s+QUERY\s+SELECT\s+\*\s+FROM\s+__mj\."\w+"\s+WHERE\s+\S/i.test(trimmedEnd) &&
+      !trimmedEnd.includes(';')
+    ) {
+      lines[i] = trimmedEnd + ';';
+    }
+  }
+
+  // Pass 2: lines ending with `)` before ELSE/END IF/--/RETURN/GET, and lines immediately before END;
+  for (let i = 0; i + 1 < lines.length; i++) {
+    const trimmedEnd = lines[i].trimEnd();
+    if (!trimmedEnd) continue;
+    const nextTrimmed = lines[i + 1].trimStart();
+    if (trimmedEnd.endsWith(')') && /^(?:ELSE|END IF|--|RETURN|GET)/i.test(nextTrimmed)) {
+      lines[i] = trimmedEnd + ';';
+      continue;
+    }
+    if (!lines[i].includes(';') && /^END;/.test(nextTrimmed)) {
+      lines[i] = trimmedEnd + ';';
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Linear-time detection of `SELECT <cols|*> FROM [__mj].[vwX]` for RETURNS SETOF detection (#6479).
+ */
+function findReturnedViewName(body: string): string | null {
+  const fromRe = /\bFROM\s+\[?__mj\]?\.\[?(vw\w+)\]?/gi;
+  let prevEnd = 0;
+  let m: RegExpExecArray | null;
+  while ((m = fromRe.exec(body)) !== null) {
+    // Walk backwards through characters valid in a simple SELECT column list (`[\w\s,.*]`)
+    let k = m.index - 1;
+    while (k >= prevEnd && /[\w\s,.*]/.test(body[k])) {
+      k--;
+    }
+    const span = body.slice(k + 1, m.index);
+    if (/\bSELECT\s+\S/i.test(span)) {
+      return m[1];
+    }
+    prevEnd = m.index + m[0].length;
+  }
+  return null;
+}
+
+/**
+ * Linear-time detection of `SELECT ... AS [ID]` on a single line for delete-proc return type (#6479).
+ */
+function hasSelectAsId(body: string): boolean {
+  for (const line of body.split('\n')) {
+    const selMatch = /\bSELECT\s+/i.exec(line);
+    if (!selMatch) continue;
+    const rest = line.slice(selMatch.index + selMatch[0].length);
+    if (/(?:^|\s)AS\s+\[?ID\]?/i.test(rest)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// =============================================================================
 // Block / statement converters
 // =============================================================================
 
 /**
- * Convert IF...BEGIN...END blocks to IF...THEN...END IF.
+ * Convert IF...BEGIN...END blocks to IF...THEN...END IF in linear time (issue #6479).
  * Ported from Python convert_if_blocks().
  */
 function convertIfBlocks(sql: string): string {
-  // Handle IF ... BEGIN → IF ... THEN
-  sql = sql.replace(/\bIF\s+(.*?)\s+BEGIN\b/gi, 'IF $1 THEN');
-  sql = sql.replace(/\bELSE\s+IF\b/gi, 'ELSIF');
-  sql = sql.replace(/\bELSE\s+BEGIN\b/gi, 'ELSE');
+  // Line-by-line IF ... BEGIN → IF ... THEN (avoids polynomial `\bIF\s+(.*?)\s+BEGIN\b`)
+  const lines = sql.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    const ifMatch = /\bIF\s+/i.exec(line);
+    if (ifMatch) {
+      const afterIf = ifMatch.index + ifMatch[0].length;
+      const beginMatch = /\sBEGIN\b/i.exec(line.slice(afterIf));
+      if (beginMatch) {
+        const cond = line.slice(afterIf, afterIf + beginMatch.index).trim();
+        const tail = line.slice(afterIf + beginMatch.index + beginMatch[0].length);
+        line = `${line.slice(0, ifMatch.index)}IF ${cond} THEN${tail}`;
+      }
+    }
+    line = line.replace(/\bELSE\s+IF\b/gi, 'ELSIF');
+    line = line.replace(/\bELSE\s+BEGIN\b/gi, 'ELSE');
+    lines[i] = line;
+  }
 
-  // Handle single-line IF without BEGIN: IF condition\n    statement
-  sql = sql.replace(
-    /\bIF\s+(.+?)(?<!\bTHEN)\s*\n(\s+)(RETURN QUERY\s+SELECT|SELECT)/gi,
-    'IF $1 THEN\n$2$3'
-  );
+  // Handle single-line IF without BEGIN: `IF condition\n    [RETURN QUERY ]SELECT`
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (!/^[ \t]+(?:RETURN QUERY\s+SELECT|SELECT)\b/i.test(lines[i + 1])) continue;
+    const ifMatch = /\bIF\s+/i.exec(lines[i]);
+    if (!ifMatch) continue;
+    const cond = lines[i].slice(ifMatch.index + ifMatch[0].length).trimEnd();
+    if (cond.length > 0 && !/\bTHEN$/i.test(cond)) {
+      lines[i] = `${lines[i].slice(0, ifMatch.index)}IF ${cond} THEN`;
+    }
+  }
 
-  // END that's followed by ELSE or ELSIF → just remove the END
-  sql = sql.replace(/\bEND\s*\n\s*(ELSE|ELSIF)\b/gi, '$1');
+  let out = lines.join('\n');
+
+  // END that's followed by ELSE or ELSIF → just remove the END (disjoint `[ \t]*\n[ \t]*`)
+  out = out.replace(/\bEND[ \t]*\n[ \t]*(ELSE|ELSIF)\b/gi, '$1');
 
   // Lines with just END → END IF;
-  sql = sql.replace(/^(\s+)END\s*$/gim, '$1END IF;');
+  out = out.replace(/^([ \t]+)END[ \t]*$/gim, '$1END IF;');
 
-  return sql;
+  return out;
 }
 
 /**
@@ -1204,7 +1370,7 @@ function convertCursorLoops(sql: string): string {
 
     // Detect: DECLARE cursor_name CURSOR FOR ...
     let cursorMatch = stripped.match(
-      /^DECLARE\s+(\w+)\s+CURSOR\s+FOR\s*$/i
+      /^DECLARE\s+(\w+)\s+CURSOR\s+FOR$/i
     );
     if (!cursorMatch) {
       cursorMatch = stripped.match(
@@ -1236,11 +1402,12 @@ function convertCursorLoops(sql: string): string {
 
       const selectQuery = selectLines.join(' ').trim().replace(/;$/, '');
 
-      // Extract column names from the SELECT query for variable mapping
-      const colMatch = selectQuery.match(/^SELECT\s+(.*?)\s+FROM\s+/is);
+      // Extract column names from the SELECT query for variable mapping (linear scan)
       const selectCols: string[] = [];
-      if (colMatch) {
-        const colsStr = colMatch[1];
+      const selHead = /^SELECT\s+/i.exec(selectQuery);
+      const fromHit = selHead ? /\sFROM\s+/i.exec(selectQuery.slice(selHead[0].length)) : null;
+      if (selHead && fromHit) {
+        const colsStr = selectQuery.slice(selHead[0].length, selHead[0].length + fromHit.index);
         for (let c of colsStr.split(',')) {
           c = c.trim().replace(/"/g, '');
           if (c.includes('.')) {
@@ -1274,7 +1441,7 @@ function convertCursorLoops(sql: string): string {
       // Find WHILE @@FETCH_STATUS = 0 / BEGIN
       while (i < lines.length) {
         const s = lines[i].trim();
-        if (/^WHILE\s+.*FETCH_STATUS/i.test(s) || /^WHILE\s+p_p_FETCH_STATUS/i.test(s)) {
+        if (/^WHILE\s/i.test(s) && /FETCH_STATUS/i.test(s)) {
           i++;
           break;
         }
@@ -1375,13 +1542,13 @@ function convertExecCalls(sql: string, context: ConversionContext): string {
   // signature changes (e.g. when a `_Clear` companion gets inserted between
   // existing params). Named-arg PERFORM survives signature insertion because
   // PG matches by parameter name. The `@var` → `p_var` rename has already
-  // happened earlier in the body conversion (line ~211), so the EXEC param
-  // names here already use the `p_` prefix that matches the target function's
-  // parameter declarations.
+  // happened earlier in the body conversion, so the EXEC param names here
+  // already use the `p_` prefix that matches the target function's parameter
+  // declarations. Uses non-overlapping `([^\n;]*)(;?)` for O(n) runtime (#6479).
   sql = sql.replace(
-    /\bEXEC\s+(__mj\."sp\w+")\s*(.*?)(?:;|$)/gim,
-    (_match: string, procRef: string, paramsStr: string, offset: number, whole: string) => {
-      const trimmedParams = paramsStr.trim().replace(/;$/, '');
+    /\bEXEC\s+(__mj\."sp\w+")([^\n;]*)(;?)/gi,
+    (_match: string, procRef: string, paramsStr: string, _semi: string, offset: number, whole: string) => {
+      const trimmedParams = paramsStr.trim();
       if (!trimmedParams) {
         return `PERFORM ${procRef}();`;
       }
@@ -1435,7 +1602,7 @@ function positionalExecArgs(paramParts: string[]): string {
  */
 function convertBeginTryCatch(sql: string): string {
   sql = sql.replace(/\bBEGIN\s+TRY\b/gi, 'BEGIN');
-  sql = sql.replace(/\bEND\s+TRY\s*\n?\s*BEGIN\s+CATCH\b/gi, 'EXCEPTION WHEN OTHERS THEN');
+  sql = sql.replace(/\bEND\s+TRY\s+BEGIN\s+CATCH\b/gi, 'EXCEPTION WHEN OTHERS THEN');
   sql = sql.replace(/\bEND\s+CATCH\b/gi, 'END');
   return sql;
 }
@@ -1450,9 +1617,11 @@ function convertBeginTryCatch(sql: string): string {
  * @returns The statement (no trailing semicolon) and its line index, or null for any other shape.
  */
 function findBaseTableReturnSelect(blockLines: string[]): { Select: string; Index: number } | null {
-  const pattern = /^\s*(SELECT\s+(?:"\w+"\s*,\s*)*"\w+"\s+FROM\s+__mj\."(?!vw)\w+"\s+WHERE\s+(?!1\s*=\s*0\b)[^;]+?)\s*;?\s*$/i;
+  const pattern = /^(SELECT\s+(?:"\w+"\s*,\s*)*"\w+"\s+FROM\s+__mj\."(?!vw)\w+"\s+WHERE\s+(?!1\s*=\s*0\b)[^;]+)$/i;
   for (let k = 0; k < blockLines.length; k++) {
-    const match = blockLines[k].match(pattern);
+    let cleaned = blockLines[k].trim();
+    if (cleaned.endsWith(';')) cleaned = cleaned.slice(0, -1).trimEnd();
+    const match = cleaned.match(pattern);
     if (match && /"__mj_UpdatedAt"/i.test(match[1])) return { Select: match[1], Index: k };
   }
   return null;
@@ -1468,7 +1637,9 @@ function isUnbracedEmptyResultIfElse(lines: string[], returnIndex: number): bool
     .slice(0, returnIndex)
     .map((l) => l.trim())
     .filter((l) => l !== '' && !l.startsWith('--'));
-  return code.length === 2 && /^SELECT\b.*\bWHERE\s+1\s*=\s*0\s*;?$/i.test(code[0]) && /^ELSE$/i.test(code[1]);
+  if (code.length !== 2 || !/^ELSE$/i.test(code[1])) return false;
+  const firstNoSemi = code[0].endsWith(';') ? code[0].slice(0, -1).trimEnd() : code[0];
+  return /^SELECT\b/i.test(firstNoSemi) && /\bWHERE\s+1\s*=\s*0$/i.test(firstNoSemi);
 }
 
 /**
@@ -1769,9 +1940,11 @@ function fixCrudIfElsePattern(sql: string): string {
 
     // If we see RETURN QUERY SELECT * on its own line (no FROM on same line),
     // join with the following lines until we find a complete statement
-    if (/^\s*RETURN QUERY\s+SELECT\s+\*\s*;?\s*$/i.test(line)) {
+    const strippedNoSemi = stripped.endsWith(';') ? stripped.slice(0, -1).trimEnd() : stripped;
+    if (/^RETURN QUERY\s+SELECT\s+\*$/i.test(strippedNoSemi)) {
       // Remove any trailing semicolons that were prematurely added
-      let combined = line.trimEnd().replace(/;\s*$/, '');
+      let combined = line.trimEnd();
+      if (combined.endsWith(';')) combined = combined.slice(0, -1).trimEnd();
       i++;
       // Absorb subsequent lines that are part of the SELECT statement
       while (i < lines.length) {

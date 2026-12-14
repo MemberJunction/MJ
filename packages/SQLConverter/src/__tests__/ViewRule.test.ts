@@ -278,4 +278,87 @@ SELECT [ID] FROM [__mj].[Foo]`;
       expect(result).toMatch(/\$do\$;\n$/);
     });
   });
+
+  describe('CASCADE preservation of dependent views, functions, and grants (#5835)', () => {
+    const viewSQL = `CREATE OR ALTER VIEW [__mj].[vwBase] AS
+SELECT [ID], [Name] FROM [__mj].[Base]`;
+
+    it('captures direct and transitive dependent views with d.deptype = n on both recursive CTE terms', () => {
+      const result = convert(viewSQL);
+      const deptypeMatches = result.match(/d\.deptype = 'n'/g) ?? [];
+      // 2 in recursive CTE (base + recursive) + 1 in dependent function lookup
+      expect(deptypeMatches.length).toBeGreaterThanOrEqual(3);
+      expect(result).toContain('pg_catalog.pg_get_viewdef(c.oid, true)');
+      expect(result).toContain('ORDER BY od.max_depth ASC');
+      expect(result).toContain('CREATE OR REPLACE VIEW %I.%I AS %s');
+    });
+
+    it('captures and restores dependent functions and procedures via pg_get_functiondef', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain('pg_catalog.pg_proc');
+      expect(result).toContain('pg_catalog.pg_get_functiondef(p.oid)');
+      expect(result).toContain('pg_catalog.pg_get_function_identity_arguments(p.oid)');
+      expect(result).toContain("p.prokind IN ('f', 'p')");
+      expect(result).toContain("CASE WHEN v_fn.kind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
+      expect(result).toContain('v_view_reltypes');
+      expect(result).toContain("EXECUTE v_captured_funcs[v_n]->>'def';");
+    });
+
+    it('captures and restores explicit relacl and proacl grants including PUBLIC and WITH GRANT OPTION', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain('aclexplode(v_target_acl)');
+      expect(result).toContain('aclexplode(v_dep.relacl)');
+      expect(result).toContain('aclexplode(v_fn.proacl)');
+      expect(result).toContain("CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END");
+      expect(result).toContain('WITH GRANT OPTION');
+      expect(result).toContain('GRANT %s ON TABLE %I.%I TO %s%s');
+      expect(result).toContain('GRANT %s ON %s %I.%I(%s) TO %s%s');
+      expect(result).toContain("EXECUTE v_captured_grants[v_n]->>'sql';");
+    });
+
+    it('restores views, then functions, then grants AFTER DROP CASCADE and EXECUTE vsql', () => {
+      const result = convert(viewSQL);
+      const dropIdx = result.indexOf("DROP VIEW IF EXISTS %I.%I CASCADE");
+      const restoreViewsIdx = result.indexOf("CREATE OR REPLACE VIEW %I.%I AS %s");
+      const restoreFuncsIdx = result.indexOf("EXECUTE v_captured_funcs[v_n]->>'def';");
+      const restoreGrantsIdx = result.indexOf("EXECUTE v_captured_grants[v_n]->>'sql';");
+      expect(dropIdx).toBeGreaterThan(-1);
+      expect(restoreViewsIdx).toBeGreaterThan(dropIdx);
+      expect(restoreFuncsIdx).toBeGreaterThan(restoreViewsIdx);
+      expect(restoreGrantsIdx).toBeGreaterThan(restoreFuncsIdx);
+    });
+
+    it('emits RAISE WARNING with object kind, schema, name, and SQLERRM on any restoration failure', () => {
+      const result = convert(viewSQL);
+      expect(result).toContain("RAISE WARNING 'Could not restore dependent view %.%: %'");
+      expect(result).toContain("RAISE WARNING 'Could not restore dependent % %.%(%): %'");
+      expect(result).toContain("RAISE WARNING 'Could not restore grant on % %.%: %'");
+      expect(result).toContain('SQLERRM');
+    });
+  });
+
+  describe('regex-safe schema escaping and SWITCHOFFSET in views (#7675)', () => {
+    it('escapes schema metacharacters when wrapping LATERAL function calls', () => {
+      const dollarCtx = CreateConversionContext('tsql', 'postgres', 'app$v1');
+      const sql = `CREATE VIEW [app$v1].[vwWithFn] AS
+SELECT a.[ID], f.[Val]
+FROM [app$v1].[Parent] a
+OUTER APPLY [app$v1].[fnGetVal](a.[ID]) AS f`;
+      const result = rule.PostProcess!(sql, sql, dollarCtx);
+      expect(result).toContain('LATERAL (SELECT * FROM app$v1."fnGetVal"(a."ID")) AS f');
+    });
+
+    it('converts SWITCHOFFSET, CAST AS DATETIME2(7), and date_trunc inside views (#7675)', () => {
+      const sql = `CREATE VIEW [__mj].[vwUsageHourly] AS
+SELECT
+  DATEADD(hour, DATEDIFF(hour, 0, SWITCHOFFSET(r.[StartedAt], '+00:00')), 0) AS [HourBucket],
+  CAST(CAST(SWITCHOFFSET(r.[StartedAt], '+00:00') AS DATETIME2(7)) AS DATE) AS [UtcDate]
+FROM [__mj].[Run] r`;
+      const result = convert(sql);
+      expect(result).not.toMatch(/\bSWITCHOFFSET\b/i);
+      expect(result).not.toContain('TIMESTAMPTZ(7)');
+      expect(result).toContain(`date_trunc('hour', (r."StartedAt" AT TIME ZONE 'UTC'))`);
+      expect(result).toContain(`CAST((r."StartedAt" AT TIME ZONE 'UTC') AS DATE)`);
+    });
+  });
 });

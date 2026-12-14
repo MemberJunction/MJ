@@ -159,6 +159,190 @@ export function RewriteDeleteFromCte(sql: string): string {
   return `${prefix}WITH ${cteName} AS (${newBody}) DELETE FROM ${from[1]} WHERE ctid IN (SELECT mj_ctid FROM ${cteName}${predicate});${rest}`;
 }
 
+/**
+ * Schemas created at runtime by application code with double-quoted, case-preserved names.
+ * Must stay aligned with `ConditionalDDLRule.tryConvertConditionalSchema` so metadata rows
+ * match `pg_namespace.nspname`.
+ */
+const RUNTIME_CREATED_SCHEMAS: ReadonlySet<string> = new Set(['__mj_UDT']);
+
+/**
+ * Fold a mixed-case unquoted schema name literal to lowercase so `Entity."SchemaName"` and
+ * `SchemaInfo."Name"` match PostgreSQL's folded `pg_namespace.nspname` (issue #5567 item 6).
+ * Preserves placeholders (`${...}`), `RUNTIME_CREATED_SCHEMAS` (`__mj_UDT`), already-lowercase
+ * names (`__mj`), and non-identifier strings.
+ */
+export function FoldSchemaNameLiteral(raw: string): string {
+  if (RUNTIME_CREATED_SCHEMAS.has(raw)) return raw;
+  if (raw.includes('${')) return raw;
+  if (/^[A-Za-z_]\w*$/.test(raw) && /[A-Z]/.test(raw)) {
+    return raw.toLowerCase();
+  }
+  return raw;
+}
+
+/** Target column holding a schema name, keyed by lowercased table name. */
+const SCHEMA_REGISTRATION_COLUMNS: ReadonlyMap<string, string> = new Map([
+  ['entity', 'schemaname'],
+  ['schemainfo', 'name'],
+]);
+
+/** Index just past the statement-terminating `;` at or after `from`, string-, comment- and paren-aware. */
+function endOfInsertStatement(sql: string, from: number): number {
+  let depth = 0;
+  let inStr = false;
+  for (let i = from; i < sql.length; i++) {
+    const c = sql[i];
+    if (inStr) {
+      if (c === "'") { if (sql[i + 1] === "'") i++; else inStr = false; }
+      continue;
+    }
+    if (c === '/' && sql[i + 1] === '*') { const e = sql.indexOf('*/', i + 2); i = e === -1 ? sql.length : e + 1; continue; }
+    if (c === '-' && sql[i + 1] === '-') { const e = sql.indexOf('\n', i); i = e === -1 ? sql.length : e; continue; }
+    if (c === "'") inStr = true;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === ';' && depth <= 0) return i + 1;
+  }
+  return sql.length;
+}
+
+/** Rewrite the single-quoted schema literal at `targetPos` in a comma-separated list of expressions. */
+function foldSchemaExprAtPosition(listContent: string, targetPos: number): string {
+  let out = '';
+  let exprStart = 0;
+  let depth = 0;
+  let inStr = false;
+  let pos = 0;
+
+  const emitExpr = (end: number): void => {
+    const seg = listContent.slice(exprStart, end);
+    if (pos === targetPos) {
+      out += seg.replace(/^(\s*)'([^']*)'(\s*)$/, (_m, pre: string, val: string, post: string) =>
+        `${pre}'${FoldSchemaNameLiteral(val)}'${post}`
+      );
+    } else {
+      out += seg;
+    }
+  };
+
+  for (let i = 0; i < listContent.length; i++) {
+    const c = listContent[i];
+    if (inStr) {
+      if (c === "'") { if (listContent[i + 1] === "'") i++; else inStr = false; }
+      continue;
+    }
+    if (c === '/' && listContent[i + 1] === '*') {
+      const e = listContent.indexOf('*/', i + 2);
+      i = e === -1 ? listContent.length : e + 1;
+      continue;
+    }
+    if (c === '-' && listContent[i + 1] === '-') {
+      const e = listContent.indexOf('\n', i);
+      i = e === -1 ? listContent.length : e;
+      continue;
+    }
+    if (c === "'") inStr = true;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === ',' && depth === 0) {
+      emitExpr(i);
+      out += ',';
+      pos++;
+      exprStart = i + 1;
+    }
+  }
+  emitExpr(listContent.length);
+  return out;
+}
+
+/** Walk VALUES tuples and fold the schema literal at `targetPos` in each tuple. */
+function foldSchemaInValuesTuples(text: string, targetPos: number): string {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const e = text.indexOf('*/', i + 2);
+      const stop = e === -1 ? text.length : e + 2;
+      out += text.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (text[i] === '-' && text[i + 1] === '-') {
+      const e = text.indexOf('\n', i);
+      const stop = e === -1 ? text.length : e + 1;
+      out += text.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (text[i] !== '(') { out += text[i++]; continue; }
+    let depth = 0;
+    let inStr = false;
+    let j = i;
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (inStr) {
+        if (c === "'") { if (text[j + 1] === "'") j++; else inStr = false; }
+        continue;
+      }
+      if (c === '/' && text[j + 1] === '*') { const e = text.indexOf('*/', j + 2); j = e === -1 ? text.length : e + 1; continue; }
+      if (c === '-' && text[j + 1] === '-') { const e = text.indexOf('\n', j); j = e === -1 ? text.length : e; continue; }
+      if (c === "'") inStr = true;
+      else if (c === '(') depth++;
+      else if (c === ')') { depth--; if (depth === 0) { j++; break; } }
+    }
+    if (depth === 0) {
+      const inner = text.slice(i + 1, j - 1);
+      out += `(${foldSchemaExprAtPosition(inner, targetPos)})`;
+    } else {
+      out += text.slice(i, j);
+    }
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Fold mixed-case Open App schema literals in `INSERT INTO ... Entity ("SchemaName")` and
+ * `INSERT INTO ... SchemaInfo ("Name")` statements to lowercase so metadata aligns with
+ * PostgreSQL's unquoted `CREATE SCHEMA IF NOT EXISTS` folding (issue #5567 item 6).
+ */
+export function FoldSchemaRegistrationLiterals(sql: string): string {
+  const re = /INSERT\s+INTO\s+(?:(?:"[^"]+"|\$\{[\w:.-]+\}|\w+)\.)?"?(Entity|SchemaInfo)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
+  let out = '';
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(sql)) !== null) {
+    const headEnd = m.index + m[0].length;
+    const stmtEnd = endOfInsertStatement(sql, headEnd);
+    out += sql.slice(cursor, headEnd);
+
+    const targetCol = SCHEMA_REGISTRATION_COLUMNS.get(m[1].toLowerCase());
+    const colIndex = targetCol
+      ? m[2].split(',').findIndex((c) => c.trim().replace(/^"|"$/g, '').toLowerCase() === targetCol)
+      : -1;
+
+    const body = sql.slice(headEnd, stmtEnd);
+    if (colIndex < 0) {
+      out += body;
+    } else if (m[3].toUpperCase() === 'VALUES') {
+      out += foldSchemaInValuesTuples(body, colIndex);
+    } else {
+      // SELECT list runs up to the first top-level FROM / WHERE / ;
+      const flat = topLevelOnly(body);
+      const stopMatch = flat.match(/\b(?:FROM|WHERE|UNION|ORDER|GROUP|LIMIT)\b|;/i);
+      const listEnd = stopMatch && stopMatch.index !== undefined ? stopMatch.index : body.length;
+      out += foldSchemaExprAtPosition(body.slice(0, listEnd), colIndex) + body.slice(listEnd);
+    }
+
+    cursor = stmtEnd;
+    re.lastIndex = stmtEnd;
+  }
+
+  return cursor === 0 ? sql : out + sql.slice(cursor);
+}
+
 export class InsertRule implements IConversionRule {
   Name = 'InsertRule';
   SourceDialect = 'tsql';
@@ -231,6 +415,9 @@ export class InsertRule implements IConversionRule {
     // Cast SS BIT literals (0/1) → PG boolean (FALSE/TRUE) at boolean-column
     // positions in INSERT VALUES. PG rejects integer literals for boolean columns.
     result = CastBooleanInsertValues(result, context.TableColumns);
+    // Fold mixed-case Open App schema literals in Entity."SchemaName" / SchemaInfo."Name"
+    // so metadata matches PostgreSQL's folded pg_namespace.nspname (issue #5567 item 6).
+    result = FoldSchemaRegistrationLiterals(result);
     // Convert `"BoolCol" = 0/1` comparisons/assignments (UPDATE SET, WHERE) to
     // FALSE/TRUE. INSERT VALUES is positional (handled above); this covers the
     // `"col" = N` form that appears in UPDATE/DELETE statements.

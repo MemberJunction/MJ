@@ -168,10 +168,13 @@ describe('CatalogViewRule', () => {
       expect(result).toContain('DO $do$');
       expect(result).toContain('CREATE OR REPLACE VIEW');
       expect(result).toContain('"vwUsers"');
-      // (The DO-block wrapper's EXCEPTION handler uses pg_catalog.pg_get_viewdef
-      // to capture dependent views before a CASCADE drop. That's infrastructure,
-      // not a catalog-view delegation. The main SELECT must not hit pg_catalog.)
-      expect(result).not.toMatch(/FROM\s+pg_catalog/);
+      // (The DO-block wrapper's EXCEPTION handler uses pg_catalog views/functions
+      // to capture dependent views, functions, and grants before a CASCADE drop (#5835).
+      // That's infrastructure, not catalog-view delegation. The delegated view's own
+      // SELECT inside $vsql$...$vsql$ must not hit pg_catalog.)
+      const vsqlMatch = result.match(/\$vsql\$([\s\S]*?)\$vsql\$/);
+      expect(vsqlMatch).not.toBeNull();
+      expect(vsqlMatch![1]).not.toMatch(/FROM\s+pg_catalog/);
     });
 
     it('should still skip non-catalog views that reference sys.* (via ViewRule)', () => {

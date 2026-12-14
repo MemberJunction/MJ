@@ -165,15 +165,6 @@ export function PostProcess(sql: string): string {
   // wasn't caught by the classifier).
   sql = convertOrphanedDeclareBlocks(sql);
 
-  // Add missing `;` to multi-line ALTER TABLE ADD COLUMN ending at a blank line
-  // (often followed by a comment). Pattern:
-  //   ALTER TABLE X\n ADD COLUMN "col" TYPE NULL\n\n...
-  // → ALTER TABLE X\n ADD COLUMN "col" TYPE NULL;\n\n...
-  sql = sql.replace(
-    /^([ \t]+(?:ADD|ALTER)\s+COLUMN\s+"[^"]+"\s+[^\n;]*(?:NULL|\)))\s*$(?=\n\s*\n)/gm,
-    '$1;'
-  );
-
   // Fix INFORMATION_SCHEMA casing — PostgreSQL requires lowercase.
   // Both `information_schema."X"` (quoted) and `information_schema.X` (unquoted)
   // variants exist depending on whether PascalCase quoting ran first.
@@ -300,16 +291,11 @@ export function PostProcess(sql: string): string {
   // Fix GRANT statements missing semicolons (only at end of line, no semicolons already)
   sql = sql.replace(/^(GRANT\s+[^\n;]+[^\s;])$/gm, '$1;');
 
-  // Fix missing semicolons after complete single-line DML/DDL statements.
-  // All whitespace matchers use [ \t] (not \s) to prevent matching across newlines.
-  // Pattern matches only when ALTER TABLE + operation + terminator are on ONE line.
-  sql = sql.replace(
-    /^([ \t]*ALTER[ \t]+TABLE[ \t]+\S+[ \t]+(?:ADD|ALTER[ \t]+COLUMN|DROP)[ \t][^\n;]*(?:NULL|NOW\(\)|"[^"]+"|\)))[ \t]*$/gm,
-    (match, stmt: string) => {
-      if (stmt.trimEnd().endsWith(';')) return match;
-      return `${stmt};`;
-    }
-  );
+  // Fix missing semicolons after complete single-line and multi-line ALTER TABLE statements
+  // (including those ending in bare types or defaults like BOOLEAN, INTEGER, TEXT, DEFAULT 0,
+  // DEFAULT FALSE, DEFAULT '', etc.) without breaking comma-separated multi-action ALTERs,
+  // string literals, or dollar-quoted DO blocks (issue #6252 item 5).
+  sql = ensureAlterTableSemicolons(sql);
   sql = sql.replace(
     /^([ \t]*UPDATE[ \t]+\S+[ \t]+SET[ \t]+[^\n;]*IS[ \t]+NULL)[ \t]*$/gmi,
     (match, stmt: string) => {
@@ -858,6 +844,14 @@ function fixMultiColumnAdd(sql: string): string {
     for (const part of parts) {
       const trimmed = part.trim().replace(/;?\s*$/, '');
       if (!trimmed) { allValid = false; break; }
+      if (/^ADD\s+(?:COLUMN|CONSTRAINT)\b/i.test(trimmed)) {
+        colDefs.push(trimmed);
+        continue;
+      }
+      if (/^CONSTRAINT\b/i.test(trimmed)) {
+        colDefs.push(`ADD ${trimmed}`);
+        continue;
+      }
       const colMatch = trimmed.match(/^("?\w+"?)(\s+.*)$/s);
       if (!colMatch) { allValid = false; break; }
       let colName = colMatch[1];
@@ -945,4 +939,215 @@ function convertOrphanedDeclareBlocks(sql: string): string {
     const argList = args.length ? ', ' + args.join(', ') : '';
     return `DO $$ DECLARE v_${varName} TEXT;\nBEGIN\n  ${convertedSelect}\n  IF v_${varName} IS NOT NULL THEN\n    EXECUTE format('${fmt}'${argList});\n  END IF;\nEND $$;`;
   });
+}
+
+/**
+ * Continuation tokens that can legally begin the next line of an in-progress `ALTER TABLE`
+ * statement (without starting a new statement). Notice `ALTER (?!TABLE\b)` matches `ALTER COLUMN`
+ * continuations while letting a new `ALTER TABLE` statement terminate the previous one.
+ */
+const ALTER_TABLE_CONTINUATION =
+  /^(?:ADD\b|ALTER\s+(?!TABLE\b)|DROP\s+(?:COLUMN|CONSTRAINT|DEFAULT|NOT\s+NULL)\b|CONSTRAINT\b|FOREIGN\b|REFERENCES\b|CHECK\b|DEFAULT\b|NOT\s+NULL\b|NULL\b|ON\s+(?:DELETE|UPDATE)\b|DEFERRABLE\b|INITIALLY\b|PRIMARY\s+KEY\b|UNIQUE\b|COLLATE\b|USING\b|GENERATED\b|SET\s+(?:NOT\s+NULL|DEFAULT|DATA\s+TYPE|STORAGE|STATISTICS)\b|TYPE\b|NOT\s+VALID\b|CASCADE\b|RESTRICT\b|NO\s+ACTION\b|,)/i;
+
+/** Action keywords that prove an `ALTER TABLE <tbl>` header has at least one action clause. */
+const ALTER_TABLE_ACTION =
+  /^(?:ADD|ALTER|DROP|RENAME|OWNER|SET|ENABLE|DISABLE|VALIDATE)\b/i;
+
+/**
+ * Ensure every complete top-level `ALTER TABLE` statement (single-line or multi-line) ends with `;`,
+ * regardless of what type or default expression it finishes with (`BOOLEAN`, `INTEGER`, `TEXT`,
+ * `VARCHAR(500)`, `DEFAULT 0`, `DEFAULT FALSE`, `DEFAULT ''`, `DEFAULT NOW()`, etc.).
+ *
+ * Skips dollar-quoted blocks (`$$...$$`, `$tag$...$tag$`), single-quoted string literals, and
+ * comments, and never injects `;` mid-statement on comma-separated or multi-line continuations
+ * (issue #6252 item 5).
+ */
+function ensureAlterTableSemicolons(sql: string): string {
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < sql.length) {
+    // Skip dollar-quoted blocks ($$...$$ or $tag$...$tag$) verbatim
+    if (sql[i] === '$') {
+      const tagMatch = sql.slice(i).match(/^(\$\w*\$)/);
+      if (tagMatch) {
+        const tag = tagMatch[1];
+        const endIdx = sql.indexOf(tag, i + tag.length);
+        if (endIdx >= 0) {
+          out.push(sql.slice(i, endIdx + tag.length));
+          i = endIdx + tag.length;
+          continue;
+        }
+      }
+    }
+
+    // Skip -- line comments verbatim
+    if (sql[i] === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i);
+      const stop = nl < 0 ? sql.length : nl + 1;
+      out.push(sql.slice(i, stop));
+      i = stop;
+      continue;
+    }
+
+    // Skip /* block comments */ verbatim
+    if (sql[i] === '/' && sql[i + 1] === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      const stop = close < 0 ? sql.length : close + 2;
+      out.push(sql.slice(i, stop));
+      i = stop;
+      continue;
+    }
+
+    // Skip single-quoted string literals verbatim
+    if (sql[i] === "'") {
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === "'") {
+          if (sql[j + 1] === "'") { j += 2; continue; }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out.push(sql.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    // Check for top-level `ALTER TABLE <target>` at start of line
+    const atLineStart = i === 0 || sql[i - 1] === '\n';
+    if (atLineStart) {
+      const head = sql.slice(i).match(/^[ \t]*ALTER[ \t]+TABLE[ \t]+(?:ONLY[ \t]+)?(?:IF[ \t]+EXISTS[ \t]+)?\S+/i);
+      if (head) {
+        const stmtStart = i;
+        let j = i + head[0].length;
+        let parenDepth = 0;
+        let inStr = false;
+        let hasAction = false;
+        let lastCodeEnd = j;
+        let lastCodeChar = sql[j - 1] ?? '';
+        let terminated = false;
+
+        while (j < sql.length) {
+          const c = sql[j];
+          if (inStr) {
+            if (c === "'") {
+              if (sql[j + 1] === "'") { j += 2; continue; }
+              inStr = false;
+              lastCodeEnd = j + 1;
+              lastCodeChar = "'";
+            }
+            j++;
+            continue;
+          }
+
+          if (c === '-' && sql[j + 1] === '-') {
+            const nl = sql.indexOf('\n', j);
+            j = nl < 0 ? sql.length : nl;
+            continue;
+          }
+          if (c === '/' && sql[j + 1] === '*') {
+            const close = sql.indexOf('*/', j + 2);
+            j = close < 0 ? sql.length : close + 2;
+            continue;
+          }
+          if (c === "'") {
+            inStr = true;
+            j++;
+            continue;
+          }
+          if (c === '(') {
+            parenDepth++;
+            lastCodeEnd = j + 1;
+            lastCodeChar = '(';
+            j++;
+            continue;
+          }
+          if (c === ')') {
+            parenDepth--;
+            lastCodeEnd = j + 1;
+            lastCodeChar = ')';
+            j++;
+            continue;
+          }
+          if (c === ';' && parenDepth === 0) {
+            out.push(sql.slice(stmtStart, j + 1));
+            i = j + 1;
+            terminated = true;
+            break;
+          }
+
+          if (c === '\n' && parenDepth === 0) {
+            if (hasAction && lastCodeChar !== ',' && lastCodeChar !== '(') {
+              const nextCode = skipWhitespaceAndComments(sql, j + 1);
+              const isContinuation =
+                nextCode < sql.length && ALTER_TABLE_CONTINUATION.test(sql.slice(nextCode));
+              if (!isContinuation) {
+                out.push(sql.slice(stmtStart, lastCodeEnd));
+                out.push(';');
+                out.push(sql.slice(lastCodeEnd, j + 1));
+                i = j + 1;
+                terminated = true;
+                break;
+              }
+            }
+            j++;
+            continue;
+          }
+
+          if (!/\s/.test(c)) {
+            if (!hasAction && parenDepth === 0) {
+              const prevIsWord = j > stmtStart + head[0].length && /\w/.test(sql[j - 1]);
+              if (!prevIsWord && ALTER_TABLE_ACTION.test(sql.slice(j))) {
+                hasAction = true;
+              }
+            }
+            lastCodeEnd = j + 1;
+            lastCodeChar = c;
+          }
+          j++;
+        }
+
+        if (!terminated) {
+          if (hasAction && parenDepth === 0 && !inStr && lastCodeChar !== ',' && lastCodeChar !== '(' && lastCodeChar !== ';') {
+            out.push(sql.slice(stmtStart, lastCodeEnd));
+            out.push(';');
+            out.push(sql.slice(lastCodeEnd));
+          } else {
+            out.push(sql.slice(stmtStart));
+          }
+          i = sql.length;
+        }
+        continue;
+      }
+    }
+
+    out.push(sql[i++]);
+  }
+
+  return out.join('');
+}
+
+/** Advance past spaces, tabs, newlines, `--` line comments, and `/* ... *\/` block comments. */
+function skipWhitespaceAndComments(sql: string, from: number): number {
+  let k = from;
+  while (k < sql.length) {
+    if (sql[k] === ' ' || sql[k] === '\t' || sql[k] === '\r' || sql[k] === '\n') {
+      k++;
+      continue;
+    }
+    if (sql[k] === '-' && sql[k + 1] === '-') {
+      const nl = sql.indexOf('\n', k);
+      k = nl < 0 ? sql.length : nl + 1;
+      continue;
+    }
+    if (sql[k] === '/' && sql[k + 1] === '*') {
+      const close = sql.indexOf('*/', k + 2);
+      k = close < 0 ? sql.length : close + 2;
+      continue;
+    }
+    break;
+  }
+  return k;
 }
