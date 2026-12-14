@@ -1,10 +1,30 @@
 import {
     BaseEntity, CacheCategory, CacheChangedEvent, LocalCacheManager, LogError, LogStatusEx, LogWarning, UserInfo,
-    type BaseEntityEvent, type DatabaseProviderBase,
+    type BaseEntityEvent, type DatabaseProviderBase, type ILocalStorageProvider,
 } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GroupByUUID, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
 import { UserCacheIndex, UserEmailKey, UserIDKey } from './userCacheIndex.js';
+import {
+    ChangedUserIDsFromEvent, FormatUsersChangedMessage, IsUserIDShape, ParseUsersChangedMessage, PendingUserChanges,
+    USER_CACHE_CHANGED_CHANNEL, type PendingUserChangeBatch,
+} from './userCacheChanges.js';
+
+/** Options for {@link UserCache.FindUser}. */
+export interface FindUserOptions {
+    /**
+     * Read the database even when the same lookup missed within {@link UserCache.MissRetryIntervalMs}.
+     * For a caller about to CREATE the user on a miss: a user created on another server inside that
+     * window would otherwise be created a second time.
+     */
+    IgnoreRecentMiss?: boolean;
+}
+
+/** What the live array held when a full reload began reading. */
+interface ReloadSnapshot {
+    Array: UserInfo[];
+    Members: Set<UserInfo>;
+}
 
 /**
  * Shape of a single row returned from `vwUsers`. Only `ID` is read directly here — the rest of the
@@ -44,14 +64,19 @@ const USER_ENTITY_NAMES: ReadonlySet<string> = new Set([USERS_ENTITY.toLowerCase
  *
  * It keeps itself current by four independent routes, because each can be bypassed by the next:
  *
- * 1. **Local writes** — refreshes on `MJ: Users` / `MJ: User Roles` save and delete events, so the
- *    process making the change does not have to remember to.
- * 2. **Other processes** — a refresh for a local write stamps {@link USER_CACHE_STAMP_KEY} in the
- *    shared store, and peers refresh on that notice. Clearing the shared cache (`mj sync push`,
- *    `mj codegen`, `mj migrate`) has the same effect.
- * 3. **Writers that bypass both** (raw SQL, another application) —
- *    {@link RefreshIfChangedInDatabase} compares two counts and a timestamp against the database and
- *    reloads only on a difference. MJAPI runs it on the engine-sweep interval.
+ * 1. **Local writes** — on `MJ: Users` / `MJ: User Roles` save and delete events it reloads the
+ *    users the event names ({@link RefreshUsers}), or every user when it cannot name them all, so
+ *    the process making the change does not have to remember to.
+ * 2. **Other processes** — a local write's user IDs go out on `USER_CACHE_CHANGED_CHANNEL`, and
+ *    peers reload those users. A change that names no user, a store without a channel, or a
+ *    message no peer received stamps {@link USER_CACHE_STAMP_KEY} instead (and, while
+ *    {@link AlsoWriteStamp} is on, in addition); a peer answers the stamp with the delta check
+ *    below. Clearing the shared cache (`mj sync push`, `mj codegen`, `mj migrate`) reloads every
+ *    user.
+ * 3. **Writers that bypass both** (raw SQL, another application, a lost notice) —
+ *    {@link RefreshIfChangedInDatabase} compares two counts and a timestamp against the database,
+ *    and on a difference reloads the users whose rows changed since its watermark. MJAPI runs it on
+ *    `cacheSettings.userCacheCheckIntervalSeconds`.
  * 4. **A miss is not a negative fact** — {@link FindUser} falls back to an authoritative single-row
  *    read, so a user this process has not heard about is looked up rather than denied.
  *
@@ -89,13 +114,25 @@ export class UserCache extends BaseSingleton<UserCache> {
      */
     private readonly _pendingWriters = new Set<DatabaseProviderBase>();
     /**
-     * Whether the pending reload has a change of OUR OWN to announce. Sticky, because a local
-     * change and an incoming peer notice collapse into one reload: carrying the intent on the timer
-     * meant whichever event scheduled last decided it, so a peer notice landing inside the debounce
-     * window demoted a local write to "someone else's change" and no peer ever heard about it. The
-     * transaction wait stretches that window to seconds.
+     * What the pending reload must do: the users to reload, the changes of OUR OWN to announce, and
+     * whether a stamp notice asked for the database check. Local events, peer messages and stamp
+     * notices all land here, and one timer run takes them together. Whether a change is ours is
+     * recorded per change, so a peer notice landing inside the debounce window (which the
+     * transaction wait stretches to seconds) cannot demote a local write to "someone else's change".
      */
-    private _announcePending: boolean = false;
+    private readonly _pending = new PendingUserChanges();
+    /** The delay before retrying a run that failed; 0 until one fails. See {@link MaxAnnounceRetryDelayMs}. */
+    private _retryDelayMs: number = 0;
+    /** Why the next full reload runs, for its log line. */
+    private _fullReloadReason: string | undefined = undefined;
+    /** Subscription to the global entity events, so {@link Dispose} can end it. */
+    private _entityEventSubscription: { unsubscribe(): void } | null = null;
+    /** Whether a subscription to {@link USER_CACHE_CHANGED_CHANNEL} is held or being made. */
+    private _userChangesSubscribed: boolean = false;
+    /** Ends the channel subscription; set once the store confirmed it. */
+    private _unsubscribeUserChanges: (() => void) | null = null;
+    /** Bumped by {@link Dispose}, so a subscribe that settles afterwards is undone rather than kept. */
+    private _subscriptionGeneration: number = 0;
     private _stalenessTimer: ReturnType<typeof setInterval> | null = null;
     /** The periodic full reload. See {@link scheduleAutoRefresh}. */
     private _autoRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -133,6 +170,59 @@ export class UserCache extends BaseSingleton<UserCache> {
      * stuck, and the periodic staleness check will catch whatever it eventually commits.
      */
     public static MaxTransactionWaits: number = 60;
+
+    /**
+     * How far before its watermark the staleness check reads changed rows: 15 s at the defaults.
+     * `__mj_UpdatedAt` is stamped when a statement runs, not when it commits, so a row written
+     * inside a transaction that commits after a check can carry a time older than that check's
+     * watermark. The cache already waits up to this long for a transaction to settle. Reading the
+     * overlap again is harmless: a reloaded user who did not change reloads to the same state.
+     */
+    public static StalenessLookbackMs: number = UserCache.MaxTransactionWaits * UserCache.TransactionWaitMs;
+
+    /**
+     * A change naming more users than this reloads every user instead: 200 IDs keep one
+     * `ID IN (...)` read (and its roles read) far below every dialect's parameter and statement
+     * limits, and past a few hundred users a full read is no longer much dearer than the list.
+     */
+    public static MaxUsersPerPartialRefresh: number = 200;
+
+    /**
+     * How long a per-user publish may wait on the message bus before the stamp is written instead:
+     * 5 s. A publish waits for a disconnected Redis to come back rather than failing, and an
+     * announcement that late is worth less than the stamp, which reaches peers through the
+     * reconnect path.
+     */
+    public static UsersChangedPublishTimeoutMs: number = 5000;
+
+    /**
+     * Ceiling of the doubling delay before a failed reload-and-announce run is retried: 30 s, the
+     * same ceiling as MJServer's `updateCacheWhenNotFoundDelay`. Long enough not to hammer a
+     * database that is down, short enough that peers hear of the change well within a sign-in.
+     */
+    public static MaxAnnounceRetryDelayMs: number = 30000;
+
+    /**
+     * Whether a delivered per-user message is followed by the stamp as well. True on this line by
+     * default, so instances that predate per-user messages still reload during a rolling upgrade.
+     * MJServer sets it from `cacheSettings.userCacheLegacyStampNotice`; turn it off once every
+     * instance runs this release. An instance that does understand the messages answers a stamp
+     * with the delta check of {@link RefreshIfChangedInDatabase}, not a full reload.
+     */
+    public static AlsoWriteStamp: boolean = true;
+
+    /**
+     * How many passes a full reload makes over users that changed while it was reading, before it
+     * hands what is left to the ordinary per-user reload: each pass re-reads only what changed
+     * during the previous one, so 4 passes settle anything but a sustained stream of writes.
+     */
+    public static MaxReloadReconcileRounds: number = 4;
+
+    /**
+     * More changed users than this during one full read are not re-read before the swap
+     * (25 reads of {@link MaxUsersPerPartialRefresh}); they are queued for the reload that follows.
+     */
+    public static MaxReloadReconcileIDs: number = 5000;
 
     /** Upper bound on remembered misses, so a probing attacker cannot grow the map without limit. */
     public static MaxRememberedMisses: number = 500;
@@ -175,13 +265,9 @@ export class UserCache extends BaseSingleton<UserCache> {
     public async Refresh(provider: DatabaseProviderBase, autoRefreshIntervalMS?: number): Promise<void> {
       this._provider = provider;
       this.wire();
+      this.subscribeToUserChanges();
       try {
-        const users = await this.LoadUsers(provider);
-        if (users) {
-          this.setUserArray(users);
-          this._recentMisses.clear();
-          this._lastStamp = await this.readDatabaseStamp(provider);
-
+        if (await this.reloadEveryUser(provider, 'Refresh')) {
           if (autoRefreshIntervalMS !== undefined) {
             this._autoRefreshIntervalMs = autoRefreshIntervalMS;
           }
@@ -467,9 +553,10 @@ export class UserCache extends BaseSingleton<UserCache> {
      * that the database does not have either is remembered as absent for {@link MissRetryIntervalMs},
      * so a bad credential cannot turn into a query per request.
      *
+     * @param options - `IgnoreRecentMiss` reads the database even inside the remembered-miss window.
      * @returns The user, or undefined when neither the cache nor the database has it.
      */
-    public async FindUser(criteria: { ID?: string; Email?: string }): Promise<UserInfo | undefined> {
+    public async FindUser(criteria: { ID?: string; Email?: string }, options?: FindUserOptions): Promise<UserInfo | undefined> {
       const cached = this.findCached(criteria);
       if (cached || !this._provider) {
         return cached;
@@ -479,7 +566,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         return undefined;
       }
       const lastMiss = this._recentMisses.get(key);
-      if (lastMiss !== undefined && Date.now() - lastMiss < UserCache.MissRetryIntervalMs) {
+      if (!options?.IgnoreRecentMiss && lastMiss !== undefined && Date.now() - lastMiss < UserCache.MissRetryIntervalMs) {
         return undefined; // asked recently and the database did not have it either
       }
       try {
@@ -583,7 +670,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         return;
       }
       this._wired = true;
-      MJGlobal.Instance.GetEventListener(false).subscribe((mjEvent) => {
+      this._entityEventSubscription = MJGlobal.Instance.GetEventListener(false).subscribe((mjEvent) => {
         if (mjEvent.event !== MJEventType.ComponentEvent || mjEvent.eventCode !== BaseEntity.BaseEventCode) {
           return;
         }
@@ -593,7 +680,10 @@ export class UserCache extends BaseSingleton<UserCache> {
         USER_CACHE_STAMP_KEY, (event) => this.handleSharedCacheEvent(event));
     }
 
-    /** A user or user-role row changed in THIS process: reload, then tell the others. */
+    /**
+     * A user or user-role row changed in THIS process: reload the users it names (every user when
+     * it cannot name them all), then tell the others.
+     */
     private handleEntityEvent(event: BaseEntityEvent | undefined): void {
       if (!event || (event.type !== 'save' && event.type !== 'delete')) {
         return;
@@ -606,12 +696,14 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (writer) {
         this._pendingWriters.add(writer);
       }
-      this.scheduleRefresh(UserCache.ChangeDebounceMs, true);
+      this._pending.Note(ChangedUserIDsFromEvent(event, entityName), true, `${entityName} ${event.type} names no single user`);
+      this.scheduleRefresh(UserCache.ChangeDebounceMs);
     }
 
     /**
      * Another process changed users (the stamp key), or a tool cleared the shared cache after
-     * changing the database (a RunView category clear). Either way this cache may be stale.
+     * changing the database (a RunView category clear). A stamp names no users, so it asks for the
+     * database delta check, which reloads whatever changed; a clear reloads every user.
      */
     private handleSharedCacheEvent(event: CacheChangedEvent): void {
       const isClear = event.Action === 'category_cleared' && event.Category === CacheCategory.RunViewCache;
@@ -619,15 +711,37 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (!isClear && !isStamp) {
         return;
       }
-      this.scheduleRefresh(UserCache.ChangeDebounceMs + Math.floor(Math.random() * UserCache.PeerNoticeJitterMs), false);
+      if (isStamp) {
+        this._pending.NoteDatabaseCheck();
+      } else {
+        this._pending.Note(null, false, 'the shared cache was cleared');
+      }
+      this.scheduleRefresh(this.peerNoticeDelay());
     }
 
     /**
-     * Reloads after `delayMs`, collecting a burst into one read.
-     * @param publishToPeers - true when this process made the change, so other processes are told.
+     * A peer's message on {@link USER_CACHE_CHANGED_CHANNEL}: reload the users it names, or every
+     * user when it names none usably. Never re-announced — the peer already told everyone.
      */
-    private scheduleRefresh(delayMs: number, publishToPeers: boolean): void {
-      this._announcePending ||= publishToPeers; // never cleared by a later event, only by publishing
+    private handleUsersChangedMessage(message: string): void {
+      const ids = ParseUsersChangedMessage(message, MJGlobal.Instance.ProcessUUID);
+      if (ids === 'own') {
+        return;
+      }
+      this._pending.Note(ids, false, 'a message from another server that names no usable user');
+      this.scheduleRefresh(this.peerNoticeDelay());
+    }
+
+    /** The debounce for a peer's notice, with jitter so a fleet does not query in lockstep. */
+    private peerNoticeDelay(): number {
+      return UserCache.ChangeDebounceMs + Math.floor(Math.random() * UserCache.PeerNoticeJitterMs);
+    }
+
+    /**
+     * Runs the pending changes after `delayMs`, collecting a burst — local events, peer messages
+     * and stamp notices alike — into one run.
+     */
+    private scheduleRefresh(delayMs: number): void {
       if (this._refreshTimer) {
         clearTimeout(this._refreshTimer);
       }
@@ -641,25 +755,68 @@ export class UserCache extends BaseSingleton<UserCache> {
         // every other server reload too early. Wait for the transaction to settle.
         if (this.transactionStillOpen()) {
           this._transactionWaits++;
-          this.scheduleRefresh(UserCache.TransactionWaitMs, false); // the flag already carries the intent
+          this.scheduleRefresh(UserCache.TransactionWaitMs); // the pending changes stay where they are
           return;
         }
         this._transactionWaits = 0;
         this._pendingWriters.clear();
-        const announce = this._announcePending;
-        this.RefreshNow()
-          .then(async () => {
-            if (announce) {
-              await this.publishStamp();
-              this._announcePending = false; // cleared only once peers have actually been told
-            }
-          })
-          .catch((e: unknown) => LogError(`UserCache refresh failed: ${e instanceof Error ? e.message : String(e)}`));
+        this.runPendingChanges();
       }, delayMs);
       if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
         (timer as { unref(): void }).unref();
       }
       this._refreshTimer = timer;
+    }
+
+    /**
+     * Takes the pending changes and applies them. What is announced is taken here, with the change,
+     * so a later event cannot be cleared by an earlier announcement finishing. A run that fails puts
+     * its changes back and retries on a doubling delay.
+     */
+    private runPendingChanges(): void {
+      const batch = this._pending.Take(UserCache.MaxUsersPerPartialRefresh);
+      this.applyPendingBatch(batch)
+        .then(() => {
+          this._retryDelayMs = 0;
+        })
+        .catch((e: unknown) => this.retryFailedBatch(batch, e));
+    }
+
+    /** Reload (the named users, or everyone), then the database check a stamp asked for, then announce. */
+    private async applyPendingBatch(batch: PendingUserChangeBatch): Promise<void> {
+      if (batch.Reload === null) {
+        this._fullReloadReason = batch.Reason ?? 'unspecified';
+        await this.RefreshNow();
+      } else if (batch.Reload) {
+        await this.RefreshUsers(batch.Reload);
+      }
+      if (batch.CheckDatabase && batch.Reload !== null) {
+        await this.RefreshIfChangedInDatabase();
+      }
+      if (batch.Announce !== undefined) {
+        await this.publishStamp(batch.Announce);
+      }
+    }
+
+    /**
+     * Not reloaded, not announced: put the change back and run again later. Without the timer a
+     * failed run waited for an unrelated event, and its announcement could wait forever.
+     */
+    private retryFailedBatch(batch: PendingUserChangeBatch, e: unknown): void {
+      if (batch.Reload !== undefined) {
+        this._pending.Note(batch.Reload, false, batch.Reason ?? 'an earlier reload failed');
+      }
+      if (batch.Announce !== undefined) {
+        this._pending.Note(batch.Announce, true, 'an earlier reload failed');
+      }
+      if (batch.CheckDatabase) {
+        this._pending.NoteDatabaseCheck();
+      }
+      this._retryDelayMs = this._retryDelayMs > 0
+        ? Math.min(this._retryDelayMs * 2, UserCache.MaxAnnounceRetryDelayMs)
+        : Math.min(UserCache.ChangeDebounceMs, UserCache.MaxAnnounceRetryDelayMs);
+      LogError(`UserCache refresh failed (${e instanceof Error ? e.message : String(e)}); retrying in ${this._retryDelayMs} ms`);
+      this.scheduleRefresh(this._retryDelayMs);
     }
 
     /**
@@ -717,14 +874,10 @@ export class UserCache extends BaseSingleton<UserCache> {
         return this._refreshInFlight;
       }
       const provider = this._provider;
+      this.subscribeToUserChanges();
       this._refreshInFlight = (async () => {
         try {
-          const users = await this.LoadUsers(provider);
-          if (users) {
-            this.setUserArray(users);
-            this._recentMisses.clear();
-            this._lastStamp = await this.readDatabaseStamp(provider);
-          }
+          await this.reloadEveryUser(provider, 'RefreshNow');
         } finally {
           this._refreshInFlight = null;
         }
@@ -733,15 +886,330 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     /**
-     * Tells other processes that users changed, by writing {@link USER_CACHE_STAMP_KEY} to the
-     * shared store. A store that is private to this process publishes nothing, so this is a no-op
-     * there. Never throws: failing to notify peers must not fail the write that caused it.
+     * Reads every user, keeps what changed in the live array meanwhile, and makes the result live.
+     *
+     * The stamp is read BEFORE the users, so the staleness watermark never runs ahead of what was
+     * loaded: a change committed during a 13–21 s full read carries a timestamp at or above it, and
+     * the next delta check finds it.
+     * @returns false when the read returned nothing (the cache is left as it was).
      */
-    private async publishStamp(): Promise<void> {
+    private async reloadEveryUser(provider: DatabaseProviderBase, caller: 'Refresh' | 'RefreshNow'): Promise<boolean> {
+      const reason = this._fullReloadReason ?? `${caller} was called`;
+      this._fullReloadReason = undefined;
+      LogStatusEx({ message: `UserCache: reloading every user (${reason})`, verboseOnly: false });
+      const started = Date.now();
+      const stamp = await this.readDatabaseStamp(provider);
+      const before = this.snapshotBeforeReload();
+      const users = await this.LoadUsers(provider);
+      if (!users) {
+        return false;
+      }
+      await this.reconcileReloadedUsers(provider, before, users);
+      this._recentMisses.clear();
+      this._lastStamp = stamp;
+      LogStatusEx({ message: `UserCache: reloaded all ${this._users.length} users in ${Date.now() - started} ms (${caller})`, verboseOnly: false });
+      return true;
+    }
+
+    /**
+     * Re-reads the named users (and their roles) and replaces, adds or removes exactly those entries
+     * of the live array, keeping its instance. Reloads every user instead when the list cannot be
+     * used (empty, more than {@link MaxUsersPerPartialRefresh}, or an entry that is not an ID) or
+     * the read fails, so a failure never leaves a changed user as they were.
+     *
+     * @param reloadAll - how to reload every user when this call has to; default {@link RefreshNow}.
+     *        A host that runs cache writes one at a time wraps `RefreshNow` so that it queues, and
+     *        calls this method from inside its queue: there `this.RefreshNow()` would wait behind
+     *        the very call that made it. Such a host passes the unqueued reload here.
+     */
+    public async RefreshUsers(userIDs: readonly string[], reloadAll?: () => Promise<void>): Promise<void> {
+      const provider = this._provider;
+      if (!provider) {
+        return;
+      }
+      this.subscribeToUserChanges();
+      const everyUser = (reason: string): Promise<void> => {
+        if (reloadAll) {
+          return reloadAll();
+        }
+        this._fullReloadReason = reason;
+        return this.RefreshNow();
+      };
+      const wanted = [...new Set((userIDs ?? []).map((id) => UserIDKey(id)))];
+      const unusable = this.partialRefreshUnusable(wanted);
+      if (unusable) {
+        return everyUser(unusable);
+      }
+      // A full reload that began before the change committed must not overwrite this one.
+      await this._refreshInFlight?.catch(() => undefined);
+      let loaded: UserInfo[] | undefined;
+      try {
+        loaded = await this.LoadUsers(provider, this.idListWhere(provider, wanted));
+      } catch (e) {
+        LogError(`UserCache.RefreshUsers failed, reloading every user instead: ${e instanceof Error ? e.message : String(e)}`);
+        return everyUser('the per-user read failed');
+      }
+      if (!loaded) {
+        return everyUser('the per-user read returned nothing');
+      }
+      this.applyReloadedUsers(wanted, loaded);
+    }
+
+    /** Why a list cannot be reloaded user by user, or undefined when it can. */
+    private partialRefreshUnusable(ids: readonly string[]): string | undefined {
+      if (ids.length === 0) {
+        return 'a per-user reload named no user';
+      }
+      if (ids.length > UserCache.MaxUsersPerPartialRefresh) {
+        return `${ids.length} users changed at once`;
+      }
+      return ids.every((id) => IsUserIDShape(id)) ? undefined : 'a per-user reload named something that is not a user ID';
+    }
+
+    /** ` ID IN (...)` for IDs already shape-checked; each is still escaped. */
+    private idListWhere(provider: DatabaseProviderBase, ids: readonly string[]): string {
+      return `${provider.QuoteIdentifier('ID')} IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+    }
+
+    /**
+     * Applies a per-user read to the live array. Synchronous: no other write interleaves. Entries to
+     * remove (users the database no longer has, later copies of a user) are only marked in the loop
+     * and removed in one pass after it — each removal moves every later slot, so removing inside the
+     * loop cost a rebuild of the index at the next lookup of the same loop.
+     */
+    private applyReloadedUsers(wanted: readonly string[], loaded: readonly UserInfo[]): void {
+      const fresh = new Map(loaded.map((u) => [UserIDKey(u.ID), u] as const));
+      const gone = new Set<string>();
+      const keep = new Map<string, number>(); // ID held more than once -> the one slot that stays
+      for (const id of wanted) {
+        const user = fresh.get(id);
+        const slot = this.findIDSlot(id);
+        if (!user) {
+          if (slot >= 0) gone.add(id);
+          continue;
+        }
+        this._recentMisses.delete(`id:${id}`);
+        this._recentMisses.delete(`email:${UserEmailKey(user.Email)}`);
+        if (slot < 0) {
+          this.appendUser(user);
+          continue;
+        }
+        const previous = this._users[slot];
+        this.replaceUserAt(slot, user);
+        if (this.heldMoreThanOnce(id, previous, user)) keep.set(id, slot);
+      }
+      if (gone.size > 0 || keep.size > 0) {
+        this.compactUsers((u, slot) => {
+          const id = UserIDKey(u?.ID);
+          const stays = keep.get(id);
+          return !gone.has(id) && (stays === undefined || stays === slot);
+        });
+      }
+    }
+
+    /**
+     * Whether the live array holds `id` more than once. MJServer's auth path pushes a user it just
+     * created, and two requests for one new user both do. Asks the e-mail index when the e-mail did
+     * not change (a copy carries it too), and scans only when it did.
+     */
+    private heldMoreThanOnce(id: string, previous: UserInfo | undefined, user: UserInfo): boolean {
+      const email = UserEmailKey(user.Email);
+      const sameEmail = !!email && email === UserEmailKey(previous?.Email);
+      const candidates = sameEmail ? this.UsersByEmail(user.Email) : this._users;
+      let count = 0;
+      for (const u of candidates) {
+        if (u && UserIDKey(u.ID) === id && ++count > 1) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** What the live array holds when a full reload starts reading. */
+    private snapshotBeforeReload(): ReloadSnapshot {
+      const array = this._users ?? [];
+      return { Array: array, Members: new Set(array) };
+    }
+
+    /**
+     * Makes `target` (a full reload's result) the live array, after re-reading every user whose entry
+     * in the live array was added, replaced or removed since `before` was taken. A full read takes as
+     * long as the user table does; a user FindUser loaded or MJServer pushed meanwhile was not in it,
+     * and a user removed meanwhile was. The last check and the swap run with no `await` between them.
+     */
+    private async reconcileReloadedUsers(provider: DatabaseProviderBase, before: ReloadSnapshot, target: UserInfo[]): Promise<void> {
+      let snapshot = before;
+      for (let round = 0; round < UserCache.MaxReloadReconcileRounds; round++) {
+        const live = this._users ?? [];
+        if (live !== snapshot.Array) {
+          break; // another writer replaced the array: nothing to compare against, so swap as 6.2 did
+        }
+        const now = new Set(live);
+        const ids = this.idsChangedSince(snapshot.Members, now);
+        if (ids.length === 0) {
+          break;
+        }
+        if (round === UserCache.MaxReloadReconcileRounds - 1 || ids.length > UserCache.MaxReloadReconcileIDs) {
+          this.deferReconcile(ids);
+          break;
+        }
+        this.applyReconciledUsers(target, ids, await this.readUsersByID(provider, ids));
+        snapshot = { Array: live, Members: now }; // next pass: only what changed during this re-read
+      }
+      this.setUserArray(target);
+    }
+
+    /** IDs of entries present in only one of the two sets (added, removed, or replaced by another object). */
+    private idsChangedSince(before: ReadonlySet<UserInfo>, now: ReadonlySet<UserInfo>): string[] {
+      const changed = new Set<string>();
+      for (const u of now) {
+        if (!before.has(u)) changed.add(UserIDKey(u?.ID));
+      }
+      for (const u of before) {
+        if (!now.has(u)) changed.add(UserIDKey(u?.ID));
+      }
+      return [...changed].filter((id) => id && IsUserIDShape(id));
+    }
+
+    /** Still changing, or too much to re-read before the swap: let the per-user reload that follows catch up. */
+    private deferReconcile(ids: readonly string[]): void {
+      const named = ids.length > UserCache.MaxUsersPerPartialRefresh ? null : ids;
+      this._pending.Note(named, false, `${ids.length} users changed while a full reload was reading`);
+      this.scheduleRefresh(0);
+    }
+
+    /** Reads users by ID in chunks of {@link MaxUsersPerPartialRefresh}, keyed by normalized ID. */
+    private async readUsersByID(provider: DatabaseProviderBase, ids: readonly string[]): Promise<Map<string, UserInfo>> {
+      const fresh = new Map<string, UserInfo>();
+      for (let i = 0; i < ids.length; i += UserCache.MaxUsersPerPartialRefresh) {
+        const chunk = ids.slice(i, i + UserCache.MaxUsersPerPartialRefresh);
+        for (const u of (await this.LoadUsers(provider, this.idListWhere(provider, chunk))) ?? []) {
+          fresh.set(UserIDKey(u.ID), u);
+        }
+      }
+      return fresh;
+    }
+
+    /**
+     * Puts what the database has now for `ids` into `target`: replaced, appended, or removed. Users
+     * the database no longer has are removed in one pass at the end, so slots do not move mid-loop.
+     */
+    private applyReconciledUsers(target: UserInfo[], ids: readonly string[], fresh: ReadonlyMap<string, UserInfo>): void {
+      const slots = new Map<string, number>();
+      target.forEach((u, slot) => {
+        const id = UserIDKey(u?.ID);
+        if (id && !slots.has(id)) slots.set(id, slot);
+      });
+      const drop = new Set<string>();
+      for (const id of ids) {
+        const user = fresh.get(id);
+        const slot = slots.get(id);
+        if (user && slot !== undefined) {
+          target[slot] = user;
+        } else if (user) {
+          slots.set(id, target.length);
+          target.push(user);
+        } else if (slot !== undefined) {
+          drop.add(id);
+        }
+      }
+      if (drop.size > 0) {
+        const kept = target.filter((u) => !drop.has(UserIDKey(u?.ID)));
+        target.length = 0;
+        target.push(...kept);
+      }
+    }
+
+    /**
+     * Subscribes to peers' per-user messages once the shared store offers a channel. Idempotent; a
+     * failed subscribe is retried by the next reload and by every staleness tick, so an instance
+     * whose subscribe failed cannot stay deaf with no reload ever coming.
+     */
+    private subscribeToUserChanges(): void {
+      if (this._userChangesSubscribed) {
+        return;
+      }
+      const storage = this._provider?.LocalStorageProvider;
+      if (!storage?.SharedAcrossProcesses || storage.IsPubSubEnabled !== true || typeof storage.SubscribeToChannel !== 'function') {
+        return;
+      }
+      this._userChangesSubscribed = true;
+      const generation = this._subscriptionGeneration;
+      const subscribe = storage.SubscribeToChannel.bind(storage);
+      Promise.resolve()
+        .then(() => subscribe(USER_CACHE_CHANGED_CHANNEL, (message) => this.handleUsersChangedMessage(message)))
+        .then((unsubscribe) => {
+          if (generation !== this._subscriptionGeneration) {
+            unsubscribe(); // disposed while subscribing
+            return;
+          }
+          this._unsubscribeUserChanges = unsubscribe;
+          LogStatusEx({ message: 'UserCache: listening for per-user changes from other servers', verboseOnly: false });
+        })
+        .catch((e: unknown) => {
+          if (generation === this._subscriptionGeneration) {
+            this._userChangesSubscribed = false;
+          }
+          LogWarning(`UserCache could not subscribe to per-user changes (${e instanceof Error ? e.message : String(e)}); peers' changes arrive through the stamp and the staleness check until it can`, 'Cache');
+        });
+    }
+
+    /**
+     * Tells other processes that users changed. Named users go out as a message on
+     * {@link USER_CACHE_CHANGED_CHANNEL}, so peers reload only those; `null` (everything changed),
+     * a store without a channel, or a message no other process received writes
+     * {@link USER_CACHE_STAMP_KEY} instead. A store private to this process publishes nothing.
+     * Never throws: failing to notify peers must not fail the write that caused it.
+     */
+    private async publishStamp(changedUserIDs: readonly string[] | null): Promise<void> {
       const storage = this._provider?.LocalStorageProvider;
       if (!storage?.SharedAcrossProcesses) {
         return;
       }
+      const delivered = changedUserIDs !== null && changedUserIDs.length > 0
+        && await this.publishChangedUsers(storage, changedUserIDs);
+      if (delivered && !UserCache.AlsoWriteStamp) {
+        return;
+      }
+      await this.writeStamp(storage);
+    }
+
+    /**
+     * Publishes the changed users, racing the publish against {@link UsersChangedPublishTimeoutMs}.
+     * Delivered only when more processes received it than this one's own subscription: while Redis
+     * is unreachable `PublishMessageAndWait` answers 0 without throwing, and 0 reaches no peer.
+     * @returns whether a peer received it.
+     */
+    private async publishChangedUsers(storage: ILocalStorageProvider, ids: readonly string[]): Promise<boolean> {
+      if (storage.IsPubSubEnabled !== true || typeof storage.PublishMessageAndWait !== 'function') {
+        return false;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutMs = UserCache.UsersChangedPublishTimeoutMs;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+        });
+        const payload = FormatUsersChangedMessage(MJGlobal.Instance.ProcessUUID, ids);
+        const receivers = await Promise.race([storage.PublishMessageAndWait(USER_CACHE_CHANGED_CHANNEL, payload), timeout]);
+        const own = this._unsubscribeUserChanges ? 1 : 0;
+        if (receivers > own) {
+          return true;
+        }
+        LogWarning(`UserCache: the changed users reached no other server (${receivers} receiver(s)); writing the reload notice instead`, 'Cache');
+      } catch (e) {
+        LogWarning(`UserCache could not send the changed users to other servers (${e instanceof Error ? e.message : String(e)}); writing the reload notice instead`, 'Cache');
+      } finally {
+        clearTimeout(timer);
+      }
+      return false;
+    }
+
+    /**
+     * Writes {@link USER_CACHE_STAMP_KEY}. Through `SetItem`, so a disconnected Redis records the
+     * write for its reconnect path, and peers hear it once it is back.
+     */
+    private async writeStamp(storage: ILocalStorageProvider): Promise<void> {
       try {
         await storage.SetItem(USER_CACHE_STAMP_KEY, new Date().toISOString(), CacheCategory.Default);
       } catch (e) {
@@ -758,6 +1226,12 @@ export class UserCache extends BaseSingleton<UserCache> {
      * `__mj_UpdatedAt` — and reloads only when they differ. Two small aggregate queries, so it is
      * cheap enough to run on an interval. A deleted role row changes a count; a deactivation, or any
      * other edit, moves `__mj_UpdatedAt`.
+     *
+     * On a difference it reloads exactly what changed (see {@link reloadWhatChangedSince}): the
+     * users whose user or role rows carry a time at or after the watermark, minus
+     * {@link StalenessLookbackMs}, then a full reload if the counts still disagree (a delete). It
+     * does not trust the local array's own newest timestamp: a lost revocation followed by a later
+     * local save would move that past the revocation and hide it.
      *
      * It runs in two situations, and is skipped otherwise:
      *
@@ -780,20 +1254,95 @@ export class UserCache extends BaseSingleton<UserCache> {
      * @returns true when the cache was reloaded.
      */
     public async RefreshIfChangedInDatabase(): Promise<boolean> {
-      if (!this._provider || !this.stalenessCheckWarranted()) {
+      if (!this._provider) {
         return false;
       }
+      this.subscribeToUserChanges(); // a subscribe that failed is retried here, not only at the next reload
+      if (!this.stalenessCheckWarranted()) {
+        return false;
+      }
+      const provider = this._provider;
       try {
-        const stamp = await this.readDatabaseStamp(this._provider);
+        const stamp = await this.readDatabaseStamp(provider);
         if (!stamp || (this._lastStamp && this.stampsMatch(stamp, this._lastStamp))) {
           return false;
         }
-        await this.RefreshNow();
+        await this.reloadWhatChangedSince(provider, stamp);
         return true;
       } catch (e) {
         LogError(`UserCache staleness check failed: ${e instanceof Error ? e.message : String(e)}`);
         return false;
       }
+    }
+
+    /**
+     * The exact delta: reloads the users whose user or role rows changed since the watermark (minus
+     * {@link StalenessLookbackMs}), then checks the cache's own counts against `stamp` for deletes,
+     * which leave no row to find. Falls back to a full reload whenever the change cannot be named.
+     * The watermark moves to `stamp` only once the reload succeeded.
+     */
+    private async reloadWhatChangedSince(provider: DatabaseProviderBase, stamp: UserDatabaseStamp): Promise<void> {
+      const last = this._lastStamp;
+      const since = this.watermarkWithLookback(last);
+      if (!since) {
+        return this.fullReloadFor('staleness check: no usable watermark from the last reload');
+      }
+      const ids = await this.readChangedSince(provider, since);
+      if (ids.length === 0) {
+        return this.fullReloadFor('staleness check: the database changed, and no changed row names a user');
+      }
+      await this.RefreshUsers(ids);
+      if (!this.cacheMatchesCounts(stamp)) {
+        return this.fullReloadFor('staleness check: the user or role count differs from the database (a row was deleted)');
+      }
+      if (this._lastStamp === last) {
+        this._lastStamp = stamp; // a full reload in between set a newer one already
+      }
+    }
+
+    private fullReloadFor(reason: string): Promise<void> {
+      this._fullReloadReason = reason;
+      return this.RefreshNow();
+    }
+
+    /** `MaxUpdatedAt - StalenessLookbackMs` as ISO, or null without a usable watermark (none read, or empty views). */
+    private watermarkWithLookback(stamp: UserDatabaseStamp | null): string | null {
+      const at = stamp?.MaxUpdatedAt ? Date.parse(stamp.MaxUpdatedAt) : NaN;
+      return Number.isFinite(at) ? new Date(at - UserCache.StalenessLookbackMs).toISOString() : null;
+    }
+
+    /** Whether the cache holds as many users, and as many roles in all, as `stamp` reports. */
+    private cacheMatchesCounts(stamp: UserDatabaseStamp): boolean {
+      const users = this._users ?? [];
+      if (users.length !== stamp.UserCount) {
+        return false;
+      }
+      let roles = 0;
+      for (const user of users) {
+        roles += user?.UserRoles?.length ?? 0;
+      }
+      return roles === stamp.RoleCount;
+    }
+
+    /**
+     * The users named by every user row and user-role row stamped at or after `since`, in one round
+     * trip: `ID` for users, `UserID` for roles. `since` is an ISO timestamp, escaped as a literal.
+     */
+    private async readChangedSince(provider: DatabaseProviderBase, since: string): Promise<string[]> {
+      const updatedAt = provider.QuoteIdentifier('__mj_UpdatedAt');
+      const scope = provider.QuoteIdentifier('Scope');
+      const id = provider.QuoteIdentifier('ID');
+      const literal = `'${EscapeSQLString(since)}'`;
+      const rows = await provider.ExecuteSQL<{ Scope: string; ID: string | null }>(
+        `SELECT 'users' AS ${scope}, ${id} AS ${id} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')} WHERE ${updatedAt} >= ${literal}` +
+        ` UNION ALL ` +
+        `SELECT 'roles' AS ${scope}, ${provider.QuoteIdentifier('UserID')} AS ${id} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')} WHERE ${updatedAt} >= ${literal}`);
+      const ids = new Set<string>();
+      for (const row of rows ?? []) {
+        const key = typeof row?.ID === 'string' ? UserIDKey(row.ID) : '';
+        if (key && IsUserIDShape(key)) ids.add(key);
+      }
+      return [...ids];
     }
 
     /**
@@ -941,6 +1490,15 @@ export class UserCache extends BaseSingleton<UserCache> {
       }
       this._unsubscribeCacheEvents?.();
       this._unsubscribeCacheEvents = null;
+      this._entityEventSubscription?.unsubscribe();
+      this._entityEventSubscription = null;
+      this._subscriptionGeneration++;
+      this._unsubscribeUserChanges?.();
+      this._unsubscribeUserChanges = null;
+      this._userChangesSubscribed = false;
+      this._pending.Take(UserCache.MaxUsersPerPartialRefresh); // drop what was pending
+      this._retryDelayMs = 0;
+      this._fullReloadReason = undefined;
       this._wired = false;
     }
 }

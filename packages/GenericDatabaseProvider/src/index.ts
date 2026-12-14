@@ -26,6 +26,15 @@ export {
 } from './crudSprocFieldRules.js';
 export { ResolveDbPlatformFromEnv, resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
 export { UserCache } from './UserCache.js';
+export type { FindUserOptions } from './UserCache.js';
+export {
+    USER_CACHE_CHANGED_CHANNEL,
+    ChangedUserIDsFromEvent,
+    ParseUsersChangedMessage,
+    FormatUsersChangedMessage,
+    PendingUserChanges,
+} from './userCacheChanges.js';
+export type { UsersChangedMessage, PendingUserChangeBatch } from './userCacheChanges.js';
 export {
     GetServerPrincipal,
     ResolveServerPrincipalFrom,

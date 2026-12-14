@@ -1,0 +1,841 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BaseEntity, LocalCacheManager, type CacheChangedEvent, type UserInfo } from '@memberjunction/core';
+import { MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { UserCache } from '../UserCache.js';
+
+/**
+ * MJ-126: per-user reload, peer messages that carry user IDs, own changes announced once.
+ *
+ * Ported from AGU's `userCachePerUserRefresh.test.ts` (harness included). Where this release deliberately
+ * differs from the AGU 6.2.2 patch, the cases follow the plan:
+ * - a stamp notice runs the exact delta check (`RefreshIfChangedInDatabase`), not a full reload;
+ * - the staleness check reads the rows changed since its watermark (minus a lookback) instead of adopting a
+ *   stamp when local counts and the newest timestamp match;
+ * - a publish counts as delivered only when more processes than this one's own subscription received it;
+ * - `UserCache.AlsoWriteStamp` (default true) writes the stamp in addition to a delivered message.
+ *
+ * Everything runs against an in-memory stand-in for the two views, and counts the unfiltered reads: "no full
+ * reload" below always means "no `SELECT *` without a `WHERE` reached the database".
+ */
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const C = '33333333-3333-4333-8333-333333333333';
+const D = '44444444-4444-4444-8444-444444444444';
+const E_UPPER = 'EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE';
+const MEMBER_ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const STAFF_ROLE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const CHANNEL = 'mj-user-cache-users-changed';
+const STAMP_KEY = '__MJ_UserCache_Stamp__';
+/** Rows are written a minute apart, so the 15 s staleness lookback reaches only the newest row of a burst. */
+const TICK_MS = 60_000;
+
+interface UserRow { ID: string; Email: string; Name: string; Type: string; IsActive: boolean; __mj_UpdatedAt: Date }
+interface RoleRow { ID: string; UserID: string; RoleID: string; Role: string; __mj_UpdatedAt: Date }
+type Row = Record<string, string | number | boolean | Date | null | string[] | Record<string, string>>;
+
+/** The two views, and every statement run against them. */
+class FakeDatabase {
+    Users = new Map<string, UserRow>();
+    Roles: RoleRow[] = [];
+    Statements: string[] = [];
+    FailFilteredUserReads = 0;
+    FailFullUserReads = 0;
+    FailStampReads = 0;
+    /** While set, an unfiltered user read returns what the table held when it was issued, but only once this settles. */
+    HoldFullUserRead: Promise<void> | null = null;
+    private clock = Date.UTC(2026, 11, 1);
+    private roleSeq = 0;
+
+    Tick(): Date { this.clock += TICK_MS; return new Date(this.clock); }
+    PutUser(id: string, email: string, isActive = true): void {
+        this.PutUserAt(id, email, isActive, this.Tick());
+    }
+    PutUserAt(id: string, email: string, isActive: boolean, at: Date): void {
+        this.Users.set(id.toLowerCase(), { ID: id, Email: email, Name: email, Type: 'User', IsActive: isActive, __mj_UpdatedAt: at });
+    }
+    DeleteUser(id: string): void { this.Users.delete(id.toLowerCase()); }
+    Grant(userID: string, roleID: string, role: string): void {
+        this.roleSeq += 1;
+        this.Roles.push({ ID: `00000000-0000-4000-8000-${String(this.roleSeq).padStart(12, '0')}`, UserID: userID, RoleID: roleID, Role: role, __mj_UpdatedAt: this.Tick() });
+    }
+    Revoke(userID: string, roleID: string): void {
+        this.Roles = this.Roles.filter((r) => !(r.UserID === userID && r.RoleID === roleID));
+    }
+    get Newest(): Date | null {
+        const all: ReadonlyArray<{ __mj_UpdatedAt: Date }> = [...this.Users.values(), ...this.Roles];
+        return all.reduce<Date | null>((m, r) => (m === null || r.__mj_UpdatedAt > m ? r.__mj_UpdatedAt : m), null);
+    }
+    get FullUserReads(): number { return this.Statements.filter((s) => /^SELECT \* FROM .*vwUsers\]?$/.test(s)).length; }
+    get FullRoleReads(): number { return this.Statements.filter((s) => /^SELECT \* FROM .*vwUserRoles\]?$/.test(s)).length; }
+    get FilteredUserReads(): string[] { return this.Statements.filter((s) => /^SELECT \* FROM .*vwUsers\]? WHERE /.test(s)); }
+    get DeltaReads(): string[] { return this.Statements.filter((s) => s.includes('>=')); }
+
+    Execute(sql: string): Row[] {
+        this.Statements.push(sql);
+        if (sql.includes('>=')) return this.changedSince(sql);
+        if (sql.includes('UNION ALL')) return this.stamp();
+        const quoted = [...sql.matchAll(/'([^']*)'/g)].map((m) => m[1].toLowerCase());
+        if (sql.includes('vwUserRoles')) {
+            const rows = sql.includes(' WHERE ') ? this.Roles.filter((r) => quoted.includes(r.UserID.toLowerCase())) : this.Roles;
+            return rows.map((r) => ({ ...r }));
+        }
+        if (!sql.includes(' WHERE ')) {
+            if (this.FailFullUserReads > 0) { this.FailFullUserReads -= 1; throw new Error('full read failed'); }
+            return [...this.Users.values()].map((u) => ({ ...u }));
+        }
+        if (this.FailFilteredUserReads > 0) { this.FailFilteredUserReads -= 1; throw new Error('read failed'); }
+        const byEmail = sql.includes('Email');
+        return [...this.Users.values()].filter((u) => quoted.includes((byEmail ? u.Email : u.ID).toLowerCase())).map((u) => ({ ...u }));
+    }
+
+    private stamp(): Row[] {
+        if (this.FailStampReads > 0) { this.FailStampReads -= 1; throw new Error('stamp read failed'); }
+        const newest = (rows: ReadonlyArray<{ __mj_UpdatedAt: Date }>): Date | null => rows.reduce<Date | null>((m, r) => (m === null || r.__mj_UpdatedAt > m ? r.__mj_UpdatedAt : m), null);
+        return [
+            { Scope: 'users', RowCount: this.Users.size, MaxUpdatedAt: newest([...this.Users.values()]) },
+            { Scope: 'roles', RowCount: this.Roles.length, MaxUpdatedAt: newest(this.Roles) },
+        ];
+    }
+
+    /** The delta read: every user and role row stamped at or after the literal in the statement. */
+    private changedSince(sql: string): Row[] {
+        const literal = /'(\d{4}-[^']*)'/.exec(sql)?.[1] ?? '';
+        const since = new Date(literal);
+        if (Number.isNaN(since.getTime())) throw new Error(`bad watermark literal: ${literal}`);
+        return [
+            ...[...this.Users.values()].filter((u) => u.__mj_UpdatedAt >= since).map((u) => ({ Scope: 'users', ID: u.ID })),
+            ...this.Roles.filter((r) => r.__mj_UpdatedAt >= since).map((r) => ({ Scope: 'roles', ID: r.UserID })),
+        ];
+    }
+}
+
+type PublishMode = 'ok' | 'throw' | 'hang' | 'zero';
+
+/** The shared store as `UserCache` uses it: the stamp write, and the message channel. */
+class FakeSharedStore {
+    SharedAcrossProcesses = true;
+    IsPubSubEnabled = true;
+    Published: Array<{ Channel: string; Payload: string; StatementsBefore: number }> = [];
+    StampWrites = 0;
+    PublishMode: PublishMode = 'ok';
+    /** Other processes subscribed to the channel; PUBLISH counts them plus this process's own subscriber. */
+    PeerSubscribers = 1;
+    FailSubscribe = 0;
+    SubscribeCalls = 0;
+    Handlers = new Map<string, (message: string) => void | Promise<void>>();
+    async SetItem(key: string): Promise<void> { if (key === STAMP_KEY) this.StampWrites += 1; }
+    async PublishMessageAndWait(channel: string, payload: string): Promise<number> {
+        if (this.PublishMode === 'throw') throw new Error('bus down');
+        if (this.PublishMode === 'hang') return new Promise<number>(() => undefined);
+        if (this.PublishMode === 'zero') return 0; // Redis unreachable: RedisLocalStorageProvider answers 0 without throwing
+        this.Published.push({ Channel: channel, Payload: payload, StatementsBefore: db.Statements.length });
+        return this.Handlers.size + this.PeerSubscribers;
+    }
+    async SubscribeToChannel(channel: string, handler: (message: string) => void | Promise<void>): Promise<() => void> {
+        this.SubscribeCalls += 1;
+        if (this.FailSubscribe > 0) { this.FailSubscribe -= 1; throw new Error('Redis is unreachable'); }
+        this.Handlers.set(channel, handler);
+        return () => { this.Handlers.delete(channel); };
+    }
+    Deliver(payload: Row): void { this.DeliverRaw(JSON.stringify(payload)); }
+    DeliverRaw(message: string): void { void this.Handlers.get(CHANNEL)?.(message); }
+}
+
+let db: FakeDatabase;
+let store: FakeSharedStore;
+const cache = UserCache.Instance;
+type RefreshProvider = Parameters<UserCache['Refresh']>[0];
+
+function fakeProvider(): RefreshProvider {
+    const provider = {
+        MJCoreSchemaName: '__mj',
+        Entities: [],
+        TransactionDepth: 0,
+        LocalStorageProvider: store,
+        EntityByName: (): undefined => undefined,
+        QuoteIdentifier: (name: string): string => `[${name}]`,
+        QuoteSchemaAndView: (schema: string, view: string): string => `[${schema}].[${view}]`,
+        ExecuteSQL: async (sql: string): Promise<Row[]> => {
+            const rows = db.Execute(sql); // the snapshot is taken now
+            if (db.HoldFullUserRead !== null && /vwUsers\]?$/.test(sql)) await db.HoldFullUserRead; // and delivered later, as a long read is
+            return rows;
+        },
+    };
+    return provider as unknown as RefreshProvider; // test double: the members UserCache reads (LoadUsers, viewFor, readDatabaseStamp, readChangedSince, publishStamp)
+}
+
+const roleNames = (u: UserInfo | undefined): string[] => (u?.UserRoles ?? []).map((r) => r.Role).sort();
+const emails = (): string[] => cache.Users.map((u) => u.Email);
+const publishedIDs = (i = 0): string[] => (JSON.parse(store.Published[i].Payload) as { UserIDs: string[] }).UserIDs;
+
+/** Raises the event `BaseEntity.RaiseEvent` raises for a save or delete. */
+function raise(entityName: string, type: 'save' | 'delete', fields: Row, extra: { OldValues?: Row; SaveSubType?: 'create' | 'update'; ChangedFieldNames?: string[] } = {}): void {
+    const baseEntity = { EntityInfo: { Name: entityName }, GetAll: (): Row => ({ ...fields }) };
+    MJGlobal.Instance.RaiseEvent({
+        component: baseEntity as unknown as BaseEntity, // test double: the members handleEntityEvent reads
+        event: MJEventType.ComponentEvent,
+        eventCode: BaseEntity.BaseEventCode,
+        args: { type, baseEntity, payload: extra.OldValues ? { OldValues: extra.OldValues } : null, saveSubType: extra.SaveSubType, ChangedFieldNames: extra.ChangedFieldNames },
+    });
+}
+
+function stampNotice(): void {
+    const event: CacheChangedEvent = { CacheKey: STAMP_KEY, Category: 'default', Action: 'set', Timestamp: Date.now(), SourceServerId: 'another-process' };
+    LocalCacheManager.Instance.DispatchCacheChange(event);
+}
+
+async function until(done: () => boolean, label: string): Promise<void> {
+    for (let i = 0; i < 400; i++) {
+        if (done()) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error(`timed out waiting for: ${label}`);
+}
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60));
+
+const crowdID = (i: number): string => `00000000-0000-4000-9000-${String(i).padStart(12, '0')}`;
+/**
+ * Adds `n` users, reloads, and from then on counts every read of a cached user's e-mail. Building the keyed index
+ * (MJ-125) reads each cached user's e-mail once, so a count far below the number of cached users means a write did not
+ * make the index rebuild.
+ */
+async function crowdWithCountedEmails(n: number): Promise<{ Count: number }> {
+    for (let i = 0; i < n; i++) db.PutUser(crowdID(i), `user${i}@example.org`);
+    await cache.RefreshNow();
+    const reads = { Count: 0 };
+    const live = cache.Users;
+    for (let i = 0; i < live.length; i++) {
+        live[i] = new Proxy(live[i], {
+            get: (target, property): unknown => {
+                if (property === 'Email') reads.Count += 1;
+                return Reflect.get(target, property, target);
+            },
+        });
+    }
+    cache.NoteUsersChanged();
+    expect(cache.UserByID(A)).toBe(live[0]); // builds the index over the counted entries
+    reads.Count = 0;
+    db.Statements = [];
+    return reads;
+}
+
+const original = {
+    ChangeDebounceMs: UserCache.ChangeDebounceMs,
+    PeerNoticeJitterMs: UserCache.PeerNoticeJitterMs,
+    AlsoWriteStamp: UserCache.AlsoWriteStamp,
+    UsersChangedPublishTimeoutMs: UserCache.UsersChangedPublishTimeoutMs,
+};
+let originalUsers: UserInfo[] = [];
+
+beforeEach(async () => {
+    UserCache.ChangeDebounceMs = 5;
+    UserCache.PeerNoticeJitterMs = 0;
+    UserCache.AlsoWriteStamp = false; // a fleet where every instance runs this release; the legacy stamp has its own cases
+    UserCache.UsersChangedPublishTimeoutMs = original.UsersChangedPublishTimeoutMs;
+    originalUsers = cache.Users;
+    db = new FakeDatabase();
+    store = new FakeSharedStore();
+    db.PutUser(A, 'ada@example.org');
+    db.PutUser(B, 'grace@example.org');
+    db.PutUser(C, 'linus@example.org');
+    db.Grant(A, MEMBER_ROLE, 'Member');
+    db.Grant(B, MEMBER_ROLE, 'Member');
+    await cache.Refresh(fakeProvider());
+    await until(() => store.Handlers.has(CHANNEL), 'channel subscription');
+    db.Statements = [];
+});
+afterEach(async () => {
+    await settle();
+    cache.Dispose();
+    cache.SetUsers(originalUsers);
+});
+afterAll(() => {
+    UserCache.ChangeDebounceMs = original.ChangeDebounceMs;
+    UserCache.PeerNoticeJitterMs = original.PeerNoticeJitterMs;
+    UserCache.AlsoWriteStamp = original.AlsoWriteStamp;
+    UserCache.UsersChangedPublishTimeoutMs = original.UsersChangedPublishTimeoutMs;
+});
+
+describe('UserCache.RefreshUsers (MJ-126)', () => {
+    it('replaces a changed user in the same slot of the same array, with the roles the database has now', async () => {
+        const live = cache.Users;
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        await cache.RefreshUsers([A]);
+        expect(cache.Users).toBe(live);
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org']);
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member', 'Staff']);
+        expect(db.FullUserReads).toBe(0);
+        expect(db.FullRoleReads).toBe(0);
+    });
+
+    it('drops a revoked role and shows a deactivated user as inactive', async () => {
+        db.Revoke(B, MEMBER_ROLE);
+        db.PutUser(B, 'grace@example.org', false);
+        await cache.RefreshUsers([B]);
+        expect(roleNames(cache.UserByID(B))).toEqual([]);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(cache.UsersByEmail('grace@example.org')[0]?.IsActive).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('adds a user this process had not loaded, and several users in one read', async () => {
+        db.PutUser(D, 'new@example.org');
+        db.Grant(D, MEMBER_ROLE, 'Member');
+        db.Grant(C, STAFF_ROLE, 'Staff');
+        expect(cache.UsersByEmail('new@example.org')).toEqual([]); // builds the keyed index before the push
+        await cache.RefreshUsers([D, C]);
+        expect(cache.UsersByEmail('new@example.org').map((u) => u.ID)).toEqual([D]);
+        expect(roleNames(cache.UserByID(D))).toEqual(['Member']);
+        expect(roleNames(cache.UserByID(C))).toEqual(['Staff']);
+        expect(db.FilteredUserReads).toHaveLength(1);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('removes a user the database no longer has', async () => {
+        db.DeleteUser(B);
+        db.Revoke(B, MEMBER_ROLE);
+        await cache.RefreshUsers([B]);
+        expect(cache.UserByID(B)).toBeUndefined();
+        expect(cache.UsersByEmail('grace@example.org')).toEqual([]);
+        expect(cache.UsersByEmail('linus@example.org').map((u) => u.ID)).toEqual([C]); // slots moved; the index followed
+        expect(emails()).toEqual(['ada@example.org', 'linus@example.org']);
+    });
+
+    it('follows an e-mail change: the old address stops matching, the new one matches', async () => {
+        expect(cache.UsersByEmail('ada@example.org')).toHaveLength(1);
+        db.PutUser(A, 'ada.renamed@example.org');
+        await cache.RefreshUsers([A]);
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+        expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
+    });
+
+    it('drops a second cached copy of the same user (MJServer pushes a user it just created)', async () => {
+        cache.Users.push({ ...cache.UserByID(A) } as UserInfo); // a stale copy, as two requests for one new user leave behind
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        await cache.RefreshUsers([A]);
+        expect(cache.Users.filter((u) => u.ID === A)).toHaveLength(1);
+        expect(cache.UsersByEmail('ada@example.org')).toHaveLength(1);
+        expect(roleNames(cache.UsersByEmail('ada@example.org')[0])).toEqual(['Member', 'Staff']);
+    });
+
+    it('reloads everything when an ID is not an ID, the list is empty, or it names more than 200 users', async () => {
+        await cache.RefreshUsers(["x' OR 1=1 --"]);
+        expect(db.FullUserReads).toBe(1);
+        expect(db.FilteredUserReads).toHaveLength(0);
+        await cache.RefreshUsers([]);
+        expect(db.FullUserReads).toBe(2);
+        const many = Array.from({ length: 201 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+        await cache.RefreshUsers(many);
+        expect(db.FullUserReads).toBe(3);
+    });
+
+    it('reloads everything when the per-user read fails, so the change is never left unapplied', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        db.FailFilteredUserReads = 1;
+        await cache.RefreshUsers([B]);
+        expect(db.FullUserReads).toBe(1);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it("reloads everything through the caller's function when it was given one, in each of those cases", async () => {
+        let reloads = 0;
+        const reloadAll = async (): Promise<void> => { reloads += 1; };
+        await cache.RefreshUsers(["x' OR 1=1 --"], reloadAll);
+        await cache.RefreshUsers([], reloadAll);
+        await cache.RefreshUsers(Array.from({ length: 201 }, (_, i) => crowdID(i)), reloadAll);
+        db.FailFilteredUserReads = 1;
+        await cache.RefreshUsers([B], reloadAll);
+        expect(reloads).toBe(4);
+        expect(db.FullUserReads).toBe(0); // RefreshNow was not called: a host that queues RefreshNow would wait behind itself
+        db.Grant(C, STAFF_ROLE, 'Staff');
+        await cache.RefreshUsers([C], reloadAll); // a list it can use: the caller's reload is not needed
+        expect(reloads).toBe(4);
+        expect(roleNames(cache.UserByID(C))).toEqual(['Staff']);
+    });
+
+    it('an e-mail change re-keys that one user: the other cached users are not read again', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        db.PutUser(A, 'ada.renamed@example.org');
+        await cache.RefreshUsers([A]);
+        expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
+        expect(cache.UserByID(crowdID(5))?.ID).toBe(crowdID(5));
+        expect(reads.Count).toBeLessThan(20); // a rebuild of the index reads all 63
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+    });
+
+    it('FindUser re-keys a cached user the database has under a new e-mail, without reading the other cached users', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        db.PutUser(A, 'ada.renamed@example.org'); // changed with no event (another application, raw SQL)
+        const found = await cache.FindUser({ Email: 'ada.renamed@example.org' });
+        expect(found?.ID).toBe(A);
+        expect(cache.Users[0]).toBe(found); // same slot
+        expect(cache.Users).toHaveLength(63);
+        const afterMiss = reads.Count; // the lookup that missed was answered by the scan, which reads every e-mail once
+        expect(cache.UsersByEmail('ada.renamed@example.org')).toEqual([found]);
+        expect(cache.UserByID(crowdID(5))?.ID).toBe(crowdID(5));
+        expect(reads.Count - afterMiss).toBeLessThan(20);
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+    });
+
+    it('a batch that removes users moves the slots once: the index is rebuilt after the batch, not inside it', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        const removed = [crowdID(10), crowdID(20), crowdID(30)];
+        for (const id of removed) db.DeleteUser(id);
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        db.PutUser(D, 'new@example.org');
+        const expected = emails().filter((e) => !['user10@example.org', 'user20@example.org', 'user30@example.org'].includes(e)).concat('new@example.org');
+        reads.Count = 0;
+        await cache.RefreshUsers([...removed, A, D]);
+        expect(reads.Count).toBeLessThan(20); // each removal used to cost a rebuild (all 63) at the next lookup of the batch
+        expect(emails()).toEqual(expected); // survivors keep their order; the new user is last
+        reads.Count = 0;
+        for (const id of removed) expect(cache.UserByID(id)).toBeUndefined();
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member', 'Staff']);
+        expect(cache.UsersByEmail('user31@example.org').map((u) => u.ID)).toEqual([crowdID(31)]);
+        expect(cache.UsersByEmail('new@example.org').map((u) => u.ID)).toEqual([D]);
+        expect(reads.Count).toBeLessThan(2 * 63); // one rebuild
+    });
+
+    it('drops stale copies of two users and removes a third in one batch, keeping each first slot', async () => {
+        cache.Users.push({ ...cache.UserByID(A) } as UserInfo, { ...cache.UserByID(B) } as UserInfo, { ...cache.UserByID(A) } as UserInfo);
+        db.DeleteUser(C);
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        db.PutUser(B, 'grace.renamed@example.org');
+        db.PutUser(D, 'new@example.org');
+        await cache.RefreshUsers([D, A, C, B]);
+        expect(cache.Users.map((u) => u.ID)).toEqual([A, B, D]);
+        expect(emails()).toEqual(['ada@example.org', 'grace.renamed@example.org', 'new@example.org']);
+        expect(roleNames(cache.UsersByEmail('ada@example.org')[0])).toEqual(['Member', 'Staff']);
+        expect(cache.UsersByEmail('grace@example.org')).toEqual([]);
+        expect(cache.UsersByEmail('grace.renamed@example.org').map((u) => u.ID)).toEqual([B]);
+        expect(cache.UserByID(C)).toBeUndefined();
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+    });
+});
+
+describe('UserCache change events (MJ-126)', () => {
+    it('a saved user reloads that user alone and sends its ID to the other processes', async () => {
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.Published.length === 1, 'publish');
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+        expect(db.FullUserReads).toBe(0);
+        expect(store.Published[0].Channel).toBe(CHANNEL);
+        expect(JSON.parse(store.Published[0].Payload)).toEqual({ Source: MJGlobal.Instance.ProcessUUID, UserIDs: [D] });
+        expect(store.StampWrites).toBe(0);
+    });
+
+    it('a burst of changes becomes one read naming each user once', async () => {
+        db.Grant(C, MEMBER_ROLE, 'Member');
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        raise('MJ: User Roles', 'save', { UserID: C }, { SaveSubType: 'create' });
+        raise('MJ: User Roles', 'save', { UserID: A.toUpperCase() }, { SaveSubType: 'create' });
+        raise('MJ: Users', 'save', { ID: A }, { SaveSubType: 'update' });
+        await until(() => store.Published.length === 1, 'publish');
+        expect(db.FilteredUserReads).toHaveLength(1);
+        expect(publishedIDs().sort()).toEqual([A, C]);
+        expect(roleNames(cache.UserByID(C))).toEqual(['Member']);
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member', 'Staff']);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a deleted role reloads the user it belonged to (the ID comes from the deleted row)', async () => {
+        db.Revoke(A, MEMBER_ROLE);
+        raise('MJ: User Roles', 'delete', {}, { OldValues: { UserID: A } });
+        await until(() => store.Published.length === 1, 'publish');
+        expect(roleNames(cache.UserByID(A))).toEqual([]);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a deleted user is removed', async () => {
+        db.DeleteUser(C);
+        raise('MJ: Users', 'delete', {}, { OldValues: { ID: C } });
+        await until(() => store.Published.length === 1, 'publish');
+        expect(cache.UserByID(C)).toBeUndefined();
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a role row moved to another user reloads everything and sends the reload-everything notice', async () => {
+        db.Revoke(A, MEMBER_ROLE);
+        db.Grant(C, MEMBER_ROLE, 'Member');
+        raise('MJ: User Roles', 'save', { UserID: C }, { SaveSubType: 'update', ChangedFieldNames: ['UserID'] });
+        await until(() => store.StampWrites === 1, 'stamp');
+        expect(db.FullUserReads).toBe(1);
+        expect(store.Published).toHaveLength(0);
+        expect(roleNames(cache.UserByID(A))).toEqual([]);
+        expect(roleNames(cache.UserByID(C))).toEqual(['Member']);
+    });
+
+    it('an event that names no user reloads everything', async () => {
+        raise('MJ: Users', 'save', {}, { SaveSubType: 'update' });
+        await until(() => store.StampWrites === 1, 'stamp');
+        expect(db.FullUserReads).toBe(1);
+    });
+
+    it('falls back to the reload-everything notice when the message bus rejects the IDs', async () => {
+        store.PublishMode = 'throw';
+        db.PutUser(A, 'ada@example.org', false);
+        raise('MJ: Users', 'save', { ID: A }, { SaveSubType: 'update' });
+        await until(() => store.StampWrites === 1, 'stamp');
+        expect(cache.UserByID(A)?.IsActive).toBe(false);
+    });
+});
+
+describe('UserCache peer messages (MJ-126)', () => {
+    it("reloads the users another process names, and does not announce someone else's change", async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        db.PutUser(D, 'new@example.org');
+        store.Deliver({ Source: 'another-process', UserIDs: [B, D] });
+        await until(() => cache.UserByID(D) !== undefined, 'peer reload');
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+        await settle();
+        expect(store.Published).toHaveLength(0);
+        expect(store.StampWrites).toBe(0);
+    });
+
+    it("announces only its own change when a peer's arrives in the same window (no re-broadcast)", async () => {
+        db.PutUser(B, 'grace@example.org', false); // the peer's change
+        db.PutUser(D, 'new@example.org'); // this process's change
+        store.Deliver({ Source: 'another-process', UserIDs: [B] });
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.Published.length === 1, 'publish');
+        expect(cache.UserByID(B)?.IsActive).toBe(false); // both applied here
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+        expect(publishedIDs()).toEqual([D]); // only its own goes out
+        await settle();
+        expect(store.Published).toHaveLength(1);
+        expect(store.StampWrites).toBe(0);
+    });
+
+    it("a peer's stamp notice does not turn this process's own change into a reload-everything one", async () => {
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        stampNotice();
+        await until(() => store.Published.length === 1, 'publish');
+        expect(db.FullUserReads).toBe(0); // the notice ran the delta check, which named D
+        expect(publishedIDs()).toEqual([D]);
+        await settle();
+        expect(store.StampWrites).toBe(0); // and did not answer the notice with another one
+    });
+
+    it('ignores its own message', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        store.Deliver({ Source: MJGlobal.Instance.ProcessUUID, UserIDs: [B] });
+        await settle();
+        expect(db.Statements).toHaveLength(0);
+        expect(cache.UserByID(B)?.IsActive).toBe(true);
+    });
+
+    it('reloads everything for a message it cannot read', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        store.DeliverRaw('not json');
+        await until(() => db.FullUserReads === 1, 'full reload');
+        await until(() => cache.UserByID(B)?.IsActive === false, 'applied');
+        store.Deliver({ Source: 'another-process', UserIDs: ['not-an-id; DROP'] });
+        await until(() => db.FullUserReads === 2, 'second full reload');
+    });
+
+    it('a message in the AGU 6.2.2 patch format reloads the users it names', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        // Byte for byte what the AGU patch publishes: JSON.stringify({ Source, UserIDs }) with lower-cased IDs.
+        store.DeliverRaw(`{"Source":"agu-6.2.2-process","UserIDs":["${B.toLowerCase()}"]}`);
+        await until(() => cache.UserByID(B)?.IsActive === false, 'peer reload');
+        expect(db.FullUserReads).toBe(0);
+        expect(db.FilteredUserReads).toHaveLength(1);
+    });
+
+    it('an upper-case ID from an event or a message reloads the lower-case cached user, and the reverse', async () => {
+        // Upper-case in, lower-case cached (SQL Server event, PostgreSQL-cased cache).
+        db.PutUser(B, 'grace@example.org', false);
+        store.Deliver({ Source: 'another-process', UserIDs: [B.toUpperCase()] });
+        await until(() => cache.UserByID(B)?.IsActive === false, 'message reload');
+        db.PutUser(C, 'linus@example.org', false);
+        raise('MJ: Users', 'save', { ID: C.toUpperCase() }, { SaveSubType: 'update' });
+        await until(() => cache.UserByID(C)?.IsActive === false, 'event reload');
+        // Lower-case in, upper-case cached.
+        db.PutUser(E_UPPER, 'eve@example.org');
+        await cache.RefreshUsers([E_UPPER]);
+        db.PutUser(E_UPPER, 'eve@example.org', false);
+        store.Deliver({ Source: 'another-process', UserIDs: [E_UPPER.toLowerCase()] });
+        await until(() => cache.UserByID(E_UPPER)?.IsActive === false, 'reverse reload');
+        expect(cache.Users.filter((u) => UUIDsEqual(u.ID, E_UPPER))).toHaveLength(1);
+        expect(cache.Users.filter((u) => UUIDsEqual(u.ID, B))).toHaveLength(1);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a stamp notice runs the delta check, not a full reload (a peer without this release)', async () => {
+        db.PutUser(C, 'linus@example.org', false);
+        stampNotice();
+        await until(() => cache.UserByID(C)?.IsActive === false, 'applied');
+        expect(db.DeltaReads).toHaveLength(1);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a stamp notice and a local event inside one debounce window: one run, and the local change is still announced', async () => {
+        db.PutUser(D, 'new@example.org');
+        db.PutUser(B, 'grace@example.org', false); // a peer's change, announced only by the stamp
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        stampNotice();
+        await until(() => store.Published.length === 1, 'publish');
+        expect(publishedIDs()).toEqual([D]);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(db.DeltaReads).toHaveLength(1);
+        // One run: the delta check of the stamp notice ran before the announcement of the local change.
+        const deltaAt = db.Statements.findIndex((s) => s.includes('>='));
+        expect(deltaAt).toBeGreaterThanOrEqual(0);
+        expect(deltaAt).toBeLessThan(store.Published[0].StatementsBefore);
+        await settle();
+        expect(store.Published).toHaveLength(1);
+        expect(db.DeltaReads).toHaveLength(1);
+        expect(db.FullUserReads).toBe(0);
+    });
+});
+
+describe('UserCache publish delivery (MJ-126)', () => {
+    it('a publish that times out falls back to the stamp notice', async () => {
+        UserCache.UsersChangedPublishTimeoutMs = 20;
+        store.PublishMode = 'hang';
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.StampWrites === 1, 'stamp after timeout');
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+    });
+
+    it('a publish while Redis is unreachable (0 receivers) writes the stamp through SetItem', async () => {
+        store.PublishMode = 'zero';
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.StampWrites === 1, 'stamp');
+    });
+
+    it("a publish whose only receiver is this process's own subscription writes the stamp", async () => {
+        store.PeerSubscribers = 0;
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.StampWrites === 1, 'stamp');
+        expect(store.Published).toHaveLength(1);
+    });
+
+    it('with AlsoWriteStamp (default) a delivered message is followed by the stamp; with it false, not', async () => {
+        expect(original.AlsoWriteStamp).toBe(true); // the line's default
+        UserCache.AlsoWriteStamp = true;
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.StampWrites === 1, 'legacy stamp');
+        expect(store.Published).toHaveLength(1);
+
+        UserCache.AlsoWriteStamp = false;
+        db.PutUser(C, 'linus@example.org', false);
+        raise('MJ: Users', 'save', { ID: C }, { SaveSubType: 'update' });
+        await until(() => store.Published.length === 2, 'second publish');
+        await settle();
+        expect(store.StampWrites).toBe(1);
+    });
+
+    it('a subscribe that failed once is retried by the next staleness tick', async () => {
+        cache.Dispose();
+        store.Handlers.clear();
+        store.FailSubscribe = 1;
+        await cache.Refresh(fakeProvider());
+        await settle();
+        expect(store.Handlers.has(CHANNEL)).toBe(false);
+        await cache.RefreshIfChangedInDatabase();
+        await until(() => store.Handlers.has(CHANNEL), 'resubscribed');
+    });
+
+    it('a failed RefreshUsers is retried on a timer, and its announcement goes out after the retry succeeds', async () => {
+        db.PutUser(D, 'new@example.org');
+        db.FailFilteredUserReads = 1;
+        db.FailFullUserReads = 1; // RefreshUsers falls back to a full reload, which fails too
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.Published.length === 1, 'announced after the retry');
+        expect(publishedIDs()).toEqual([D]);
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+    });
+});
+
+describe('UserCache staleness check after per-user reloads (MJ-126)', () => {
+    it('reloads the changed users only, and the next check is the stamp query alone', async () => {
+        db.PutUser(D, 'new@example.org');
+        db.Grant(D, MEMBER_ROLE, 'Member');
+        await cache.RefreshUsers([D]);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(0);
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(false);
+        expect(db.Statements).toHaveLength(1);
+    });
+
+    it('reloads the user that changed without this process hearing of it', async () => {
+        db.PutUser(B, 'grace@example.org', false); // same counts, newer timestamp
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(0);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('reloads everything when a role was deleted behind its back (counts differ)', async () => {
+        db.Revoke(A, MEMBER_ROLE);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(roleNames(cache.UserByID(A))).toEqual([]);
+    });
+
+    it('a lost peer deactivation of X, then a local save of Y: the next staleness tick reloads X', async () => {
+        db.PutUser(B, 'grace@example.org', false); // the peer's deactivation; its notice is lost
+        db.PutUser(D, 'new@example.org'); // then this process saves D
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.Published.length === 1, 'local publish');
+        expect(cache.UserByID(B)?.IsActive).toBe(true); // nothing told this process about B
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a role deleted on X and a role inserted on Y in one interval: the counts disagree, so the tick reloads everything', async () => {
+        db.Revoke(A, MEMBER_ROLE);
+        db.Grant(C, STAFF_ROLE, 'Staff'); // the role count is unchanged
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(1);
+        expect(roleNames(cache.UserByID(A))).toEqual([]);
+        expect(roleNames(cache.UserByID(C))).toEqual(['Staff']);
+    });
+
+    it('the newest row at the watermark was a create; a later update elsewhere is a per-user reload, not a full one', async () => {
+        db.PutUser(D, 'new@example.org'); // the create sits at the watermark
+        await cache.RefreshNow();
+        db.Statements = [];
+        db.PutUser(C, 'linus@example.org', false);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(cache.UserByID(C)?.IsActive).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a deactivation committed during a full reload\'s read, with its notice lost: the next tick reloads X', async () => {
+        let finish: () => void = () => undefined;
+        db.HoldFullUserRead = new Promise<void>((resolve) => { finish = resolve; });
+        const reload = cache.RefreshNow();
+        await settle(); // the read is issued: its snapshot has B active
+        db.PutUser(B, 'grace@example.org', false);
+        db.HoldFullUserRead = null;
+        finish();
+        await reload;
+        expect(cache.UserByID(B)?.IsActive).toBe(true); // the read began before the change
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('a deactivation committed with a timestamp up to StalenessLookbackMs older than the watermark, with its notice lost: the next tick reloads X', async () => {
+        expect(UserCache.StalenessLookbackMs).toBe(UserCache.MaxTransactionWaits * UserCache.TransactionWaitMs);
+        const watermark = db.Newest as Date;
+        // Stamped inside a transaction before the last tick's watermark, committed after it.
+        db.PutUserAt(B, 'grace@example.org', false, new Date(watermark.getTime() - UserCache.StalenessLookbackMs + 1000));
+        db.PutUser(D, 'new@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => store.Published.length === 1, 'local publish');
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it("a null _lastStamp, or a blank MaxUpdatedAt, makes the tick run RefreshNow and emit no >= '' predicate", async () => {
+        cache.Dispose();
+        db.FailStampReads = 1; // the first stamp read fails: no watermark
+        await cache.Refresh(fakeProvider());
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(1);
+        expect(db.DeltaReads).toHaveLength(0);
+
+        cache.Dispose();
+        db = new FakeDatabase(); // empty views: MaxUpdatedAt is ''
+        await cache.Refresh(fakeProvider());
+        db.PutUser(D, 'new@example.org');
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(1);
+        expect(db.DeltaReads).toHaveLength(0);
+        expect(db.Statements.some((s) => s.includes(">= ''"))).toBe(false);
+    });
+});
+
+describe('A full reload does not undo what happened while it was reading (MJ-126)', () => {
+    /** Starts a full reload whose user read is held open; returns the reload and the function that lets the read finish. */
+    function startHeldReload(): { Reload: Promise<void>; Finish: () => void } {
+        let finish: () => void = () => undefined;
+        db.HoldFullUserRead = new Promise<void>((resolve) => { finish = resolve; });
+        const reload = cache.RefreshNow();
+        return { Reload: reload, Finish: () => { db.HoldFullUserRead = null; finish(); } };
+    }
+
+    it('keeps a user FindUser loaded during the read (created after the read began)', async () => {
+        const held = startHeldReload();
+        await settle(); // the read is issued: its snapshot has no D
+        db.PutUser(D, 'new@example.org');
+        db.Grant(D, MEMBER_ROLE, 'Member');
+        expect((await cache.FindUser({ Email: 'new@example.org' }))?.ID).toBe(D); // a request authenticates as D
+        held.Finish();
+        await held.Reload;
+        expect(cache.UsersByEmail('new@example.org').map((u) => u.ID)).toEqual([D]);
+        expect(roleNames(cache.UserByID(D))).toEqual(['Member']);
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org', 'new@example.org']);
+    });
+
+    it('keeps a user pushed straight onto the array during the read, as the database has them', async () => {
+        const held = startHeldReload();
+        await settle();
+        db.PutUser(D, 'new@example.org');
+        db.Grant(D, MEMBER_ROLE, 'Member');
+        cache.Users.push({ ID: D, Email: 'new@example.org', Name: 'new@example.org', UserRoles: [] } as unknown as UserInfo); // MJServer's push after createNewUser: no real roles
+        held.Finish();
+        await held.Reload;
+        expect(roleNames(cache.UserByID(D))).toEqual(['Member']);
+        expect(cache.Users.filter((u) => u.ID === D)).toHaveLength(1);
+    });
+
+    it('does not keep a pushed user the database does not have (a creation that rolled back)', async () => {
+        const held = startHeldReload();
+        await settle();
+        cache.Users.push({ ID: D, Email: 'ghost@example.org', Name: 'ghost@example.org', UserRoles: [] } as unknown as UserInfo);
+        held.Finish();
+        await held.Reload;
+        expect(cache.UserByID(D)).toBeUndefined();
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org']);
+    });
+
+    it('applies a change made to an existing user during the read (deactivated after the read began)', async () => {
+        const held = startHeldReload();
+        await settle(); // snapshot: B active
+        db.PutUser(B, 'grace@example.org', false);
+        const slot = cache.Users.findIndex((u) => u.ID === B);
+        cache.Users[slot] = { ...cache.Users[slot], IsActive: false } as UserInfo; // a per-user reload applied it to the live array
+        held.Finish();
+        await held.Reload;
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('does not bring back a user removed during the read', async () => {
+        const held = startHeldReload();
+        await settle(); // snapshot: C present
+        db.DeleteUser(C);
+        cache.Users.splice(cache.Users.findIndex((u) => u.ID === C), 1);
+        held.Finish();
+        await held.Reload;
+        expect(cache.UserByID(C)).toBeUndefined();
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org']);
+    });
+
+    it('a reload during which nothing changed issues no extra read', async () => {
+        await cache.RefreshNow();
+        expect(db.FilteredUserReads).toHaveLength(0);
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org']);
+    });
+});
+
+describe('An e-mail the cache does not hold (MJ-126)', () => {
+    it('FindUser with IgnoreRecentMiss reads the database again inside the remembered-miss window', async () => {
+        expect(await cache.FindUser({ Email: 'late@example.org' })).toBeUndefined(); // remembered as a miss
+        db.PutUser(D, 'late@example.org'); // created on another server a moment later
+        expect(await cache.FindUser({ Email: 'late@example.org' })).toBeUndefined();
+        expect((await cache.FindUser({ Email: 'late@example.org' }, { IgnoreRecentMiss: true }))?.ID).toBe(D);
+    });
+});

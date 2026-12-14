@@ -251,7 +251,7 @@ export const ServerExtensionSchema = z.object({
   Settings: z.record(z.unknown()).default({})
 }).passthrough();
 
-const cacheSettingsSchema = z.object({
+export const CacheSettingsSchema = z.object({
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -312,6 +312,14 @@ const cacheSettingsSchema = z.object({
    * 0 = disabled. Default: 300 (5 minutes).
    */
   userCacheCheckIntervalSeconds: z.number().int().nonnegative().optional().default(300),
+  /**
+   * Whether a user change this server announces to its peers by user ID is ALSO announced with the
+   * legacy reload notice (the user-cache stamp). Default: true, so servers running an earlier 6.2.x
+   * release — which understand only the stamp — still reload during a rolling upgrade; this release
+   * answers the stamp with a delta check rather than a full reload. Set it to false once every
+   * server runs this release: that removes the fleet-wide check per user change.
+   */
+  userCacheLegacyStampNotice: z.boolean().optional().default(true),
   /**
    * How often to compare this process's metadata with the database, in seconds (0 disables).
    * Costs nothing unless an entity the metadata is built from declares
@@ -968,7 +976,7 @@ const configInfoSchema = z.object({
   queryDialects: queryDialectSchema.optional().default({}),
   multiTenancy: multiTenancySchema.optional().default({}),
   serverExtensions: z.array(ServerExtensionSchema).optional().default([]),
-  cacheSettings: cacheSettingsSchema.optional().default({}),
+  cacheSettings: CacheSettingsSchema.optional().default({}),
   loggingSettings: loggingSettingsSchema.optional().default({}),
   aiPromptRuns: aiPromptRunsSchema.optional(),
   feedbackSettings: feedbackSettingsSchema.optional().default({}),
@@ -1049,7 +1057,7 @@ export type TelemetryConfig = z.infer<typeof telemetrySchema>;
 export type QueryDialectConfig = z.infer<typeof queryDialectSchema>;
 export type MultiTenancyConfig = z.infer<typeof multiTenancySchema>;
 export type ServerExtensionConfig = z.infer<typeof ServerExtensionSchema>;
-export type CacheSettingsConfig = z.infer<typeof cacheSettingsSchema>;
+export type CacheSettingsConfig = z.infer<typeof CacheSettingsSchema>;
 export type LoggingSettingsConfig = z.infer<typeof loggingSettingsSchema>;
 export type AIPromptRunsConfig = z.infer<typeof aiPromptRunsSchema>;
 export type FeedbackGithubSettingsConfig = z.infer<typeof feedbackGithubSettingsSchema>;
