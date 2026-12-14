@@ -2,6 +2,7 @@ import { Arg, Ctx, Field, InputType, Int, ObjectType, Query, Resolver, Authoriza
 import { AppContext, UserPayload } from '../types.js';
 import { DatabaseProviderBase, DatasetItemFilterType, DatasetItemResultType, LogError, Metadata, UserInfo } from '@memberjunction/core';
 import { GetReadOnlyProvider } from '../util.js';
+import { PrepareDatasetItemJson } from '../generic/columnarWireFormat.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetImpersonationSession, IsEntityForbiddenDuringImpersonation } from '../auth/impersonationGuard.js';
 
@@ -120,6 +121,12 @@ export abstract class DatasetResolverBase extends ResolverBase {
     const serializedItems: string[] = [];
 
     for (const item of items) {
+      // The database provider emits Success on every item. Reuse only the
+      // protected data array and rebind the envelope, including its current date.
+      if (Object.prototype.hasOwnProperty.call(item, 'Success')) {
+        serializedItems.push(PrepareDatasetItemJson(item) ?? JSON.stringify(item));
+        continue;
+      }
       const isArrayAndFrozen = Array.isArray(item.Results) && Object.isFrozen(item.Results);
       const hasOnlyStandardKeys = isArrayAndFrozen && Object.keys(item).every((k) => standardKeys.has(k));
 

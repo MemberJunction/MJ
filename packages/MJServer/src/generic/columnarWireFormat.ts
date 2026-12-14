@@ -1,5 +1,5 @@
 import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
-import { EntityInfo, LocalCacheManager, ProviderBase } from '@memberjunction/core';
+import { type DatasetItemResultType, EntityInfo, LocalCacheManager, ProviderBase } from '@memberjunction/core';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 
@@ -32,6 +32,33 @@ export function PrepareMappedView(
         const copies = rows.map(row => fieldMapper.MapFields({ ...row }));
         return encodeRows(copies, false);
     }, true);
+}
+
+const datasetItemKeys = ['EntityID', 'EntityName', 'Code', 'Results', 'LatestUpdateDate', 'Success'] as const;
+
+/** Only the database provider's exact successful envelope is eligible. Preserve
+ * custom JSON, accessors, extra keys and other orders via the caller's serializer. */
+export function PrepareDatasetItemJson(item: DatasetItemResultType): string | undefined {
+    const memo = columnarMemo;
+    if (!memo || Object.getPrototypeOf(item) !== Object.prototype || 'toJSON' in item) return;
+    const keys = Object.keys(item);
+    if (keys.length !== datasetItemKeys.length) return;
+    for (const [index, key] of datasetItemKeys.entries()) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key);
+        if (keys[index] !== key || !descriptor || !('value' in descriptor)) return;
+    }
+
+    const { EntityID, EntityName, Code, Results, LatestUpdateDate, Success } = item;
+    if (Success !== true || typeof EntityID !== 'string' || typeof EntityName !== 'string' ||
+        typeof Code !== 'string' || !(LatestUpdateDate instanceof Date) ||
+        Object.getPrototypeOf(LatestUpdateDate) !== Date.prototype || Reflect.ownKeys(LatestUpdateDate).length ||
+        !Array.isArray(Results) || Object.getPrototypeOf(Results) !== Array.prototype || 'toJSON' in Results ||
+        !LocalCacheManager.IsFullyFrozenResultArray(Results)) return;
+
+    // Serialize every dynamic value with JSON.stringify and preserve insertion order.
+    const data = memo.GetOrEncodeDataset(Results);
+    return `{"EntityID":${JSON.stringify(EntityID)},"EntityName":${JSON.stringify(EntityName)},` +
+        `"Code":${JSON.stringify(Code)},"Results":${data},"LatestUpdateDate":${JSON.stringify(LatestUpdateDate)},"Success":true}`;
 }
 
 type ViewRow = Record<string, unknown>;

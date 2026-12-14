@@ -27,6 +27,8 @@ export class ColumnarMemo {
     private mappedEntries = new WeakMap<ResultArray, State<EncodedRows>>();
     // Legacy rows retain only JSON strings, never caller-owned wrappers or primary keys.
     private rowEntries?: WeakMap<ResultArray, State<RowData>>;
+    // Dataset results use storage names and must never reuse mapped row or tuple JSON.
+    private datasetEntries?: WeakMap<ResultArray, State<{ Json: string }>>;
     private readonly normalizedRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
 
@@ -40,6 +42,7 @@ export class ColumnarMemo {
             this.entries = new WeakMap();
             this.mappedEntries = new WeakMap();
             this.rowEntries = undefined;
+            this.datasetEntries = undefined;
             this.estimatedBytes = 0;
             this.onRotate?.();
         }
@@ -84,6 +87,23 @@ export class ColumnarMemo {
         const body = encode();
         if (state === 'seen') this.admitRows(rows, body);
         return body;
+    }
+
+    /** A dataset item has request-specific metadata. Store just the final protected
+     * rows, in their own wire format, under the same admission and Date checks. */
+    public GetOrEncodeDataset(rows: ResultArray): string {
+        const entries = this.datasetEntries ??= new WeakMap<ResultArray, State<{ Json: string }>>();
+        const state = this.lookup(entries, rows);
+        if (typeof state === 'object') return state.Json;
+
+        const json = JSON.stringify(rows);
+        if (state === 'seen') {
+            const snapshot = this.reserveSnapshot(rows, 256 + 2 * json.length, false);
+            // Reserve can rotate the budget and invalidate the local map.
+            this.datasetEntries ??= new WeakMap();
+            this.datasetEntries.set(rows, snapshot ? { ...snapshot, Json: json } : 'bypass');
+        }
+        return json;
     }
 
     private admitRows(rows: ResultArray, body: readonly { Data: string }[]): void {
