@@ -173,3 +173,29 @@ A separate five-pair, forced-GC run held the writer, store and 80 × 24 catalog 
 ## Create Agent in a browser
 
 The compiled Angular picker ran under headless Chrome 159 at 1,360 × 900, 768 × 900 and 390 × 844. Each run reached page two, found and linked prompt and action 1,205, cleared both on provider change, and exercised the 821-item local path. There were six fixture calls and zero browser errors per width. The harness substitutes provider data and unrelated child components. This confirms the real component and bindings under those widths. Full Explorer navigation, physical devices and the paid Docker UI suite have separate validation requirements.
+
+## Search results on the wire
+
+The panel reads ID, name, description and creation time. Artifacts also use type. A single search shares its conversation visibility lookup, including parallel consumers, and retains a separate task ownership filter. Failed and overlapping searches never share that promise. Total counts are unused.
+
+| Matching rows | Fields | Brotli response bytes | Raw bytes | Median client decode time |
+| --- | ---: | ---: | ---: | ---: |
+| 39 conversations | 52 → 4 | 3,801 → 2,362 | 26,220 → 6,635 | 0.143 → 0.028 ms |
+| 25 tasks | 48 → 4 | 5,089 → 1,365 | 65,136 → 5,166 | 0.140 → 0.015 ms |
+| 7 artifacts | 17 → 5 | 747 → 544 | 2,766 → 1,120 | 0.017 → 0.011 ms |
+
+The search probe used real local MJAPI, rotated full entity, projected and projected with no total, and checked identical ordered display values. It issued 216 timed requests across four entity groups and two filters. Collections had no matches and grew from 235 to 238 bytes uncompressed. For conversations, projection alone produced 2,357 bytes. Where the extra five bytes come from depends on encoding and result metadata. No additional checkout was observed on the measured result paths. These partial pages cannot establish a counting gain. This privileged fixture excludes the actual visibility lookup, task ownership, layout and end-to-end interaction latency. Recheck with restricted users, one filled page and concurrent searches.
+
+## Consumers of generated schemas
+
+| Browser module example | Previous gzip bytes | Deferred, no annotation | Deferred and tree-shaken |
+| --- | ---: | ---: | ---: |
+| MJUserSchema | 380,380 | 380,504 | **15,496** |
+| User, conversation and run | 380,405 | 380,529 | **24,167** |
+| All 537 exports | 384,379 | 384,509 | 384,509 |
+
+The generated factory has no registration side effects. Its call is marked pure for bundlers. No such assumption is applied to entity classes or modules. This isolates the `core-entities/schemas` entry point. Savings depend on importing a subset and enabling tree shaking. No Explorer main-bundle or mobile start time is inferred.
+
+1. Use `z27/browser.cjs` in the kit with a separate compiled baseline. esbuild 0.28.2 bundles ESM for the browser, minifies, measures gzip and executes the result. Check 1, 3 and 537 exports respectively.
+2. Confirm that removing the pure annotation loses the benefit for one and three exports. Test field identity, malformed input and ordinary object-schema methods.
+3. Run the single-export Rollup 4.57.1 check with Zod 3.25.76, 4.3.6 and 4.6.7. Rollup reported an internal cycle in each Zod 4 build and two internal annotation warnings in 4.6.7. No missing export is acceptable. A prototype that referenced the optional namespace export `z.late` produced such a warning on Zod 4 and was discarded.

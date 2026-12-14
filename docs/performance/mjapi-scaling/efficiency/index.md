@@ -16,7 +16,7 @@ Start with two contained changes. Remove the email prints on the identity path, 
 
 | Workload | Original efficiency | New efficiency | New speedup | Combined requests/s | Strongest evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Dataset status | 51.8% | 49.7% | 1.99× | 659 | About 2.13 pool leases per completion. Median worker p95 acquisition time went from 6.9 to 25.6 ms. |
+| Dataset status | 51.8% | 49.7% | 1.99× | 659 | About 2.00 pool leases per completion after [aligning the sampling intervals](implementation.md#decisions-following-review). Median worker p95 acquisition time went from 6.9 to 25.6 ms. |
 | SQL page, cache bypassed | 58.7% | 57.8% | 2.31× | 1,794 | API CPU per request rose from 1.27 to 2.13 ms. Pool hold times also increased. |
 | Current user, ID only | 66.8% | 72.0% | 2.88× | 13,936 | No SQL leases in the two four-worker windows. Logging and request setup still ran. |
 | Cached page, 100 rows | 54.0% | 80.1% | 3.20× | 3,774 | Fewer than one SQL lease per thousand completions. Advisory telemetry analysis took a measurable share of CPU. |

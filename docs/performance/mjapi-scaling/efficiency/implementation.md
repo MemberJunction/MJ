@@ -2,7 +2,7 @@
 
 # Less duplicate work on reads
 
-**Draft findings, 13 December 2026** · [Offline results dashboard](MJ-performance-results.html) · [Implementation evidence and scripts](MJAPI-implementation-evidence.zip) · [Shared tabs](client.md) · [Telemetry](telemetry.md)
+**Draft findings, 14 December 2026** · [Offline results dashboard](MJ-performance-results.html) · [Implementation evidence and scripts](MJAPI-implementation-evidence.zip) · [Shared tabs](client.md) · [Telemetry](telemetry.md)
 
 The largest measured gain is on **concurrent cold reads of the same large key**. A single Node process serving sixteen simultaneous requests now asks Redis for that key once. One cold reader costs about the same. On already-warm clients, avoiding duplicate row copies reduced CPU in both Node and Chrome.
 
@@ -63,11 +63,11 @@ All 30 overlapping CPU pairs improved. Nine of 15 solo pairs improved. Across th
 
 | Concurrent requests | Control leases per sampled call | Grouped | Completed, both variants |
 | ---: | ---: | ---: | ---: |
-| 1 | 2.221 | 2.187 | 615 |
-| 4 | 2.174 | 2.184 | 2,157 |
-| 8 | 2.134 | 2.180 | 3,100 |
+| 1 | 1.992 | 2.025 | 615 |
+| 4 | 1.989 | 2.034 | 2,157 |
+| 8 | 2.018 | 2.014 | 3,100 |
 
-Each HTTP request generally gets a distinct provider, so the safe queue rarely has a second caller. We removed this candidate. The counts in `sql/status-trial.jsonl` come from sampled intervals within the request windows and include background pool work. The machine averaged over 99% busy. This trial answers whether pool demand collapsed. It cannot resolve small latency differences. Joining an already dispatched query could miss a change committed before a later caller arrived. Building the second query from old item definitions could use a stale predicate. A generated view can also change the row set. All three shortcuts remain outside the patch.
+Each HTTP request generally gets a distinct provider, so the safe queue rarely has a second caller. We removed this candidate. **Measurement correction.** SQL samples count releases during the preceding half second. The HTTP counter is cumulative. We originally included the first SQL sample when subtracting the first HTTP reading, so 2.134 versus 2.180 overstated both rates at eight callers. For each worker, we paired the first and last HTTP samples to the nearest pool timestamps, then counted releases strictly after the first boundary through the last. The largest boundary difference in this experiment was 144 ms. The aligned counts were 2,811 / 1,393 and 2,574 / 1,278, including background pool work. See `timing/intervals.jsonl` alongside the original `sql/status-trial.jsonl`. HTTP throughput, latency and CPU are unchanged. The machine averaged over 99% busy. This trial answers whether pool demand collapsed. It cannot resolve small latency differences. Joining an already dispatched query could miss a change committed before a later caller arrived. Building the second query from old item definitions could use a stale predicate. A generated view can also change the row set. All three shortcuts remain outside the patch.
 
 ## Legacy GraphQL row results
 
@@ -153,7 +153,7 @@ After qualification, **427,568 timed responses over 110 windows** passed GraphQL
 
 **Wide cached reads.** Four workers used 1.88 and 1.99 cores together versus 3.58 and 3.26 summed across solo runs. Their CPU cost per response was 6.19 and 6.41 ms versus 6.72 and 6.30 ms solo. Only 12 pool leases were sampled across both simultaneous windows and Redis consumed at most 31 ms CPU in either. The shortfall tracks CPU time received more closely than work per response. This is an accounting observation. The experiment cannot isolate OS scheduling, generator pressure, memory contention or event-loop stalls.
 
-**Live status.** Four servers delivered 324 requests/s on both passes, eight delivered 333 and 278. The p95 roughly doubled from 160–167 to 364–369 ms, with approximately 2.1 SQL leases per API response and rising CPU cost. Adding more workers here deserves a stop condition. Compare matched throughput and latency at fixed offered load, and capture pool wait and SQL CPU before increasing concurrency.
+**Live status.** Four servers delivered 324 requests/s on both passes, eight delivered 333 and 278. The p95 roughly doubled from 160–167 to 364–369 ms, with approximately 2.0 SQL leases per API response and rising CPU cost. Adding more workers here deserves a stop condition. Compare matched throughput and latency at fixed offered load, and capture pool wait and SQL CPU before increasing concurrency.
 
 **Limits.** These are stress observations on a single shared host with overlapping work, 85.5–100% occupied. Cells over 100% expose changes in the available capacity between windows. Each window had a 1.3 s warm-up and 5 s sample. HTTP timing ends at body receipt. The load generator also decompresses, parses and checks each response before issuing the next request. The processes already included peer reuse and compact SQL labels. They predate the final legacy-row safeguards and catalog changes. All view requests in this matrix used columnar data and the SQL pool used query validation. This is neither a capacity forecast nor a controlled before/after result. Repeat on reserved hardware with SQL, Redis and generators isolated. Use `node scale/scale-report.cjs reads data` in the extracted kit for exact rates, CPU, leases, memory and network data.
 
@@ -171,7 +171,7 @@ The second run used `f103c51751`, eight MJAPI instances, Redis 7 and a private S
 
 **CPU and throughput.** The earlier four-worker wide-view result tracked CPU allocation closely. On the repeat, eight workers used 9.24 / 7.22 cores and 7.42 / 6.21 ms per call. The cost per call was 69% / 36% higher than the unweighted mean across solo runs. At the same time the driver consumed 3.39 / 3.30 cores decoding, decompressing and validating bodies. No SQL leases were sampled in those windows and combined Redis traffic averaged under seven bytes per request. Code revisions and available CPU both changed. These experiments do not isolate hardware scheduling, compression, memory bandwidth or contention from the client.
 
-**Shared database.** Doubling from four workers to eight raised live status throughput by only 6.4% / 8.6% while p95 rose from 44.7 / 38.8 to 83.4 / 73.2 ms. Pool leases stayed near 2.15 per request. Eight servers still used just 2.93 / 3.04 cores on this path. This is the strongest reason to cut SQL demand before adding workers. Compare SQL elapsed time and worker CPU at constant offered traffic with an external load generator. A saturated closed loop cannot measure thousands of independent users.
+**Shared database.** Doubling from four workers to eight raised live status throughput by only 6.4% / 8.6% while p95 rose from 44.7 / 38.8 to 83.4 / 73.2 ms. Aligned samples showed 2.003 pool releases per request at eight workers. Eight servers still used just 2.93 / 3.04 cores on this path. This is the strongest reason to cut SQL demand before adding workers. Compare SQL elapsed time and worker CPU at constant offered traffic with an external load generator. A saturated closed loop cannot measure thousands of independent users.
 
 ### Freshness when upgrading replicas
 
@@ -274,6 +274,61 @@ Nine pairs per row, including parse, merge, freeze and accounting on one warm pe
 2. The last four ASCII characters of the last key part can rule out a match cheaply. They never establish identity. A possible hit uses every normalized field. Non-ASCII suffixes use full comparison. A touched duplicate, invalid composite separator or count mismatch evicts the slot. Very small batches with common suffixes can still cost more than the old scan.
 3. Replay `delta21/parity.cjs`. Of 16,000 deliberately adversarial cases, 2,579 returned a value and 13,421 evicted. All matched the original algorithm including row identity, order and byte estimates. The eviction fraction is by construction.
 4. Run RedisProvider tests against disposable Redis 7. The new single and composite fixtures send a writer's event through actual Pub/Sub with a substituted origin ID. A warm peer and a fresh Redis hash read must agree after mixed edits, without a refill. The composite fixture repeats a sequence in different organizations.
+
+## Holding demand constant across workers
+
+The fixed-demand trial kept 32 calls in flight. Each point is the median of two five-second closed-loop windows with 1.3 seconds of warm-up per worker. Work distribution across workers changed with the worker count. Each client lane issued the next request after receiving the previous one. This answers a different question from the earlier eight-callers-per-worker capacity test.
+
+| Workers | Callers each | Cached pages/s | Page p95 | Live status/s | Status p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 2,585 | 18.2 ms | 879 | 47.7 ms |
+| 2 | 16 | 4,479 | 11.6 ms | 1,286 | 35.7 ms |
+| 4 | 8 | 5,864 | 10.2 ms | 1,331 | 35.9 ms |
+| 8 | 4 | 7,525 | 7.6 ms | 1,276 | 38.4 ms |
+
+**Which limit matters?** A cached page scales to 2.91× its single-worker throughput with fixed concurrency. API CPU per page rises from 0.445 to 1.109 ms. Live status levels out near 1,300/s with two or more workers. This path still needs a shared SQL service and about two checkouts per completion. The current measurements do not separate SQL execution capacity from shared-host CPU and connection queue effects.
+
+**Load generator control.** At eight workers and 64 callers, decoding every wide response used 3.17 client CPU cores. Checking exact compressed bytes against an independently decoded seed used 0.48 cores. The median rate rose 1,197 → 1,444/s and p95 fell 112.5 → 88.1 ms with the same application. At 32 callers the rate rose 1,270 → 1,401/s. This identifies a source of interference. It cannot be credited to MJAPI. Use independent client hosts and fixed offered arrival rates to size a deployment.
+
+**Rejected connection reuse.** Four alternating observations per arm on the same host tested keeping a connection between definition and aggregate reads. CPU per call dropped in four of four load groups. At eight workers with four callers each it saved 0.33 ms of CPU and the median rate rose 1,263 → 1,389/s. At eight callers each the rate fell 1,503 → 1,447/s and p95 rose 57.4 → 66.1 ms. Longer holds consumed pool capacity. There is no new default, setting or shipped connection reuse path from this experiment.
+
+The kit contains 72,625 verification replies, 194,248 connection observations and 463,356 fixed-demand replies across 100 windows. All 730,229 completions passed the driver checks. Each worker compared its seed with peers. Only the stable byte-mode path compares the entire response every time. Recompute aligned checkouts with `timing/intervals.jsonl` and use the `scale24` samples for the new windows.
+
+## Retained bytes in the HTTP cache
+
+A 274-byte response can hold an entire 16 KiB codec buffer alive. An exact-size copy on cache admission keeps the first send on its original buffer and removes the difference for later hits. Public cache callers still get back the buffer they supplied.
+
+| 4,096 small responses | Original backing bytes | Pooled copy | Exact copy |
+| --- | ---: | ---: | ---: |
+| Brotli, synchronous or asynchronous | 67,108,864 | 16,637,952 | **1,121,125** |
+| gzip, synchronous | 67,108,864 | 16,769,024 | **1,617,816** |
+| gzip, asynchronous | 16,769,024 | 16,777,216 | **1,617,816** |
+
+Five rounds, four codec paths, three strategies and 245,760 verified decodes. The numbers measure distinct backing stores. In-flight sends, map entries and process memory are separate. Recheck after a runtime or codec upgrade. For regression testing cover exact, sliced, oversized, duplicate and disconnected responses. Verify the first send, independently timed callbacks, ETag, 304 and decompression. The oversized HTTP test now waits for the server callback as well as the client body and isolates callback arrays per listener.
+
+## Startup memory and schema compatibility
+
+Across two warm observations per arm, checked at the closed MJAPI startup gate after forced collections, the combined changes saved **31.6 MiB of JS heap per worker**. A first cold control is retained separately. Only one of the 537 field sets was touched at this point. The transform timing covers the directive and logging pass, excluding schema build and merge. Total startup CPU varied too much to claim a reduction.
+
+| Actual built variant | Live heap, MiB | Transformation phase |
+| --- | ---: | ---: |
+| Eager fields, public schema copy | 703.4 | 74.3 ms |
+| Deferred fields only | 674.6 | 89.3 ms |
+| Owned schema only | 700.5 | 8.3 ms |
+| Both | **671.8** | **8.7 ms** |
+
+1. Regenerate with the CodeGenLib factory. Schema objects remain regular Zod objects. The shape is memoized behind Zod 3's deferred constructor. Older or newer hosts without the constructor fall back to immediate creation. Standalone schema snippets remain self-contained. The pure marker applies only to generated schema factory calls. See [the browser subset comparison](client.md#consumers-of-generated-schemas).
+2. Verify rerunning the generator writes nothing. The previous and regenerated TypeScript declarations were byte-identical. The standards parser saw identical ordered data for all 537 entities, 8,864 fields and 1,306 foreign keys. Every schema matched a digest over names, field types, optionality, nullability, descriptions and parse results in 20 isolated processes.
+3. Compare import cost at expected use. Ten alternating pairs measured 52.38 → 25.44 ms median thread CPU for import, 52.49 → 32.31 ms through the first 10% of field sets, and **52.80 → 71.13 ms** through all 537. After full access the heap advantage disappears. A validation-heavy consumer that touches every shape pays a first-use penalty. Each cumulative statistic is computed per process before taking the median.
+4. Apply the internal directive installer only to the fresh merged graph, before plugins see it. Public callers still receive a copy. Compare default values including custom scalars and interfaces, original resolver behavior, subscriptions, active and system-user rules, and GraphQL introspection. The nine startup probes matched on introspection, printed schema and field summaries, including 12,860 fields with AST metadata, 53 annotated fields and 12 subscriptions.
+5. Keep `mergeSchemas`. Bypassing it saved work but dropped most field AST metadata and changed introspection. A separate in-place merge experiment changed custom scalar defaults. Neither variant ships.
+
+## Open performance guard on SQL Server
+
+IT233 TPG4 still fails on the populated isolated database. With the same one-row result, the ordinary join read **72,387 logical pages**, including a scan of 10,128 detail rows, 30,384 reads against Conversation and 41,044 reads across grant and principal lookups. Recompile, disabling the row goal and forcing join order did not help. A correlated APPLY with ordered OFFSET 0 cost **10 reads** on this fixture. Requiring a matching detail conversation cost 37 but can exclude legitimate links. No query hint, filter rewrite or test relaxation ships.
+
+The exact inner join appears in two diagnostic probes. A separate analogue of active-agent polling read four pages when no run qualified, even for the full view. For one completed run the full view took 2,225 reads, a five-column projection four and the same projection with the detail label ten. Completed runs are excluded from the live poll. These are SQL shape probes under the test principal, excluding actual UI and API costs. Preserve full entities for callers that expose them. Compare uncapped multisets, ordering with ties, hidden and absent details, nullable or distinct conversation links and real plans before considering any rewrite. The files in `sql27` contain only aggregates and plan operator summaries. A populated failure remains visible even if a smaller CI fixture passes.
+
 
 ## Verification and rollout
 
