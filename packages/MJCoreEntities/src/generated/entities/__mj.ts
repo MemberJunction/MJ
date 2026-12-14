@@ -71093,6 +71093,20 @@ export class MJDuplicateRunEntity extends BaseEntity<MJDuplicateRunEntityType> {
     }
 
     /**
+    * * Field Name: SourceViewID
+    * * Display Name: Source View ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Views (vwUserViews.ID)
+    * * Description: The saved view whose records this run scanned. NULL when the run scanned the whole entity or a list (SourceListID); a run never sets both.
+    */
+    get SourceViewID(): string | null {
+        return this.Get('SourceViewID');
+    }
+    set SourceViewID(value: string | null) {
+        this.Set('SourceViewID', value);
+    }
+
+    /**
     * * Field Name: Entity
     * * Display Name: Entity Name
     * * SQL Data Type: nvarchar(255)
@@ -71135,6 +71149,15 @@ export class MJDuplicateRunEntity extends BaseEntity<MJDuplicateRunEntityType> {
     */
     get EntityDocument(): string | null {
         return this.Get('EntityDocument');
+    }
+
+    /**
+    * * Field Name: SourceView
+    * * Display Name: Source View
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SourceView(): string | null {
+        return this.Get('SourceView');
     }
 }
 
