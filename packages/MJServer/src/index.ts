@@ -57,6 +57,7 @@ import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-datab
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
+  EnableGraphQLCompressionHits,
   PrecompressedResponseCache,
   SharedPrecompressedResponseCache,
   NegotiateContentEncoding,
@@ -76,10 +77,13 @@ import {
   ClearRegisteredBroadcastExcludedEntities,
 } from './broadcast/broadcastExclusionRegistry.js';
 import {
+  ConfigureColumnarMemo,
+  GraphQLReplyIdentity,
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
-import { requireSystemUserDirective, publicDirective, ApplyBuiltInDirectivesTransformer } from './directives/index.js';
+import { requireSystemUserDirective, publicDirective } from './directives/index.js';
+import { ApplyDirectivesToOwnedSchema } from './directives/builtIn.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
 import { ApplyRootVariablesLoggingMiddleware, variablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
 import { auditResolversForUndecoratedArgs } from './logging/bootAudit.js';
@@ -94,7 +98,7 @@ import {
 import { AssertEntityMetadataLoaded, ENTITY_METADATA_CHECK_PHASE } from './metadataReadiness.js';
 import { CreateStartupGate, ListenOnPort, RejectUpgradeWhileStarting } from './startupGate.js';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
-import createMSSQLConfig from './orm.js';
+import createMSSQLConfig, { CreateReadOnlyMSSQLConfig } from './orm.js';
 import { setupRESTEndpoints } from './rest/setupRESTEndpoints.js';
 import { CreateRealtimeRecordingRouter, REALTIME_RECORDING_MOUNT_PATH } from './rest/RealtimeRecordingHandler.js';
 import { LoadOwnedRealtimeSession } from './realtimeSessions/ownedRealtimeSession.js';
@@ -772,13 +776,12 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
   const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const strictStartup = rlsCfg?.strictStartupCheck ?? provider.EnableRLSSessionStamping;
   const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
   AssertRLSEnforcementStartupHealth(report, {
     Mode: effectiveMode,
     EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
-    StrictStartupCheck: strictStartup,
+    StrictStartupCheck: rlsCfg?.strictStartupCheck,
     BypassRoleName: bypassRoleName,
   });
 }
@@ -1138,11 +1141,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
     // Establish a second read-only connection to the database if dbReadOnlyUsername and dbReadOnlyPassword exist
     if (configInfo.dbReadOnlyUsername && configInfo.dbReadOnlyPassword) {
-      const readOnlyConfig = {
-        ...createMSSQLConfig(),
-        user: configInfo.dbReadOnlyUsername,
-        password: configInfo.dbReadOnlyPassword,
-      };
+      const readOnlyConfig = CreateReadOnlyMSSQLConfig(
+        configInfo.dbReadOnlyUsername,
+        configInfo.dbReadOnlyPassword,
+        configInfo.databaseSettings.connectionPool?.readOnlyValidation,
+      );
       const readOnlyPool = new sql.ConnectionPool(readOnlyConfig);
 
       readOnlyPool.on('error', (err) => {
@@ -1514,6 +1517,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // publish hook above so the first RSU event also reaches live subscribers.
   RegisterRSUProgressBridge();
 
+  ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config
   // validation into every import chain that touches the resolver, unit tests included.
@@ -1646,7 +1651,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   const tTransform = performance.now();
   schema = ApplyRootVariablesLoggingMiddleware(schema);
-  schema = ApplyBuiltInDirectivesTransformer(schema);
+  schema = ApplyDirectivesToOwnedSchema(schema);
 
   // Apply middleware-contributed schema transformers (after built-in directive transformers)
   for (const transformer of mwSchemaTransformers) {
@@ -1872,7 +1877,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   });
 
   // Negotiated Brotli (`br`) / gzip compression + content-hash ETag/304 + bounded pre-compressed buffer cache.
-  app.use(CreateCompressionAndEtagMiddleware());
+  app.use(CreateCompressionAndEtagMiddleware(
+    SharedPrecompressedResponseCache, configInfo.responseCompression, ms => RecordServerTiming('compress', ms),
+  ));
 
   // Health check — before every middleware contribution and the auth middleware, so cloud platform
   // probes never generate auth noise. Every core route mounts under MJAPI_BASE_PATH (see apiRoot.ts).
@@ -2166,6 +2173,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           }
           return originalWriteHead(...args);
         }) as typeof res.writeHead;
+        EnableGraphQLCompressionHits(res, GraphQLReplyIdentity);
         next();
       },
       expressMiddleware(apolloServer, {
@@ -3126,16 +3134,35 @@ function mountRealtimeRecordingRoutes(app: Application): boolean {
 // scope-limited guest sessions (e.g. a ballot edge: verify a credential, then mint a short-lived
 // session scoped to one resource). They are the same pieces WidgetSessionService uses; a generic
 // public-widget session mint remains the long-term replacement.
-export { BuildSessionClaims, MagicLinkKeyManager, MagicLinkService, HashToken, GenerateRawToken } from './auth/magicLink/index.js';
+export {
+  BuildSessionClaims,
+  MagicLinkKeyManager,
+  MagicLinkService,
+  MINTABLE_KINDS,
+  HashToken,
+  GenerateRawToken,
+  BuildEmbedFrameAncestorsCsp,
+  DoesEmbedOriginMatchAllowedDomains,
+  NormalizeEmbedAllowedDomain,
+  ValidateAllowedEmbedDomains,
+  ValidateRedirectPathTemplate,
+  ResolveRedirectPathTemplate,
+} from './auth/magicLink/index.js';
 export type {
   MagicLinkJWTClaims,
   CreateMagicLinkInviteParams,
   CreateMagicLinkInviteBaseParams,
   CreateEmailMagicLinkInviteParams,
   CreateAnonymousMagicLinkInviteParams,
+  MintAnonymousResourceInviteParams,
   CreateMagicLinkInviteResult,
+  ManageMagicLinkInviteResult,
   MintableMagicLinkInviteKind,
+  RedeemMagicLinkResult,
+  RedeemAuditContext,
+  RedeemErrorCode,
 } from './auth/magicLink/index.js';
+export * from './publicEdge/index.js';
 export { VerifyHostAssertion } from './realtimeWidget/host-identity.js';
 export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget/host-identity.js';
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';

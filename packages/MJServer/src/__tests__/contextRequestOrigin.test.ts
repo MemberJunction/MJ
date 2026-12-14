@@ -5,11 +5,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BehaviorSubject } from 'rxjs';
 
-const { mockProviderConfig } = vi.hoisted(() => ({
+const { mockProviderConfig, optionalReadPool } = vi.hoisted(() => ({
   mockProviderConfig: vi.fn(),
+  optionalReadPool: vi.fn(() => null),
 }));
 
 vi.mock('../util.js', () => ({
+  FindReadOnlyDataSource: optionalReadPool,
   GetReadOnlyDataSource: vi.fn(() => undefined),
   GetReadWriteDataSource: vi.fn(() => undefined),
 }));
@@ -101,5 +103,6 @@ describe('ContextFunction RequestOrigin', () => {
     expect(ctx.userPayload).toBe(MOCK_PAYLOAD);
     expect(ctx.ClientIp).toBe('127.0.0.1');
     expect(ctx.providers).toHaveLength(1);
+    expect(optionalReadPool).toHaveBeenCalledWith([]);
   });
 });

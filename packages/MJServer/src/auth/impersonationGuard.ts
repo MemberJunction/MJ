@@ -150,6 +150,8 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Magic Link Redemptions',
     'MJ: Artifact Guest Share Links',
     'MJ: Public Links',
+    'MJ: Public Endpoints',
+    'MJ: Page Domains',
     'MJ: List Invitations',
     'MJ: Page Domains',
 ]);
@@ -182,7 +184,7 @@ const WRITE_FORBIDDEN_ENTITY_LOWER_SET: ReadonlySet<string> = new Set(
  * explicitly listed in {@link IMPERSONATION_FORBIDDEN_ENTITY_NAMES}.
  */
 const SENSITIVE_ENTITY_NAME_PATTERN =
-    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*links?|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
+    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*(?:links?|endpoints?)|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
 
 /**
  * Strict field-name pattern for real credential/secret columns (excludes LLM token counters,
@@ -316,50 +318,46 @@ function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
     );
 }
 
+/**
+ * graphql-ws cancels the operation result itself, including while next() is
+ * pending. Expose return() on that same object and use the exact iterator
+ * that owns the PubSub listener. An async generator would queue cancellation
+ * behind a pending read and could wait forever on a quiet topic.
+ */
+function scopedSubscriptionIterator<T>(
+    iterable: AsyncIterable<T>,
+    runInScope: <R>(step: () => R) => R
+): AsyncIterableIterator<T> {
+    const inner = runInScope(() => iterable[Symbol.asyncIterator]());
+    const wrapped: AsyncIterableIterator<T> = {
+        [Symbol.asyncIterator]() {
+            return this;
+        },
+        next: (...args) => runInScope(() => inner.next(...args)),
+    };
+    if (inner.return) {
+        const finish = inner.return.bind(inner);
+        wrapped.return = (...args) => runInScope(() => finish(...args));
+    }
+    if (inner.throw) {
+        const fail = inner.throw.bind(inner);
+        wrapped.throw = (...args) => runInScope(() => fail(...args));
+    }
+    return wrapped;
+}
+
 function wrapAsyncIterableWithImpersonationSession<T>(
     iterable: AsyncIterable<T>,
     session: ImpersonationSessionInfo
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RunWithImpersonationSession(session, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RunWithImpersonationSession(session, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RunWithImpersonationSession(session, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RunWithImpersonationSession(session, step));
 }
 
 function wrapAsyncIterableWithUser<T>(
     iterable: AsyncIterable<T>,
     user: UserInfo | null
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RLSSessionContext.Instance.RunWithUser(user, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RLSSessionContext.Instance.RunWithUser(user, step));
 }
 
 /**

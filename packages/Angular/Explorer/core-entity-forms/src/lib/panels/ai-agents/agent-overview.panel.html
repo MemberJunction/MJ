@@ -110,9 +110,9 @@
                                 </span>
                             }
                             @if (Record.IsSaved) {
-                                <button type="button" class="ao-meta-link" (click)="OpenPermissions()">
-                                    <i class="fa-solid" [class.fa-lock-open]="IsOpenToEveryone" [class.fa-lock]="!IsOpenToEveryone" aria-hidden="true"></i>
-                                    {{ IsOpenToEveryone ? 'Open to everyone' : 'Restricted access' }}
+                                <button type="button" class="ao-meta-link ao-access-badge" [title]="AccessBadge.Title" [attr.aria-label]="AccessBadge.Label + ': ' + AccessBadge.Title" (click)="OpenPermissions()">
+                                    <i [class]="AccessBadge.Icon" aria-hidden="true"></i>
+                                    {{ AccessBadge.Label }}
                                 </button>
                             }
                         </div>

@@ -63,10 +63,18 @@ export interface TabConfig {
     </div>
   `,
   styles: [`
-    :host { display: inline-flex; }
+    :host {
+      display: inline-flex;
+      max-width: 100%;
+      min-width: 0;
+    }
 
     .mj-tab-nav {
       display: inline-flex;
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
       gap: var(--mj-space-1);
       padding: var(--mj-space-1);
       background: var(--mj-bg-surface-card);
@@ -74,9 +82,14 @@ export interface TabConfig {
       border-radius: var(--mj-radius-lg);
     }
 
+    .mj-tab-nav::-webkit-scrollbar {
+      display: none;
+    }
+
     .mj-tab-nav-btn {
       display: inline-flex;
       align-items: center;
+      flex-shrink: 0;
       gap: var(--mj-space-2);
       padding: 7px var(--mj-space-3-5);
       background: transparent;

@@ -25,10 +25,10 @@ export class MJListFormComponent extends BaseFormComponent {
             { sectionKey: 'mJListInvitations', sectionName: 'List Invitations', isExpanded: false },
             { sectionKey: 'mJListShares', sectionName: 'List Shares', isExpanded: false },
             { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
-            { sectionKey: 'mJCommunicationSuppressionLists', sectionName: 'Communication Suppression Lists', isExpanded: false },
-            { sectionKey: 'mJSplitTests', sectionName: 'Split Tests', isExpanded: false },
             { sectionKey: 'mJSplitTestVariants', sectionName: 'Split Test Variants', isExpanded: false },
-            { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false }
+            { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false },
+            { sectionKey: 'mJSplitTests', sectionName: 'Split Tests', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressionLists', sectionName: 'Communication Suppression Lists', isExpanded: false }
         ]);
     }
 }

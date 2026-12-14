@@ -41,6 +41,7 @@ import { GridViewRendererComponent, type GridViewConfig } from './grid-view-rend
 @Component({ standalone: true, selector: 'mj-entity-data-grid', template: '' })
 class GridStub {
   @Input() Provider: unknown; @Input() Data: unknown; @Input() ExportDataProvider: unknown; @Input() Params: unknown;
+  @Input() ListDataProvider: GridViewRendererComponent['ListDataProvider'] = null;
   @Input() FilterText = ''; @Input() GridState: unknown; @Input() Height = ''; @Input() AllowLoad = false;
   @Input() AutoLoadEntityActions = false; @Input() ShowToolbar = false; @Input() ShowSearch = false;
   @Input() ShowNewButton = true; @Input() ShowRefreshButton = true; @Input() ShowRecycleBin = true;
@@ -528,7 +529,9 @@ describe('GridViewRendererComponent merge wiring', () => {
         { ID: '2', Title: 'Inv B', Amount: 300 },
       ]);
       f.componentRef.setInput('config', { showTotalsFooter: true, enableQuickAddRow: true });
-      f.detectChanges();
+      const summaries = vi.spyOn(comp, 'FooterSummaries', 'get');
+      f.detectChanges(false);
+      expect(summaries).toHaveBeenCalledTimes(1);
 
       expect(query(f, '[data-testid="grid-totals-footer"]')).not.toBeNull();
       expect(query(f, '[data-testid="grid-quick-add-row"]')).not.toBeNull();
@@ -553,6 +556,15 @@ describe('GridViewRendererComponent merge wiring', () => {
       const tsv = comp.CopySelectionAsTsv();
       expect(tsv).toContain('Title\tAmount');
       expect(tsv).toContain('Inv A\t100');
+      comp.OnSelectionChange(['ID|2']);
+      const single = comp.CopySelectionAsTsv();
+      comp.OnSelectionChange(['ID|2', 'ID|2']);
+      const subset = comp.CopySelectionAsTsv();
+      expect(subset).toBe(single);
+      expect(subset).toContain('Inv B\t300');
+      expect(subset).not.toContain('Inv A');
+      comp.OnSelectionChange(['ID|2', 'ID|1']);
+      expect(comp.CopySelectionAsTsv()).toBe(tsv);
     });
   });
 

@@ -787,6 +787,38 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
+#### Reusing protected view results
+
+For repeated columnar responses, MJAPI can reuse the JSON tuple string when the **same frozen result array** reaches the serializer again. Field protection runs first on every read. The second read checks eligibility and the third can reuse the encoding. A different projection, refreshed array or new mapping will miss. The server always recomputes primary key positions and returns a fresh column list. It checks timestamps on each hit because JavaScript dates can change even when frozen. Binary, sparse, accessor-backed and nested values take the ordinary encoding path.
+
+Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. The allowance covers raw and mapped columnar bodies, converted dates and numbers, and the legacy `Data` strings described below. A weak key releases the entry with its source array. New admissions can rotate the memo. An encoded body that would evict its own normalized source is skipped. This is a payload estimate. Measure actual process memory separately, including the underlying data and compression caches.
+
+For ordinary row responses, eligible views reuse only mapped JSON strings. Each call rebuilds the wrappers, current entity ID and primary keys. The original mapping path remains in use for custom result hooks, ambiguous key mappings and unsafe cells. When Redis supplies ISO timestamps, normalization can require one additional admission read.
+
+#### Tuning large response compression
+
+Large Brotli and gzip cache misses use Node's asynchronous zlib workers. Cache hits, conditional 304s and small responses stay on the immediate path. The queue groups identical JSON bytes by their computed digest and encoding. A validator supplied by a route is still honored for conditional requests. Two routes that happen to use the same validator cannot substitute their compressed bodies for each other.
+
+The optional `responseCompression` section of `mj.config.cjs` controls each API process independently. The defaults below leave room in Node's default worker pool for other tasks.
+
+```js
+module.exports = {
+  responseCompression: {
+    asyncMinBytes: 128 * 1024,
+    maxConcurrent: 2,
+    maxPendingBytes: 16 * 1024 * 1024,
+  },
+}
+```
+
+- `asyncMinBytes` is the size of the uncompressed response at which to start offloading work. It does not change the 1 KiB threshold for compression itself.
+- `maxConcurrent` limits active asynchronous jobs, including overflow streams. Set it to zero to restore synchronous compression at the usual quality.
+- `maxPendingBytes` counts distinct input bytes reserved by buffered jobs. Subscribers to the same job share one reservation. Each response completes in the original caller’s async context. For buffered responses the `compress` entry in `Server-Timing` includes time in the queue.
+- If a distinct body cannot fit and a worker is free, the middleware streams compressed output without a fixed content length or a cache entry. When the workers and byte budget are both saturated, Brotli and gzip use synchronous level 1 to avoid adding an unbounded backlog. This can still delay requests and increase wire bytes.
+- The byte budget excludes streams, request objects, native codec memory, socket buffers and the separate 32 MiB cache of compressed responses. An overflow stream holds its input until the encoder consumes it. Size the worker count and request limits accordingly.
+
+Measure small and large request latency separately at a fixed arrival rate. Track event-loop delay, worker CPU, resident memory, compressed bytes and SQL pool wait. A saturated worker pool can increase the time to finish large responses. Each additional API process has its own queues and caches even when the deployment uses Redis. Streaming drivers flush file headers before piping, and byte ranges bypass compression.
+
 ### WebSocket Subscriptions
 
 Real-time updates are supported via WebSocket at the same path as the GraphQL endpoint:
@@ -1293,6 +1325,14 @@ connectionPool: {
 - Production: `max: 50, min: 5`
 - High load: `max: 100, min: 10`
 
+### SQL Server read-only checkout validation
+
+`databaseSettings.connectionPool.readOnlyValidation` accepts `'query'` (default) or `'socket'`. The option applies only to the dedicated SQL Server pool created when both read-only credentials are configured. The read-write pool, CodeGen and PostgreSQL are unaffected. Without a dedicated pool the setting has no effect.
+
+By default, the driver executes a validation query on checkout. With `'socket'` the driver checks the local connection state and socket instead. This removes a round trip on each checkout. An idle connection can look healthy locally after the remote endpoint or a proxy has dropped it. The first real read may then time out or fail. Use the default for deployments that require an end-to-end probe.
+
+To evaluate the option, start with one read replica of MJAPI against the same SQL endpoint as a control. Compare successful reads per second, pool acquisition time, query errors, timeout counts and p95 after a long idle interval. Include a connection interruption in a test environment. Revert to `'query'` or omit the setting and restart the instance if first reads after idle regress.
+
 ### The Read-Only Login
 
 Ad-hoc SQL (`ExecuteAdhocQuery`), `TestQuerySQL` and query specs run caller-supplied SQL as the read-only login (`dbReadOnlyUsername` / `dbReadOnlyPassword`). Without one, ad-hoc SQL is refused. Grant that login **`SELECT` on the entity base views and nothing else**:
@@ -1310,6 +1350,7 @@ PostgreSQL reads the same `databaseSettings` as SQL Server, with the same defaul
 |---|---|---|
 | `requestTimeout` (30,000) | Driver request timeout: a client-side timer over the whole request | `statement_timeout` on every pooled connection |
 | `connectionPool.max` / `min` (50 / 5) | Pool size | Pool size. The read-only pool is capped at 10 and keeps no idle minimum |
+| `connectionPool.readOnlyValidation` (query) | Dedicated read-only checkout probe, optionally `socket` | Ignored |
 | `connectionPool.idleTimeoutMillis` (30,000) | Idle connection eviction | Idle connection eviction |
 | `connectionPool.acquireTimeoutMillis` (30,000) | Wait for a pooled connection | `connectionTimeoutMillis` (see below) |
 | `connectionTimeout` (45,000) | Time to open a connection | Not used |
@@ -1320,7 +1361,7 @@ Where the two platforms cannot match:
 - **One connection timeout.** The `pg` pool has a single `connectionTimeoutMillis` covering both waiting for a free slot and opening a connection. It is fed from `acquireTimeoutMillis`; `connectionTimeout` is not used.
 - **The request timeout measures something different.** SQL Server's `requestTimeout` is a client-side timer over the whole request, including reading rows. PostgreSQL's `statement_timeout` is execution time on the server, per statement. A query that executes quickly but returns rows slowly is cut off on SQL Server and not on PostgreSQL.
 - **Idle transactions.** PostgreSQL also gets `idle_in_transaction_session_timeout`, set to twice `requestTimeout`, so a connection left inside an open transaction is closed. SQL Server has no counterpart, so there is no setting for it.
-- **Connection count.** MJAPI opens two PostgreSQL pools at up to `connectionPool.max` each (a raw compatibility pool and the provider pool), plus the read-only pool (up to 10) and, when `CODEGEN_DB_USERNAME` is set, a CodeGen pool of 10. With the default of 50, that can exceed PostgreSQL's default `max_connections` of 100. Size `max` with this in mind. SQL Server opens one pool.
+- **Connection count.** MJAPI opens two PostgreSQL pools at up to `connectionPool.max` each (a raw compatibility pool and the provider pool), plus the read-only pool (up to 10) and, when `CODEGEN_DB_USERNAME` is set, a CodeGen pool of 10. With the default of 50, that can exceed PostgreSQL's default `max_connections` of 100. Size `max` with this in mind. SQL Server opens a primary pool and can also open dedicated read-only and CodeGen pools when those logins are configured.
 - **Encryption.** SQL Server uses `encrypt` with `DB_TRUST_SERVER_CERTIFICATE`. On PostgreSQL, connections the data provider opens itself use SSL when `NODE_ENV` is `production`; the pools MJAPI opens directly (the compatibility, read-only and CodeGen pools) do not set SSL.
 
 ### Metadata Caching
@@ -1594,6 +1635,30 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 - **Authorization & Configuration Gates**: Marked with `@RefuseScopeLimitedPrincipals()`, requires an authenticated caller, enforces `configInfo.viewingSystem.enableSmartFilters === true`, validates `prompt` length against `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (4,096 characters), verifies `view:run` (target entity) and `prompt:execute` API key scopes, checks `CanRead` permission on the target entity, and validates any `alternateBaseView` is registered and `IsUsable`.
 - **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
 - **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
+
+## Public Edge Security & Anonymous Embeds
+
+`@memberjunction/server` provides a reusable security substrate for unauthenticated public endpoints (`MJ: Public Endpoints`) and externally embedded magic-link resources:
+
+### Public Edge Components (`publicEdge/`)
+
+| Component | Responsibility |
+|---|---|
+| `PublicEdgeGuard` | Fail-closed CORS evaluation (`AllowAnyOrigin` defaults to `false`; empty `AllowedOrigins` rejects cross-origin requests and wildcards never emit `Access-Control-Allow-Credentials: true`), automatic `Content-Security-Policy: frame-ancestors` emission (`'none'` when `AllowedFrameDomains` is empty), payload size checks, bot filtering, rate limiting, Turnstile verification, honeypot verification, and scoped public session validation. |
+| `RedisPublicRateLimiter` / `InMemoryPublicRateLimiter` | Executes an atomic Lua ZSET sliding-window script (`ZREMRANGEBYSCORE`, `ZCARD`, optional burst `ZCOUNT`, `ZADD`, `PEXPIRE`) on Redis and automatically degrades to `InMemoryPublicRateLimiter` whenever Redis is disconnected or errors so rate-limit enforcement never drops silently. |
+| `PublicClientIdentityResolver` | Resolves client IP (`CF-Connecting-IP`, right-to-left `X-Forwarded-For`, `X-Real-IP`) and edge geo headers strictly when the peer IP belongs to `TrustedProxyCIDRs` / `TrustedProxyCount`, and projects cookies/hidden fields through `CookieCaptureAllowlist` and `HiddenFieldAllowlist` into `PublicTrackingContext`. |
+| `PublicEndpointResolver` | Resolves active `MJ: Public Endpoints` policies by `PublicKey` or `(ResourceType, Slug)` with TTL caching (`InvalidateCache` support) and fail-closed header normalization. |
+| `TurnstileVerifier` | Verifies Cloudflare Turnstile tokens against `/siteverify`, forwards `remoteip`, enforces `ExpectedHostnames` (rejecting tokens solved on foreign domains even if upstream `success` is `true`), and fails closed on network or timeout errors. |
+| `CreateHoneypotChallenge` / `VerifyHoneypot` | Mints and validates HMAC-SHA256 signed timestamp tokens bound to optional endpoint keys alongside empty-trap checks, minimum fill duration, expiration, and optional single-use nonce `ReplayStore` protection. |
+| `PublicSessionTokenService` | Mints and verifies scope-confined RS256 public session JWTs bound to an endpoint resource, and resolves principals exclusively to the shared `Anonymous` user (`PUBLIC_ANONYMOUS_USER_ID`)—explicitly refusing any fallback to `SystemUser` or privileged owners (`AssertNonSystemPublicPrincipal`). |
+
+### Anonymous Embed Invites (`MagicLinkService`)
+
+`MagicLinkService` (and the `IServerExtensionMagicLinkService` contract in `@memberjunction/server-extensions-core`) supports `Kind = 'anonymous-embed'` invites alongside `'app-session'` and `'resource-share'`:
+
+- **`MintAnonymousResourceInvite(params, actingUser, provider)`**: Creates an anonymous resource-scoped invite. When `Kind` is `'anonymous-embed'`, non-empty `AllowedDomains` are validated, normalized, persisted into `MJ: Magic Link Invite Allowed Domains` (failing closed and revoking the invite if domain persistence fails), and optional `RedirectPathTemplate` values are validated as safe relative paths.
+- **Embed Frame & Origin Enforcement**: `GetEmbedFramePolicyForToken` and `RedeemInvite` enforce `MJ: Magic Link Invite Allowed Domains` against request `Origin`/`Referer` headers and emit matching `Content-Security-Policy: frame-ancestors` headers (`403` `domain_not_allowed` on violations without burning invite uses).
+- **Lifecycle Controls**: `RevokeInvite` and `SetInviteExpiry` allow authorized issuers and server extensions to revoke links or adjust expiration timestamps dynamically.
 
 ## Anonymous Visitors & High-Throughput Engagement Events
 

@@ -140,6 +140,31 @@
          RELATED ENTITY PANELS
          ======================================== -->
 
+    <!-- Split Test Snapshots Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSplitTestSnapshots"
+        SectionName="Split Test Snapshots"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSplitTestSnapshots')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Snapshots','SplitTestVariantID')"
+                [NewRecordValues]="NewRecordValues('MJ: Split Test Snapshots','SplitTestVariantID')"
+                [AllowLoad]="IsSectionExpanded('mJSplitTestSnapshots')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSplitTestSnapshots', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- Split Test Assignments Section -->
     <mj-collapsible-panel
         SectionKey="mJSplitTestAssignments"
@@ -209,31 +234,6 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJEngagementEvents', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
-    <!-- Split Test Snapshots Section -->
-    <mj-collapsible-panel
-        SectionKey="mJSplitTestSnapshots"
-        SectionName="Split Test Snapshots"
-        Icon="fa-solid fa-table"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJSplitTestSnapshots')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Snapshots','SplitTestVariantID')"
-                [NewRecordValues]="NewRecordValues('MJ: Split Test Snapshots','SplitTestVariantID')"
-                [AllowLoad]="IsSectionExpanded('mJSplitTestSnapshots')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJSplitTestSnapshots', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
