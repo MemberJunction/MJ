@@ -61,6 +61,7 @@ import { RedisLocalStorageProvider } from '@memberjunction/redis-provider';
 import { CacheSettingsSchema, type CacheSettingsConfig } from '../config.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider, type BaseCacheInvalidationBroadcastProvider } from '../broadcast/index.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { MetadataDatasetMemo } from '../resolvers/metadataDatasetMemo.js';
 
 function settings(overrides: Partial<CacheSettingsConfig>): CacheSettingsConfig {
     return { maxMemoryMB: 150, maxPercentOfCachePerEntity: 50, maxEntryPercentOfCache: 'auto', defaultTTLSeconds: 0, evictionSweepIntervalSeconds: 300, verboseLogging: false, engineSweepIntervalSeconds: 300, userCacheLegacyStampNotice: true, ...overrides };
@@ -71,7 +72,7 @@ function event(overrides: Partial<CacheChangedEvent>): CacheChangedEvent {
 }
 
 function provider(isNotice: boolean): ProviderBase {
-    return { HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
+    return { IsMetadataChangeNotice: vi.fn(() => isNotice), HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
 }
 
 describe('shared cache event routing', () => {
@@ -86,7 +87,10 @@ describe('shared cache event routing', () => {
 
     it('hands a metadata notice to the provider and stops there', () => {
         const p = provider(true);
+        const clearMemo = vi.spyOn(MetadataDatasetMemo.Instance, 'Clear');
         RouteSharedCacheEvent(event({ Category: 'default', CacheKey: '___MJCore_Metadata_Timestamps' }), p);
+        expect(clearMemo).toHaveBeenCalledOnce();
+        clearMemo.mockRestore();
         expect(p.HandlePeerMetadataNotice).toHaveBeenCalledOnce();
         expect(dispatch).not.toHaveBeenCalled();
         expect(publish).not.toHaveBeenCalled();

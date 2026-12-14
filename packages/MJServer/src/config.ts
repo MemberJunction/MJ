@@ -373,6 +373,8 @@ export const ServerExtensionSchema = z.object({
 export const CacheSettingsSchema = z.object({
   /** Per-process allowance for repeated columnar and legacy row result bodies in MiB. Zero disables reuse. */
   columnarMemoMB: z.number().finite().nonnegative().optional(),
+  /** Per-process allowance for retained `MJ_Metadata` dataset bodies in MiB. Zero disables retention. */
+  metadataDatasetMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -1706,6 +1708,10 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   cacheSettings: {
     // One large response's worth of storage, matching the compression cache's per-body allowance.
     columnarMemoMB: 8,
+    // All four bodies (2 shapes x 2 formats) measured 180.82 MiB at the UTF-16 bound on a core MJ
+    // database of 553 entities; 256 leaves room for deployments with more entities. See
+    // MetadataDatasetMemo.DefaultBudgetMiB.
+    metadataDatasetMemoMB: 256,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',

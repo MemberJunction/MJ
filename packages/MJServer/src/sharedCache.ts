@@ -21,6 +21,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, SetPushStatusPublishHook, ParseReplicatedSta
 import { CACHE_INVALIDATION_TOPIC } from './generic/CacheInvalidationResolver.js';
 import { CacheInvalidationBroadcastManager } from './broadcast/index.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { MetadataDatasetMemo } from './resolvers/metadataDatasetMemo.js';
 
 /**
  * What an MJAPI process publishes, per category.
@@ -285,6 +286,11 @@ export function RouteSharedCacheEvent(event: CacheChangedEvent, metadataProvider
     const source = event.SourceServerId ? event.SourceServerId.substring(0, 8) : 'unknown';
     LogStatusEx({ message: `[MJAPI] shared cache event: ${event.Category}/${event.Action} "${event.CacheKey}" from ${source}`, verboseOnly: true });
 
+    // Another server changed metadata: its write may leave MAX/COUNT unchanged, so the serialized
+    // MJ_Metadata copies (and any build reading the old rows) go before the notice is consumed below.
+    if (metadataProvider?.IsMetadataChangeNotice(event)) {
+        MetadataDatasetMemo.Instance.Clear();
+    }
     if (metadataProvider?.HandlePeerMetadataNotice(event)) {
         return;
     }

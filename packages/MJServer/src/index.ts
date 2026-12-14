@@ -82,6 +82,7 @@ import {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
+import { MetadataDatasetMemo } from './resolvers/metadataDatasetMemo.js';
 import { requireSystemUserDirective, publicDirective } from './directives/index.js';
 import { ApplyDirectivesToOwnedSchema } from './directives/builtIn.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
@@ -1514,6 +1515,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   RegisterRSUProgressBridge();
 
   ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+  MetadataDatasetMemo.Instance.Configure(configInfo.cacheSettings?.metadataDatasetMemoMB);
 
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config
