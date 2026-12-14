@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -827,5 +829,80 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(secondSnap.BanditWeightsUpdated).toBe(false);
     const savedTest = provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === created.SplitTestID);
     expect(savedTest?.['EndedAt']).toEqual(t0);
+  });
+
+  it('spreads burn-in traffic across both arms without waiting for a snapshot', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+    const t = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'B',
+        Slug: 'b',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Thompson Sampling',
+        MinSampleSizePerVariant: 5,
+        Variants: [
+          { VariantKey: 'a', Name: 'A', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'g', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize' }],
+      },
+      opts,
+    );
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < 40; i++) {
+      const a = await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: t.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: randomUUID() },
+          RecordExposureImmediately: true,
+        },
+        opts,
+      );
+      counts[a.VariantKey] = (counts[a.VariantKey] ?? 0) + 1;
+    }
+    expect(counts['a'] ?? 0).toBeGreaterThanOrEqual(5);
+    expect(counts['b'] ?? 0).toBeGreaterThanOrEqual(5);
+  });
+
+  it('spreads unexposed burn-in traffic across arms and honours HoldoutPct before bandit arm selection', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+    const t = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bandit Holdout Test',
+        Slug: 'bandit-holdout-test',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Upper Confidence Bound',
+        MinSampleSizePerVariant: 10,
+        HoldoutPct: 25,
+        Variants: [
+          { VariantKey: 'a', Name: 'A', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'g', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize' }],
+      },
+      opts,
+    );
+
+    const counts: Record<string, number> = {};
+    for (let i = 1; i <= 80; i++) {
+      const vid = `53000000-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      const a = await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: t.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: vid },
+          RecordExposureImmediately: false,
+        },
+        opts,
+      );
+      counts[a.VariantKey] = (counts[a.VariantKey] ?? 0) + 1;
+    }
+
+    // HoldoutPct = 25% must route subjects into holdout before bandit selection
+    expect(counts['holdout'] ?? 0).toBeGreaterThanOrEqual(10);
+    // Remaining traffic must spread across both active arms even with 0 exposures recorded
+    expect(counts['a'] ?? 0).toBeGreaterThanOrEqual(15);
+    expect(counts['b'] ?? 0).toBeGreaterThanOrEqual(15);
   });
 });

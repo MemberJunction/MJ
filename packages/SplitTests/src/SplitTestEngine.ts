@@ -58,6 +58,7 @@ import {
   type VariantGoalMetricInput,
 } from './StatisticsEngine';
 import {
+  HashSubjectToUnitInterval,
   PartitionAudienceRecords,
   PickVariantByHash,
   type StratifiableAudienceRecord,
@@ -1451,6 +1452,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       splitTest.PartitionStrategy === 'Thompson Sampling' ||
       splitTest.PartitionStrategy === 'Upper Confidence Bound'
     ) {
+      const holdoutVariant = this.pickHoldoutVariantIfSelected(splitTest, variants, subjectKey);
+      if (holdoutVariant) {
+        return { Variant: holdoutVariant, AssignmentSource: 'Hash' };
+      }
       const banditVariant = await this.selectBanditVariantOnline(rv, splitTest, variants, subjectKey, options);
       return { Variant: banditVariant, AssignmentSource: 'Bandit' };
     }
@@ -1495,6 +1500,66 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     });
   }
 
+  private pickHoldoutVariantIfSelected(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+    subjectKey: string,
+  ): MJSplitTestVariantEntity | null {
+    const holdoutPct = Math.max(0, Math.min(100, splitTest.HoldoutPct ?? 0));
+    if (holdoutPct <= 0) {
+      return null;
+    }
+    const holdoutVariants = variants.filter((v) => v.IsHoldout);
+    if (holdoutVariants.length === 0) {
+      return null;
+    }
+    const salt = this.parseSplitTestConfig(splitTest)?.HashSalt ?? splitTest.Slug;
+    const roll = HashSubjectToUnitInterval(`${salt}:holdout`, subjectKey);
+    if (roll >= holdoutPct / 100) {
+      return null;
+    }
+    if (holdoutVariants.length === 1) {
+      return holdoutVariants[0];
+    }
+    const picked = PickVariantByHash(
+      `${salt}:holdout-arm`,
+      subjectKey,
+      holdoutVariants.map((v) => ({
+        VariantID: v.ID,
+        VariantKey: v.VariantKey,
+        TrafficWeight: v.TrafficWeight > 0 ? v.TrafficWeight : 1,
+        Entity: v,
+      })),
+    );
+    return picked.Entity;
+  }
+
+  private async loadLiveExposureCountsByVariant(
+    rv: RunView,
+    splitTestId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<UUIDMap<number>> {
+    const res = await rv.RunView<{ SplitTestVariantID: string; ExposureCount: number | null }>(
+      {
+        EntityName: 'MJ: Split Test Assignments',
+        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}' AND ExposureCount > 0`,
+        Fields: ['SplitTestVariantID', 'ExposureCount'],
+        ResultType: 'simple',
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to load live exposure counts for split test '${splitTestId}': ${res.ErrorMessage}`);
+    }
+    const counts = new UUIDMap<number>();
+    for (const row of res.Results) {
+      if (row.SplitTestVariantID && (row.ExposureCount ?? 0) > 0) {
+        counts.Set(row.SplitTestVariantID, (counts.Get(row.SplitTestVariantID) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
   private async selectBanditVariantOnline(
     rv: RunView,
     splitTest: MJSplitTestEntity,
@@ -1502,19 +1567,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestVariantEntity> {
-    const snapshots = await this.loadSnapshots(rv, splitTest.ID, options);
-    const goals = await this.loadGoals(rv, splitTest.ID, options);
+    const [snapshots, goals, liveExposedByVariant] = await Promise.all([
+      this.loadSnapshots(rv, splitTest.ID, options),
+      this.loadGoals(rv, splitTest.ID, options),
+      this.loadLiveExposureCountsByVariant(rv, splitTest.ID, options),
+    ]);
     const primaryGoal = goals.find((g) => g.GoalRole === 'Primary') ?? goals[0];
     const latest = this.indexLatestSnapshots(snapshots);
 
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = primaryGoal ? latest.get(this.snapshotPairKey(v.ID, primaryGoal.ID)) : undefined;
+      const liveExposed = liveExposedByVariant.Get(v.ID) ?? 0;
       return {
         VariantID: v.ID,
         VariantKey: v.VariantKey,
         IsHoldout: v.IsHoldout,
         TrafficWeight: v.TrafficWeight,
-        ExposedCount: snap?.ExposedCount ?? 0,
+        ExposedCount: Math.max(liveExposed, snap?.ExposedCount ?? 0),
         ConversionsCount: snap?.ConversionsCount ?? 0,
         BayesianProbBeatBest: snap?.BayesianProbBeatBest ?? null,
         AlphaPrior: v.AlphaPrior,

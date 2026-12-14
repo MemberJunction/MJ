@@ -277,14 +277,21 @@ export function SelectBanditArm(
   const floor = Math.max(0, Math.floor(options.MinSampleSizePerVariant));
   const underBurnIn = activeArms.filter((a) => a.ExposedCount < floor);
   if (underBurnIn.length > 0) {
-    // Pick the least-exposed arm to guarantee balanced burn-in progression.
-    let lowest = underBurnIn[0];
+    // Pick among the least-exposed arms; break ties deterministically with the subject-derived seed
+    // so concurrent or unexposed burn-in traffic spreads evenly across arms instead of starving arms[1..N].
+    let minExposed = underBurnIn[0].ExposedCount;
     for (let i = 1; i < underBurnIn.length; i++) {
-      if (underBurnIn[i].ExposedCount < lowest.ExposedCount) {
-        lowest = underBurnIn[i];
+      if (underBurnIn[i].ExposedCount < minExposed) {
+        minExposed = underBurnIn[i].ExposedCount;
       }
     }
-    return lowest;
+    const tiedLowest = underBurnIn.filter((a) => a.ExposedCount === minExposed);
+    if (tiedLowest.length === 1) {
+      return tiedLowest[0];
+    }
+    const tieRand = CreateSeededRandom(options.Seed ?? DEFAULT_BANDIT_SEED);
+    const chosenIdx = Math.min(tiedLowest.length - 1, Math.floor(tieRand() * tiedLowest.length));
+    return tiedLowest[chosenIdx];
   }
 
   if (options.Strategy === 'Upper Confidence Bound') {
