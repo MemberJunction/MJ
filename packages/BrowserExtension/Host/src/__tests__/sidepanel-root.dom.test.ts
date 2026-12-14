@@ -3,6 +3,53 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GraphQLDataProvider, GraphQLProviderConfigData } from '@memberjunction/graphql-dataprovider';
+
+interface MockGraphQLProviderShape {
+    sessionId: string;
+    CurrentUser: {
+        ID: string;
+        Name: string;
+        Email: string;
+        UserRoles: [];
+    };
+    Entities: [];
+}
+
+function createMockGraphQLProvider(
+    sessionId: string,
+    id: string,
+    name: string,
+    email: string
+): GraphQLDataProvider {
+    const mock: MockGraphQLProviderShape = {
+        sessionId,
+        CurrentUser: { ID: id, Name: name, Email: email, UserRoles: [] },
+        Entities: [],
+    };
+    return mock as Partial<GraphQLDataProvider> as GraphQLDataProvider;
+}
+
+const graphqlTestMocks = vi.hoisted(() => ({
+    setupClientOverride: null as
+        | ((config: GraphQLProviderConfigData) => Promise<GraphQLDataProvider>)
+        | null,
+}));
+
+vi.mock('@memberjunction/graphql-dataprovider', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/graphql-dataprovider')>();
+    return {
+        ...actual,
+        SetupGraphQLClient: async (config: Parameters<typeof actual.SetupGraphQLClient>[0]) => {
+            if (graphqlTestMocks.setupClientOverride) {
+                return (await graphqlTestMocks.setupClientOverride(config)) as Awaited<
+                    ReturnType<typeof actual.SetupGraphQLClient>
+                >;
+            }
+            return actual.SetupGraphQLClient(config);
+        },
+    };
+});
 import { BrowserContextEngine, DomainPolicyPreferencesStore, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
@@ -1387,6 +1434,632 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(channel2.GetRunPrivacyMode()).toBe(panel2.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload');
         } finally {
             panel2.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves the paused domain when resume races a tab switch', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.SetDomainPolicy('one.example.org', { SupportPermissionLevel: 'Disabled' });
+        let id = 1;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id, url: id === 1 ? 'https://one.example.org/' : 'https://two.example.org/' }],
+                sendMessage: async () => null,
+            },
+        });
+        try {
+            await panel.ScanActiveTab();
+            id = 2;
+            const pending = panel.ScanActiveTab();
+            const input = document.createElement('input');
+            input.value = 'ActSupervised';
+            input.onchange = (e) => panel.OnSupportPermissionChange(e);
+            input.dispatchEvent(new Event('change'));
+            await pending;
+            expect(store.GetDomainPolicy('one.example.org')?.SupportPermissionLevel).toBe('Disabled');
+            await vi.waitFor(() =>
+                expect(store.GetDomainPolicy('two.example.org')?.SupportPermissionLevel).toBe('ActSupervised')
+            );
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+            store.ClearCache();
+        }
+    });
+
+    it('preserves the paused domain exposure when resume races a tab switch (ADV-12)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.SetDomainPolicy('exp-one.example.org', { Exposure: 'none' });
+        let id = 1;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [
+                    { id, url: id === 1 ? 'https://exp-one.example.org/' : 'https://exp-two.example.org/' },
+                ],
+                sendMessage: async () => null,
+            },
+        });
+        try {
+            await panel.ScanActiveTab();
+            id = 2;
+            const pending = panel.ScanActiveTab();
+            const input = document.createElement('input');
+            input.value = 'state';
+            input.onchange = (e) => panel.OnExposureChange(e);
+            input.dispatchEvent(new Event('change'));
+            await pending;
+            expect(store.GetDomainPolicy('exp-one.example.org')?.Exposure).toBe('none');
+            await vi.waitFor(() => expect(store.GetDomainPolicy('exp-two.example.org')?.Exposure).toBe('state'));
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+            store.ClearCache();
+        }
+    });
+
+    it('invalidates stale preference write when active tab switches before tab query resolves (ADV-12)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.SetDomainPolicy('first.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' });
+        store.SetDomainPolicy('second.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' });
+
+        let resolveDelayedQuery: ((tabs: Array<{ id: number; url: string }>) => void) | null = null;
+        let queryCount = 0;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(() => {
+                    queryCount += 1;
+                    if (queryCount === 1) {
+                        return Promise.resolve([{ id: 1, url: 'https://first.example.org/' }]);
+                    }
+                    if (queryCount === 2) {
+                        return new Promise<Array<{ id: number; url: string }>>((resolve) => {
+                            resolveDelayedQuery = resolve;
+                        });
+                    }
+                    return Promise.resolve([{ id: 2, url: 'https://second.example.org/' }]);
+                }),
+                sendMessage: async () => null,
+            },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+
+            // User starts preference change on first.example.org while tab query pends
+            const input = document.createElement('input');
+            input.value = 'Disabled';
+            input.onchange = (e) => panel.OnSupportPermissionChange(e);
+            input.dispatchEvent(new Event('change'));
+            await vi.waitFor(() => expect(resolveDelayedQuery).not.toBeNull());
+
+            // Tab switches to second.example.org before the delayed query finishes
+            await panel.ScanActiveTab();
+            resolveDelayedQuery!([{ id: 1, url: 'https://first.example.org/' }]);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(store.GetDomainPolicy('first.example.org')?.SupportPermissionLevel).toBe('ActSupervised');
+            expect(store.GetDomainPolicy('second.example.org')?.SupportPermissionLevel).toBe('ActSupervised');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+            store.ClearCache();
+        }
+    });
+
+    it('cancels delayed connectMjGraphQLProvider completion and error handlers after sign-out (ADV-9)', async () => {
+        const startSessionMock = vi.fn();
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: startSessionMock, StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                name: 'Delayed Provider User',
+                email: 'provider-user@example.org',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+            })
+        ).toString('base64url');
+        const validJwt = `${header}.${payload}.sig`;
+
+        let resolveSetup!: (provider: GraphQLDataProvider) => void;
+        let rejectSetup!: (err: Error) => void;
+        let setupMode: 'resolve' | 'reject' = 'resolve';
+        graphqlTestMocks.setupClientOverride = vi.fn(
+            () =>
+                new Promise<GraphQLDataProvider>((resolve, reject) => {
+                    if (setupMode === 'resolve') {
+                        resolveSetup = resolve;
+                    } else {
+                        rejectSetup = reject;
+                    }
+                })
+        );
+
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { __typename: 'Query' } }) })));
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        cb({
+                            mj_ext_auth_session: {
+                                Provider: 'Bearer Token',
+                                IdToken: validJwt,
+                                UserName: 'Delayed Provider User',
+                                Email: 'provider-user@example.org',
+                                GraphQLUrl: 'https://api.acme.example.com/graphql',
+                                ActiveConversationId: 'conv-stale-provider',
+                            },
+                        });
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            const boot = (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+            await vi.waitFor(() => expect(resolveSetup).toBeDefined());
+
+            // Sign out while SetupGraphQLClient is still pending
+            panel.OnSignOut();
+            expect(panel.IsSignedIn).toBe(false);
+
+            const fakeProvider = createMockGraphQLProvider(
+                'sess-stale-bootstrap',
+                'user-stale-1',
+                'Delayed Provider User',
+                'provider-user@example.org'
+            );
+            resolveSetup(fakeProvider);
+            await boot;
+
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.GraphQLProvider).toBeNull();
+            expect(panel.Provider).toBeNull();
+            expect(panel.CurrentUser).toBeNull();
+            expect(panel.IsProviderReady).toBe(false);
+            expect(startSessionMock).not.toHaveBeenCalled();
+
+            // Also verify stale rejection cannot clobber a newer ready session
+            setupMode = 'reject';
+            const staleConnect = (
+                Reflect.get(panel, 'connectMjGraphQLProvider') as (
+                    idToken: string,
+                    preferredUrl: string,
+                    expectedHydrationSeq?: number
+                ) => Promise<void>
+            ).call(panel, validJwt, 'https://api.acme.example.com/graphql', 999);
+            await vi.waitFor(() => expect(rejectSetup).toBeDefined());
+
+            // Newer session already marked ready
+            panel.IsProviderReady = true;
+            panel.ProviderConnectionError = null;
+            rejectSetup(new Error('stale setup failure'));
+            await staleConnect;
+
+            expect(panel.IsProviderReady).toBe(true);
+            expect(panel.ProviderConnectionError).toBeNull();
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('discards delayed connectMjGraphQLProvider completion when a newer handoff supersedes it (ADV-9)', async () => {
+        const startSessionMock = vi.fn();
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: startSessionMock, StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const makeJwt = (name: string) => {
+            const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+            const payload = Buffer.from(
+                JSON.stringify({
+                    name,
+                    email: `${name.toLowerCase().replace(/\s+/g, '.')}@example.org`,
+                    exp: Math.floor(Date.now() / 1000) + 3600,
+                })
+            ).toString('base64url');
+            return `${header}.${payload}.sig`;
+        };
+        const oldJwt = makeJwt('Old Bootstrap User');
+        const newJwt = makeJwt('New Handoff User');
+
+        const deferredSetupResolvers: Array<(provider: GraphQLDataProvider) => void> = [];
+        graphqlTestMocks.setupClientOverride = vi.fn(
+            () =>
+                new Promise<GraphQLDataProvider>((resolve) => {
+                    deferredSetupResolvers.push(resolve);
+                })
+        );
+
+        const storageListeners: Array<
+            (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
+        > = [];
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { __typename: 'Query' } }) })));
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                onChanged: {
+                    addListener: vi.fn((cb) => storageListeners.push(cb)),
+                },
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        cb({
+                            mj_ext_auth_session: {
+                                Provider: 'Bearer Token',
+                                IdToken: oldJwt,
+                                UserName: 'Old Bootstrap User',
+                                Email: 'old@example.org',
+                                GraphQLUrl: 'https://old.example.com/graphql',
+                                ActiveConversationId: 'conv-old-session',
+                            },
+                        });
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            const boot = (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+            await vi.waitFor(() => expect(deferredSetupResolvers.length).toBe(1));
+
+            // Deliver newer handoff while old SetupGraphQLClient is still pending
+            storageListeners[0](
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            SessionID: 'handoff-new-2',
+                            IdToken: newJwt,
+                            ConversationID: 'conv-new-session',
+                            GraphQLUrl: 'https://new.example.com/graphql',
+                            RunPrivacyMode: 'EphemeralPayload',
+                        },
+                    },
+                },
+                'local'
+            );
+            await vi.waitFor(() => expect(deferredSetupResolvers.length).toBe(2));
+
+            // Complete newer provider setup first
+            const newProvider = createMockGraphQLProvider(
+                'sess-new-handoff',
+                'user-new-2',
+                'New Handoff User',
+                'new@example.org'
+            );
+            deferredSetupResolvers[1](newProvider);
+            await vi.waitFor(() => expect(panel.IsProviderReady).toBe(true));
+
+            // Now resolve old SetupGraphQLClient -> MUST NOT overwrite newer session or call StartSession('sess-old-boot')
+            const oldProvider = createMockGraphQLProvider(
+                'sess-old-boot',
+                'user-old-1',
+                'Old Bootstrap User',
+                'old@example.org'
+            );
+            deferredSetupResolvers[0](oldProvider);
+            await boot;
+
+            expect(panel.GraphQLProvider).toBe(newProvider);
+            expect(panel.CurrentUser?.Name).toBe('New Handoff User');
+            expect(panel.ActiveConversationId).toBe('conv-new-session');
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(startSessionMock).toHaveBeenCalledTimes(1);
+            expect(startSessionMock).toHaveBeenCalledWith('sess-new-handoff');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('clears obsolete dossier, match, and braided channel state on same-host tab switch via ApplyVerb(GetPageContext) (ADV-13)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+        const channel = Reflect.get(panel, 'browserChannel') as {
+            ApplyVerb: (
+                verb: string,
+                args: Record<string, unknown>,
+                actor: 'user' | 'agent'
+            ) => Promise<{ Success: boolean; ErrorCode?: string; Result?: Record<string, unknown> }>;
+            UpdateBraidedContext: (ctx: {
+                PageSnapshot: BrowserPageStateSnapshot;
+                Matches: Array<{
+                    Anchor: { EntityName: string; RecordID: string; RecordDisplayName: string };
+                    Facets: Array<{ HeaderTitle: string; EntityName: string; TotalCount: number }>;
+                }>;
+            }) => void;
+        };
+
+        const customer1Snap: BrowserPageStateSnapshot = {
+            Url: 'https://crm.example.com/customers/1',
+            Hostname: 'crm.example.com',
+            Title: 'Customer 1 - Acme Corp',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Customer 1 Acme Corp account profile',
+            OpenGraph: { site_name: 'Customer 1' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'crm.example.com' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const customer2Snap: BrowserPageStateSnapshot = {
+            Url: 'https://crm.example.com/customers/2',
+            Hostname: 'crm.example.com',
+            Title: 'Customer 2 - Globex Inc',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Customer 2 Globex Inc account profile',
+            OpenGraph: { site_name: 'Customer 2' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'crm.example.com' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        let activeTab = 1;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () =>
+                    activeTab === 1
+                        ? [{ id: 1, url: customer1Snap.Url }]
+                        : [{ id: 2, url: customer2Snap.Url }]
+                ),
+                sendMessage: vi.fn(async (tabId: number) => (tabId === 1 ? customer1Snap : customer2Snap)),
+            },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+            panel.MatchedEntityId = 'entity-cust-1';
+            channel.UpdateBraidedContext({
+                PageSnapshot: customer1Snap,
+                Matches: [
+                    {
+                        Anchor: {
+                            EntityName: 'Customers',
+                            RecordID: 'cust-1',
+                            RecordDisplayName: 'Customer 1 - Acme Corp',
+                        },
+                        Facets: [],
+                    },
+                ],
+            });
+            expect(panel.PageDossier?.DisplayName).toBe('Customer 1');
+
+            // Switch to tab 2 on the SAME hostname
+            activeTab = 2;
+            const res = await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            expect(res.Success).toBe(true);
+            expect(panel.ActiveTabId).toBe(2);
+            expect(panel.PageSnapshot?.Url).toBe(customer2Snap.Url);
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.MatchedEntityId).toBeNull();
+            expect(res.Result?.['braidedEntities']).toEqual([]);
+
+            const extra = panel.AgentAppContext.AdditionalContext;
+            expect((extra?.['ActiveBrowserTab'] as { Url?: string; Title?: string })?.Url).toBe(customer2Snap.Url);
+            expect((extra?.['ActiveBrowserTab'] as { Url?: string; Title?: string })?.Title).toBe(customer2Snap.Title);
+            expect(extra?.['VisiblePageExcerpt']).toBe(customer2Snap.VisibleTextExcerpt);
+            expect(extra?.['ExtractedPageSignals']).toBeUndefined();
+            expect(extra?.['MatchedMemberJunctionRecord']).toBeUndefined();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('clears obsolete dossier, match, and braided channel state on same-tab URL change via ApplyVerb(GetPageContext) (ADV-13)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+        const channel = Reflect.get(panel, 'browserChannel') as {
+            ApplyVerb: (
+                verb: string,
+                args: Record<string, unknown>,
+                actor: 'user' | 'agent'
+            ) => Promise<{ Success: boolean; ErrorCode?: string; Result?: Record<string, unknown> }>;
+            UpdateBraidedContext: (ctx: {
+                PageSnapshot: BrowserPageStateSnapshot;
+                Matches: Array<{
+                    Anchor: { EntityName: string; RecordID: string; RecordDisplayName: string };
+                    Facets: Array<{ HeaderTitle: string; EntityName: string; TotalCount: number }>;
+                }>;
+            }) => void;
+        };
+
+        const page1Snap: BrowserPageStateSnapshot = {
+            Url: 'https://crm.example.com/customers/1',
+            Hostname: 'crm.example.com',
+            Title: 'Customer 1 - Acme Corp',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Customer 1 page text',
+            OpenGraph: { site_name: 'Customer 1' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'crm.example.com' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const page2Snap: BrowserPageStateSnapshot = {
+            ...page1Snap,
+            Url: 'https://crm.example.com/customers/2',
+            Title: 'Customer 2 - Globex Inc',
+            VisibleTextExcerpt: 'Customer 2 page text',
+            OpenGraph: { site_name: 'Customer 2' },
+        };
+
+        let currentPage = 1;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, url: currentPage === 1 ? page1Snap.Url : page2Snap.Url }]),
+                sendMessage: vi.fn(async () => (currentPage === 1 ? page1Snap : page2Snap)),
+            },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+            panel.MatchedEntityId = 'entity-cust-1';
+            channel.UpdateBraidedContext({
+                PageSnapshot: page1Snap,
+                Matches: [
+                    {
+                        Anchor: {
+                            EntityName: 'Customers',
+                            RecordID: 'cust-1',
+                            RecordDisplayName: 'Customer 1 - Acme Corp',
+                        },
+                        Facets: [],
+                    },
+                ],
+            });
+            expect(panel.PageDossier?.DisplayName).toBe('Customer 1');
+
+            // Navigate SAME tab 1 to a different URL on the same hostname
+            currentPage = 2;
+            const res = await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            expect(res.Success).toBe(true);
+            expect(panel.ActiveTabId).toBe(1);
+            expect(panel.PageSnapshot?.Url).toBe(page2Snap.Url);
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.MatchedEntityId).toBeNull();
+            expect(res.Result?.['braidedEntities']).toEqual([]);
+
+            const extra = panel.AgentAppContext.AdditionalContext;
+            expect((extra?.['ActiveBrowserTab'] as { Url?: string; Title?: string })?.Url).toBe(page2Snap.Url);
+            expect(extra?.['VisiblePageExcerpt']).toBe(page2Snap.VisibleTextExcerpt);
+            expect(extra?.['ExtractedPageSignals']).toBeUndefined();
+            expect(extra?.['MatchedMemberJunctionRecord']).toBeUndefined();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('publishes allowed server OAuth catalog on first discovery after entering a disallowed server under MDM (ADV-14)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.ManagedPolicy = {
+            AllowedServerUrls: ['https://allowed.example.com/graphql'],
+        };
+        panel.ConnectedServerUrl = 'https://disallowed.example.com/graphql';
+        panel.DiscoveredProviders = [
+            {
+                Name: 'Stale Prior Provider',
+                DisplayName: 'Stale Prior Provider',
+                Type: 'msal',
+                ClientId: 'stale-cid',
+            },
+        ];
+
+        const requestedUrls: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                requestedUrls.push(url);
+                if (url === 'https://allowed.example.com/auth/providers') {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            providers: [
+                                {
+                                    name: 'Allowed Okta',
+                                    driverClass: 'okta',
+                                    displayName: 'Allowed Okta SSO',
+                                    sequence: 1,
+                                    isDefault: true,
+                                    clientId: 'okta-allowed-cid',
+                                    issuer: 'https://allowed.okta.com',
+                                },
+                            ],
+                        }),
+                    };
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            })
+        );
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.ConnectedServerUrl).toBe('https://allowed.example.com/graphql');
+            expect(requestedUrls).toEqual(['https://allowed.example.com/auth/providers']);
+            expect(panel.DiscoveredProviders).toHaveLength(1);
+            expect(panel.DiscoveredProviders[0].Name).toBe('Allowed Okta');
+        } finally {
+            panel.ngOnDestroy();
             vi.unstubAllGlobals();
         }
     });
