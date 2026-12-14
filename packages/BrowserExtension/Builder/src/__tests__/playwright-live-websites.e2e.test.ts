@@ -1082,6 +1082,42 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
             });
 
             const sidePanelUrl = `chrome-extension://${extensionId}/sidepanel.html`;
+            // Simulate Chrome's native docked sidePanel in Playwright: when Playwright focuses sidePanelPage
+            // as a tab, present the live Wikipedia hostPage tab as the currentWindow active web tab.
+            await sidePanelPage.addInitScript((panelUrl: string) => {
+                const chromeGlobal = (globalThis as {
+                    chrome?: {
+                        tabs?: {
+                            query?: (
+                                queryInfo: { active?: boolean; currentWindow?: boolean },
+                                cb?: (tabs: Array<{ id?: number; url?: string; active?: boolean }>) => void
+                            ) => Promise<Array<{ id?: number; url?: string; active?: boolean }>> | void;
+                        };
+                    };
+                }).chrome;
+                const originalQuery = chromeGlobal?.tabs?.query?.bind(chromeGlobal.tabs);
+                if (!chromeGlobal?.tabs || !originalQuery) {
+                    return;
+                }
+                chromeGlobal.tabs.query = async (queryInfo) => {
+                    const results = (await originalQuery(queryInfo)) ?? [];
+                    if (
+                        queryInfo?.active &&
+                        queryInfo?.currentWindow &&
+                        !results.some((t) => typeof t.url === 'string' && /^https?:\/\//i.test(t.url)) &&
+                        results.some((t) => t.url === panelUrl)
+                    ) {
+                        const allTabs = (await originalQuery({ currentWindow: true })) ?? [];
+                        const webTab = allTabs.find(
+                            (t) => typeof t.url === 'string' && /^https?:\/\/en\.wikipedia\.org/i.test(t.url)
+                        );
+                        if (webTab) {
+                            return [{ ...webTab, active: true }];
+                        }
+                    }
+                    return results;
+                };
+            }, sidePanelUrl);
             await sidePanelPage.goto(sidePanelUrl, { waitUntil: 'domcontentloaded' });
             await sidePanelPage.waitForSelector('#mj-extension-sidepanel-root[data-ready="true"]', {
                 timeout: 15000,

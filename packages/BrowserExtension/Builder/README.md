@@ -72,6 +72,7 @@ For Chromium targets (`chrome`, `edge`), `ExtensionBrandBuilder` emits a valid `
 ### Store Metadata, White-Label OAuth & `brand-config.js`
 
 - Validates `PrivacyPolicyURL`, `SupportURL`, `HomepageURL`, `MinimumChromeVersion`, `HeaderLogoUrl`, `PortalDisplayName`, `PlatformDisplayName`, `OAuthProviders`, and `UseChromeIdentityRedirect` via Zod `ExtensionBrandProfileSchema`.
+- Copies validated extension-relative `HeaderLogoUrl` assets into unpacked builds and `.zip` archives (`BrandSourceDir`), while preserving `https://`, `http://`, `data:`, and `chrome-extension://` URLs.
 - Stamps `homepage_url` and `minimum_chrome_version` directly into `manifest.json` when configured.
-- Emits `brand-config.js` setting `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and imports `./brand-config.js` from `service-worker.js` so runtime metadata and version values stay brand-agnostic.
+- Emits `brand-config.js` setting `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and imports `./brand-config.js` from `service-worker.js` so runtime metadata, durable handoff acknowledgments, and version values stay brand-agnostic.
 

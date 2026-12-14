@@ -2066,9 +2066,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!raw) {
       return null;
     }
-    if (!raw.startsWith('/') && !raw.startsWith('.') && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw)) {
+    if (!raw.startsWith('/') && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw)) {
+      const normalizedRel = raw.replace(/^(?:\.\/)+/, '');
       const chromeApi = this.getChromeApi();
-      return chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL(raw) : `../${raw}`;
+      return chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL(normalizedRel) : `../${normalizedRel}`;
     }
     return raw;
   }

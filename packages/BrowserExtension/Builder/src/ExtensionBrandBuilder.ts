@@ -135,6 +135,8 @@ export interface SafariExtensionMetadata {
 export interface BuildBrandedExtensionOptions {
     /** Path to `mj-extension-brand.json` OR an in-memory `ExtensionBrandProfile` object. */
     BrandSource: string | ExtensionBrandProfile;
+    /** Optional base directory for resolving relative brand assets when passing an in-memory profile. */
+    BrandSourceDir?: string;
     /** Output root directory where `<BrandSlug>/` unpacked folder and `.zip` archive will be written. */
     OutputRootDir: string;
     /** Target browser engine (`'chrome'` default, `'edge'`, `'firefox'`, or `'safari'`). */
@@ -177,6 +179,8 @@ export interface BuildBrandedExtensionResult {
 export interface BuildMultiBrowserExtensionOptions {
     /** Path to `mj-extension-brand.json` OR an in-memory `ExtensionBrandProfile` object. */
     BrandSource: string | ExtensionBrandProfile;
+    /** Optional base directory for resolving relative brand assets when passing an in-memory profile. */
+    BrandSourceDir?: string;
     /** Output root directory where `<BrandSlug>/<browser>/` unpacked folders and `.zip` archives will be written. */
     OutputRootDir: string;
     /** Target browsers to compile (defaults to `profile.SupportedBrowsers ?? ['chrome', 'edge', 'firefox', 'safari']`). */
@@ -691,10 +695,11 @@ export class ExtensionBrandBuilder {
                 ? this.LoadBrandProfileFromFile(options.BrandSource)
                 : ValidateExtensionBrandProfile(options.BrandSource);
 
-        const brandSourceDir =
-            typeof options.BrandSource === 'string'
-                ? path.dirname(path.resolve(options.BrandSource))
-                : null;
+        const brandSourceDir = options.BrandSourceDir
+            ? path.resolve(options.BrandSourceDir)
+            : typeof options.BrandSource === 'string'
+              ? path.dirname(path.resolve(options.BrandSource))
+              : null;
 
         const outputRoot = path.resolve(options.OutputRootDir);
         const unpackedDir = options.IncludeBrowserSubdir
@@ -788,8 +793,9 @@ export class ExtensionBrandBuilder {
             'utf8'
         );
 
-        // 4. Copy or generate icons
+        // 4. Copy or generate icons and relative header logo assets
         this.ensureBrandIcons(unpackedDir, brandSourceDir, profile);
+        this.ensureHeaderLogoAsset(unpackedDir, brandSourceDir, profile);
 
         // 5. Create deterministic .zip archive if requested
         let zipPath: string | null = null;
@@ -832,10 +838,16 @@ export class ExtensionBrandBuilder {
                   ? profile.SupportedBrowsers
                   : ['chrome', 'edge', 'firefox', 'safari'];
 
+        const brandSourceDir =
+            typeof options.BrandSource === 'string'
+                ? path.dirname(path.resolve(options.BrandSource))
+                : undefined;
+
         const results = {} as Record<BrowserTarget, BuildBrandedExtensionResult>;
         for (const browser of browsers) {
             results[browser] = this.BuildBrandedExtension({
                 BrandSource: profile,
+                BrandSourceDir: brandSourceDir,
                 OutputRootDir: options.OutputRootDir,
                 TargetBrowser: browser,
                 IncludeBrowserSubdir: true,
@@ -929,6 +941,67 @@ export class ExtensionBrandBuilder {
                 fs.writeFileSync(targetPath, rasterized);
             }
         }
+    }
+
+    private ensureHeaderLogoAsset(
+        unpackedDir: string,
+        brandSourceDir: string | null,
+        profile: ExtensionBrandProfile
+    ): void {
+        const rawLogo = profile.HeaderLogoUrl?.trim();
+        if (!rawLogo) {
+            return;
+        }
+        if (/^(?:https?:|data:|chrome-extension:)/i.test(rawLogo)) {
+            return;
+        }
+        if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(rawLogo)) {
+            throw new Error(`BrandProfile.HeaderLogoUrl "${rawLogo}" uses an unsupported URI scheme.`);
+        }
+
+        const normalizedRel = rawLogo.replace(/^(?:\.\/)+/, '');
+        const segments = normalizedRel.split('/');
+        if (
+            !normalizedRel ||
+            rawLogo.startsWith('/') ||
+            rawLogo.includes('\\') ||
+            segments.some((seg) => seg === '' || seg === '.' || seg === '..')
+        ) {
+            throw new Error(
+                `BrandProfile.HeaderLogoUrl "${rawLogo}" must be a valid extension-relative path without path traversal.`
+            );
+        }
+
+        const targetPath = path.join(unpackedDir, ...segments);
+        if (!brandSourceDir) {
+            // Allow extension-relative assets already rasterized or copied into unpackedDir (e.g. icons/icon-32.png)
+            if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+                return;
+            }
+            throw new Error(
+                `BrandProfile.HeaderLogoUrl "${rawLogo}" cannot be packaged without a file-backed BrandSource directory.`
+            );
+        }
+
+        const resolvedBase = path.resolve(brandSourceDir);
+        const sourceAssetPath = path.resolve(resolvedBase, normalizedRel);
+        const relFromBase = path.relative(resolvedBase, sourceAssetPath);
+        if (relFromBase.startsWith('..') || path.isAbsolute(relFromBase)) {
+            throw new Error(
+                `BrandProfile.HeaderLogoUrl "${rawLogo}" resolves outside the brand source directory.`
+            );
+        }
+        if (fs.existsSync(sourceAssetPath) && fs.statSync(sourceAssetPath).isFile()) {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.copyFileSync(sourceAssetPath, targetPath);
+            return;
+        }
+        if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+            return;
+        }
+        throw new Error(
+            `BrandProfile.HeaderLogoUrl source asset not found: "${sourceAssetPath}".`
+        );
     }
 
     /**
@@ -1780,11 +1853,37 @@ function normalizeHandoffPayload(payload) {
   return Object.assign({}, payload || {}, { RunPrivacyMode: resolvedPrivacyMode });
 }
 
+async function persistOrDeliverHandoff(normalizedPayload) {
+  if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
+    await extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload });
+    return;
+  }
+  if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
+    await extApi.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedPayload });
+    return;
+  }
+  throw new Error('Extension handoff storage and runtime delivery are unavailable.');
+}
+
 if (extApi && extApi.runtime && extApi.runtime.onMessage) {
   extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
-      if (extApi.storage && extApi.storage.local) {
-        extApi.storage.local.set({ mj_ext_handoff_session: normalizeHandoffPayload(msg.Payload) }).catch(() => {});
+      if (extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
+        Promise.resolve(extApi.storage.local.set({ mj_ext_handoff_session: normalizeHandoffPayload(msg.Payload) }))
+          .then(() => {
+            if (typeof sendResponse === 'function') {
+              sendResponse({ Accepted: true });
+            }
+          })
+          .catch((err) => {
+            if (typeof sendResponse === 'function') {
+              sendResponse({
+                Accepted: false,
+                ErrorMessage: err && err.message ? String(err.message) : String(err)
+              });
+            }
+          });
+        return true;
       }
       return false;
     }
@@ -1837,18 +1936,42 @@ if (extApi && extApi.runtime && extApi.runtime.onMessageExternal) {
       return true;
     }
     if (msg && msg.Type === 'MJ_EXT_SESSION_HANDOFF') {
-      const normalizedPayload = normalizeHandoffPayload(msg.Payload);
-      if (extApi.storage && extApi.storage.local && msg.Payload) {
-        extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload }).catch(() => {});
+      if (!msg.Payload || typeof msg.Payload !== 'object') {
+        sendResponse({
+          Accepted: false,
+          ActiveTopology: 'topology-a-shared-daemon',
+          ZeroBlipGuaranteed: false,
+          ExtensionVersion: EXTENSION_VERSION,
+          BrandSlug: BRAND_SLUG,
+          ErrorMessage: 'Missing ExtensionSessionHandoffPayload in external message.'
+        });
+        return true;
       }
-      sendResponse({
-        Accepted: true,
-        ActiveTopology: normalizedPayload.Topology || 'topology-a-shared-daemon',
-        ZeroBlipGuaranteed: true,
-        ExtensionVersion: EXTENSION_VERSION,
-        BrandSlug: BRAND_SLUG,
-        RunPrivacyMode: normalizedPayload.RunPrivacyMode
-      });
+      const normalizedPayload = normalizeHandoffPayload(msg.Payload);
+      const activeTopology = normalizedPayload.Topology || 'topology-a-shared-daemon';
+      const zeroBlipGuaranteed = activeTopology === 'topology-a-shared-daemon';
+      persistOrDeliverHandoff(normalizedPayload)
+        .then(() => {
+          sendResponse({
+            Accepted: true,
+            ActiveTopology: activeTopology,
+            ZeroBlipGuaranteed: zeroBlipGuaranteed,
+            ExtensionVersion: EXTENSION_VERSION,
+            BrandSlug: BRAND_SLUG,
+            RunPrivacyMode: normalizedPayload.RunPrivacyMode
+          });
+        })
+        .catch((err) => {
+          sendResponse({
+            Accepted: false,
+            ActiveTopology: activeTopology,
+            ZeroBlipGuaranteed: false,
+            ExtensionVersion: EXTENSION_VERSION,
+            BrandSlug: BRAND_SLUG,
+            RunPrivacyMode: normalizedPayload.RunPrivacyMode,
+            ErrorMessage: err && err.message ? String(err.message) : String(err)
+          });
+        });
       return true;
     }
   });

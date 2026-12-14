@@ -230,6 +230,7 @@ export type ChromeRuntimeMessageListener = (
  * Strongly typed `chrome.runtime` Manifest V3 WebExtension API surface.
  */
 export interface ChromeRuntimeApi {
+  lastError?: { message?: string };
   getURL?: (path: string) => string;
   onMessage?: {
     addListener(callback: ChromeRuntimeMessageListener): void;

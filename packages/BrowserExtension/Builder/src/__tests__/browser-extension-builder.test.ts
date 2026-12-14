@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -414,7 +414,7 @@ describe('@memberjunction/browser-extension-builder', () => {
         }
     });
 
-    it('propagates RunPrivacyMode in stamped service-worker.js and content-script.js MJ_EXT_SESSION_HANDOFF acknowledgments (CR-6)', () => {
+    it('propagates RunPrivacyMode in stamped service-worker.js and content-script.js MJ_EXT_SESSION_HANDOFF acknowledgments (CR-6)', async () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr6-repro-'));
         try {
             const builder = new ExtensionBrandBuilder();
@@ -455,6 +455,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             ) => boolean;
             const externalListeners: ExtMessageListener[] = [];
             const runtimeListeners: ExtMessageListener[] = [];
+            let nextSetBehavior: ((items: Record<string, object>) => Promise<void>) | null = null;
             const vmContext = vm.createContext({
                 globalThis: {},
                 console,
@@ -467,6 +468,10 @@ describe('@memberjunction/browser-extension-builder', () => {
                     storage: {
                         local: {
                             set: async (items: Record<string, object>) => {
+                                if (nextSetBehavior) {
+                                    await nextSetBehavior(items);
+                                    return;
+                                }
                                 storedUpdates.push(items);
                             },
                         },
@@ -488,6 +493,9 @@ describe('@memberjunction/browser-extension-builder', () => {
                     ackDefault = res;
                 }
             );
+            await vi.waitFor(() => expect(ackDefault).not.toBeNull());
+            expect(ackDefault?.['Accepted']).toBe(true);
+            expect(ackDefault?.['ZeroBlipGuaranteed']).toBe(true);
             expect(ackDefault?.['RunPrivacyMode']).toBe('EphemeralPayload');
             expect((storedUpdates[0]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
                 'EphemeralPayload'
@@ -505,13 +513,22 @@ describe('@memberjunction/browser-extension-builder', () => {
             externalListeners[0](
                 {
                     Type: 'MJ_EXT_SESSION_HANDOFF',
-                    Payload: { SessionID: 's2', ConversationID: 'c2', RunPrivacyMode: 'Standard' },
+                    Payload: {
+                        SessionID: 's2',
+                        ConversationID: 'c2',
+                        Topology: 'topology-b-warm-resume',
+                        RunPrivacyMode: 'Standard',
+                    },
                 },
                 {},
                 (res) => {
                     ackExplicit = res;
                 }
             );
+            await vi.waitFor(() => expect(ackExplicit).not.toBeNull());
+            expect(ackExplicit?.['Accepted']).toBe(true);
+            expect(ackExplicit?.['ActiveTopology']).toBe('topology-b-warm-resume');
+            expect(ackExplicit?.['ZeroBlipGuaranteed']).toBe(false);
             expect(ackExplicit?.['RunPrivacyMode']).toBe('Standard');
             expect((storedUpdates[1]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
                 'Standard'
@@ -519,6 +536,164 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect((storedUpdates[2]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
                 'Standard'
             );
+
+            // Delayed storage write must delay ack until storage resolves
+            let releaseDelayedWrite!: () => void;
+            nextSetBehavior = (items) =>
+                new Promise<void>((resolve) => {
+                    releaseDelayedWrite = () => {
+                        storedUpdates.push(items);
+                        resolve();
+                    };
+                });
+            let delayedAck: Record<string, string | boolean> | null = null;
+            externalListeners[0](
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's3', ConversationID: 'c3', Topology: 'topology-a-shared-daemon' },
+                },
+                {},
+                (res) => {
+                    delayedAck = res;
+                }
+            );
+            await Promise.resolve();
+            expect(delayedAck).toBeNull();
+            releaseDelayedWrite();
+            await vi.waitFor(() => expect(delayedAck).not.toBeNull());
+            expect(delayedAck?.['Accepted']).toBe(true);
+
+            // Rejected storage write must return structured failure with ZeroBlipGuaranteed: false
+            nextSetBehavior = async () => {
+                throw new Error('QuotaExceededError');
+            };
+            let failedAck: Record<string, string | boolean> | null = null;
+            externalListeners[0](
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's4', ConversationID: 'c4', Topology: 'topology-a-shared-daemon' },
+                },
+                {},
+                (res) => {
+                    failedAck = res;
+                }
+            );
+            await vi.waitFor(() => expect(failedAck).not.toBeNull());
+            expect(failedAck?.['Accepted']).toBe(false);
+            expect(failedAck?.['ZeroBlipGuaranteed']).toBe(false);
+            expect(failedAck?.['ErrorMessage']).toContain('QuotaExceededError');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('packages relative HeaderLogoUrl assets into unpacked dir and ZIP, rejects missing/unsafe paths, and retains URL/data-URI logos (Finding 11)', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-header-logo-'));
+        try {
+            const brandDir = path.join(tmpDir, 'brand-src');
+            const outDir = path.join(tmpDir, 'out');
+            const logoRelPath = 'assets/logos/acme-mark.svg';
+            const logoFullPath = path.join(brandDir, logoRelPath);
+            fs.mkdirSync(path.dirname(logoFullPath), { recursive: true });
+            const svgBytes = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
+            fs.writeFileSync(logoFullPath, svgBytes, 'utf8');
+
+            const brandJsonPath = path.join(brandDir, 'mj-extension-brand.json');
+            const baseProfile = {
+                BrandSlug: 'logo-fixture',
+                BrandName: 'Logo Fixture Extension',
+                ShortName: 'LogoFix',
+                Version: '1.2.3',
+                Description: 'Fixture verifying relative HeaderLogoUrl asset packaging',
+                AssistantDisplayName: 'LogoFix',
+                Tagline: 'Logo Packaging Verification',
+                HeaderLogoUrl: logoRelPath,
+                DefaultControlBackend: 'content-script' as const,
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0f766e' },
+                Icons: {
+                    Icon16: 'icons/16.png',
+                    Icon32: 'icons/32.png',
+                    Icon48: 'icons/48.png',
+                    Icon128: 'icons/128.png',
+                },
+            };
+            fs.writeFileSync(brandJsonPath, JSON.stringify(baseProfile, null, 2), 'utf8');
+
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: brandJsonPath,
+                OutputRootDir: outDir,
+                TargetBrowser: 'chrome',
+                CreateZipArchive: true,
+            });
+
+            // 1. Unpacked directory contains the copied header logo at its relative path
+            const packagedLogoPath = path.join(built.UnpackedDir, logoRelPath);
+            expect(fs.existsSync(packagedLogoPath)).toBe(true);
+            expect(fs.readFileSync(packagedLogoPath, 'utf8')).toBe(svgBytes);
+
+            // 2. ZIP archive contains the exact relative path entry
+            expect(built.ZipPath).not.toBeNull();
+            const zipBuf = fs.readFileSync(built.ZipPath!);
+            expect(zipBuf.includes(Buffer.from(logoRelPath, 'utf8'))).toBe(true);
+
+            // 3. Multi-browser build from file path preserves brandSourceDir and packages the logo
+            const multiOut = path.join(tmpDir, 'multi-out');
+            const multi = builder.BuildMultiBrowserExtension({
+                BrandSource: brandJsonPath,
+                OutputRootDir: multiOut,
+                TargetBrowsers: ['chrome', 'firefox'],
+                CreateZipArchive: true,
+            });
+            expect(fs.existsSync(path.join(multi.chrome.UnpackedDir, logoRelPath))).toBe(true);
+            expect(fs.existsSync(path.join(multi.firefox.UnpackedDir, logoRelPath))).toBe(true);
+            expect(fs.readFileSync(multi.firefox.ZipPath!).includes(Buffer.from(logoRelPath, 'utf8'))).toBe(true);
+
+            // 4. Missing source asset throws an explicit packaging error
+            const missingJsonPath = path.join(brandDir, 'missing-logo.json');
+            fs.writeFileSync(
+                missingJsonPath,
+                JSON.stringify({ ...baseProfile, BrandSlug: 'missing-logo', HeaderLogoUrl: 'assets/missing.svg' }),
+                'utf8'
+            );
+            expect(() =>
+                builder.BuildBrandedExtension({
+                    BrandSource: missingJsonPath,
+                    OutputRootDir: outDir,
+                    CreateZipArchive: false,
+                })
+            ).toThrow(/not found/i);
+
+            // 5. Path traversal is rejected
+            const traversalJsonPath = path.join(brandDir, 'traversal-logo.json');
+            fs.writeFileSync(
+                traversalJsonPath,
+                JSON.stringify({ ...baseProfile, BrandSlug: 'traversal-logo', HeaderLogoUrl: '../outside.svg' }),
+                'utf8'
+            );
+            expect(() =>
+                builder.BuildBrandedExtension({
+                    BrandSource: traversalJsonPath,
+                    OutputRootDir: outDir,
+                    CreateZipArchive: false,
+                })
+            ).toThrow(/extension-relative/i);
+
+            // 6. Data-URI and HTTPS URL logos are retained without filesystem lookup
+            const dataUriBuilt = builder.BuildBrandedExtension({
+                BrandSource: {
+                    ...baseProfile,
+                    BrandSlug: 'data-uri-brand',
+                    HeaderLogoUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+                },
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            expect(dataUriBuilt.BrandProfile.HeaderLogoUrl).toBe('data:image/svg+xml;base64,PHN2Zy8+');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
