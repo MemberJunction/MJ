@@ -31,7 +31,8 @@ describe('RoleManagementComponent role members', () => {
   it('labels the roles MemberJunction ships as System and everything else as Custom', () => {
     const c = Object.create(RoleManagementComponent.prototype) as RoleManagementComponent;
     const label = (Name: string) => c.GetRoleTypeLabel({ Name } as Parameters<RoleManagementComponent['GetRoleTypeLabel']>[0]);
-    expect(['Developer', 'Integration', 'UI'].map(label)).toEqual(['System', 'System', 'System']);
+    const shipped = ['Developer', 'Integration', 'UI', 'System', 'Widget Guest', 'Magic Link Baseline', 'Feedback Reviewer', 'Support & Compliance'];
+    expect(shipped.map(label)).toEqual(shipped.map(() => 'System'));
     expect(['Administrator', 'User', 'Guest', 'Sales Manager'].map(label)).toEqual(['Custom', 'Custom', 'Custom', 'Custom']);
   });
 
