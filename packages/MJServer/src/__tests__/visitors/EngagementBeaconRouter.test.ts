@@ -20,6 +20,7 @@ import {
 } from '../../visitors/EngagementEventService.js';
 import {
     ENGAGEMENT_BEACON_MOUNT_PATH,
+    EngagementBeaconRouter,
     InMemorySlidingWindowRateLimiter,
     PUBLIC_ENDPOINT_KEY_HEADER,
     type PublicEdgePolicyRecord,
@@ -373,6 +374,31 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             const forgetJson = (await forgetRes.json()) as { visitorsErased: number; notesArchived: number };
             expect(forgetJson.visitorsErased).toBe(1);
             expect(forgetJson.notesArchived).toBe(2);
+        });
+    });
+
+    it('exposes EngagementBeaconRouter facade mounting through ApiRoute-compatible resolver with PublicEdgeGuard', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        const beaconRouter = new EngagementBeaconRouter({
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: rateLimiter,
+        });
+        const mountPath = beaconRouter.Mount(app, (subpath) => `/edge${subpath}`);
+        expect(mountPath).toBe(`/edge${EngagementBeaconRouter.MountPath}`);
+
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/edge/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View', PageURL: 'https://marketing.example.com/edge' }),
+            });
+            expect(res.status).toBe(202);
         });
     });
 });

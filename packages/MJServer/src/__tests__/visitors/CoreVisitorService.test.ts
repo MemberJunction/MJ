@@ -458,6 +458,11 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
 
         const storedSource = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => r.ID === earlyAnon.Visitor.ID);
         expect(storedSource?.MergedIntoVisitorID).toBe(laterKnown.Visitor.ID);
+        // Canonical principal is propagated onto source so 1-hop EngagementEvent LEFT JOIN Visitor
+        // queries immediately attribute pre-merge source events via COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)
+        expect(storedSource?.PrincipalEntityID).toBe('30000000-0000-0000-0000-000000000001');
+        expect(storedSource?.PrincipalRecordID).toBe('20000000-0000-0000-0000-000000000001');
+        expect(storedSource?.IdentityConfidence).toBe('Verified');
 
         // Following the merge chain from source cookie resolves to canonical target
         const resolved = await CoreVisitorService.Instance.FindVisitorByRawKey(
@@ -539,6 +544,20 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         );
         expect(afterForget.Success).toBe(false);
         expect(afterForget.Reason).toBe('visitor_erased');
+
+        // Merging into or from an erased visitor must also be refused to prevent GDPR re-hydration
+        const freshVisitor = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'post-forget-fresh-cookie', JurisdictionCode: 'US' },
+            harness.User,
+            harness.Provider,
+        );
+        const mergeIntoErased = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: freshVisitor.Visitor.ID, TargetVisitorID: canonical.Visitor.ID },
+            harness.User,
+            harness.Provider,
+        );
+        expect(mergeIntoErased.Success).toBe(false);
+        expect(mergeIntoErased.Reason).toBe('visitor_erased');
     });
 
     it('unifies realtimeWidget/visitorIdentity.ts onto CoreVisitorService SHA-256 VisitorKeyHash identity and GDPR erasure', async () => {
