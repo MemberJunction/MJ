@@ -103,6 +103,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
     private brandSlug = readRuntimeBrandConfig().BrandSlug ?? '';
     private defaultRunPrivacyMode: ExtensionRunPrivacyMode =
         readRuntimeBrandConfig().RunPrivacyMode ?? 'EphemeralPayload';
+    private handoffGeneration = 0;
 
     protected constructor() {
         super();
@@ -165,6 +166,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         VoiceTransportLive?: boolean;
         RunPrivacyMode?: ExtensionRunPrivacyMode;
     }): ExtensionDaemonSessionState {
+        this.handoffGeneration += 1;
         const privacyMode: ExtensionRunPrivacyMode = params.RunPrivacyMode ?? this.defaultRunPrivacyMode;
         const next: ExtensionDaemonSessionState = {
             Topology: 'topology-a-shared-daemon',
@@ -188,11 +190,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
     public async HandleExternalHandoffRequest(
         payload: ExtensionSessionHandoffPayload
     ): Promise<ExtensionSessionHandoffAck> {
-        if (this.sidePanelOpener) {
-            await this.sidePanelOpener.OpenSidePanel();
-        }
-
-        const current = this.CurrentState;
+        const generation = ++this.handoffGeneration;
         const runtimeConfig = readRuntimeBrandConfig();
         const effectiveBrandSlug = this.brandSlug || runtimeConfig.BrandSlug || '';
         const effectiveVersion = this.extensionVersion || runtimeConfig.Version || '';
@@ -201,6 +199,23 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
             ...payload,
             RunPrivacyMode: privacyMode,
         };
+
+        if (this.sidePanelOpener) {
+            await this.sidePanelOpener.OpenSidePanel();
+            if (generation !== this.handoffGeneration) {
+                return {
+                    Accepted: false,
+                    ActiveTopology: normalizedPayload.Topology,
+                    ZeroBlipGuaranteed: false,
+                    ExtensionVersion: effectiveVersion,
+                    BrandSlug: effectiveBrandSlug,
+                    RunPrivacyMode: privacyMode,
+                    ErrorMessage: 'Session handoff superseded by a newer request.',
+                };
+            }
+        }
+
+        const current = this.CurrentState;
 
         // Case 1: Topology A (0ms Zero-Blip Transition)
         // If the session is already running in the extension's shared daemon (or requested as Topology A),
@@ -237,6 +252,17 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         let resumedSessionId = normalizedPayload.SessionID;
         if (this.sidePanelOpener?.ResumeSessionWithContinuity) {
             const resumed = await this.sidePanelOpener.ResumeSessionWithContinuity(normalizedPayload);
+            if (generation !== this.handoffGeneration) {
+                return {
+                    Accepted: false,
+                    ActiveTopology: 'topology-b-warm-resume',
+                    ZeroBlipGuaranteed: false,
+                    ExtensionVersion: effectiveVersion,
+                    BrandSlug: effectiveBrandSlug,
+                    RunPrivacyMode: privacyMode,
+                    ErrorMessage: 'Session handoff superseded by a newer request.',
+                };
+            }
             resumedSessionId = resumed.NewSessionID;
         }
 
@@ -268,6 +294,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
      * Resets the daemon session state (used on session close or unit test teardown).
      */
     public Reset(): void {
+        this.handoffGeneration += 1;
         const runtimeConfig = readRuntimeBrandConfig();
         this.brandSlug = runtimeConfig.BrandSlug ?? '';
         this.extensionVersion = runtimeConfig.Version ?? '';

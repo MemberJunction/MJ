@@ -69,6 +69,7 @@ export class MJExtensionBridgeService {
     private readonly _isConnected$ = new BehaviorSubject<boolean>(false);
     private readonly _lastPing$ = new BehaviorSubject<ExtensionPingResponse | null>(null);
     private readonly _lastHandoffAck$ = new BehaviorSubject<ExtensionSessionHandoffAck | null>(null);
+    private handoffRequestSeq = 0;
 
     /**
      * Observable emitting `true` when a compatible MJ Browser Extension is detected and reachable.
@@ -152,6 +153,7 @@ export class MJExtensionBridgeService {
         extensionId: string,
         payload: ExtensionSessionHandoffPayload
     ): Promise<ExtensionSessionHandoffAck> {
+        const requestSeq = ++this.handoffRequestSeq;
         const effectivePayload: ExtensionSessionHandoffPayload = {
             ...payload,
             RunPrivacyMode: payload.RunPrivacyMode ?? 'EphemeralPayload',
@@ -161,7 +163,9 @@ export class MJExtensionBridgeService {
                 Type: 'MJ_EXT_SESSION_HANDOFF',
                 Payload: effectivePayload,
             });
-            this._lastHandoffAck$.next(ack);
+            if (requestSeq === this.handoffRequestSeq) {
+                this._lastHandoffAck$.next(ack);
+            }
             return ack;
         } catch (err) {
             const failedAck: ExtensionSessionHandoffAck = {
@@ -173,7 +177,9 @@ export class MJExtensionBridgeService {
                 RunPrivacyMode: effectivePayload.RunPrivacyMode,
                 ErrorMessage: err instanceof Error ? err.message : String(err),
             };
-            this._lastHandoffAck$.next(failedAck);
+            if (requestSeq === this.handoffRequestSeq) {
+                this._lastHandoffAck$.next(failedAck);
+            }
             return failedAck;
         }
     }

@@ -511,6 +511,75 @@ describe('@memberjunction/browser-extension-core', () => {
                 c.Reset();
             }
         });
+
+        it('discards delayed OpenSidePanel or ResumeSessionWithContinuity when superseded by StartTopologyASharedDaemon or Reset', async () => {
+            const c = ExtensionSessionHandoffCoordinator.Instance;
+            c.Reset();
+            let releaseOpen!: (opened: boolean) => void;
+            let releaseResume!: (result: { NewSessionID: string }) => void;
+            c.Configure({
+                SidePanelOpener: {
+                    OpenSidePanel: () =>
+                        new Promise<boolean>((resolve) => {
+                            releaseOpen = resolve;
+                        }),
+                    ResumeSessionWithContinuity: () =>
+                        new Promise<{ NewSessionID: string }>((resolve) => {
+                            releaseResume = resolve;
+                        }),
+                },
+            });
+            const common = { AgentID: 'agent', HostOrigin: 'https://example.org', ConversationID: 'conv' };
+            try {
+                // 1. Superseded during OpenSidePanel by StartTopologyASharedDaemon
+                const pendingOpen = c.HandleExternalHandoffRequest({
+                    ...common,
+                    SessionID: 'open-old',
+                    Topology: 'topology-b-warm-resume',
+                    RunPrivacyMode: 'Standard',
+                });
+                await Promise.resolve();
+                c.StartTopologyASharedDaemon({
+                    ...common,
+                    SessionID: 'daemon-new',
+                    RunPrivacyMode: 'EphemeralPayload',
+                });
+                releaseOpen(true);
+                const openAck = await pendingOpen;
+                expect(openAck.Accepted).toBe(false);
+                expect(c.CurrentState).toMatchObject({
+                    SessionID: 'daemon-new',
+                    RunPrivacyMode: 'EphemeralPayload',
+                });
+
+                // 2. Superseded during ResumeSessionWithContinuity by Reset()
+                c.Configure({
+                    SidePanelOpener: {
+                        OpenSidePanel: async () => true,
+                        ResumeSessionWithContinuity: () =>
+                            new Promise<{ NewSessionID: string }>((resolve) => {
+                                releaseResume = resolve;
+                            }),
+                    },
+                });
+                const pendingResume = c.HandleExternalHandoffRequest({
+                    ...common,
+                    SessionID: 'resume-before-reset',
+                    Topology: 'topology-b-warm-resume',
+                    RunPrivacyMode: 'Standard',
+                });
+                await Promise.resolve();
+                c.Reset();
+                releaseResume({ NewSessionID: 'stale-after-reset' });
+                const resumeAck = await pendingResume;
+                expect(resumeAck.Accepted).toBe(false);
+                expect(c.CurrentState.SessionID).toBeNull();
+                expect(c.CurrentState.RunPrivacyMode).toBe('EphemeralPayload');
+            } finally {
+                c.Configure({ SidePanelOpener: null });
+                c.Reset();
+            }
+        });
     });
 
     describe('BrowserContextEngine (2-Stage Batched RunViews Braiding, Extractors & Field Diffing)', () => {
