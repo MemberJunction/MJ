@@ -947,6 +947,28 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             controller.ApplyManagedPolicy({ LockedSupportPermissionCeiling: 'Disabled' });
             expect(await pending).toBeNull();
             expect(controller.LatestBraidedContext).toBeNull();
+
+            // Also verify SetExposure('none') and SetSupportPermissionLevel('Disabled') discard pending context
+            const controller2 = new ExtensionSidePanelController(WHITE_LABEL_PROFILE);
+            const pendingExposure = controller2.RefreshPageContext({
+                Url: 'https://example.org/exposure',
+                Hostname: 'example.org',
+                Title: 'Example Exposure',
+                ViewportWidth: 800,
+                ViewportHeight: 600,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'private-exposure',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            controller2.SetExposure('none');
+            expect(await pendingExposure).toBeNull();
+            expect(controller2.LatestBraidedContext).toBeNull();
         } finally {
             engine.Configure({ ContextRules: rules });
         }

@@ -43,6 +43,7 @@ export class ExtensionSidePanelController {
     private managedPolicy: EnterpriseManagedPolicy | null = null;
     private supportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+    private contextResolutionGeneration = 0;
 
     public constructor(brandProfile: ExtensionBrandProfile) {
         this.activeBrand = brandProfile;
@@ -81,16 +82,24 @@ export class ExtensionSidePanelController {
 
     /**
      * Resolve Multi-App Braided Context for a page state snapshot using `BrowserContextEngine.Instance`.
+     * Discards in-flight results if permission, exposure, or a newer refresh supersedes this request.
      */
     public async RefreshPageContext(
         snapshot: BrowserPageStateSnapshot
     ): Promise<BraidedPageContextPayload | null> {
-        if (this.SupportPermissionLevel === 'Disabled' || this.Channel.Exposure === 'none') {
-            this.latestContext = null;
-            this.Channel.ClearPageSnapshot();
+        const generation = ++this.contextResolutionGeneration;
+        if (this.isPerceptionSuppressed()) {
+            this.clearPerceptionState();
             return null;
         }
-        this.latestContext = await BrowserContextEngine.Instance.ResolveBraidedContext(snapshot);
+        const resolved = await BrowserContextEngine.Instance.ResolveBraidedContext(snapshot);
+        if (generation !== this.contextResolutionGeneration || this.isPerceptionSuppressed()) {
+            if (this.isPerceptionSuppressed()) {
+                this.clearPerceptionState();
+            }
+            return null;
+        }
+        this.latestContext = resolved;
         return this.latestContext;
     }
 
@@ -121,6 +130,7 @@ export class ExtensionSidePanelController {
                 );
             }
         }
+        this.contextResolutionGeneration += 1;
         this.managedPolicy = sanitizedPolicy;
         this.Channel.SetManagedPolicy(sanitizedPolicy);
         const resolution = this.cascade.Resolve({
@@ -139,9 +149,8 @@ export class ExtensionSidePanelController {
             UserRequestedLevel: this.supportPermissionLevel,
             OrgCeilingLevel: sanitizedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
-        if (this.supportPermissionLevel === 'Disabled' || resolution.EffectiveExposure === 'none') {
-            this.latestContext = null;
-            this.Channel.ClearPageSnapshot();
+        if (this.isPerceptionSuppressed()) {
+            this.clearPerceptionState();
         }
         return resolution;
     }
@@ -157,6 +166,7 @@ export class ExtensionSidePanelController {
      * Updates the user's {@link SupportPermissionLevel}, always clamped to any active MDM ceiling.
      */
     public SetSupportPermissionLevel(level: SupportPermissionLevel): SupportPermissionLevel {
+        this.contextResolutionGeneration += 1;
         const resolved = SupportPermissionLadder.Resolve({
             UserRequestedLevel: level,
             EnterpriseCeiling: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
@@ -166,9 +176,8 @@ export class ExtensionSidePanelController {
             UserRequestedLevel: this.supportPermissionLevel,
             OrgCeilingLevel: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
-        if (this.supportPermissionLevel === 'Disabled') {
-            this.latestContext = null;
-            this.Channel.ClearPageSnapshot();
+        if (this.isPerceptionSuppressed()) {
+            this.clearPerceptionState();
         }
         return this.supportPermissionLevel;
     }
@@ -178,11 +187,15 @@ export class ExtensionSidePanelController {
      * clamped to any active MDM `LockedExposureCeiling`.
      */
     public SetExposure(exposure: RealtimeChannelExposure): RealtimeChannelExposure {
+        this.contextResolutionGeneration += 1;
         const clamped = ControlModeCascade.ClampExposureToCeiling(
             exposure,
             this.managedPolicy?.LockedExposureCeiling
         );
         this.Channel.ApplyExposure({ User: clamped });
+        if (this.isPerceptionSuppressed()) {
+            this.clearPerceptionState();
+        }
         return this.Channel.Exposure;
     }
 
@@ -226,6 +239,15 @@ export class ExtensionSidePanelController {
      */
     public get HydratedTheme(): HydratedExtensionBrandTheme | null {
         return this.hydratedTheme;
+    }
+
+    private isPerceptionSuppressed(): boolean {
+        return this.SupportPermissionLevel === 'Disabled' || this.Channel.Exposure === 'none';
+    }
+
+    private clearPerceptionState(): void {
+        this.latestContext = null;
+        this.Channel.ClearPageSnapshot();
     }
 
     private escapeHtml(text: string): string {
