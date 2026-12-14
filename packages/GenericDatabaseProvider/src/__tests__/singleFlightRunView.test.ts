@@ -324,6 +324,96 @@ describe('GenericDatabaseProvider Single-Flight RunView Coalescing & Bounded Con
         }
     });
 
+    it('indexes distinct pending keys once and keeps a live execution check for every view', async () => {
+        const entity = createReadableEntity('Orders');
+        const resolveFilter = vi.spyOn(entity, 'GetEffectiveRowFilterWhereClause');
+        const provider = new SingleFlightTestProvider([entity]);
+        provider.SimulatedDelayMs = 0;
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        const views: RunViewParams[] = Array.from({ length: 52 }, (_, index) => ({
+            EntityName: entity.Name, ExtraFilter: `Idx=${index}`, ResultType: 'simple',
+        }));
+        const results = await provider.RunBatchViews<{ SQL: string }>(views, user);
+        expect(resolveFilter).toHaveBeenCalledTimes(views.length * 2 - 1);
+        expect(provider.ExecutedSQL).toHaveLength(views.length);
+        expect(provider.MaxActiveSQLCount).toBeLessThanOrEqual(8);
+        expect(results.map((r, i) => r.Results[0].SQL.includes(`Idx=${i}`))).not.toContain(false);
+    });
+
+    it('lets queued duplicates join later workers, with independent result objects', async () => {
+        const provider = new SingleFlightTestProvider([createReadableEntity('Orders')]);
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        GenericDatabaseProvider.MaxConcurrentViewsPerBatch = 1;
+        const params = [1, 2, 3, 2, 1].map((i): RunViewParams => ({ EntityName: 'Orders', ExtraFilter: `Idx=${i}` }));
+        const results = await provider.RunBatchViews<{ SQL: string }>(params, user);
+        expect(provider.ExecutedSQL).toHaveLength(3);
+        expect(provider.MaxActiveSQLCount).toBe(1);
+        expect(results[1].Results).toEqual(results[3].Results);
+        expect(results[1].Results[0]).not.toBe(results[3].Results[0]);
+    });
+
+    it('checks a queued match again after the caller edits the filter', async () => {
+        const provider = new SingleFlightTestProvider([createReadableEntity('Orders')]);
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        GenericDatabaseProvider.MaxConcurrentViewsPerBatch = 1;
+        const params = [1, 2, 2].map((i): RunViewParams => ({ EntityName: 'Orders', ExtraFilter: `Idx=${i}` }));
+        const pending = provider.RunBatchViews<{ SQL: string }>(params, user);
+        params[2].ExtraFilter = 'Idx=3';
+        const results = await pending;
+        expect(results[1].Results[0].SQL).toContain('Idx=2');
+        expect(results[2].Results[0].SQL).toContain('Idx=3');
+        expect(provider.MaxActiveSQLCount).toBe(1);
+        expect(provider.ExecutedSQL).toHaveLength(3);
+    });
+
+    it('indexes pending reads when an earlier transaction ends', async () => {
+        const provider = new SingleFlightTestProvider([createReadableEntity('Orders')]);
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        GenericDatabaseProvider.MaxConcurrentViewsPerBatch = 1;
+        const params = [1, 2, 2, 2].map((i): RunViewParams => ({ EntityName: 'Orders', ExtraFilter: `Idx=${i}` }));
+        provider.SimulatedInTransaction = true;
+        const pending = provider.RunBatchViews<{ SQL: string }>(params, user);
+        provider.SimulatedInTransaction = false;
+        const results = await pending;
+        expect(provider.ExecutedSQL).toHaveLength(2);
+        expect(provider.MaxActiveSQLCount).toBe(1);
+        expect(results[1].Results).toEqual(results[3].Results);
+        expect(results[1].Results[0]).not.toBe(results[3].Results[0]);
+    });
+
+    it('observes duplicate failures even when a worker rejects first', async () => {
+        class FailingProvider extends SingleFlightTestProvider {
+            protected override async runBatchedView<T>(): Promise<RunViewResult<T>> {
+                throw new Error('batch unavailable');
+            }
+            protected override hasInFlightSingleFlightView(): boolean { return true; }
+        }
+        GenericDatabaseProvider.MaxConcurrentViewsPerBatch = 1;
+        const provider = new FailingProvider([createReadableEntity('Orders')]);
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        await expect(provider.RunBatchViews([{ EntityName: 'Orders' }, { EntityName: 'Orders' }], user))
+            .rejects.toThrow('batch unavailable');
+        // Pass through the unhandled-rejection checkpoint before leaving this test.
+        await new Promise<void>(resolve => setImmediate(resolve));
+    });
+
+    it('preserves custom probes on every turn of a bounded batch', async () => {
+        class CustomProvider extends SingleFlightTestProvider {
+            public probes = 0;
+            protected override hasInFlightSingleFlightView(): boolean {
+                this.probes++;
+                return false;
+            }
+        }
+        const provider = new CustomProvider([createReadableEntity('Orders')]);
+        const user = new UserInfo(provider, { ID: 'user', Email: 'user@example.test' });
+        GenericDatabaseProvider.MaxConcurrentViewsPerBatch = 1;
+        const params = [1, 2, 2].map((i): RunViewParams => ({ EntityName: 'Orders', ExtraFilter: `Idx=${i}` }));
+        await provider.RunBatchViews(params, user);
+        expect(provider.probes).toBe(3);
+        expect(provider.ExecutedSQL).toHaveLength(3);
+    });
+
     it('isolates single-flight keys by TimeZone and omits the tz segment when no TimeZone is supplied', async () => {
         const entities = [createReadableEntity('Orders')];
         const provider = new SingleFlightTestProvider(entities, 'shared-conn-tz');
