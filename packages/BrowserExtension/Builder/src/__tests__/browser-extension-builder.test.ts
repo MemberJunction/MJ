@@ -448,7 +448,7 @@ describe('@memberjunction/browser-extension-builder', () => {
         }
     });
 
-    it('requests Chromium identity for identity-based OAuth', () => {
+    it('requests Chromium identity for identity-based OAuth and omits it for configured non-identity fallback', () => {
         const builder = new ExtensionBrandBuilder();
         const profile = builder.LoadBrandProfileFromMetadata({
             MetadataDir: REPO_METADATA_DIR,
@@ -458,6 +458,9 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(builder.StampManifest({ ...profile, UseChromeIdentityRedirect: true }, target).permissions).toContain(
                 'identity'
             );
+            expect(
+                builder.StampManifest({ ...profile, UseChromeIdentityRedirect: false }, target).permissions
+            ).not.toContain('identity');
         }
     });
 });

@@ -585,13 +585,17 @@ export class ExtensionBrandBuilder {
         }
 
         // Default: Chromium MV3 ('chrome' and 'edge')
+        const chromiumPermissions = ['sidePanel', 'activeTab', 'scripting', 'storage', 'offscreen', 'tabs'];
+        if (validated.UseChromeIdentityRedirect !== false) {
+            chromiumPermissions.push('identity');
+        }
         const manifest: StampedExtensionManifest = {
             manifest_version: 3,
             name: validated.BrandName,
             short_name: validated.ShortName,
             version: validated.Version,
             description: validated.Description,
-            permissions: ['sidePanel', 'activeTab', 'scripting', 'storage', 'offscreen', 'tabs'],
+            permissions: chromiumPermissions,
             host_permissions: [...validated.HostPermissions],
             background: {
                 service_worker: 'service-worker.js',

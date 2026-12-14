@@ -10,7 +10,8 @@
     "scripting",
     "storage",
     "offscreen",
-    "tabs"
+    "tabs",
+    "identity"
   ],
   "optional_permissions": [
     "debugger"
