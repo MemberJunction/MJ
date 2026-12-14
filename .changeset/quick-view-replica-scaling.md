@@ -33,3 +33,5 @@ Reduce live dataset status traffic by applying the definition timestamp floor af
 Use the native message snapshot for warm browser storage reads. Retain separate copies for custom senders and check for decorated port methods. Prefer decoded rows when text expansion can overwhelm the savings from compact tuples.
 
 Batch eligible dataset cache lookups through the existing cache API. Retain the single-slot path and fetch only missing items from SQL.
+
+Use native snapshots for outbound tab messages and share one isolated storage read among waiters. Limit duplicate-write checks to confirmed resident values. Preserve binary edits, retry failed writes and keep delayed reads from replacing newer data.

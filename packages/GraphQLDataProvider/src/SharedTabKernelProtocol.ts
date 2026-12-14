@@ -406,6 +406,9 @@ export interface KernelRunViewCompleteMessage {
     ErrorMessage?: string;
 }
 
+/** A response from the authoritative worker, distinct from losing the transport. */
+export class KernelStorageOperationError extends Error {}
+
 export interface KernelStorageRequestMessage {
     Type: 'kernel_storage_request';
     RequestId: string;
@@ -526,6 +529,32 @@ function getNativePostMessage(): MessagePort['postMessage'] | undefined {
 }
 const nativePostMessage = getNativePostMessage();
 
+function postNativeSnapshot(port: TabPortLike, message: KernelHostToClientMessage | KernelClientToHostMessage): boolean {
+    const nativePort = nativeSenders.get(port.PostMessage);
+    if (nativePort && nativePostMessage && nativePort.postMessage === nativePostMessage) {
+        try {
+            // postMessage synchronously snapshots the payload without transferring ownership.
+            nativePostMessage.call(nativePort, message);
+            return true;
+        } catch (err) {
+            // A custom owner may have supplied a proxy. Keep CloneKernelValue's
+            // recursive fallback for values the platform cannot clone directly.
+            if (!err || typeof err !== 'object' || !('name' in err) || err.name !== 'DataCloneError') throw err;
+        }
+    }
+    return false;
+}
+
+/** Snapshot the caller's data before a custom transport can retain it. */
+export function PostKernelClientMessage(port: TabPortLike, message: KernelRunViewCompleteMessage | KernelStorageRequestMessage): void {
+    if (postNativeSnapshot(port, message)) return;
+    if (message.Type === 'kernel_rv_complete') {
+        port.PostMessage({ ...message, EntityNames: [...message.EntityNames], Data: CloneKernelValue(message.Data) });
+    } else {
+        port.PostMessage({ ...message, Keys: message.Keys?.slice(), Value: CloneKernelValue(message.Value) });
+    }
+}
+
 /** Protect host-owned view and storage values at the last send boundary. */
 export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToClientMessage): void {
     const view = message.Type === 'kernel_rv_acquire_ack' && 'Data' in message;
@@ -535,18 +564,7 @@ export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToCl
         return;
     }
 
-    const nativePort = nativeSenders.get(port.PostMessage);
-    if (nativePort && nativePostMessage && nativePort.postMessage === nativePostMessage) {
-        try {
-            // postMessage synchronously snapshots the payload without transferring ownership.
-            nativePostMessage.call(nativePort, message);
-            return;
-        } catch (err) {
-            // A custom owner may have supplied a proxy. Keep CloneKernelValue's
-            // recursive fallback for values the platform cannot clone directly.
-            if (!err || typeof err !== 'object' || !('name' in err) || err.name !== 'DataCloneError') throw err;
-        }
-    }
+    if (postNativeSnapshot(port, message)) return;
     if (message.Type === 'kernel_rv_acquire_ack') {
         port.PostMessage({ ...message, Data: CloneKernelValue(message.Data) });
     } else {

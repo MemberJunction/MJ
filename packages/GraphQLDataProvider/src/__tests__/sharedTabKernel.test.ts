@@ -20,11 +20,13 @@ import {
     GraphQLDataProvider,
     GraphQLProviderConfigData,
 } from '../graphQLDataProvider';
+import { SharedTabKernelStorageProvider } from '../SharedTabKernelStorageProvider';
 import {
     SharedTabKernelHost,
 } from '../SharedTabKernelHost';
 import {
     PostKernelHostMessage,
+    PostKernelClientMessage,
     WrapNativeMessagePortForKernel,
     type KernelRunViewAcquireAckMessage,
 } from '../SharedTabKernelProtocol';
@@ -1012,6 +1014,37 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
 
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─
 
+    it.each(['native', 'structural', 'decorated wrapper', 'decorated port'])('snapshots outgoing storage and view data on a %s sender', async kind => {
+        const { port1, port2 } = new MessageChannel();
+        const delivered: object[] = [];
+        const capture = (message: object) => { delivered.push(message); };
+        const port = WrapNativeMessagePortForKernel(kind === 'structural' ? { postMessage: capture } : port1);
+        const clone = vi.spyOn(globalThis, 'structuredClone');
+        try {
+            port2.onmessage = event => capture(event.data);
+            if (kind === 'decorated wrapper') port.PostMessage = capture;
+            if (kind === 'decorated port') port1.postMessage = capture;
+            const common = { RequestId: 'req', ScopeKey: 'scope', TabId: 'tab' };
+            const data = { rows: [{ id: 1 }] };
+            const names = ['x'];
+            PostKernelClientMessage(port, { ...common, Type: 'kernel_storage_request', Operation: 'set_item', Keys: names, Value: data });
+            PostKernelClientMessage(port, {
+                ...common, Type: 'kernel_rv_complete', EntityNames: names, Data: data,
+                CacheKey: 'k', AllowL1Write: true, Epoch: 0, Success: true,
+            });
+            if (kind === 'native') expect(clone).not.toHaveBeenCalledWith(data);
+            data.rows[0].id = 2;
+            names.push('changed');
+            if (kind === 'native') await vi.waitFor(() => expect(delivered).toHaveLength(2));
+            expect(delivered[0]).toMatchObject({ Value: { rows: [{ id: 1 }] }, Keys: ['x'] });
+            expect(delivered[1]).toMatchObject({ Data: { rows: [{ id: 1 }] }, EntityNames: ['x'] });
+        } finally {
+            clone.mockRestore();
+            port1.close();
+            port2.close();
+        }
+    });
+
     function resultReply() {
         return {
             Type: 'kernel_rv_acquire_ack', Outcome: 'l1_hit', ScopeKey: 'test', RequestId: 'hit',
@@ -1861,6 +1894,155 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(stats!.StorageL1HitCount).toBeGreaterThanOrEqual(9);
         expect(stats!.StorageCoalescedReadCount).toBeGreaterThanOrEqual(1);
         expect(stats!.StorageIdbDeduplicatedWriteCount).toBe(9);
+    });
+
+    async function openStorageTab(storage: InstrumentedStorageProvider, maxEntries = 8) {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => storage,
+            StorageL1MaxEntries: maxEntries,
+        });
+        hostsToDispose.push(host);
+        const tab = createTestTabProvider({ sessionId: 'storage-writer', kernelEnv: createKernelWorkerEnv(host) });
+        providersToDispose.push(tab);
+        tab.SubscribeToCacheInvalidation();
+        const client = tab.SharedTabKernel!;
+        await client.WaitUntilReady();
+        return client;
+    }
+
+    it('persists differences that a sampled content digest cannot distinguish', async () => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage);
+        const bytes = new Uint8Array(128);
+        const changed = bytes.slice();
+        changed[1] = 42;
+        const cases = [
+            [bytes, changed],
+            [bytes.buffer, changed.buffer],
+            [{ id: BigInt(1) }, { id: BigInt(2) }],
+            [{ a: undefined }, {}],
+            [[undefined], new Array(1)],
+            [{ n: 0 }, { n: -0 }],
+        ];
+        for (const [index, values] of cases.entries()) {
+            const Key = 'item-' + index;
+            for (const Value of values) await client.SendStorageRequest('set_item', { Key, Value });
+            expect(await storage.GetItem(Key)).toStrictEqual(values[1]);
+        }
+        expect(storage.PhysicalWrites).toEqual(2 * cases.length);
+    });
+
+    it('deduplicates only confirmed identical resident writes, including after a failed write', async () => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage, 1);
+        const write = (n: number) => client.SendStorageRequest('set_item', {
+            Key: 'one', Value: { rows: [{ n, created: new Date(1234) }] },
+        });
+        await Promise.all([write(1), write(1)]);
+        expect(storage.PhysicalWrites).toBe(1);
+        vi.spyOn(storage, 'SetItem').mockRejectedValueOnce(new Error('disk full'));
+        await expect(write(2)).rejects.toThrow('disk full');
+        const read = await client.SendStorageRequest('get_item', { Key: 'one' });
+        expect(read.Value).toEqual({ rows: [{ n: 1, created: new Date(1234) }] });
+        await write(2);
+        expect(storage.PhysicalWrites).toBe(2);
+        await client.SendStorageRequest('set_item', { Key: 'two', Value: 1 });
+        // A different writer can change backing storage after eviction.
+        await storage.SetItem('one', 'other');
+        await write(2);
+        expect(storage.PhysicalWrites).toBe(5);
+        expect(await storage.GetItem('one')).toEqual({ rows: [{ n: 2, created: new Date(1234) }] });
+    });
+
+    it('does not replay a rejected worker mutation outside the queue while newer writes proceed', async () => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage);
+        const fallback = new InstrumentedStorageProvider();
+        const proxy = new SharedTabKernelStorageProvider(() => client, () => fallback);
+        vi.spyOn(storage, 'SetItem').mockRejectedValueOnce(new Error('write failed'));
+        const failed = expect(proxy.SetObject('key', 'old')).rejects.toThrow('write failed');
+        await Promise.all([failed, proxy.SetItem('key', 'new')]);
+        expect(fallback.PhysicalWrites).toBe(0);
+        expect(await storage.GetItem('key')).toBe('new');
+        vi.spyOn(storage, 'Remove').mockRejectedValueOnce(new Error('remove failed'));
+        await expect(proxy.Remove('key')).rejects.toThrow('remove failed');
+        expect(fallback.PhysicalRemoves).toBe(0);
+        vi.spyOn(client, 'SendStorageRequest').mockRejectedValueOnce(new Error('disconnected'));
+        await proxy.SetItem('offline', 42);
+        expect(await fallback.GetItem('offline')).toBe(42);
+    });
+
+    it.each(['get_item', 'get_items'] as const)('does not let a late %s replace a newer write', async operation => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const single = vi.spyOn(storage, 'GetItem').mockReturnValueOnce(gate.then(() => 'old'));
+        const batch = vi.spyOn(storage, 'GetItems').mockReturnValueOnce(gate.then(() => new Map([['key', 'old']])));
+        const pending = client.SendStorageRequest(operation, { Key: 'key', Keys: ['key'] });
+        await vi.waitFor(() => expect(operation === 'get_item' ? single : batch).toHaveBeenCalled());
+        await client.SendStorageRequest('set_item', { Key: 'key', Value: 'new' });
+        release();
+        await pending;
+        expect((await client.SendStorageRequest('get_item', { Key: 'key' })).Value).toBe('new');
+    });
+
+    it.each(['remove', 'clear_category'] as const)('orders %s with writes and keeps distinct categories independent', async operation => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage);
+        const target = { Key: 'b::c', Category: 'a' };
+        const separate = { Key: 'c', Category: 'a::b' };
+        await client.SendStorageRequest('set_item', { ...target, Value: 'first' });
+        await client.SendStorageRequest('set_item', { ...separate, Value: 'other' });
+        expect((await client.SendStorageRequest('get_item', target)).Value).toEqual('first');
+
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const save = storage.SetItem.bind(storage);
+        const write = vi.spyOn(storage, 'SetItem').mockImplementationOnce(async (key, value, category) => {
+            await gate;
+            await save(key, value, category);
+        });
+        const slow = client.SendStorageRequest('set_item', { ...target, Value: 'second' });
+        await vi.waitFor(() => expect(write).toHaveBeenCalled());
+        const remove = client.SendStorageRequest(operation, target);
+        await client.SendStorageRequest('set_item', { ...separate, Value: 'other2' });
+        release();
+        await Promise.all([slow, remove]);
+        expect((await client.SendStorageRequest('get_item', target)).Value).toBeNull();
+        expect((await client.SendStorageRequest('get_item', separate)).Value).toBe('other2');
+        await client.SendStorageRequest('set_item', { ...target, Value: 'second' });
+        expect(await storage.GetItem(target.Key, target.Category)).toBe('second');
+    });
+
+    it.each([0, 4])('isolates cold keys and coalesced waiters from a sharing provider at L1 capacity %i', async capacity => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage, capacity);
+        const shared = { version: 1 };
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const batch = vi.spyOn(storage, 'GetItems').mockReturnValueOnce(gate.then(() => new Map([['a', shared], ['b', shared]])));
+        const first = client.SendStorageRequest('get_items', { Keys: ['a', 'b'] });
+        await vi.waitFor(() => expect(batch).toHaveBeenCalled());
+        const second = client.SendStorageRequest('get_item', { Key: 'a' });
+        await vi.waitFor(async () => expect((await client.GetKernelStats())?.StorageCoalescedReadCount).toBe(1));
+        release();
+        const [result, waiter] = await Promise.all([first, second]);
+        const a = result.Items![0][1] as typeof shared;
+        a.version++;
+        expect(result.Items![1][1]).toEqual({ version: 1 });
+        expect(waiter.Value).toEqual({ version: 1 });
+        expect(shared.version).toBe(1);
+        shared.version = 3;
+        if (capacity) expect((await client.SendStorageRequest('get_item', { Key: 'a' })).Value).toEqual({ version: 1 });
+    });
+
+    it('touches identical writes without retaining signatures for evicted keys', async () => {
+        const storage = new InstrumentedStorageProvider();
+        const client = await openStorageTab(storage, 2);
+        for (const Key of ['a', 'b', 'a', 'c', 'a', 'b']) await client.SendStorageRequest('set_item', { Key, Value: 'v' });
+        expect(storage.PhysicalWrites).toBe(4);
     });
 
     it('drops and replaces a stale-schema RunView slot immediately via LocalCacheManager without a 60s write hold', async () => {

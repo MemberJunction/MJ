@@ -118,9 +118,15 @@ interface CatchUpInFlightState {
     Resolve: () => void;
 }
 
+interface StorageCacheEntry {
+    Value: unknown;
+    Written: boolean;
+}
+
 interface StorageCacheBucket {
-    StorageL1: Map<string, unknown>;
-    StorageWriteSignatures: Map<string, string>;
+    NativeStorage?: BrowserIndexedDBStorageProvider;
+    StorageL1: Map<string, StorageCacheEntry>;
+    CategoryClears: Map<string, Promise<void>>;
     InFlightStorageReads: Map<string, Promise<unknown>>;
     StorageWriteQueues: Map<string, Promise<void>>;
 }
@@ -172,7 +178,41 @@ function normalizeEntityName(entityName: string): string {
 }
 
 /**
- * Computes a fast, deterministic, dependency-free 64-bit FNV-1a digest for storage write deduplication.
+ * Compare private structured-clone snapshots only. An alias, cycle or specialized object
+ * makes us write through. Keys include array holes implicitly and must keep their order.
+ */
+function equalStorageSnapshots(left: unknown, right: unknown, seen?: WeakSet<object>): boolean {
+    if (left === null || typeof left !== 'object') return Object.is(left, right);
+    if (right === null || typeof right !== 'object') return false;
+
+    const prototype = Object.getPrototypeOf(left);
+    if (prototype !== Object.getPrototypeOf(right)) return false;
+    const visited = seen ?? new WeakSet<object>();
+    if (visited.has(left) || visited.has(right)) return false;
+    visited.add(left);
+    visited.add(right);
+
+    if (left instanceof Date && right instanceof Date) return Object.is(left.getTime(), right.getTime());
+    if (Array.isArray(left)) {
+        if (!Array.isArray(right) || left.length !== right.length) return false;
+    } else if (prototype !== Object.prototype && prototype !== null) {
+        return false;
+    }
+
+    const keys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (keys.length !== rightKeys.length) return false;
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k !== rightKeys[i] || !equalStorageSnapshots(a[k], b[k], visited)) return false;
+    }
+    return true;
+}
+
+/**
+ * Legacy content hint. This samples binary data and cannot establish write equality.
  */
 export function ComputeKernelContentDigest(value: unknown): string {
     let h1 = 0x811c9dc5;
@@ -1798,8 +1838,10 @@ export class SharedTabKernelHost {
         let bucket = this._storageBuckets.get(storage);
         if (!bucket) {
             bucket = {
+                NativeStorage: storage === this._sharedBrowserStorage && storage instanceof BrowserIndexedDBStorageProvider
+                    ? storage : undefined,
                 StorageL1: new Map(),
-                StorageWriteSignatures: new Map(),
+                CategoryClears: new Map(),
                 InFlightStorageReads: new Map(),
                 StorageWriteQueues: new Map(),
             };
@@ -1808,11 +1850,25 @@ export class SharedTabKernelHost {
         return bucket;
     }
 
-    private makeStorageL1Key(category: string | undefined, key: string): string {
-        return `${category || 'default'}::${key}`;
+    private storageAddress(bucket: StorageCacheBucket, category?: string): { Store: string; Prefix: string } {
+        // A native clear of the default IDB store also removes custom categories.
+        // A clear of just one custom prefix leaves its siblings intact.
+        if (bucket.NativeStorage) return bucket.NativeStorage.GetStorageAddress(category);
+        const name = category || 'default';
+        return { Store: String(name.length) + ':' + name, Prefix: '' };
     }
 
-    private setStorageL1Value(bucket: StorageCacheBucket, l1Key: string, value: unknown): void {
+    private makeStorageL1Key(bucket: StorageCacheBucket, category: string | undefined, key: string): string {
+        const address = this.storageAddress(bucket, category);
+        return address.Store + ':' + address.Prefix + key;
+    }
+
+    private touchStorageL1(bucket: StorageCacheBucket, l1Key: string, entry: StorageCacheEntry): void {
+        bucket.StorageL1.delete(l1Key);
+        bucket.StorageL1.set(l1Key, entry);
+    }
+
+    private setStorageL1Value(bucket: StorageCacheBucket, l1Key: string, value: unknown, written = false): void {
         if (this._storageL1MaxEntries <= 0) {
             return;
         }
@@ -1827,7 +1883,7 @@ export class SharedTabKernelHost {
                 break;
             }
         }
-        bucket.StorageL1.set(l1Key, CloneKernelValue(value));
+        bucket.StorageL1.set(l1Key, { Value: value, Written: written });
     }
 
     private async handleStorageRequest(msg: KernelStorageRequestMessage): Promise<void> {
@@ -1880,10 +1936,15 @@ export class SharedTabKernelHost {
                 }
                 case 'remove': {
                     const key = msg.Key ?? '';
-                    const l1Key = this.makeStorageL1Key(category, key);
-                    bucket.StorageL1.delete(l1Key);
-                    bucket.StorageWriteSignatures.delete(l1Key);
-                    await storage.Remove(key, category);
+                    const l1Key = this.makeStorageL1Key(bucket, category, key);
+                    await this.queueStorageChange(bucket, category, l1Key, async () => {
+                        try {
+                            await storage.Remove(key, category);
+                        } finally {
+                            bucket.InFlightStorageReads.delete(l1Key);
+                            bucket.StorageL1.delete(l1Key);
+                        }
+                    });
                     this.sendToPort(tab.Port, {
                         Type: 'kernel_storage_response',
                         RequestId: msg.RequestId,
@@ -1894,18 +1955,7 @@ export class SharedTabKernelHost {
                 }
                 case 'clear_category': {
                     const cat = category || 'default';
-                    const prefix = `${cat}::`;
-                    for (const k of Array.from(bucket.StorageL1.keys())) {
-                        if (k.startsWith(prefix)) {
-                            bucket.StorageL1.delete(k);
-                        }
-                    }
-                    for (const k of Array.from(bucket.StorageWriteSignatures.keys())) {
-                        if (k.startsWith(prefix)) {
-                            bucket.StorageWriteSignatures.delete(k);
-                        }
-                    }
-                    await storage.ClearCategory(cat);
+                    await this.clearStorageCategory(bucket, storage, cat);
                     this.sendToPort(tab.Port, {
                         Type: 'kernel_storage_response',
                         RequestId: msg.RequestId,
@@ -1944,41 +1994,44 @@ export class SharedTabKernelHost {
         key: string,
         category?: string
     ): Promise<unknown> {
-        const l1Key = this.makeStorageL1Key(category, key);
-        if (bucket.StorageL1.has(l1Key)) {
-            const hit = bucket.StorageL1.get(l1Key);
-            bucket.StorageL1.delete(l1Key);
-            bucket.StorageL1.set(l1Key, hit);
+        const l1Key = this.makeStorageL1Key(bucket, category, key);
+        const hit = bucket.StorageL1.get(l1Key);
+        if (hit) {
+            this.touchStorageL1(bucket, l1Key, hit);
             this._stats.StorageL1HitCount++;
             // PostKernelHostMessage isolates this cache-owned value on delivery.
-            return hit;
+            return hit.Value;
         }
 
         const inflight = bucket.InFlightStorageReads.get(l1Key);
         if (inflight) {
             this._stats.StorageCoalescedReadCount++;
-            const val = await inflight;
-            return CloneKernelValue(val);
+            return inflight;
         }
 
-        const readPromise = (async () => {
-            this._stats.StorageIdbReadCount++;
-            const val = await storage.GetItem(key, category);
-            if (val !== null && val !== undefined) {
-                this.setStorageL1Value(bucket, l1Key, val);
-            }
-            return val;
-        })();
+        this._stats.StorageIdbReadCount++;
+        return this.trackStorageRead(bucket, l1Key, storage.GetItem(key, category));
+    }
 
-        bucket.InFlightStorageReads.set(l1Key, readPromise);
-        try {
-            const val = await readPromise;
-            return CloneKernelValue(val);
-        } finally {
-            if (bucket.InFlightStorageReads.get(l1Key) === readPromise) {
-                bucket.InFlightStorageReads.delete(l1Key);
+    /** One private snapshot per key. Only the sender may copy it out to a caller. */
+    private trackStorageRead(
+        bucket: StorageCacheBucket,
+        l1Key: string,
+        read: Promise<unknown>
+    ): Promise<unknown> {
+        const pending = read.then(value => {
+            // A native IDB read returns an independent structured clone. A custom provider
+            // may alias two keys or retain its original, even with worker L1 disabled.
+            const snapshot = bucket.NativeStorage ? value : CloneKernelValue(value);
+            if (snapshot != null && bucket.InFlightStorageReads.get(l1Key) === pending) {
+                this.setStorageL1Value(bucket, l1Key, snapshot);
             }
-        }
+            return snapshot;
+        }).finally(() => {
+            if (bucket.InFlightStorageReads.get(l1Key) === pending) bucket.InFlightStorageReads.delete(l1Key);
+        });
+        bucket.InFlightStorageReads.set(l1Key, pending);
+        return pending;
     }
 
     private async readBatchStorageItems(
@@ -1997,14 +2050,13 @@ export class SharedTabKernelHost {
         const inflightWaiters: Array<{ Key: string; Promise: Promise<unknown> }> = [];
 
         for (const k of uniqueKeys) {
-            const l1Key = this.makeStorageL1Key(category, k);
-            if (bucket.StorageL1.has(l1Key)) {
-                const hit = bucket.StorageL1.get(l1Key);
-                bucket.StorageL1.delete(l1Key);
-                bucket.StorageL1.set(l1Key, hit);
+            const l1Key = this.makeStorageL1Key(bucket, category, k);
+            const hit = bucket.StorageL1.get(l1Key);
+            if (hit) {
+                this.touchStorageL1(bucket, l1Key, hit);
                 this._stats.StorageL1HitCount++;
                 // The final sender snapshots each warm L1 hit.
-                out.set(k, hit);
+                out.set(k, hit.Value);
             } else {
                 const inflight = bucket.InFlightStorageReads.get(l1Key);
                 if (inflight) {
@@ -2016,48 +2068,25 @@ export class SharedTabKernelHost {
             }
         }
 
-        let batchReadPromise: Promise<Map<string, unknown>> | null = null;
+        if (missingKeys.length === 0 && inflightWaiters.length === 0) return out;
+        const reads: typeof inflightWaiters = [];
         if (missingKeys.length > 0) {
-            batchReadPromise = (async () => {
-                this._stats.StorageIdbReadCount++;
-                const fetched = await storage.GetItems(missingKeys, category);
-                for (const k of missingKeys) {
-                    const val = fetched.get(k) ?? null;
-                    if (val !== null && val !== undefined) {
-                        this.setStorageL1Value(bucket, this.makeStorageL1Key(category, k), val);
-                    }
-                }
-                return fetched;
-            })();
-
-            for (const k of missingKeys) {
-                const l1Key = this.makeStorageL1Key(category, k);
-                const itemPromise = batchReadPromise.then((map) => map.get(k) ?? null);
-                bucket.InFlightStorageReads.set(l1Key, itemPromise);
+            this._stats.StorageIdbReadCount++;
+            const batch = storage.GetItems(missingKeys, category);
+            // Register each promise separately. A concurrent mutation only detaches its
+            // own key. The older read can still finish for the callers that started it.
+            for (const key of missingKeys) {
+                const l1Key = this.makeStorageL1Key(bucket, category, key);
+                const item = batch.then(items => items.get(key) ?? null);
+                reads.push({ Key: key, Promise: this.trackStorageRead(bucket, l1Key, item) });
             }
         }
 
-        try {
-            if (batchReadPromise) {
-                const fetched = await batchReadPromise;
-                for (const k of missingKeys) {
-                    out.set(k, CloneKernelValue(fetched.get(k) ?? null));
-                }
-            }
-            if (inflightWaiters.length > 0) {
-                const resolved = await Promise.all(inflightWaiters.map((w) => w.Promise));
-                for (let i = 0; i < inflightWaiters.length; i++) {
-                    out.set(inflightWaiters[i].Key, CloneKernelValue(resolved[i]));
-                }
-            }
-            return out;
-        } finally {
-            if (batchReadPromise) {
-                for (const k of missingKeys) {
-                    bucket.InFlightStorageReads.delete(this.makeStorageL1Key(category, k));
-                }
-            }
-        }
+        // Preserve warm, freshly fetched, then joined result order.
+        for (const join of inflightWaiters) reads.push(join);
+        const values = await Promise.all(reads.map(entry => entry.Promise));
+        for (let i = 0; i < values.length; i++) out.set(reads[i].Key, values[i]);
+        return out;
     }
 
     private writeStorageItemSerialized(
@@ -2067,25 +2096,66 @@ export class SharedTabKernelHost {
         value: unknown,
         category?: string
     ): Promise<void> {
-        const l1Key = this.makeStorageL1Key(category, key);
+        const l1Key = this.makeStorageL1Key(bucket, category, key);
         const cloned = CloneKernelValue(value);
-        const signature = ComputeKernelContentDigest(cloned);
-
-        const prevQueue = bucket.StorageWriteQueues.get(l1Key) ?? Promise.resolve();
-        const nextTask = prevQueue.then(async () => {
-            const existingSig = bucket.StorageWriteSignatures.get(l1Key);
-            this.setStorageL1Value(bucket, l1Key, cloned);
-
-            if (existingSig !== undefined && existingSig === signature) {
+        return this.queueStorageChange(bucket, category, l1Key, async () => {
+            const resident = bucket.StorageL1.get(l1Key);
+            if (resident?.Written && equalStorageSnapshots(resident.Value, cloned)) {
+                this.touchStorageL1(bucket, l1Key, resident);
                 this._stats.StorageIdbDeduplicatedWriteCount++;
                 return;
             }
 
             this._stats.StorageIdbWriteCount++;
-            await storage.SetItem(key, cloned, category);
-            bucket.StorageWriteSignatures.set(l1Key, signature);
+            try {
+                if (bucket.NativeStorage) {
+                    if (!await bucket.NativeStorage.TrySetItem(key, cloned, category)) return;
+                } else {
+                    // A custom provider can retain its input. Keep the worker snapshot private.
+                    await storage.SetItem(key, this._storageL1MaxEntries > 0 ? CloneKernelValue(cloned) : cloned, category);
+                }
+            } finally {
+                bucket.InFlightStorageReads.delete(l1Key);
+                bucket.StorageL1.delete(l1Key);
+            }
+            this.setStorageL1Value(bucket, l1Key, cloned, true);
         });
+    }
 
+    /** A clear waits for mutations of its range and gates later writes to the same store. */
+    private async clearStorageCategory(bucket: StorageCacheBucket, storage: ILocalStorageProvider, category: string): Promise<void> {
+        const { Store, Prefix } = this.storageAddress(bucket, category);
+        const prefix = Store + ':' + Prefix;
+        const prior = [...bucket.StorageWriteQueues].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task);
+        const previous = bucket.CategoryClears.get(Store);
+        if (previous) prior.push(previous);
+        const task = Promise.all(prior).then(async () => {
+            try {
+                await storage.ClearCategory(category);
+            } finally {
+                for (const key of bucket.StorageL1.keys()) if (key.startsWith(prefix)) bucket.StorageL1.delete(key);
+                for (const key of bucket.InFlightStorageReads.keys()) if (key.startsWith(prefix)) bucket.InFlightStorageReads.delete(key);
+            }
+        });
+        const settled = task.catch(() => undefined);
+        bucket.CategoryClears.set(Store, settled);
+        try {
+            await task;
+        } finally {
+            if (bucket.CategoryClears.get(Store) === settled) bucket.CategoryClears.delete(Store);
+        }
+    }
+
+    private queueStorageChange(
+        bucket: StorageCacheBucket,
+        category: string | undefined,
+        l1Key: string,
+        change: () => Promise<void>
+    ): Promise<void> {
+        const prior = bucket.StorageWriteQueues.get(l1Key);
+        const clear = bucket.CategoryClears.get(this.storageAddress(bucket, category).Store);
+        const ready = clear ? Promise.all([clear, prior]) : (prior ?? Promise.resolve());
+        const nextTask = ready.then(change);
         const settledTask = nextTask.catch(() => {
             // Swallow to prevent blocking subsequent writes in the queue
         });

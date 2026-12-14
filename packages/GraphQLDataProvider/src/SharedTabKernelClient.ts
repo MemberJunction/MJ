@@ -8,6 +8,8 @@ import type { SocketConnectionState } from './graphQLDataProvider';
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
+    PostKernelClientMessage,
+    KernelStorageOperationError,
     WrapNativeSharedWorkerForKernel,
     type KernelAuthErrorMessage,
     type KernelCatchUpDelegateMessage,
@@ -558,14 +560,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         if (!this.IsKernelConnected || !this._port) {
             return;
         }
-        let dataPayload: T | undefined;
-        let errorMessage: string | undefined;
-        if (outcome.Success) {
-            dataPayload = CloneKernelValue(outcome.Data);
-        } else {
-            errorMessage = (outcome as { Success: false; ErrorMessage: string }).ErrorMessage;
-        }
-        this._port.PostMessage({
+        PostKernelClientMessage(this._port, {
             Type: 'kernel_rv_complete',
             RequestId: requestId,
             TabId: this.TabId,
@@ -575,8 +570,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             AllowL1Write: allowL1Write,
             Epoch: epoch,
             Success: outcome.Success,
-            Data: dataPayload,
-            ErrorMessage: errorMessage,
+            Data: outcome.Success ? outcome.Data : undefined,
+            ErrorMessage: 'ErrorMessage' in outcome ? outcome.ErrorMessage : undefined,
         });
     }
 
@@ -687,17 +682,22 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         const requestId = uuidv4();
         return new Promise<KernelStorageResponseMessage>((resolve, reject) => {
             this._pendingStorageRequests.set(requestId, { Resolve: resolve, Reject: reject });
-            this._port!.PostMessage({
-                Type: 'kernel_storage_request',
-                RequestId: requestId,
-                TabId: this.TabId,
-                ScopeKey: this.ScopeKey,
-                Operation: operation,
-                Key: params.Key,
-                Keys: params.Keys,
-                Category: params.Category,
-                Value: params.Value !== undefined ? CloneKernelValue(params.Value) : undefined,
-            });
+            try {
+                PostKernelClientMessage(this._port!, {
+                    Type: 'kernel_storage_request',
+                    RequestId: requestId,
+                    TabId: this.TabId,
+                    ScopeKey: this.ScopeKey,
+                    Operation: operation,
+                    Key: params.Key,
+                    Keys: params.Keys,
+                    Category: params.Category,
+                    Value: params.Value,
+                });
+            } catch (error) {
+                this._pendingStorageRequests.delete(requestId);
+                reject(error);
+            }
         });
     }
 
@@ -1012,7 +1012,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                     if (stMsg.Success) {
                         pending.Resolve(stMsg);
                     } else {
-                        pending.Reject(new Error(stMsg.ErrorMessage || 'Storage operation failed'));
+                        pending.Reject(new KernelStorageOperationError(stMsg.ErrorMessage || 'Storage operation failed'));
                     }
                 }
                 break;
