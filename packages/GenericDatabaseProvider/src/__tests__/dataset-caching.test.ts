@@ -274,9 +274,10 @@ describe('Dataset Caching in GetDatasetByName', () => {
 
         // Entities = cache hit, Roles = cache miss
         const cachedEntities = [{ ID: '1', Name: 'Entity1', __mj_UpdatedAt: '2026-03-01T00:00:00.000Z' }];
-        cacheGetSpy
-            .mockResolvedValueOnce({ results: cachedEntities, maxUpdatedAt: '2026-03-01T00:00:00.000Z', rowCount: 1 }) // Entities hit
-            .mockResolvedValueOnce(null); // Roles miss
+        const batch = vi.spyOn(LocalCacheManager.Instance, 'GetRunViewResults').mockImplementation(async keys => {
+            expect(keys).toHaveLength(2);
+            return new Map([[keys[0], { results: cachedEntities, maxUpdatedAt: '2026-03-01T00:00:00.000Z', rowCount: 1 }]]);
+        });
 
         const rolesData = [{ ID: 'r1', Name: 'Admin', __mj_UpdatedAt: '2026-02-15T00:00:00.000Z' }];
         provider.setExecuteSQLResults([
@@ -289,6 +290,8 @@ describe('Dataset Caching in GetDatasetByName', () => {
         expect(result.Success).toBe(true);
         expect(result.Results).toHaveLength(2);
 
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(cacheGetSpy).not.toHaveBeenCalled();
         // Entities came from cache
         const entitiesResult = result.Results.find(r => r.Code === 'Entities');
         expect(entitiesResult?.Results).toEqual(cachedEntities);
@@ -327,10 +330,10 @@ describe('Dataset Caching in GetDatasetByName', () => {
         const item3 = buildDatasetItemRow({ Code: 'Gamma', Entity: 'Gamma Entity', EntityID: 'g1', EntityBaseView: 'vwGamma' });
 
         // Alpha = miss, Beta = hit, Gamma = miss
-        cacheGetSpy
-            .mockResolvedValueOnce(null) // Alpha miss
-            .mockResolvedValueOnce({ results: [{ ID: 'b' }], maxUpdatedAt: '2026-01-01T00:00:00.000Z', rowCount: 1 }) // Beta hit
-            .mockResolvedValueOnce(null); // Gamma miss
+        const batch = vi.spyOn(LocalCacheManager.Instance, 'GetRunViewResults').mockImplementation(async keys => {
+            expect(keys).toHaveLength(3);
+            return new Map([[keys[1], { results: [{ ID: 'b' }], maxUpdatedAt: '2026-01-01T00:00:00.000Z', rowCount: 1 }]]);
+        });
 
         provider.setExecuteSQLResults([
             [item1, item2, item3], // metadata
@@ -342,6 +345,9 @@ describe('Dataset Caching in GetDatasetByName', () => {
         const result = await provider.GetDatasetByName('TestDataset', undefined, undefined);
 
         expect(result.Success).toBe(true);
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(cacheGetSpy).not.toHaveBeenCalled();
+        expect(result.Results.map(item => item.Results[0].ID)).toEqual(['a', 'b', 'g']);
         // Order should match original items: Alpha, Beta, Gamma
         expect(result.Results[0].Code).toBe('Alpha');
         expect(result.Results[1].Code).toBe('Beta');

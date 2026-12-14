@@ -13260,10 +13260,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     this.datasetDefinitionSegment(datasetName, code, item)
                 )
                 : '';
-            const cached = cacheAvailable && fingerprint
-                ? await cache.GetRunViewResult(fingerprint)
-                : null;
-
             preparedItems.push({
                 item,
                 entitySchemaName,
@@ -13275,8 +13271,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 scope,
                 rowFilterKey,
                 fingerprint,
-                cached,
+                cached: null,
             });
+        }
+
+        // Resolve every scope first. One storage read can then pipeline the
+        // eligible slots, returning misses independently in definition order.
+        if (cacheAvailable) {
+            const eligible = preparedItems.filter(p => !!p.fingerprint);
+            if (eligible.length === 1) {
+                eligible[0].cached = await cache.GetRunViewResult(eligible[0].fingerprint);
+            } else if (eligible.length > 1) {
+                const hits = await cache.GetRunViewResults(eligible.map(p => p.fingerprint));
+                for (const item of eligible) item.cached = hits.get(item.fingerprint) ?? null;
+            }
         }
 
         // Reconcile cached dataset slots against live SQL status (GetDatasetStatusByName)
