@@ -70,6 +70,10 @@ var MapCore = (function () {
     // Spatial Clustering
     // ================================================================
 
+    // Chrome crossed over between 160 and 320 projected centers. Heatmap
+    // trials also favored scanning small groups before indexing the seeds.
+    var CLUSTER_GRID_THRESHOLD = 256;
+
     /**
      * Group nearby points within a lat/lng radius into clusters.
      * Returns clusters with center coordinates and member records.
@@ -80,38 +84,65 @@ var MapCore = (function () {
      * @returns {Array<{centerLat: number, centerLng: number, records: Object[]}>}
      */
     function spatialCluster(items, radiusDegrees) {
-        var assigned = {};
+        // The first seed that can claim a point wins. Visiting points in
+        // input order and checking earlier seeds preserves both membership
+        // and the addition order used to compute each center.
+        var seeds = [];
         var clusters = [];
-
+        var grid = null;
+        var size = radiusDegrees * 2;
         for (var i = 0; i < items.length; i++) {
-            if (assigned[i]) continue;
-
-            var seed = items[i];
-            var members = [seed.record];
-            var sumLat = seed.lat;
-            var sumLng = seed.lng;
-            assigned[i] = true;
-
-            for (var j = i + 1; j < items.length; j++) {
-                if (assigned[j]) continue;
-                var candidate = items[j];
-                if (Math.abs(candidate.lat - seed.lat) <= radiusDegrees &&
-                    Math.abs(candidate.lng - seed.lng) <= radiusDegrees) {
-                    members.push(candidate.record);
-                    sumLat += candidate.lat;
-                    sumLng += candidate.lng;
-                    assigned[j] = true;
-                }
+            var item = items[i];
+            if (!grid && seeds.length === CLUSTER_GRID_THRESHOLD && size > 0 && Number.isFinite(size)) {
+                grid = new Map();
+                for (var s = 0; s < seeds.length; s++) indexCluster(grid, seeds[s], size);
             }
-
-            clusters.push({
-                centerLat: sumLat / members.length,
-                centerLng: sumLng / members.length,
-                records: members
-            });
+            var seed = grid
+                ? firstSeedInGrid(grid, item, size, radiusDegrees)
+                : firstSeed(seeds, item, radiusDegrees, null);
+            if (seed) {
+                seed.cluster.records.push(item.record);
+                seed.cluster.centerLat += item.lat;
+                seed.cluster.centerLng += item.lng;
+            } else {
+                var cluster = { centerLat: item.lat, centerLng: item.lng, records: [item.record] };
+                seed = { cx: item.lat, cy: item.lng, order: seeds.length, cluster: cluster };
+                seeds.push(seed);
+                clusters.push(cluster);
+                if (grid) indexCluster(grid, seed, size);
+            }
         }
-
+        for (var c = 0; c < clusters.length; c++) {
+            var result = clusters[c];
+            result.centerLat /= result.records.length;
+            result.centerLng /= result.records.length;
+        }
         return clusters;
+    }
+
+    function firstSeed(seeds, point, radius, best) {
+        for (var i = 0; i < seeds.length; i++) {
+            var seed = seeds[i];
+            if (best && seed.order >= best.order) break;
+            if (Math.abs(point.lat - seed.cx) <= radius &&
+                Math.abs(point.lng - seed.cy) <= radius) return seed;
+        }
+        return best;
+    }
+
+    function firstSeedInGrid(grid, item, size, radius) {
+        var x = Math.floor(item.lat / size);
+        var y = Math.floor(item.lng / size);
+        var best = null;
+        for (var i = -1; i <= 1; i++) {
+            var column = grid.get(x + i);
+            if (!column) continue;
+            for (var j = -1; j <= 1; j++) {
+                var cell = column.get(y + j);
+                if (cell) best = firstSeed(cell, item, radius, best);
+            }
+        }
+        return best;
     }
 
     // ================================================================
@@ -344,10 +375,6 @@ var MapCore = (function () {
     // Rendering: Point Markers (individual + zoom-aware clustering)
     // ================================================================
 
-    // On small or tightly packed maps the original scan is faster. The
-    // browser comparison crossed over between 160 and 320 distinct centers.
-    var PIXEL_GRID_THRESHOLD = 256;
-
     function nearestByScan(clusters, entry, radiusSq) {
         var matched = null;
         var bestDistSq = radiusSq;
@@ -364,8 +391,8 @@ var MapCore = (function () {
         return matched;
     }
 
-    // A moving centroid belongs to one cell. Reindex it if a new point
-    // shifts it across a boundary. The original creation order breaks ties.
+    // Heatmap seeds stay in their original cell and bucket order. For
+    // projected markers, reindex any centroid that crosses a cell boundary.
     function indexCluster(grid, cluster, size) {
         var x = Math.floor(cluster.cx / size);
         var y = Math.floor(cluster.cy / size);
@@ -418,6 +445,37 @@ var MapCore = (function () {
         return best;
     }
 
+    function clusterWithoutProjection(pointItems) {
+        var fallback = spatialCluster(pointItems, 2.0);
+        // The same record can occur at multiple coordinates. Reproduce
+        // the original membership test once for each distinct cluster
+        // containing that reference, then replay points in input order.
+        var groups = new Map();
+        var mapped = fallback.map(function (cluster) {
+            var result = {
+                centerLat: cluster.centerLat,
+                centerLng: cluster.centerLng,
+                points: [],
+                records: cluster.records
+            };
+            for (var i = 0; i < cluster.records.length; i++) {
+                var record = cluster.records[i];
+                if (Number.isNaN(record)) continue; // indexOf never matches NaN
+                var list = groups.get(record);
+                if (!list) groups.set(record, [result]);
+                else if (list[list.length - 1] !== result) list.push(result);
+            }
+            return result;
+        });
+        for (var p = 0; p < pointItems.length; p++) {
+            var targets = groups.get(pointItems[p].record);
+            if (targets) {
+                for (var t = 0; t < targets.length; t++) targets[t].points.push(pointItems[p]);
+            }
+        }
+        return mapped;
+    }
+
     /**
      * Cluster projected map points by screen-space pixel radius so nearby points
      * merge cleanly at low zoom levels and split naturally as the user zooms in.
@@ -430,24 +488,7 @@ var MapCore = (function () {
     function clusterPointsByPixel(map, pointItems, radiusPx) {
         var radius = (typeof radiusPx === 'number' && radiusPx > 0) ? radiusPx : DEFAULT_CLUSTER_PIXEL_RADIUS;
         if (!map || typeof map.latLngToContainerPoint !== 'function') {
-            var fallback = spatialCluster(pointItems, 2.0);
-            var mapped = [];
-            for (var f = 0; f < fallback.length; f++) {
-                var fc = fallback[f];
-                var pts = [];
-                for (var fp = 0; fp < pointItems.length; fp++) {
-                    if (fc.records.indexOf(pointItems[fp].record) !== -1) {
-                        pts.push(pointItems[fp]);
-                    }
-                }
-                mapped.push({
-                    centerLat: fc.centerLat,
-                    centerLng: fc.centerLng,
-                    points: pts,
-                    records: fc.records
-                });
-            }
-            return mapped;
+            return clusterWithoutProjection(pointItems);
         }
 
         var radiusSq = radius * radius;
@@ -468,7 +509,7 @@ var MapCore = (function () {
         var clusters = [];
         for (var p = 0; p < projected.length; p++) {
             var entry = projected[p];
-            if (!grid && clusters.length === PIXEL_GRID_THRESHOLD && radiusSq > 0 && Number.isFinite(radiusSq)) {
+            if (!grid && clusters.length === CLUSTER_GRID_THRESHOLD && radiusSq > 0 && Number.isFinite(radiusSq)) {
                 grid = new Map();
                 for (var k = 0; k < clusters.length; k++) indexCluster(grid, clusters[k], cellSize);
             }

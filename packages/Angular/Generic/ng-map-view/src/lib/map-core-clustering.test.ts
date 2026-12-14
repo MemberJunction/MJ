@@ -155,6 +155,36 @@ describe('MapCore built-in zoom-aware clustering (@memberjunction/geo-maps)', ()
     }
   });
 
+  it('assigns heatmap members to the earliest matching seed, even after the average moves', () => {
+    const point = (lat: number, lng: number) => ({ lat, lng, record: { lat, lng } });
+    const prefix = Array.from({ length: 300 }, (_, i) => point(i * 5, 100));
+    // The later seed appears first in grid search. The shared point is
+    // within the inclusive square of both seeds, outside a radius-two circle.
+    const points = [point(2, 0), point(-2, 0), point(0, 2), point(4, -2), point(4.5, 0)];
+    for (const initial of [[], prefix]) {
+      const result = MapCore.spatialCluster([...initial, ...points], 2).slice(initial.length);
+      expect(result).toEqual([
+        { centerLat: 2, centerLng: 0, records: [points[0].record, points[2].record, points[3].record] },
+        { centerLat: -2, centerLng: 0, records: [points[1].record] },
+        { centerLat: 4.5, centerLng: 0, records: [points[4].record] },
+      ]);
+      expect(result[0].records[2]).toBe(points[3].record);
+    }
+  });
+
+  it('replays every occurrence of a shared record once per matching group without projection', () => {
+    const shared = { id: 1 };
+    const point = (lat: number, record: { id: number }) => ({ lat, lng: 0, latLng: { lat, lng: 0 }, record });
+    const points = [point(0, shared), point(40, shared), point(1, { id: 1 }), point(2, shared)];
+    const groups = MapCore.clusterPointsByPixel(null, points);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].records).toEqual([shared, points[2].record, shared]);
+    expect(groups[0].points).toEqual(points);
+    expect(groups[1].records).toEqual([shared]);
+    expect(groups[1].points).toEqual([points[0], points[1], points[3]]);
+    expect(groups[1].points[0]).toBe(points[0]);
+  });
+
   it('retains inclusive ties, point order and a moving center across pixel bucket boundaries', () => {
     const point = (x: number, y: number) => ({
       lat: y / 100,

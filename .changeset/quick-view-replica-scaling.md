@@ -87,4 +87,4 @@ Reuse number formatters across cells of the same pivot metric or custom grid col
 Resolve map latitude and longitude fields once per health, bounds, polygon or unmapped scan and honor entity and setting changes on the next pass.
 Resolve Kanban display fields and date and number formats within each board build, so the next build picks up provider, permission and configuration changes.
 
-Speed up the built-in pixel clustering on maps with many distinct markers. Keep cluster order, moving centers, inclusive distances and zoom behavior unchanged.
+Speed up the built-in pixel clustering on maps with many distinct markers. Heatmaps now look up the earliest matching seed and preserve membership and input order. Keep moving centers, inclusive distances and zoom behavior unchanged.
