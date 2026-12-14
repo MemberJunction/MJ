@@ -62,6 +62,8 @@ export class ColumnarMemo {
     private recentView?: { Entry: WeakRef<StoredRows>; Mapped: boolean };
     private replies?: WeakMap<StoredRows, ViewReplies>;
     private replyBytes = 0;
+    // Replies can be discarded without rotating tuples or projections.
+    private replyReleases?: FinalizationRegistry<number>;
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
 
@@ -75,15 +77,22 @@ export class ColumnarMemo {
      * never displace a tuple, a reply or a dataset already in use. */
     public TryReserveCheckedProjection(bytes: number, owner: object): boolean {
         if (this.estimatedBytes + bytes > this.budgetBytes) return false;
-        if (!this.checkedReleases) {
-            const registry: FinalizationRegistry<number> = new FinalizationRegistry(charge => {
-                if (this.checkedReleases === registry) this.estimatedBytes -= charge;
-            });
-            this.checkedReleases = registry;
-        }
+        this.checkedReleases ??= this.createReleases();
         this.checkedReleases.register(owner, bytes);
         this.estimatedBytes += bytes;
         return true;
+    }
+
+    /** Each registry belongs to one generation of its map. Collected
+     * replies leave both the total and the reclaimable subset. A late
+     * callback after a flush must never change either new balance. */
+    private createReleases(): FinalizationRegistry<number> {
+        const registry: FinalizationRegistry<number> = new FinalizationRegistry(charge => {
+            if (registry === this.replyReleases) this.replyBytes -= charge;
+            else if (registry !== this.checkedReleases) return;
+            this.estimatedBytes -= charge;
+        });
+        return registry;
     }
 
     public TryReserveNativeShape(bytes: number, dependent?: ResultArray): boolean {
@@ -110,6 +119,7 @@ export class ColumnarMemo {
         // Rebuilding the envelope is cheaper than displacing a hot view.
         if (this.replyBytes && this.estimatedBytes + bytes > this.budgetBytes) {
             this.replies = undefined;
+            this.replyReleases = undefined;
             this.estimatedBytes -= this.replyBytes;
             this.replyBytes = 0;
         }
@@ -130,6 +140,8 @@ export class ColumnarMemo {
             // Release registrations even when the underlying L1 rows survive
             // many generations of the wire memo.
             this.checkedReleases = undefined;
+            this.replies = undefined;
+            this.replyReleases = undefined;
             this.estimatedBytes = 0;
             this.onRotate?.();
         }
@@ -200,8 +212,9 @@ export class ColumnarMemo {
 
         const text = serialize();
         // Two UTF-16 strings and headroom for the map entry and record.
-        // Include the identity object and the transport's two validator strings.
-        const overhead = 768 + 2 * signature.length;
+        // Allow 768 bytes for the entry, identity and validators, plus
+        // 128 for the cleanup registration. Strings are charged separately.
+        const overhead = 768 + 128 + 2 * signature.length;
         let bytes = overhead + 2 * text.length;
         let stored: StoredText = text;
         // Recheck the entry after serialization in case a nested call
@@ -220,6 +233,8 @@ export class ColumnarMemo {
             const index: ViewReplies = replies ?? {};
             index[kind] = { Signature: signature, Text: stored, Identity: {} };
             if (!replies) this.replies.set(state, index);
+            this.replyReleases ??= this.createReleases();
+            this.replyReleases.register(index[kind], bytes);
             this.replyBytes += bytes;
             this.estimatedBytes += bytes;
         }

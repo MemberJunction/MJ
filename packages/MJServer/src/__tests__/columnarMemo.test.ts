@@ -152,6 +152,52 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         }
     });
 
+    it('credits collected replies once, ignoring prior releases after a reply-only flush', async () => {
+        const pending: { Owner: object; Release: () => void }[] = [];
+        class ControlledRegistry<T> {
+            constructor(private readonly release: (charge: T) => void) {}
+            register(owner: object, charge: T): void {
+                pending.push({ Owner: owner, Release: () => this.release(charge) });
+            }
+        }
+        const rows = await cacheRows([{ ID: 1 }]);
+        vi.stubGlobal('FinalizationRegistry', ControlledRegistry);
+        try {
+            for (const flush of [false, true]) {
+                pending.length = 0;
+                const rotate = vi.fn();
+                const memo = new ColumnarMemo(4096, rotate);
+                const read = () => memo.GetOrEncode(rows, () => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+                for (let i = 0; i < 3; i++) read();
+                const reply = (n: number) => memo.TryStringifyView(() => ({ Text: 'A', IsBatch: true }), () => 'x'.repeat(n));
+                const text = reply(700);
+                expect(text).toBeDefined();
+                expect(pending).toHaveLength(1);
+                const identity = memo.ReplyIdentity(text!);
+                expect(identity).toBeDefined();
+                expect(pending[0].Owner).not.toBe(identity);
+                expect(memo.TryReserveCheckedProjection(2000, rows)).toBe(false);
+                if (flush) {
+                    expect(memo.Reserve(2000)).toBe(true);
+                    expect(memo.ReplyIdentity(text!)).toBeUndefined();
+                    expect(reply(120)).toHaveLength(120);
+                    pending[0].Release();
+                    expect(memo.TryReserveCheckedProjection(1000, rows)).toBe(false);
+                } else {
+                    pending[0].Release();
+                    expect(memo.TryReserveCheckedProjection(2000, rows)).toBe(true);
+                    // The reply counter must also be reduced. Otherwise Reserve
+                    // would subtract those same bytes again before rotating.
+                    expect(memo.Reserve(2000)).toBe(true);
+                    expect(rotate).toHaveBeenCalledExactlyOnceWith();
+                }
+                if (flush) expect(rotate).not.toHaveBeenCalled();
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('only lends spare bytes to native type checks on admitted views', async () => {
         const memo = new ColumnarMemo(1024);
         const rows = await cacheRows([{ ID: 1 }]);
