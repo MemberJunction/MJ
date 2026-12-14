@@ -314,18 +314,27 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
      * Clears all items in a category from L1 and L2 Redis.
      */
     public async ClearCategory(category: string): Promise<void> {
-        const cat = category || 'default';
-        this.clearCategoryInL1(cat);
-        await this._redis.ClearCategory(cat);
+        return this.clearSharedCategory(category, cat => this._redis.ClearCategory(cat));
     }
 
     /**
      * Clears all items in a category from L1 and L2 Redis, returning detailed status.
      */
     public async ClearCategoryChecked(category: string): Promise<{ Ok: boolean; Error?: string }> {
+        return this.clearSharedCategory(category, cat => this._redis.ClearCategoryChecked(cat));
+    }
+
+    private async clearSharedCategory<T>(category: string, clear: (cat: string) => Promise<T>): Promise<T> {
         const cat = category || 'default';
         this.clearCategoryInL1(cat);
-        return this._redis.ClearCategoryChecked(cat);
+        try {
+            return await clear(cat);
+        } finally {
+            // GET can observe a slot between SCAN and DEL. Redis filters our own
+            // invalidation event, so retire both resident and pending snapshots here.
+            // Even a partial clear can delete a racing write. Redis decides which survived.
+            this.clearCategoryInL1(cat);
+        }
     }
 
     /**

@@ -373,7 +373,11 @@ vi.mock('ioredis', () => {
                 return Promise.resolve('OK');
             });
 
-            public scan = vi.fn(() => Promise.resolve(['0', []]));
+            // Category clears scan for a literal prefix followed by '*'.
+            public scan = vi.fn((_cursor: string, _match: string, pattern: string) => {
+                const keys = [...mockState.store.keys(), ...mockState.hashes.keys(), ...mockState.sets.keys()];
+                return Promise.resolve(['0', keys.filter(key => key.startsWith(pattern.slice(0, -1)))]);
+            });
         },
     };
 });
@@ -656,6 +660,71 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             peer.ClearL1();
             expect((await batch).get('view')).toBeNull();
             expect(peer.L1EntryCount).toBe(0);
+            peer.Dispose();
+        });
+
+        it.each(['ClearCategory', 'ClearCategoryChecked'] as const)(
+            '%s discards rows promoted while Redis scans the category', async method => {
+                const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+                const peer = new TwoTierCacheStorageProvider(redis);
+                const slot = { results: [{ ID: 1 }] };
+                await peer.SetItem('view', slot, 'RunViewCache');
+                await peer.SetItem('query', slot, 'RunQueryCache');
+                const clear = peer[method]('RunViewCache');
+                // GET captures its snapshot while the first SCAN is outstanding.
+                await peer.GetItem('view', 'RunViewCache');
+                expect(await clear).toEqual(method === 'ClearCategory' ? undefined : { Ok: true });
+                expect(await redis.GetItem('view', 'RunViewCache')).toBeNull();
+                expect(await peer.GetItem('view', 'RunViewCache')).toBeNull();
+                expect(await peer.GetItem('query', 'RunQueryCache')).toBe(slot);
+                peer.Dispose();
+            }
+        );
+
+        it('a partial clear cancels outstanding reads and rechecks writes that raced the delete', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const original = { results: [{ ID: 1 }] };
+            const newer = { results: [{ ID: 2 }] };
+            const category = 'RunViewCache';
+            let finishClear!: () => void;
+            const pause = new Promise<void>(resolve => { finishClear = resolve; });
+            const outcome = { Ok: false, Error: 'partial delete' };
+            vi.spyOn(redis, 'ClearCategoryChecked').mockImplementationOnce(async () => {
+                await pause;
+                await redis.Remove('deleted', category);
+                return outcome;
+            });
+            let finishRead!: () => void;
+            vi.spyOn(redis, 'GetItems').mockReturnValueOnce(new Promise(resolve => {
+                finishRead = () => resolve(new Map([['pending', original]]));
+            }));
+
+            const clear = peer.ClearCategoryChecked(category);
+            const pending = peer.GetItems(['pending'], category);
+            await peer.SetItem('deleted', original, category);
+            await peer.SetItem('survived', newer, category);
+            finishClear();
+            expect(await clear).toEqual(outcome);
+            finishRead();
+            expect((await pending).get('pending')).toBeNull();
+            expect(await peer.GetItem('deleted', category)).toBeNull();
+            expect(await peer.GetItem('survived', category)).toEqual(newer);
+            peer.Dispose();
+        });
+
+        it('orders a single-key removal before a concurrent read without discarding a later write', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            await peer.SetItem('view', { results: [{ ID: 1 }] }, category);
+            const remove = peer.Remove('view', category);
+            const read = peer.GetItem('view', category);
+            await remove;
+            expect(await read).toBeNull();
+            const newer = { results: [{ ID: 2 }] };
+            await Promise.all([peer.Remove('view', category), peer.SetItem('view', newer, category)]);
+            expect(await peer.GetItem('view', category)).toBe(newer);
             peer.Dispose();
         });
 
