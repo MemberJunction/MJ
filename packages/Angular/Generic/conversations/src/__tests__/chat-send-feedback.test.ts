@@ -37,7 +37,7 @@ function harness() {
     _conversationId: turn.ConversationID, CurrentUser: { ID: turn.UserID },
     outgoing: new Map(), messages: [], InProgressMessageIds: [], AttachmentsByDetailId: new Map(),
     PendingMessageConsumed: { emit: consume }, messageInputComponents: [input],
-    windowStore: { ApplyLocalDetail: vi.fn(), RemoveDetail: remove },
+    AgentRunsByDetailId: new Map(), windowStore: { ApplyLocalDetail: vi.fn(), RemoveDetail: remove },
     draftStore: { Flush: vi.fn(), ClearDraft: clear }, initialDraftSnapshots: new Map(),
     cdr: { detectChanges: vi.fn(), markForCheck: vi.fn() },
     followTranscript: vi.fn(), ensureCurrentUserInAvatarMap: vi.fn(), resetComponentState: vi.fn(),
@@ -48,6 +48,16 @@ function harness() {
 }
 
 describe('Chat send feedback', () => {
+  it('keeps a populated host transcript visible while startup is pending', () => {
+    const { component } = harness();
+    Object.assign(component, { isInitialized: false, IsLoadingConversation: false });
+    expect(component.isLoadingConversation).toBe(true);
+    component.messages = [saved];
+    expect(component.isLoadingConversation).toBe(false);
+    component.IsLoadingConversation = true;
+    expect(component.isLoadingConversation).toBe(true);
+  });
+
   it('shows the first send during conversation creation and replaces it on handoff', async () => {
     const { component } = harness();
     component.ConversationId = null;
@@ -89,11 +99,19 @@ describe('Chat send feedback', () => {
     component.OnSendProgress(turn);
     component.OnSendProgress({ ...turn, Stage: 'saved', DetailID: saved.ID });
     await component.OnMessageSent(saved);
+    await component.OnMessageComplete({ conversationId: turn.ConversationID, conversationDetailId: saved.ID });
     await component.OnMessageSent(saved);
     expect(component.SendFeedback).toHaveLength(0);
     expect(component.messages).toEqual([saved]);
     expect(clear).not.toHaveBeenCalled();
     expect(files).not.toHaveBeenCalled();
+  });
+
+  it('keeps completion reads for generated media', async () => {
+    const { component, files } = harness();
+    Object.assign(component, { rebuildHandoffsMap: vi.fn() });
+    await component.OnMessageComplete({ conversationId: turn.ConversationID, conversationDetailId: saved.ID, agentId: 'agent' });
+    expect(files).toHaveBeenCalledExactlyOnceWith(saved.ID, turn.ConversationID);
   });
 
   it('hides a provisional duplicate during upload, then refreshes the newly saved files', async () => {

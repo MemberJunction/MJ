@@ -331,7 +331,7 @@
             @for (turn of feedback; track turn.AttemptID) {
               <div class="send-feedback" [class.send-failed]="turn.Stage === 'failed'" [class.send-routing]="turn.Stage === 'routing'">
                 @if (ShowSendingText(turn)) {
-                  <div class="send-preview" dir="auto">{{ turn.Text }}</div>
+                  <div class="send-preview" dir="auto">{{ SendPreview(turn.Text) }}</div>
                   @for (file of turn.Attachments; track file.id) {
                     <div class="send-file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> {{ file.fileName }}</div>
                   }

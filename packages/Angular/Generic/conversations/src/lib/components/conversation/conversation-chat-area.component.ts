@@ -2017,6 +2017,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return [...this.outgoing.values()].filter(turn => this.belongsToView(turn));
   }
 
+  public SendPreview(text: string): string {
+    return text.includes('@{') || text.includes('#{') ? ConversationsRuntime.Instance.Mentions.toPlainText(text) : text;
+  }
+
   public ShowSendingText(turn: ChatSendProgress): boolean {
     // A refresh can return the committed user row before attachment saving finishes.
     return turn.Stage !== 'routing' && (!turn.DetailID || !this.messages.some(m => UUIDsEqual(m.ID, turn.DetailID)));
@@ -2207,7 +2211,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** @deprecated Use {@link IsLoadingConversation}. */
   public get isLoadingConversation(): boolean {
-    return this.IsLoadingConversation || (!!this.ConversationId && !this.isInitialized);
+    // Hosts can provide a populated transcript before startup finishes.
+    // Only an uninitialized *empty* view needs the additional loading state.
+    return this.IsLoadingConversation || (!!this.ConversationId && !this.isInitialized && !this.messages.length);
   }
   /** @deprecated Use {@link IsLoadingConversation}. */
   public set isLoadingConversation(value: boolean) {
@@ -4260,7 +4266,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private isActiveConversation(conversationId: string | null | undefined): boolean {
-    return !this.destroy$?.closed && UUIDsEqual(conversationId, this.ConversationId);
+    return !this.disposed && !this.destroy$?.closed && UUIDsEqual(conversationId, this.ConversationId);
   }
 
   private isActiveConversationLoad(conversationId: string | null | undefined, loadToken: number): boolean {
@@ -5290,7 +5296,6 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       if (this.ConversationId) {
         this.resetComponentState(this.ConversationId);
       }
-
     }
 
     // Read files even if a refresh saw the row mid-upload. Local text-only
@@ -5453,8 +5458,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       return;
     }
 
-    // Get existing agent run from map
     const existingAgentRun = this.AgentRunsByDetailId.get(event.conversationDetailId);
+    // finishWithoutAgentTurn also emits MessageComplete. A user-only turn
+    // has already handled its files and cannot have generated agent media.
+    if (!existingAgentRun?.ID && !event.agentId && this.messages.some(row =>
+        row.Role === 'User' && UUIDsEqual(row.ID, event.conversationDetailId))) {
+      this.cdr.markForCheck();
+      return;
+    }
 
     if (existingAgentRun?.ID) {
       // Refresh the SAME object by calling Load() - preserves all references
@@ -9292,7 +9303,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Creates a new conversation and emits to parent to update selection
    */
   async OnEmptyStateMessageSent(event: {text: string; attachments: PendingAttachment[]}): Promise<void> {
-    if (this.firstTurn?.Stage === 'sending') return;
+    if (this.firstTurn?.Stage === 'sending' || this.EffectiveReadOnly) return;
     // The new-conversation draft became a message — remove the 'new' entry and
     // reset its restore snapshot so the NEXT new-conversation composer starts clean.
     this.draftStore.ClearDraft(null);

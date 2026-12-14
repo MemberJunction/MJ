@@ -2349,7 +2349,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
           && UUIDsEqual(this.ConversationId, attempt.ConversationID)) {
         this.restoreUnsentDraft(text, attachments);
       }
-      this.toastService.error(reason);
+      // The chat area already announces its recoverable error inline.
+      if (!trackSend || parentId || source === 'resend') this.toastService.error(reason);
       return false;
     } finally {
       this.IsSending = --this.sendsInFlight > 0;
