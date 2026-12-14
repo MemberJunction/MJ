@@ -1,0 +1,607 @@
+import crypto from 'node:crypto';
+import { describe, it, expect, beforeEach } from 'vitest';
+import {
+    EntityInfo,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type RunViewParams,
+    type RunViewResult,
+    type UserInfo,
+} from '@memberjunction/core';
+import {
+    BuildVisitorSetCookieHeader,
+    CoreVisitorService,
+    EvaluateVisitorConsent,
+    ExtractVisitorKeyFromCookieHeader,
+    GenerateVisitorKey,
+    HashVisitorKey,
+    IsValidVisitorKeyHash,
+    VISITOR_COOKIE_NAME,
+    type VisitorEnrichmentProfile,
+} from '../../visitors/CoreVisitorService.js';
+import {
+    ForgetVisitor as WidgetForgetVisitor,
+    MergeVisitorIdentity as WidgetMergeVisitorIdentity,
+    ResolveIdentityByEmail as WidgetResolveIdentityByEmail,
+} from '../../realtimeWidget/visitorIdentity.js';
+
+interface MemoryRow {
+    ID: string;
+    [key: string]: unknown;
+}
+
+class InMemoryVisitorEntityProxy {
+    public LatestResult: { CompleteMessage: string } = { CompleteMessage: '' };
+
+    public constructor(
+        private readonly entityName: string,
+        private readonly tables: Map<string, MemoryRow[]>,
+        private readonly state: MemoryRow,
+    ) {}
+
+    public NewRecord(): void {
+        if (!this.state.ID) {
+            this.state.ID = crypto.randomUUID();
+        }
+    }
+
+    public async Save(): Promise<boolean> {
+        const rows = this.tables.get(this.entityName) ?? [];
+        if (!this.state.ID) {
+            this.state.ID = crypto.randomUUID();
+        }
+        // Enforce unique VisitorKeyHash constraint like SQL Server / PostgreSQL
+        if (this.entityName === 'MJ: Visitors' && typeof this.state.VisitorKeyHash === 'string') {
+            const duplicate = rows.find(
+                (r) =>
+                    r.ID.toLowerCase() !== this.state.ID.toLowerCase() &&
+                    String(r.VisitorKeyHash ?? '').toLowerCase() === String(this.state.VisitorKeyHash).toLowerCase(),
+            );
+            if (duplicate) {
+                this.LatestResult = { CompleteMessage: 'UQ_Visitor_VisitorKeyHash violation' };
+                return false;
+            }
+        }
+        const idx = rows.findIndex((r) => r.ID.toLowerCase() === this.state.ID.toLowerCase());
+        if (idx >= 0) {
+            rows[idx] = { ...this.state };
+        } else {
+            rows.push({ ...this.state });
+        }
+        this.tables.set(this.entityName, rows);
+        return true;
+    }
+
+    public CreateProxy(): Record<string, unknown> {
+        return new Proxy(this as unknown as Record<string, unknown>, {
+            get: (target, prop: string) => {
+                if (prop in target) {
+                    const val = target[prop];
+                    return typeof val === 'function' ? val.bind(target) : val;
+                }
+                if (prop.endsWith('Object')) {
+                    const base = prop.slice(0, -6);
+                    const raw = this.state[base];
+                    if (typeof raw === 'string' && raw.trim()) {
+                        return JSON.parse(raw);
+                    }
+                    return raw ?? null;
+                }
+                return this.state[prop] ?? null;
+            },
+            set: (target, prop: string, value: unknown) => {
+                if (prop in target) {
+                    target[prop] = value;
+                    return true;
+                }
+                if (prop.endsWith('Object')) {
+                    const base = prop.slice(0, -6);
+                    this.state[base] = value == null ? null : JSON.stringify(value);
+                    return true;
+                }
+                this.state[prop] = value;
+                return true;
+            },
+        });
+    }
+}
+
+function matchesSimpleFilter(row: MemoryRow, extraFilter: string | undefined): boolean {
+    if (!extraFilter || !extraFilter.trim()) {
+        return true;
+    }
+    const filter = extraFilter.trim();
+
+    // Handle parenthesized OR clause from widget conversation lookup
+    const orVisitorKeyMatch = filter.match(
+        /^\(VisitorKey\s*=\s*'([^']+)'\s+OR\s+VisitorKey\s*=\s*'([^']+)'\)\s+AND\s+ApplicationID\s*=\s*'([^']+)'$/i,
+    );
+    if (orVisitorKeyMatch) {
+        const [, rawKey, hashKey, appId] = orVisitorKeyMatch;
+        const rowKey = String(row.VisitorKey ?? '');
+        const rowApp = String(row.ApplicationID ?? '');
+        return (rowKey === rawKey || rowKey === hashKey) && rowApp.toLowerCase() === appId.toLowerCase();
+    }
+
+    const andParts = filter.split(/\s+AND\s+/i);
+    for (const part of andParts) {
+        const trimmed = part.trim();
+        const isNullMatch = trimmed.match(/^([A-Za-z0-9_]+)\s+IS\s+NULL$/i);
+        if (isNullMatch) {
+            if (row[isNullMatch[1]] != null) {
+                return false;
+            }
+            continue;
+        }
+        const inMatch = trimmed.match(/^([A-Za-z0-9_]+)\s+IN\s*\(([^)]+)\)$/i);
+        if (inMatch) {
+            const field = inMatch[1];
+            const values = inMatch[2]
+                .split(',')
+                .map((v) => v.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
+            const actual = String(row[field] ?? '').toLowerCase();
+            if (!values.includes(actual)) {
+                return false;
+            }
+            continue;
+        }
+        const neqMatch = trimmed.match(/^([A-Za-z0-9_]+)\s*!=\s*'([^']*)'$/i);
+        if (neqMatch) {
+            const actual = String(row[neqMatch[1]] ?? '');
+            if (actual.toLowerCase() === neqMatch[2].replace(/''/g, "'").toLowerCase()) {
+                return false;
+            }
+            continue;
+        }
+        const eqStrMatch = trimmed.match(/^([A-Za-z0-9_]+)\s*=\s*'((?:''|[^'])*)'$/i);
+        if (eqStrMatch) {
+            const expected = eqStrMatch[2].replace(/''/g, "'").toLowerCase();
+            const actual = String(row[eqStrMatch[1]] ?? '').toLowerCase();
+            if (actual !== expected) {
+                return false;
+            }
+            continue;
+        }
+        const eqNumMatch = trimmed.match(/^([A-Za-z0-9_]+)\s*=\s*(\d+)$/i);
+        if (eqNumMatch) {
+            const expectedNum = Number(eqNumMatch[2]);
+            const rawVal = row[eqNumMatch[1]];
+            const actualNum = typeof rawVal === 'boolean' ? (rawVal ? 1 : 0) : Number(rawVal ?? 0);
+            if (actualNum !== expectedNum) {
+                return false;
+            }
+            continue;
+        }
+    }
+    return true;
+}
+
+interface TestHarness {
+    Provider: IMetadataProvider & IRunViewProvider;
+    Tables: Map<string, MemoryRow[]>;
+    User: UserInfo;
+}
+
+function createVisitorTestHarness(): TestHarness {
+    const tables = new Map<string, MemoryRow[]>([
+        ['MJ: Visitors', []],
+        ['MJ: Jurisdictions', [
+            { ID: '10000000-0000-0000-0000-000000000001', Code: 'DE', Name: 'Germany', Type: 'Country', Status: 'Active' },
+            { ID: '10000000-0000-0000-0000-000000000002', Code: 'US', Name: 'United States', Type: 'Country', Status: 'Active' },
+            { ID: '10000000-0000-0000-0000-000000000003', Code: 'EU', Name: 'European Union', Type: 'Group', Status: 'Active' },
+        ]],
+        ['MJ: Conversations', []],
+        ['MJ: AI Agent Notes', []],
+        ['Users', [
+            { ID: '20000000-0000-0000-0000-000000000001', Email: 'ada@example.com', Name: 'Ada Lovelace' },
+        ]],
+    ]);
+
+    const entities: EntityInfo[] = [
+        new EntityInfo({
+            ID: '30000000-0000-0000-0000-000000000001',
+            Name: 'Users',
+            EntityFields: [{ ID: 'f1', EntityID: '30000000-0000-0000-0000-000000000001', Name: 'ID', IsPrimaryKey: true }],
+        }),
+        new EntityInfo({
+            ID: '30000000-0000-0000-0000-000000000002',
+            Name: 'MJ: Conversations',
+            EntityFields: [{ ID: 'f2', EntityID: '30000000-0000-0000-0000-000000000002', Name: 'ID', IsPrimaryKey: true }],
+        }),
+        new EntityInfo({
+            ID: '30000000-0000-0000-0000-000000000003',
+            Name: 'MJ: Visitors',
+            EntityFields: [{ ID: 'f3', EntityID: '30000000-0000-0000-0000-000000000003', Name: 'ID', IsPrimaryKey: true }],
+        }),
+    ];
+
+    const provider = {
+        Entities: entities,
+        EntityByName(name: string): EntityInfo | undefined {
+            const norm = name.trim().toLowerCase();
+            return entities.find((e) => e.Name.toLowerCase() === norm);
+        },
+        async GetEntityObject<T>(entityName: string): Promise<T> {
+            const row: MemoryRow = { ID: '' };
+            return new InMemoryVisitorEntityProxy(entityName, tables, row).CreateProxy() as T;
+        },
+        async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+            const rows = (tables.get(params.EntityName) ?? []).filter((r) =>
+                matchesSimpleFilter(r, params.ExtraFilter),
+            );
+            const sliced = params.MaxRows ? rows.slice(0, params.MaxRows) : rows;
+            const results =
+                params.ResultType === 'entity_object'
+                    ? sliced.map((r) => new InMemoryVisitorEntityProxy(params.EntityName, tables, { ...r }).CreateProxy() as T)
+                    : sliced.map((r) => ({ ...r }) as T);
+            return {
+                Success: true,
+                Results: results,
+                UserViewRunID: '',
+                RowCount: results.length,
+                TotalRowCount: results.length,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        },
+        async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+            return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
+        },
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
+    return { Provider: provider, Tables: tables, User: user };
+}
+
+describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment isolation, merge & ForgetVisitor', () => {
+    let harness: TestHarness;
+
+    beforeEach(() => {
+        harness = createVisitorTestHarness();
+    });
+
+    it('hashes mj_vid cookies with SHA-256 into VisitorKeyHash and never persists raw cookie secrets', async () => {
+        const rawCookie = 'mj_secret_cookie_token_abc123';
+        const expectedHash = crypto.createHash('sha256').update(rawCookie, 'utf8').digest('hex');
+
+        expect(HashVisitorKey(rawCookie)).toBe(expectedHash);
+        expect(IsValidVisitorKeyHash(expectedHash)).toBe(true);
+        expect(IsValidVisitorKeyHash(rawCookie)).toBe(false);
+        expect(() => HashVisitorKey('   ')).toThrow(/non-empty/);
+
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: rawCookie,
+                JurisdictionCode: 'US',
+                Attribution: { UTMSource: 'google', UTMCampaign: 'spring-launch', PageURL: 'https://example.com/pricing' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(created.Created).toBe(true);
+        expect(created.VisitorKeyHash).toBe(expectedHash);
+        expect(created.Visitor.VisitorKeyHash).toBe(expectedHash);
+        expect(created.Visitor.IdentityConfidence).toBe('Anonymous');
+
+        // Verify raw cookie token never appears anywhere in the persisted Visitor row
+        const storedRows = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(storedRows).toHaveLength(1);
+        expect(JSON.stringify(storedRows[0])).not.toContain(rawCookie);
+        expect(storedRows[0].VisitorKeyHash).toBe(expectedHash);
+    });
+
+    it('parses and serializes hardened mj_vid cookies cleanly', () => {
+        const key = GenerateVisitorKey();
+        expect(key.length).toBeGreaterThanOrEqual(24);
+
+        const header = `other=1; ${VISITOR_COOKIE_NAME}=${encodeURIComponent(key)}; theme=dark`;
+        expect(ExtractVisitorKeyFromCookieHeader(header)).toBe(key);
+        expect(ExtractVisitorKeyFromCookieHeader('foo=bar')).toBeUndefined();
+
+        const setCookie = BuildVisitorSetCookieHeader(key, { Secure: true, SameSite: 'Lax' });
+        expect(setCookie).toContain(`${VISITOR_COOKIE_NAME}=${encodeURIComponent(key)}`);
+        expect(setCookie).toContain('HttpOnly');
+        expect(setCookie).toContain('Secure');
+        expect(setCookie).toContain('SameSite=Lax');
+
+        const clearCookie = BuildVisitorSetCookieHeader('', { MaxAgeSeconds: 0 });
+        expect(clearCookie).toContain('Max-Age=0');
+    });
+
+    it('enforces jurisdiction-aware TrackingConsentState + JurisdictionID + Sec-GPC rules', async () => {
+        // Opt-in EU/DE jurisdiction blocks tracking & enrichment until Granted
+        const deUnknown = EvaluateVisitorConsent({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' });
+        expect(deUnknown.TrackingAllowed).toBe(false);
+        expect(deUnknown.EnrichmentAllowed).toBe(false);
+        expect(deUnknown.Reason).toBe('opt_in_jurisdiction_requires_consent');
+
+        const deGranted = EvaluateVisitorConsent({ TrackingConsentState: 'Granted', JurisdictionCode: 'DE' });
+        expect(deGranted.TrackingAllowed).toBe(true);
+        expect(deGranted.EnrichmentAllowed).toBe(true);
+
+        // Sec-GPC blocks even in non-opt-in US jurisdiction
+        const usGpc = EvaluateVisitorConsent({
+            TrackingConsentState: 'Granted',
+            JurisdictionCode: 'US',
+            GlobalPrivacyControl: true,
+        });
+        expect(usGpc.TrackingAllowed).toBe(false);
+        expect(usGpc.Reason).toBe('global_privacy_control');
+
+        // Visitor created in DE with Unknown consent must NOT store attribution or accept 3P enrichment
+        const deVisitor = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'eu-visitor-key',
+                JurisdictionCode: 'DE',
+                TrackingConsentState: 'Unknown',
+                Attribution: { UTMSource: 'linkedin' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(deVisitor.Visitor.JurisdictionID).toBe('10000000-0000-0000-0000-000000000001');
+        expect(deVisitor.Visitor.FirstTouchAttribution).toBeNull();
+
+        const blockedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: deVisitor.Visitor.ID,
+                EnrichmentProfile: { Provider: 'Clearbit', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(blockedEnrich.Success).toBe(false);
+        expect(blockedEnrich.Reason).toBe('opt_in_jurisdiction_requires_consent');
+
+        // Grant consent via UpdateConsentState -> enrichment now succeeds
+        await CoreVisitorService.Instance.UpdateConsentState(
+            { VisitorID: deVisitor.Visitor.ID, TrackingConsentState: 'Granted', JurisdictionCode: 'DE' },
+            harness.User,
+            harness.Provider,
+        );
+        const allowedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: deVisitor.Visitor.ID,
+                EnrichmentProfile: { Provider: 'Clearbit', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(allowedEnrich.Success).toBe(true);
+    });
+
+    it('isolates 3P enrichment strictly inside Visitor.EnrichmentProfile without mutating Principal fields', async () => {
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'enrich-test-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+
+        const enrichment: VisitorEnrichmentProfile = {
+            Provider: 'RB2B',
+            MatchedAt: '2026-12-14T12:00:00.000Z',
+            Confidence: 0.87,
+            Email: 'cto@acme.example',
+            FullName: 'Jordan Lee',
+            CompanyName: 'Acme Corp',
+        };
+        const result = await CoreVisitorService.Instance.RecordEnrichment(
+            { VisitorID: created.Visitor.ID, EnrichmentProfile: enrichment },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(result.Success).toBe(true);
+        expect(result.Visitor?.IdentityConfidence).toBe('Enrichment Inferred');
+        expect(result.Visitor?.ResolutionSource).toBe('Enrichment Webhook');
+        // Principal fields MUST remain untouched until explicitly verified
+        expect(result.Visitor?.PrincipalEntityID).toBeNull();
+        expect(result.Visitor?.PrincipalRecordID).toBeNull();
+        expect(result.Visitor?.EnrichmentProfileObject?.Email).toBe('cto@acme.example');
+        expect(result.Visitor?.EnrichmentProfileObject?.Provider).toBe('RB2B');
+    });
+
+    it('merges visitors via MergeVisitorIdentity setting MergedIntoVisitorID while preserving attribution and blocking cycles', async () => {
+        const t1 = new Date('2026-12-01T10:00:00.000Z');
+        const t2 = new Date('2026-12-05T15:00:00.000Z');
+
+        const earlyAnon = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'device-a-cookie',
+                JurisdictionCode: 'US',
+                SeenAt: t1,
+                Attribution: { UTMSource: 'google', UTMCampaign: 'first-touch', PageURL: 'https://example.com/landing' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        const laterKnown = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'device-b-cookie',
+                JurisdictionCode: 'US',
+                SeenAt: t2,
+                Attribution: { UTMSource: 'newsletter', UTMCampaign: 'last-touch', PageURL: 'https://example.com/signup' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        // Self-merge must be rejected
+        const selfMerge = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: earlyAnon.Visitor.ID, TargetVisitorID: earlyAnon.Visitor.ID },
+            harness.User,
+            harness.Provider,
+        );
+        expect(selfMerge.Success).toBe(false);
+        expect(selfMerge.Reason).toBe('cannot_merge_visitor_into_itself');
+
+        const merged = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: earlyAnon.Visitor.ID,
+                TargetVisitorID: laterKnown.Visitor.ID,
+                Principal: { EntityID: '30000000-0000-0000-0000-000000000001', RecordID: '20000000-0000-0000-0000-000000000001' },
+                IdentityConfidence: 'Verified',
+                ResolutionSource: 'Form Submit',
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(merged.Success).toBe(true);
+        expect(merged.CanonicalVisitor?.ID).toBe(laterKnown.Visitor.ID);
+        expect(merged.CanonicalVisitor?.IdentityConfidence).toBe('Verified');
+        expect(merged.CanonicalVisitor?.PrincipalRecordID).toBe('20000000-0000-0000-0000-000000000001');
+        // Earliest first-touch from source preserved; latest last-touch from target preserved
+        expect(merged.CanonicalVisitor?.FirstTouchAttributionObject?.UTMCampaign).toBe('first-touch');
+        expect(merged.CanonicalVisitor?.LastTouchAttributionObject?.UTMCampaign).toBe('last-touch');
+
+        const storedSource = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => r.ID === earlyAnon.Visitor.ID);
+        expect(storedSource?.MergedIntoVisitorID).toBe(laterKnown.Visitor.ID);
+
+        // Following the merge chain from source cookie resolves to canonical target
+        const resolved = await CoreVisitorService.Instance.FindVisitorByRawKey(
+            'device-a-cookie',
+            harness.User,
+            harness.Provider,
+            { FollowMergeChain: true },
+        );
+        expect(resolved?.ID).toBe(laterKnown.Visitor.ID);
+    });
+
+    it('erases PII, enrichment, attribution, and principal links via ForgetVisitor setting IsErased = true across merged clusters', async () => {
+        const anon = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'forget-source-cookie',
+                JurisdictionCode: 'US',
+                Attribution: { UTMSource: 'ads' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        const canonical = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'forget-target-cookie',
+                JurisdictionCode: 'US',
+                Attribution: { UTMSource: 'organic' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: canonical.Visitor.ID,
+                EnrichmentProfile: { Provider: '6sense', MatchedAt: '2026-12-14T12:00:00.000Z', Email: 'erase-me@corp.example' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: anon.Visitor.ID,
+                TargetVisitorID: canonical.Visitor.ID,
+                Principal: { EntityID: '30000000-0000-0000-0000-000000000001', RecordID: '20000000-0000-0000-0000-000000000001' },
+                IdentityConfidence: 'Verified',
+                ResolutionSource: 'Magic Link',
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        const forgetResult = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'forget-source-cookie' },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(forgetResult.VisitorsErased).toBe(2);
+        const allRows = harness.Tables.get('MJ: Visitors') ?? [];
+        for (const row of allRows) {
+            expect(row.IsErased).toBe(true);
+            expect(row.EnrichmentProfile).toBeNull();
+            expect(row.FirstTouchAttribution).toBeNull();
+            expect(row.LastTouchAttribution).toBeNull();
+            expect(row.Configuration).toBeNull();
+            expect(row.PrincipalEntityID).toBeNull();
+            expect(row.PrincipalRecordID).toBeNull();
+            expect(row.IdentityConfidence).toBe('Anonymous');
+            expect(row.TrackingConsentState).toBe('Denied');
+        }
+
+        // Subsequent enrichment on erased visitor must be rejected
+        const afterForget = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                RawVisitorKey: 'forget-target-cookie',
+                EnrichmentProfile: { Provider: 'RB2B', MatchedAt: '2026-12-14T13:00:00.000Z', Email: 'resurrect@corp.example' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(afterForget.Success).toBe(false);
+        expect(afterForget.Reason).toBe('visitor_erased');
+    });
+
+    it('unifies realtimeWidget/visitorIdentity.ts onto CoreVisitorService SHA-256 VisitorKeyHash identity and GDPR erasure', async () => {
+        const appId = '50000000-0000-0000-0000-000000000001';
+        const widgetVisitorKey = 'widget_opaque_key_xyz789';
+        const convoId = '60000000-0000-0000-0000-000000000001';
+        const noteId = '70000000-0000-0000-0000-000000000001';
+
+        harness.Tables.get('MJ: Conversations')?.push({
+            ID: convoId,
+            VisitorKey: widgetVisitorKey,
+            ApplicationID: appId,
+            LinkedEntityID: null,
+            LinkedRecordID: null,
+        });
+        harness.Tables.get('MJ: AI Agent Notes')?.push({
+            ID: noteId,
+            PrimaryScopeEntityID: '30000000-0000-0000-0000-000000000002',
+            PrimaryScopeRecordID: convoId,
+            SourceConversationID: convoId,
+            IsAutoGenerated: true,
+            Status: 'Active',
+        });
+
+        const resolved = await WidgetResolveIdentityByEmail('ada@example.com', harness.User, harness.Provider);
+        expect(resolved).toEqual({
+            entityId: '30000000-0000-0000-0000-000000000001',
+            recordId: '20000000-0000-0000-0000-000000000001',
+        });
+
+        const stamped = await WidgetMergeVisitorIdentity({
+            visitorKey: widgetVisitorKey,
+            applicationId: appId,
+            identity: resolved!,
+            contextUser: harness.User,
+            provider: harness.Provider,
+        });
+        expect(stamped).toBe(1);
+
+        // Unified MJ: Visitors row must exist with SHA-256 VisitorKeyHash (never raw key)
+        const visitors = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(visitors).toHaveLength(1);
+        expect(visitors[0].VisitorKeyHash).toBe(HashVisitorKey(widgetVisitorKey));
+        expect(visitors[0].IdentityConfidence).toBe('Verified');
+        expect(visitors[0].PrincipalRecordID).toBe('20000000-0000-0000-0000-000000000001');
+
+        // Conversation stamped & note re-keyed
+        const convos = harness.Tables.get('MJ: Conversations') ?? [];
+        expect(convos[0].LinkedRecordID).toBe('20000000-0000-0000-0000-000000000001');
+        const notes = harness.Tables.get('MJ: AI Agent Notes') ?? [];
+        expect(notes[0].PrimaryScopeRecordID).toBe('20000000-0000-0000-0000-000000000001');
+
+        // Widget ForgetVisitor erases MJ: Visitors, archives note, and clears Conversation.VisitorKey
+        const forgotten = await WidgetForgetVisitor({
+            visitorKey: widgetVisitorKey,
+            applicationId: appId,
+            contextUser: harness.User,
+            provider: harness.Provider,
+        });
+        expect(forgotten).toEqual({ notesArchived: 1, conversationsCleared: 1 });
+        expect(visitors[0].IsErased).toBe(true);
+        expect(visitors[0].PrincipalRecordID).toBeNull();
+        expect(notes[0].Status).toBe('Archived');
+        expect(convos[0].VisitorKey).toBeNull();
+    });
+});

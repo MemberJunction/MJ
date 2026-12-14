@@ -1,0 +1,1816 @@
+/**
+ * @fileoverview Unified first-party anonymous visitor identity service (`MJ: Visitors`).
+ *
+ * Unifies visitor identity across MJ Pages, Forms, Orders, and Realtime Widgets:
+ * - Hashes opaque `mj_vid` first-party cookies with SHA-256 into `Visitor.VisitorKeyHash`
+ *   (raw cookie secrets are never persisted in the database or queue payloads).
+ * - Enforces conservative identity resolution (`Anonymous | Enrichment Inferred | Self Asserted | Verified`):
+ *   third-party enrichment stays strictly isolated inside `Visitor.EnrichmentProfile` until verified.
+ * - Enforces jurisdiction-aware tracking consent (`TrackingConsentState` + `JurisdictionID` + `Sec-GPC`).
+ * - Merges anonymous/device visitor trails via `MergeVisitorIdentity` (setting `MergedIntoVisitorID`
+ *   while preserving earliest first-touch and latest last-touch attribution).
+ * - Implements GDPR right-to-be-forgotten erasure via `ForgetVisitor` (wiping PII/enrichment/attribution
+ *   fields, setting `IsErased = true`, and archiving/clearing linked widget trails).
+ *
+ * @module @memberjunction/server/visitors
+ */
+
+import crypto from 'node:crypto';
+import {
+    CompositeKey,
+    LogError,
+    LogStatus,
+    RunInEntityTransaction,
+    RunView,
+    type EntityTransactionScope,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import type {
+    MJAIAgentNoteEntity,
+    MJConversationEntity,
+    MJJurisdictionEntity,
+    MJVisitorEntity,
+    MJVisitorEntity_IVisitorAttributionSnapshot,
+    MJVisitorEntity_IVisitorConfiguration,
+    MJVisitorEntity_IVisitorEnrichmentProfile,
+} from '@memberjunction/core-entities';
+import {
+    BaseSingleton,
+    EscapeSQLString,
+    UUIDMap,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
+
+const VISITORS_ENTITY = 'MJ: Visitors';
+const JURISDICTIONS_ENTITY = 'MJ: Jurisdictions';
+const CONVERSATIONS_ENTITY = 'MJ: Conversations';
+const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
+
+/** Standard first-party visitor cookie name hashed into `Visitor.VisitorKeyHash`. */
+export const VISITOR_COOKIE_NAME = 'mj_vid';
+
+/** 24 random bytes (192 bits of entropy) encoded as 32 base64url characters for newly minted `mj_vid` cookies. */
+export const VISITOR_KEY_RANDOM_BYTES = 24;
+
+/** Maximum length accepted for a raw client-supplied visitor cookie token before hashing. */
+export const MAX_VISITOR_KEY_LENGTH = 256;
+
+/** Upper hop bound when walking `Visitor.MergedIntoVisitorID` chains to prevent pathological cycles. */
+export const MAX_VISITOR_MERGE_CHAIN_HOPS = 16;
+
+/** Default cookie lifetime of 365 days in seconds for first-party `mj_vid` persistence. */
+export const DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
+
+/**
+ * ISO 3166-1 / group jurisdiction codes that require explicit opt-in tracking consent
+ * (`TrackingConsentState === 'Granted'`) before persistent tracking or enrichment.
+ */
+export const OPT_IN_TRACKING_JURISDICTION_CODES: ReadonlySet<string> = new Set([
+    'EU', 'EEA', 'GB', 'UK', 'CH', 'BR',
+    'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR',
+    'DE', 'GR', 'HU', 'IS', 'IE', 'IT', 'LV', 'LI', 'LT', 'LU',
+    'MT', 'NL', 'NO', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
+]);
+
+/** Derived entity value-list type for `Visitor.IdentityConfidence`. */
+export type VisitorIdentityConfidence = MJVisitorEntity['IdentityConfidence'];
+
+/** Derived entity value-list type for `Visitor.ResolutionSource`. */
+export type VisitorResolutionSource = NonNullable<MJVisitorEntity['ResolutionSource']>;
+
+/** Derived entity value-list type for `Visitor.TrackingConsentState`. */
+export type VisitorTrackingConsentState = MJVisitorEntity['TrackingConsentState'];
+
+/** Typed JSON shape for `Visitor.EnrichmentProfile`. */
+export type VisitorEnrichmentProfile = MJVisitorEntity_IVisitorEnrichmentProfile;
+
+/** Typed JSON shape for `Visitor.FirstTouchAttribution` and `Visitor.LastTouchAttribution`. */
+export type VisitorAttributionSnapshot = MJVisitorEntity_IVisitorAttributionSnapshot;
+
+/** Typed JSON shape for `Visitor.Configuration`. */
+export type VisitorConfiguration = MJVisitorEntity_IVisitorConfiguration;
+
+/** Ordered strength ranks for conservative identity confidence promotion. */
+const IDENTITY_CONFIDENCE_RANK: Readonly<Record<VisitorIdentityConfidence, number>> = {
+    Anonymous: 0,
+    'Enrichment Inferred': 1,
+    'Self Asserted': 2,
+    Verified: 3,
+};
+
+/** Polymorphic principal reference (`MJ: Entities.ID` + compact primary-key segment). */
+export interface ResolvedVisitorPrincipal {
+    EntityID: string;
+    RecordID: string;
+}
+
+/** Deployment-configurable target entity and email column for email-based identity lookup. */
+export interface VisitorIdentityResolutionTarget {
+    EntityName?: string;
+    EmailField?: string;
+}
+
+/** Cookie serialization options for {@link BuildVisitorSetCookieHeader}. */
+export interface VisitorCookieOptions {
+    CookieName?: string;
+    MaxAgeSeconds?: number;
+    Path?: string;
+    Domain?: string;
+    Secure?: boolean;
+    HttpOnly?: boolean;
+    SameSite?: 'Lax' | 'Strict' | 'None';
+}
+
+/** Reason explaining why tracking or enrichment is allowed or blocked for a visitor. */
+export type VisitorConsentReason =
+    | 'allowed'
+    | 'visitor_erased'
+    | 'consent_denied'
+    | 'global_privacy_control'
+    | 'opt_in_jurisdiction_requires_consent'
+    | 'category_denied';
+
+/** Input for pure jurisdiction-aware consent evaluation. */
+export interface VisitorConsentEvaluationInput {
+    TrackingConsentState: VisitorTrackingConsentState;
+    JurisdictionCode?: string | null;
+    RequireOptIn?: boolean;
+    GlobalPrivacyControl?: boolean;
+    IsErased?: boolean;
+    ConsentCategories?: Record<string, boolean> | null;
+}
+
+/** Result of evaluating tracking and enrichment consent policy for a visitor. */
+export interface VisitorConsentDecision {
+    TrackingAllowed: boolean;
+    EnrichmentAllowed: boolean;
+    Reason: VisitorConsentReason;
+}
+
+/** Input for {@link CoreVisitorService.GetOrCreateVisitor}. */
+export interface GetOrCreateVisitorInput {
+    /** Raw opaque `mj_vid` cookie secret. Hashed via SHA-256; never persisted. */
+    RawVisitorKey?: string | null;
+    /** Pre-hashed 64-character lowercase SHA-256 hex digest (alternative to `RawVisitorKey`). */
+    VisitorKeyHash?: string | null;
+    /** When true and neither key nor hash is supplied, mints a fresh opaque key. */
+    GenerateKeyIfMissing?: boolean;
+    /** Optional `MJ: Jurisdictions` ID. */
+    JurisdictionID?: string | null;
+    /** Optional ISO jurisdiction code (resolved to `JurisdictionID` if `JurisdictionID` is omitted). */
+    JurisdictionCode?: string | null;
+    /** Optional consent state to initialize on creation or update. */
+    TrackingConsentState?: VisitorTrackingConsentState;
+    /** Whether the client presented `Sec-GPC: 1`. */
+    GlobalPrivacyControl?: boolean;
+    /** Optional attribution snapshot from the current interaction. */
+    Attribution?: VisitorAttributionSnapshot | null;
+    /** Optional configuration hints (locale, timezone, consent categories). */
+    Configuration?: VisitorConfiguration | null;
+    /** Timestamp of the interaction (defaults to now). */
+    SeenAt?: Date;
+}
+
+/** Result returned by {@link CoreVisitorService.GetOrCreateVisitor}. */
+export interface GetOrCreateVisitorResult {
+    Visitor: MJVisitorEntity;
+    Created: boolean;
+    /** Newly generated raw `mj_vid` token (only populated when `GenerateKeyIfMissing` minted a key). */
+    GeneratedRawVisitorKey?: string;
+    VisitorKeyHash: string;
+    IsErased: boolean;
+    ConsentDecision: VisitorConsentDecision;
+}
+
+/** Input for updating a visitor's jurisdiction and tracking consent state. */
+export interface UpdateVisitorConsentInput {
+    VisitorID?: string;
+    RawVisitorKey?: string;
+    VisitorKeyHash?: string;
+    TrackingConsentState: VisitorTrackingConsentState;
+    JurisdictionID?: string | null;
+    JurisdictionCode?: string | null;
+    GlobalPrivacyControl?: boolean;
+    ConsentCategories?: Record<string, boolean>;
+}
+
+/** Input for recording isolated 3P enrichment onto `Visitor.EnrichmentProfile`. */
+export interface RecordVisitorEnrichmentInput {
+    VisitorID?: string;
+    RawVisitorKey?: string;
+    VisitorKeyHash?: string;
+    EnrichmentProfile: VisitorEnrichmentProfile;
+    /** Optional override of jurisdiction code if already resolved by caller. */
+    JurisdictionCode?: string | null;
+}
+
+/** Result of {@link CoreVisitorService.RecordEnrichment}. */
+export interface RecordVisitorEnrichmentResult {
+    Success: boolean;
+    Visitor: MJVisitorEntity | null;
+    Reason?: string;
+    ConsentDecision?: VisitorConsentDecision;
+}
+
+/** Input for recording a self-asserted identity (e.g., unverified form submission). */
+export interface RecordSelfAssertedIdentityInput {
+    VisitorID?: string;
+    RawVisitorKey?: string;
+    VisitorKeyHash?: string;
+    ResolutionSource?: VisitorResolutionSource;
+    Principal?: ResolvedVisitorPrincipal;
+}
+
+/** Input for promoting a visitor to `Verified` identity confidence. */
+export interface PromoteVerifiedIdentityInput {
+    VisitorID?: string;
+    RawVisitorKey?: string;
+    VisitorKeyHash?: string;
+    Principal: ResolvedVisitorPrincipal;
+    ResolutionSource: VisitorResolutionSource;
+    /** Optional timestamp of verification (defaults to now). */
+    ResolvedAt?: Date;
+}
+
+/** Result of promoting a visitor to a verified principal. */
+export interface PromoteVerifiedIdentityResult {
+    Success: boolean;
+    CanonicalVisitor: MJVisitorEntity | null;
+    MergedSourceVisitorID?: string;
+    Reason?: string;
+}
+
+/** Input for merging one visitor record into another canonical visitor record. */
+export interface MergeVisitorRecordsInput {
+    SourceVisitorID: string;
+    TargetVisitorID: string;
+    /** Optional verified principal to stamp onto the canonical target during merge. */
+    Principal?: ResolvedVisitorPrincipal;
+    /** Optional confidence level to promote onto the canonical target during merge. */
+    IdentityConfidence?: VisitorIdentityConfidence;
+    /** Optional resolution source to stamp when promoting identity during merge. */
+    ResolutionSource?: VisitorResolutionSource;
+}
+
+/** Result of merging two visitor records. */
+export interface MergeVisitorRecordsResult {
+    Success: boolean;
+    CanonicalVisitor: MJVisitorEntity | null;
+    SourceVisitorID: string;
+    TargetVisitorID: string;
+    Reason?: string;
+}
+
+/** Input for unifying Realtime Widget identity promotion with `MJ: Visitors`. */
+export interface MergeWidgetVisitorIdentityInput {
+    RawVisitorKey: string;
+    ApplicationID: string;
+    Principal: ResolvedVisitorPrincipal;
+    ResolutionSource?: VisitorResolutionSource;
+    IdentityConfidence?: VisitorIdentityConfidence;
+}
+
+/** Result of merging a widget visitor trail onto a resolved principal. */
+export interface MergeWidgetVisitorIdentityResult {
+    StampedConversations: number;
+    CanonicalVisitorID: string | null;
+    MergedIntoExistingVisitor: boolean;
+}
+
+/** Input for GDPR right-to-be-forgotten erasure. */
+export interface ForgetVisitorInput {
+    VisitorID?: string;
+    RawVisitorKey?: string;
+    VisitorKeyHash?: string;
+    /** Optional widget application ID to also archive auto-generated notes and clear conversation links. */
+    ApplicationID?: string;
+}
+
+/** Result summary returned by {@link CoreVisitorService.ForgetVisitor}. */
+export interface ForgetVisitorResult {
+    VisitorsErased: number;
+    ErasedVisitorIDs: string[];
+    NotesArchived: number;
+    ConversationsCleared: number;
+}
+
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Computes the canonical 64-character lowercase SHA-256 hex digest for an opaque `mj_vid` cookie token.
+ * Raw cookie secrets must always pass through this function before lookup or persistence.
+ */
+export function HashVisitorKey(rawVisitorKey: string): string {
+    const trimmed = typeof rawVisitorKey === 'string' ? rawVisitorKey.trim() : '';
+    if (!trimmed) {
+        throw new Error('Visitor key must be a non-empty string.');
+    }
+    if (trimmed.length > MAX_VISITOR_KEY_LENGTH) {
+        throw new Error(`Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`);
+    }
+    return crypto.createHash('sha256').update(trimmed, 'utf8').digest('hex');
+}
+
+/** Returns true when `candidate` is a valid 64-character lowercase SHA-256 hex digest. */
+export function IsValidVisitorKeyHash(candidate: string | null | undefined): boolean {
+    return typeof candidate === 'string' && SHA256_HEX_REGEX.test(candidate);
+}
+
+/** Generates a cryptographically random opaque `mj_vid` cookie token (base64url, 192 bits entropy). */
+export function GenerateVisitorKey(): string {
+    return crypto.randomBytes(VISITOR_KEY_RANDOM_BYTES).toString('base64url');
+}
+
+/**
+ * Extracts the raw `mj_vid` visitor token from an HTTP `Cookie` header string, or returns `undefined`
+ * when absent or malformed.
+ */
+export function ExtractVisitorKeyFromCookieHeader(
+    cookieHeader: string | string[] | undefined,
+    cookieName: string = VISITOR_COOKIE_NAME,
+): string | undefined {
+    const rawHeader = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+    if (!rawHeader) {
+        return undefined;
+    }
+    const target = `${cookieName}=`;
+    const parts = rawHeader.split(';');
+    for (const part of parts) {
+        const trimmed = part.trim();
+        if (!trimmed.startsWith(target)) {
+            continue;
+        }
+        const encodedValue = trimmed.slice(target.length).trim();
+        if (!encodedValue) {
+            return undefined;
+        }
+        try {
+            const decoded = decodeURIComponent(encodedValue).trim();
+            if (!decoded || decoded.length > MAX_VISITOR_KEY_LENGTH) {
+                return undefined;
+            }
+            return decoded;
+        } catch {
+            return undefined;
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Builds a hardened `Set-Cookie` header value for the first-party `mj_vid` cookie.
+ * Set `MaxAgeSeconds: 0` to instruct the browser to clear the cookie (e.g., after GDPR erasure).
+ */
+export function BuildVisitorSetCookieHeader(
+    rawVisitorKey: string,
+    options: VisitorCookieOptions = {},
+): string {
+    const name = options.CookieName ?? VISITOR_COOKIE_NAME;
+    const maxAge = options.MaxAgeSeconds ?? DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS;
+    const path = options.Path ?? '/';
+    const sameSite = options.SameSite ?? 'Lax';
+    const secure = options.Secure ?? true;
+    const httpOnly = options.HttpOnly ?? true;
+
+    const segments = [
+        `${name}=${encodeURIComponent(rawVisitorKey)}`,
+        `Path=${path}`,
+        `Max-Age=${Math.max(0, Math.floor(maxAge))}`,
+        `SameSite=${sameSite}`,
+    ];
+    if (options.Domain) {
+        segments.push(`Domain=${options.Domain}`);
+    }
+    if (httpOnly) {
+        segments.push('HttpOnly');
+    }
+    if (secure) {
+        segments.push('Secure');
+    }
+    return segments.join('; ');
+}
+
+/**
+ * Pure policy evaluator determining whether behavioral tracking and 3P enrichment are allowed
+ * given consent state, jurisdiction opt-in rules, `Sec-GPC`, granular categories, and erasure status.
+ */
+export function EvaluateVisitorConsent(input: VisitorConsentEvaluationInput): VisitorConsentDecision {
+    if (input.IsErased) {
+        return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'visitor_erased' };
+    }
+    if (input.TrackingConsentState === 'Denied') {
+        return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'consent_denied' };
+    }
+    if (input.GlobalPrivacyControl === true) {
+        return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'global_privacy_control' };
+    }
+    const normalizedCode = input.JurisdictionCode?.trim().toUpperCase() ?? '';
+    const isOptInJurisdiction =
+        input.RequireOptIn === true ||
+        (normalizedCode.length > 0 && OPT_IN_TRACKING_JURISDICTION_CODES.has(normalizedCode));
+    if (isOptInJurisdiction && input.TrackingConsentState !== 'Granted') {
+        return {
+            TrackingAllowed: false,
+            EnrichmentAllowed: false,
+            Reason: 'opt_in_jurisdiction_requires_consent',
+        };
+    }
+    const categories = input.ConsentCategories ?? null;
+    const analyticsDenied = categories?.analytics === false;
+    const enrichmentDenied = categories?.enrichment === false;
+    if (analyticsDenied && enrichmentDenied) {
+        return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'category_denied' };
+    }
+    return {
+        TrackingAllowed: !analyticsDenied,
+        EnrichmentAllowed: !enrichmentDenied,
+        Reason: analyticsDenied || enrichmentDenied ? 'category_denied' : 'allowed',
+    };
+}
+
+function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunViewProvider {
+    return (
+        typeof provider === 'object' &&
+        provider !== null &&
+        'RunView' in provider &&
+        typeof provider.RunView === 'function'
+    );
+}
+
+interface EntityTransactionCapableProvider {
+    SupportsEntityTransactions?: boolean;
+    BeginEntityTransaction(): Promise<EntityTransactionScope>;
+}
+
+function isEntityTransactionCapable(provider: IMetadataProvider): provider is IMetadataProvider & EntityTransactionCapableProvider {
+    return (
+        typeof provider === 'object' &&
+        provider !== null &&
+        'BeginEntityTransaction' in provider &&
+        typeof (provider as { BeginEntityTransaction?: unknown }).BeginEntityTransaction === 'function'
+    );
+}
+
+function createRunViewForProvider(provider: IMetadataProvider): RunView {
+    if (typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)) {
+        return RunView.FromMetadataProvider(provider);
+    }
+    return new RunView();
+}
+
+function higherIdentityConfidence(
+    left: VisitorIdentityConfidence,
+    right: VisitorIdentityConfidence,
+): VisitorIdentityConfidence {
+    return IDENTITY_CONFIDENCE_RANK[right] > IDENTITY_CONFIDENCE_RANK[left] ? right : left;
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+    if (!value) {
+        return null;
+    }
+    const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+function parseJsonObject<T>(raw: string | null | undefined): T | null {
+    if (!raw) {
+        return null;
+    }
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return typeof parsed === 'object' && parsed !== null ? (parsed as T) : null;
+    } catch {
+        return null;
+    }
+}
+
+function readVisitorConfiguration(visitor: MJVisitorEntity): VisitorConfiguration | null {
+    return visitor.ConfigurationObject ?? parseJsonObject<VisitorConfiguration>(visitor.Configuration);
+}
+
+function readVisitorAttribution(
+    objectValue: VisitorAttributionSnapshot | null | undefined,
+    rawValue: string | null | undefined,
+): VisitorAttributionSnapshot | null {
+    return objectValue ?? parseJsonObject<VisitorAttributionSnapshot>(rawValue);
+}
+
+/**
+ * Unified first-party visitor identity service (`MJ: Visitors`).
+ *
+ * All data access is explicitly parameterized by `contextUser` and `provider` (`IMetadataProvider`)
+ * to guarantee multi-provider and per-request transaction safety.
+ */
+export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
+    public constructor() {
+        super();
+    }
+
+    /** Returns the process-global singleton instance backed by `BaseSingleton`. */
+    public static get Instance(): CoreVisitorService {
+        return CoreVisitorService.getInstance<CoreVisitorService>();
+    }
+
+    /** Computes the SHA-256 hex digest of an opaque `mj_vid` cookie token. */
+    public HashVisitorKey(rawVisitorKey: string): string {
+        return HashVisitorKey(rawVisitorKey);
+    }
+
+    /** Generates a cryptographically random opaque `mj_vid` cookie token. */
+    public GenerateVisitorKey(): string {
+        return GenerateVisitorKey();
+    }
+
+    /** Evaluates jurisdiction-aware tracking & enrichment consent rules. */
+    public EvaluateConsent(input: VisitorConsentEvaluationInput): VisitorConsentDecision {
+        return EvaluateVisitorConsent(input);
+    }
+
+    /**
+     * Resolves a verified email address to a polymorphic `(EntityID, RecordID)` pair using the
+     * deployment-configured target entity (defaults to `Users` keyed by `Email`).
+     * Supports arbitrary single-column and composite primary keys via `CompositeKey.FromEntityRecord`.
+     */
+    public async ResolveIdentityByEmail(
+        email: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        target?: VisitorIdentityResolutionTarget,
+    ): Promise<ResolvedVisitorPrincipal | undefined> {
+        try {
+            const trimmed = (email ?? '').trim();
+            if (!trimmed) {
+                return undefined;
+            }
+            const entityName = target?.EntityName?.trim() || 'Users';
+            const emailField = target?.EmailField?.trim() || 'Email';
+            const entityInfo = provider.EntityByName(entityName);
+            if (!entityInfo) {
+                LogError(`[CoreVisitorService] identity-resolution entity '${entityName}' not found in metadata.`);
+                return undefined;
+            }
+            const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
+            const rv = createRunViewForProvider(provider);
+            const result = await rv.RunView<Record<string, unknown>>(
+                {
+                    EntityName: entityName,
+                    ExtraFilter: `${emailField} = '${EscapeSQLString(trimmed)}'`,
+                    Fields: pkNames,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!result.Success) {
+                LogError(`[CoreVisitorService] identity lookup failed for '${entityName}.${emailField}': ${result.ErrorMessage}`);
+                return undefined;
+            }
+            const row = result.Results?.[0];
+            if (!row) {
+                return undefined;
+            }
+            const key = CompositeKey.FromEntityRecord(entityInfo, row);
+            if (key.KeyValuePairs.length === 0 || key.KeyValuePairs.some((kv) => kv.Value == null)) {
+                return undefined;
+            }
+            const recordId = key.ToCompactURLSegment();
+            return recordId ? { EntityID: entityInfo.ID, RecordID: recordId } : undefined;
+        } catch (err) {
+            LogError(`[CoreVisitorService] ResolveIdentityByEmail failed: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+        }
+    }
+
+    /**
+     * Loads a visitor by its raw `mj_vid` cookie token (hashed via SHA-256 before querying).
+     * Optionally walks `MergedIntoVisitorID` to return the canonical root visitor.
+     */
+    public async FindVisitorByRawKey(
+        rawVisitorKey: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        options?: { FollowMergeChain?: boolean },
+    ): Promise<MJVisitorEntity | null> {
+        const hash = HashVisitorKey(rawVisitorKey);
+        return this.FindVisitorByHash(hash, contextUser, provider, options);
+    }
+
+    /**
+     * Loads a visitor by its 64-character SHA-256 `VisitorKeyHash`.
+     * Optionally walks `MergedIntoVisitorID` to return the canonical root visitor.
+     */
+    public async FindVisitorByHash(
+        visitorKeyHash: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        options?: { FollowMergeChain?: boolean },
+    ): Promise<MJVisitorEntity | null> {
+        const normalizedHash = visitorKeyHash.trim().toLowerCase();
+        if (!IsValidVisitorKeyHash(normalizedHash)) {
+            return null;
+        }
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `VisitorKeyHash = '${EscapeSQLString(normalizedHash)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        const visitor = result.Results[0];
+        if (options?.FollowMergeChain) {
+            return this.ResolveCanonicalVisitor(visitor, contextUser, provider);
+        }
+        return visitor;
+    }
+
+    /** Loads a visitor record by primary key ID. */
+    public async FindVisitorByID(
+        visitorID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        options?: { FollowMergeChain?: boolean },
+    ): Promise<MJVisitorEntity | null> {
+        const trimmed = visitorID.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `ID = '${EscapeSQLString(trimmed)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        const visitor = result.Results[0];
+        if (options?.FollowMergeChain) {
+            return this.ResolveCanonicalVisitor(visitor, contextUser, provider);
+        }
+        return visitor;
+    }
+
+    /**
+     * Follows `Visitor.MergedIntoVisitorID` pointers to the canonical surviving visitor with cycle
+     * detection and a hop ceiling of {@link MAX_VISITOR_MERGE_CHAIN_HOPS}.
+     */
+    public async ResolveCanonicalVisitor(
+        visitor: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity> {
+        let current = visitor;
+        const visited = new UUIDSet();
+        visited.Add(current.ID);
+
+        for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS; hop++) {
+            const nextID = current.MergedIntoVisitorID;
+            if (!nextID || visited.Has(nextID)) {
+                break;
+            }
+            const nextVisitor = await this.FindVisitorByID(nextID, contextUser, provider);
+            if (!nextVisitor) {
+                break;
+            }
+            visited.Add(nextVisitor.ID);
+            current = nextVisitor;
+        }
+        return current;
+    }
+
+    /**
+     * Batch-loads visitors for a set of SHA-256 `VisitorKeyHash` values in a single query,
+     * returning a map keyed by lowercase `VisitorKeyHash`.
+     */
+    public async FindVisitorsByHashes(
+        visitorKeyHashes: ReadonlyArray<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<Map<string, MJVisitorEntity>> {
+        const uniqueHashes = Array.from(
+            new Set(
+                visitorKeyHashes
+                    .map((h) => h.trim().toLowerCase())
+                    .filter((h) => IsValidVisitorKeyHash(h)),
+            ),
+        );
+        const byHash = new Map<string, MJVisitorEntity>();
+        if (uniqueHashes.length === 0) {
+            return byHash;
+        }
+        const inList = uniqueHashes.map((h) => `'${EscapeSQLString(h)}'`).join(', ');
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `VisitorKeyHash IN (${inList})`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success) {
+            LogError(`[CoreVisitorService] batch visitor lookup failed: ${result.ErrorMessage}`);
+            return byHash;
+        }
+        for (const row of result.Results ?? []) {
+            if (row.VisitorKeyHash) {
+                byHash.set(row.VisitorKeyHash.toLowerCase(), row);
+            }
+        }
+        return byHash;
+    }
+
+    /**
+     * Resolves an existing visitor by SHA-256 `VisitorKeyHash` or creates a new anonymous `MJ: Visitors`
+     * record without ever storing the raw cookie token. Enforces jurisdiction-aware consent and
+     * respects `IsErased = true` (never re-hydrating erased PII or attribution).
+     */
+    public async GetOrCreateVisitor(
+        input: GetOrCreateVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<GetOrCreateVisitorResult> {
+        const keyResolution = this.resolveInputVisitorHash(input);
+        const existing = await this.FindVisitorByHash(keyResolution.Hash, contextUser, provider, {
+            FollowMergeChain: true,
+        });
+        const jurisdiction = await this.resolveJurisdiction(
+            input.JurisdictionID ?? existing?.JurisdictionID ?? null,
+            input.JurisdictionCode ?? null,
+            contextUser,
+            provider,
+        );
+        const seenAt = input.SeenAt ?? new Date();
+
+        if (existing) {
+            return this.updateExistingVisitorVisit(existing, input, keyResolution.Hash, jurisdiction, seenAt);
+        }
+
+        return this.createNewVisitor(input, keyResolution, jurisdiction, seenAt, contextUser, provider);
+    }
+
+    /**
+     * Updates a visitor's `TrackingConsentState`, optional `JurisdictionID`, `GlobalPrivacyControl`,
+     * and granular consent categories in `Visitor.Configuration`.
+     */
+    public async UpdateConsentState(
+        input: UpdateVisitorConsentInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity | null> {
+        const visitor = await this.resolveVisitorLocator(input, contextUser, provider, true);
+        if (!visitor || visitor.IsErased) {
+            return visitor;
+        }
+        const jurisdiction = await this.resolveJurisdiction(
+            input.JurisdictionID ?? visitor.JurisdictionID,
+            input.JurisdictionCode ?? null,
+            contextUser,
+            provider,
+        );
+        visitor.TrackingConsentState = input.TrackingConsentState;
+        if (jurisdiction) {
+            visitor.JurisdictionID = jurisdiction.ID;
+        } else if (input.JurisdictionID === null) {
+            visitor.JurisdictionID = null;
+        }
+
+        const existingConfig = readVisitorConfiguration(visitor) ?? {};
+        const nextConfig: VisitorConfiguration = {
+            ...existingConfig,
+            ...(input.GlobalPrivacyControl !== undefined
+                ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
+                : {}),
+            ...(input.ConsentCategories
+                ? {
+                    ConsentCategories: {
+                        ...(existingConfig.ConsentCategories ?? {}),
+                        ...input.ConsentCategories,
+                    },
+                }
+                : {}),
+        };
+        this.assignConfiguration(visitor, nextConfig);
+
+        const saved = await visitor.Save();
+        if (!saved) {
+            throw new Error(
+                `Failed to update visitor consent state: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return visitor;
+    }
+
+    /**
+     * Records a third-party enrichment payload strictly inside `Visitor.EnrichmentProfile`.
+     * Never writes inferred third-party attributes onto `PrincipalEntityID` / `PrincipalRecordID`
+     * and never downgrades `Self Asserted` or `Verified` confidence levels. Enforces jurisdiction consent.
+     */
+    public async RecordEnrichment(
+        input: RecordVisitorEnrichmentInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<RecordVisitorEnrichmentResult> {
+        const visitor = await this.resolveVisitorLocator(input, contextUser, provider, true);
+        if (!visitor) {
+            return { Success: false, Visitor: null, Reason: 'visitor_not_found' };
+        }
+        const jurisdictionCode = await this.resolveJurisdictionCodeForVisitor(
+            visitor,
+            input.JurisdictionCode ?? null,
+            contextUser,
+            provider,
+        );
+        const config = readVisitorConfiguration(visitor);
+        const decision = EvaluateVisitorConsent({
+            TrackingConsentState: visitor.TrackingConsentState,
+            JurisdictionCode: jurisdictionCode,
+            GlobalPrivacyControl: config?.GlobalPrivacyControl === true,
+            IsErased: visitor.IsErased,
+            ConsentCategories: config?.ConsentCategories ?? null,
+        });
+        if (!decision.EnrichmentAllowed) {
+            return {
+                Success: false,
+                Visitor: visitor,
+                Reason: decision.Reason,
+                ConsentDecision: decision,
+            };
+        }
+
+        // Third-party enrichment is strictly isolated inside Visitor.EnrichmentProfile;
+        // PrincipalEntityID / PrincipalRecordID remain untouched until explicitly verified.
+        this.assignEnrichmentProfile(visitor, input.EnrichmentProfile);
+        if (visitor.IdentityConfidence === 'Anonymous') {
+            visitor.IdentityConfidence = 'Enrichment Inferred';
+            if (!visitor.ResolutionSource) {
+                visitor.ResolutionSource = 'Enrichment Webhook';
+            }
+        }
+
+        const saved = await visitor.Save();
+        if (!saved) {
+            return {
+                Success: false,
+                Visitor: visitor,
+                Reason: visitor.LatestResult?.CompleteMessage ?? 'save_failed',
+                ConsentDecision: decision,
+            };
+        }
+        return { Success: true, Visitor: visitor, ConsentDecision: decision };
+    }
+
+    /**
+     * Advances a visitor to `Self Asserted` confidence (never downgrading `Verified`).
+     * Optionally binds a principal pair when explicitly provided by the caller.
+     */
+    public async RecordSelfAssertedIdentity(
+        input: RecordSelfAssertedIdentityInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity | null> {
+        const visitor = await this.resolveVisitorLocator(input, contextUser, provider, true);
+        if (!visitor || visitor.IsErased) {
+            return null;
+        }
+        visitor.IdentityConfidence = higherIdentityConfidence(visitor.IdentityConfidence, 'Self Asserted');
+        if (!visitor.ResolutionSource) {
+            visitor.ResolutionSource = input.ResolutionSource ?? 'Form Submit';
+        }
+        if (input.Principal?.EntityID && input.Principal?.RecordID && !visitor.PrincipalEntityID) {
+            visitor.PrincipalEntityID = input.Principal.EntityID;
+            visitor.PrincipalRecordID = input.Principal.RecordID;
+            visitor.ResolvedAt = visitor.ResolvedAt ?? new Date();
+        }
+        const saved = await visitor.Save();
+        if (!saved) {
+            throw new Error(
+                `Failed to record self-asserted identity: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return visitor;
+    }
+
+    /**
+     * Promotes a visitor to `Verified` identity confidence bound to `(PrincipalEntityID, PrincipalRecordID)`.
+     * If another canonical visitor already exists for the same principal, merges the anonymous visitor
+     * into that canonical visitor via {@link MergeVisitorIdentity} while preserving attribution.
+     */
+    public async PromoteVerifiedIdentity(
+        input: PromoteVerifiedIdentityInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<PromoteVerifiedIdentityResult> {
+        if (!input.Principal?.EntityID?.trim() || !input.Principal?.RecordID?.trim()) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'invalid_principal_pair' };
+        }
+        const visitor = await this.resolveVisitorLocator(input, contextUser, provider, true);
+        if (!visitor) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_not_found' };
+        }
+        if (visitor.IsErased) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+        }
+
+        const existingPrincipalVisitor = await this.findCanonicalVisitorForPrincipal(
+            input.Principal,
+            contextUser,
+            provider,
+        );
+        if (existingPrincipalVisitor && !UUIDsEqual(existingPrincipalVisitor.ID, visitor.ID)) {
+            const merged = await this.MergeVisitorIdentity(
+                {
+                    SourceVisitorID: visitor.ID,
+                    TargetVisitorID: existingPrincipalVisitor.ID,
+                    Principal: input.Principal,
+                    IdentityConfidence: 'Verified',
+                    ResolutionSource: input.ResolutionSource,
+                },
+                contextUser,
+                provider,
+            );
+            return {
+                Success: merged.Success,
+                CanonicalVisitor: merged.CanonicalVisitor,
+                MergedSourceVisitorID: visitor.ID,
+                Reason: merged.Reason,
+            };
+        }
+
+        visitor.PrincipalEntityID = input.Principal.EntityID;
+        visitor.PrincipalRecordID = input.Principal.RecordID;
+        visitor.IdentityConfidence = 'Verified';
+        visitor.ResolutionSource = input.ResolutionSource;
+        visitor.ResolvedAt = visitor.ResolvedAt ?? input.ResolvedAt ?? new Date();
+        const saved = await visitor.Save();
+        if (!saved) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                Reason: visitor.LatestResult?.CompleteMessage ?? 'save_failed',
+            };
+        }
+        return { Success: true, CanonicalVisitor: visitor };
+    }
+
+    /**
+     * Merges `SourceVisitorID` into `TargetVisitorID` by setting `source.MergedIntoVisitorID` to the
+     * canonical root of `TargetVisitorID` while preserving earliest first-touch attribution, latest
+     * last-touch attribution, highest identity confidence, and principal bindings.
+     */
+    public async MergeVisitorIdentity(
+        input: MergeVisitorRecordsInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MergeVisitorRecordsResult> {
+        const source = await this.FindVisitorByID(input.SourceVisitorID, contextUser, provider);
+        const rawTarget = await this.FindVisitorByID(input.TargetVisitorID, contextUser, provider);
+        if (!source || !rawTarget) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                SourceVisitorID: input.SourceVisitorID,
+                TargetVisitorID: input.TargetVisitorID,
+                Reason: !source ? 'source_visitor_not_found' : 'target_visitor_not_found',
+            };
+        }
+
+        const canonicalTarget = await this.ResolveCanonicalVisitor(rawTarget, contextUser, provider);
+        if (UUIDsEqual(source.ID, canonicalTarget.ID)) {
+            return {
+                Success: false,
+                CanonicalVisitor: canonicalTarget,
+                SourceVisitorID: source.ID,
+                TargetVisitorID: canonicalTarget.ID,
+                Reason: 'cannot_merge_visitor_into_itself',
+            };
+        }
+        if (await this.wouldCreateMergeCycle(source.ID, canonicalTarget.ID, contextUser, provider)) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                SourceVisitorID: source.ID,
+                TargetVisitorID: canonicalTarget.ID,
+                Reason: 'merge_cycle_detected',
+            };
+        }
+
+        this.consolidateVisitorAttributesOntoTarget(source, canonicalTarget, input);
+        source.MergedIntoVisitorID = canonicalTarget.ID;
+
+        const savePair = async (): Promise<boolean> => {
+            const targetSaved = await canonicalTarget.Save();
+            if (!targetSaved) {
+                LogError(
+                    `[CoreVisitorService] MergeVisitorIdentity failed saving target ${canonicalTarget.ID}: ${
+                        canonicalTarget.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`,
+                );
+                return false;
+            }
+            const sourceSaved = await source.Save();
+            if (!sourceSaved) {
+                LogError(
+                    `[CoreVisitorService] MergeVisitorIdentity failed saving source ${source.ID}: ${
+                        source.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`,
+                );
+                return false;
+            }
+            return true;
+        };
+
+        const committed = await this.runOptionalTransaction(provider, savePair);
+        if (!committed) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                SourceVisitorID: source.ID,
+                TargetVisitorID: canonicalTarget.ID,
+                Reason: 'merge_save_failed',
+            };
+        }
+
+        return {
+            Success: true,
+            CanonicalVisitor: canonicalTarget,
+            SourceVisitorID: source.ID,
+            TargetVisitorID: canonicalTarget.ID,
+        };
+    }
+
+    /**
+     * Unified promotion entrypoint used by `realtimeWidget/visitorIdentity.ts`:
+     * hashes `RawVisitorKey` via SHA-256 into `MJ: Visitors`, promotes/merges the visitor record onto
+     * `Principal`, stamps `LinkedEntityID`/`LinkedRecordID` on matching `MJ: Conversations`, and
+     * re-keys anonymous `MJ: AI Agent Notes` onto the resolved principal.
+     */
+    public async MergeWidgetVisitorIdentity(
+        input: MergeWidgetVisitorIdentityInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MergeWidgetVisitorIdentityResult> {
+        let canonicalVisitorID: string | null = null;
+        let mergedIntoExistingVisitor = false;
+
+        try {
+            const visitorResult = await this.GetOrCreateVisitor(
+                { RawVisitorKey: input.RawVisitorKey },
+                contextUser,
+                provider,
+            );
+            if (!visitorResult.IsErased) {
+                const promoted = await this.PromoteVerifiedIdentity(
+                    {
+                        VisitorID: visitorResult.Visitor.ID,
+                        Principal: input.Principal,
+                        ResolutionSource: input.ResolutionSource ?? 'Widget Upgrade',
+                    },
+                    contextUser,
+                    provider,
+                );
+                canonicalVisitorID = promoted.CanonicalVisitor?.ID ?? visitorResult.Visitor.ID;
+                mergedIntoExistingVisitor = Boolean(promoted.MergedSourceVisitorID);
+            }
+        } catch (err) {
+            LogError(
+                `[CoreVisitorService] Visitor promotion skipped during widget merge: ${
+                    err instanceof Error ? err.message : String(err)
+                }`,
+            );
+        }
+
+        const stampedConversations = await this.promoteWidgetConversationsAndNotes(
+            input.RawVisitorKey,
+            input.ApplicationID,
+            input.Principal,
+            contextUser,
+            provider,
+        );
+
+        return {
+            StampedConversations: stampedConversations,
+            CanonicalVisitorID: canonicalVisitorID,
+            MergedIntoExistingVisitor: mergedIntoExistingVisitor,
+        };
+    }
+
+    /**
+     * GDPR right-to-be-forgotten erasure:
+     * - Clears PII, enrichment (`EnrichmentProfile`), attribution (`FirstTouchAttribution`,
+     *   `LastTouchAttribution`), `Configuration`, and principal links (`PrincipalEntityID`,
+     *   `PrincipalRecordID`) across the visitor and any source visitors merged into it.
+     * - Sets `IsErased = true`, `IdentityConfidence = 'Anonymous'`, and `TrackingConsentState = 'Denied'`.
+     * - When `RawVisitorKey` + `ApplicationID` are supplied, also archives auto-generated widget
+     *   `MJ: AI Agent Notes` and clears `VisitorKey` on `MJ: Conversations`.
+     */
+    public async ForgetVisitor(
+        input: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ForgetVisitorResult> {
+        const erasedVisitorIDs: string[] = [];
+        let notesArchived = 0;
+        let conversationsCleared = 0;
+
+        try {
+            const visitorsToErase = await this.collectVisitorClusterForErasure(input, contextUser, provider);
+            for (const visitor of visitorsToErase) {
+                this.clearVisitorPiiFields(visitor);
+                if (await visitor.Save()) {
+                    erasedVisitorIDs.push(visitor.ID);
+                } else {
+                    LogError(
+                        `[CoreVisitorService] ForgetVisitor failed to save erased visitor ${visitor.ID}: ${
+                            visitor.LatestResult?.CompleteMessage ?? 'unknown'
+                        }`,
+                    );
+                }
+            }
+
+            if (input.RawVisitorKey && input.ApplicationID) {
+                const widgetResult = await this.forgetWidgetConversationsAndNotes(
+                    input.RawVisitorKey,
+                    input.ApplicationID,
+                    contextUser,
+                    provider,
+                );
+                notesArchived = widgetResult.NotesArchived;
+                conversationsCleared = widgetResult.ConversationsCleared;
+            }
+        } catch (err) {
+            LogError(`[CoreVisitorService] ForgetVisitor failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        return {
+            VisitorsErased: erasedVisitorIDs.length,
+            ErasedVisitorIDs: erasedVisitorIDs,
+            NotesArchived: notesArchived,
+            ConversationsCleared: conversationsCleared,
+        };
+    }
+
+    /**
+     * Loads all `MJ: Visitors` records associated with a principal `(EntityID, RecordID)`,
+     * including any source visitors merged into those records (for retroactive attribution).
+     */
+    public async FindVisitorsForPrincipal(
+        principal: ResolvedVisitorPrincipal,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity[]> {
+        const rv = createRunViewForProvider(provider);
+        const directResult = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `PrincipalEntityID = '${EscapeSQLString(principal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(principal.RecordID)}'`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!directResult.Success || !directResult.Results || directResult.Results.length === 0) {
+            return [];
+        }
+
+        const collected = new UUIDMap<MJVisitorEntity>();
+        const frontier: string[] = [];
+        for (const visitor of directResult.Results) {
+            if (!collected.Has(visitor.ID)) {
+                collected.Set(visitor.ID, visitor);
+                frontier.push(visitor.ID);
+            }
+        }
+
+        for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS && frontier.length > 0; hop++) {
+            const batch = frontier.splice(0, frontier.length);
+            const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const childResult = await rv.RunView<MJVisitorEntity>(
+                {
+                    EntityName: VISITORS_ENTITY,
+                    ExtraFilter: `MergedIntoVisitorID IN (${inList})`,
+                    ResultType: 'entity_object',
+                },
+                contextUser,
+            );
+            if (!childResult.Success || !childResult.Results) {
+                break;
+            }
+            for (const child of childResult.Results) {
+                if (!collected.Has(child.ID)) {
+                    collected.Set(child.ID, child);
+                    frontier.push(child.ID);
+                }
+            }
+        }
+
+        return Array.from(collected.Values());
+    }
+
+    private resolveInputVisitorHash(input: GetOrCreateVisitorInput): {
+        Hash: string;
+        GeneratedRawVisitorKey?: string;
+    } {
+        if (input.RawVisitorKey?.trim()) {
+            return { Hash: HashVisitorKey(input.RawVisitorKey) };
+        }
+        if (input.VisitorKeyHash?.trim()) {
+            const normalized = input.VisitorKeyHash.trim().toLowerCase();
+            if (!IsValidVisitorKeyHash(normalized)) {
+                throw new Error('VisitorKeyHash must be a valid 64-character lowercase SHA-256 hex string.');
+            }
+            return { Hash: normalized };
+        }
+        if (input.GenerateKeyIfMissing) {
+            const generated = GenerateVisitorKey();
+            return { Hash: HashVisitorKey(generated), GeneratedRawVisitorKey: generated };
+        }
+        throw new Error('Either RawVisitorKey, VisitorKeyHash, or GenerateKeyIfMissing=true is required.');
+    }
+
+    private async updateExistingVisitorVisit(
+        existing: MJVisitorEntity,
+        input: GetOrCreateVisitorInput,
+        hash: string,
+        jurisdiction: MJJurisdictionEntity | null,
+        seenAt: Date,
+    ): Promise<GetOrCreateVisitorResult> {
+        const existingConfig = readVisitorConfiguration(existing);
+        const gpc = input.GlobalPrivacyControl ?? existingConfig?.GlobalPrivacyControl ?? false;
+        const effectiveConsent = input.TrackingConsentState ?? existing.TrackingConsentState;
+        const decision = EvaluateVisitorConsent({
+            TrackingConsentState: effectiveConsent,
+            JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
+            GlobalPrivacyControl: gpc,
+            IsErased: existing.IsErased,
+            ConsentCategories: input.Configuration?.ConsentCategories ?? existingConfig?.ConsentCategories ?? null,
+        });
+
+        if (existing.IsErased) {
+            return {
+                Visitor: existing,
+                Created: false,
+                VisitorKeyHash: hash,
+                IsErased: true,
+                ConsentDecision: decision,
+            };
+        }
+
+        let dirty = false;
+        if (input.TrackingConsentState && input.TrackingConsentState !== existing.TrackingConsentState) {
+            existing.TrackingConsentState = input.TrackingConsentState;
+            dirty = true;
+        }
+        if (jurisdiction && !UUIDsEqual(existing.JurisdictionID, jurisdiction.ID)) {
+            existing.JurisdictionID = jurisdiction.ID;
+            dirty = true;
+        }
+        if (input.GlobalPrivacyControl !== undefined || input.Configuration) {
+            const mergedConfig: VisitorConfiguration = {
+                ...(existingConfig ?? {}),
+                ...(input.Configuration ?? {}),
+                ...(input.GlobalPrivacyControl !== undefined
+                    ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
+                    : {}),
+            };
+            this.assignConfiguration(existing, mergedConfig);
+            dirty = true;
+        }
+        if (decision.TrackingAllowed) {
+            existing.LastSeenAt = seenAt;
+            dirty = true;
+            if (input.Attribution) {
+                const snapshot: VisitorAttributionSnapshot = {
+                    CapturedAt: seenAt.toISOString(),
+                    ...input.Attribution,
+                };
+                if (!readVisitorAttribution(existing.FirstTouchAttributionObject, existing.FirstTouchAttribution)) {
+                    this.assignFirstTouchAttribution(existing, snapshot);
+                }
+                this.assignLastTouchAttribution(existing, snapshot);
+            }
+        }
+
+        if (dirty) {
+            const saved = await existing.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to update visitor ${existing.ID}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        }
+        return {
+            Visitor: existing,
+            Created: false,
+            VisitorKeyHash: hash,
+            IsErased: false,
+            ConsentDecision: decision,
+        };
+    }
+
+    private async createNewVisitor(
+        input: GetOrCreateVisitorInput,
+        keyResolution: { Hash: string; GeneratedRawVisitorKey?: string },
+        jurisdiction: MJJurisdictionEntity | null,
+        seenAt: Date,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<GetOrCreateVisitorResult> {
+        const consentState: VisitorTrackingConsentState = input.TrackingConsentState ?? 'Unknown';
+        const gpc = input.GlobalPrivacyControl === true;
+        const decision = EvaluateVisitorConsent({
+            TrackingConsentState: consentState,
+            JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
+            GlobalPrivacyControl: gpc,
+            IsErased: false,
+            ConsentCategories: input.Configuration?.ConsentCategories ?? null,
+        });
+
+        const visitor = await provider.GetEntityObject<MJVisitorEntity>(VISITORS_ENTITY, contextUser);
+        visitor.NewRecord();
+        visitor.VisitorKeyHash = keyResolution.Hash;
+        visitor.IdentityConfidence = 'Anonymous';
+        visitor.TrackingConsentState = consentState;
+        visitor.JurisdictionID = jurisdiction?.ID ?? input.JurisdictionID ?? null;
+        visitor.FirstSeenAt = seenAt;
+        visitor.LastSeenAt = seenAt;
+        visitor.IsErased = false;
+
+        if (gpc || input.Configuration) {
+            this.assignConfiguration(visitor, {
+                ...(input.Configuration ?? {}),
+                ...(gpc ? { GlobalPrivacyControl: true } : {}),
+            });
+        }
+        if (decision.TrackingAllowed && input.Attribution) {
+            const snapshot: VisitorAttributionSnapshot = {
+                CapturedAt: seenAt.toISOString(),
+                ...input.Attribution,
+            };
+            this.assignFirstTouchAttribution(visitor, snapshot);
+            this.assignLastTouchAttribution(visitor, snapshot);
+        }
+
+        const saved = await visitor.Save();
+        if (!saved) {
+            // Handle concurrent creation race on UQ_Visitor_VisitorKeyHash
+            const raced = await this.FindVisitorByHash(keyResolution.Hash, contextUser, provider, {
+                FollowMergeChain: true,
+            });
+            if (raced) {
+                return {
+                    Visitor: raced,
+                    Created: false,
+                    GeneratedRawVisitorKey: keyResolution.GeneratedRawVisitorKey,
+                    VisitorKeyHash: keyResolution.Hash,
+                    IsErased: raced.IsErased,
+                    ConsentDecision: decision,
+                };
+            }
+            throw new Error(
+                `Failed to create visitor record: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+
+        return {
+            Visitor: visitor,
+            Created: true,
+            GeneratedRawVisitorKey: keyResolution.GeneratedRawVisitorKey,
+            VisitorKeyHash: keyResolution.Hash,
+            IsErased: false,
+            ConsentDecision: decision,
+        };
+    }
+
+    private async resolveVisitorLocator(
+        locator: { VisitorID?: string; RawVisitorKey?: string; VisitorKeyHash?: string },
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        followMergeChain: boolean,
+    ): Promise<MJVisitorEntity | null> {
+        if (locator.VisitorID?.trim()) {
+            return this.FindVisitorByID(locator.VisitorID, contextUser, provider, {
+                FollowMergeChain: followMergeChain,
+            });
+        }
+        if (locator.RawVisitorKey?.trim()) {
+            return this.FindVisitorByRawKey(locator.RawVisitorKey, contextUser, provider, {
+                FollowMergeChain: followMergeChain,
+            });
+        }
+        if (locator.VisitorKeyHash?.trim()) {
+            return this.FindVisitorByHash(locator.VisitorKeyHash, contextUser, provider, {
+                FollowMergeChain: followMergeChain,
+            });
+        }
+        return null;
+    }
+
+    private async resolveJurisdiction(
+        jurisdictionID: string | null | undefined,
+        jurisdictionCode: string | null | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJJurisdictionEntity | null> {
+        if (!jurisdictionID && !jurisdictionCode) {
+            return null;
+        }
+        const rv = createRunViewForProvider(provider);
+        const filter = jurisdictionID
+            ? `ID = '${EscapeSQLString(jurisdictionID.trim())}'`
+            : `Code = '${EscapeSQLString((jurisdictionCode ?? '').trim().toUpperCase())}' AND Status = 'Active'`;
+        const result = await rv.RunView<MJJurisdictionEntity>(
+            {
+                EntityName: JURISDICTIONS_ENTITY,
+                ExtraFilter: filter,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        return result.Results[0];
+    }
+
+    private async resolveJurisdictionCodeForVisitor(
+        visitor: MJVisitorEntity,
+        overrideCode: string | null,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<string | null> {
+        if (overrideCode?.trim()) {
+            return overrideCode.trim().toUpperCase();
+        }
+        if (!visitor.JurisdictionID) {
+            return null;
+        }
+        const jurisdiction = await this.resolveJurisdiction(visitor.JurisdictionID, null, contextUser, provider);
+        return jurisdiction?.Code ?? null;
+    }
+
+    private async findCanonicalVisitorForPrincipal(
+        principal: ResolvedVisitorPrincipal,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity | null> {
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `PrincipalEntityID = '${EscapeSQLString(principal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(principal.RecordID)}' AND MergedIntoVisitorID IS NULL AND IsErased = 0`,
+                OrderBy: 'FirstSeenAt ASC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        return result.Results[0];
+    }
+
+    private async wouldCreateMergeCycle(
+        sourceID: string,
+        targetID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        let cursorID: string | null = targetID;
+        const seen = new UUIDSet();
+        for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS && cursorID; hop++) {
+            if (UUIDsEqual(cursorID, sourceID)) {
+                return true;
+            }
+            if (seen.Has(cursorID)) {
+                return true;
+            }
+            seen.Add(cursorID);
+            const node = await this.FindVisitorByID(cursorID, contextUser, provider);
+            cursorID = node?.MergedIntoVisitorID ?? null;
+        }
+        return false;
+    }
+
+    private consolidateVisitorAttributesOntoTarget(
+        source: MJVisitorEntity,
+        target: MJVisitorEntity,
+        input: MergeVisitorRecordsInput,
+    ): void {
+        const sourceFirstMs = toTimestampMs(source.FirstSeenAt);
+        const targetFirstMs = toTimestampMs(target.FirstSeenAt);
+        const sourceFirstAttr = readVisitorAttribution(source.FirstTouchAttributionObject, source.FirstTouchAttribution);
+        const targetFirstAttr = readVisitorAttribution(target.FirstTouchAttributionObject, target.FirstTouchAttribution);
+        if (sourceFirstMs != null && (targetFirstMs == null || sourceFirstMs < targetFirstMs)) {
+            target.FirstSeenAt = source.FirstSeenAt;
+        }
+        const sourceFirstAttrMs = toTimestampMs(sourceFirstAttr?.CapturedAt) ?? sourceFirstMs;
+        const targetFirstAttrMs = toTimestampMs(targetFirstAttr?.CapturedAt) ?? targetFirstMs;
+        if (sourceFirstAttr && (!targetFirstAttr || (sourceFirstAttrMs != null && (targetFirstAttrMs == null || sourceFirstAttrMs < targetFirstAttrMs)))) {
+            this.assignFirstTouchAttribution(target, sourceFirstAttr);
+        }
+
+        const sourceLastMs = toTimestampMs(source.LastSeenAt);
+        const targetLastMs = toTimestampMs(target.LastSeenAt);
+        const sourceLastAttr = readVisitorAttribution(source.LastTouchAttributionObject, source.LastTouchAttribution);
+        const targetLastAttr = readVisitorAttribution(target.LastTouchAttributionObject, target.LastTouchAttribution);
+        if (sourceLastMs != null && (targetLastMs == null || sourceLastMs > targetLastMs)) {
+            target.LastSeenAt = source.LastSeenAt;
+        }
+        const sourceLastAttrMs = toTimestampMs(sourceLastAttr?.CapturedAt) ?? sourceLastMs;
+        const targetLastAttrMs = toTimestampMs(targetLastAttr?.CapturedAt) ?? targetLastMs;
+        if (sourceLastAttr && (!targetLastAttr || (sourceLastAttrMs != null && (targetLastAttrMs == null || sourceLastAttrMs > targetLastAttrMs)))) {
+            this.assignLastTouchAttribution(target, sourceLastAttr);
+        }
+
+        let nextConfidence = higherIdentityConfidence(target.IdentityConfidence, source.IdentityConfidence);
+        if (input.IdentityConfidence) {
+            nextConfidence = higherIdentityConfidence(nextConfidence, input.IdentityConfidence);
+        }
+        target.IdentityConfidence = nextConfidence;
+
+        if (input.Principal?.EntityID && input.Principal?.RecordID) {
+            target.PrincipalEntityID = input.Principal.EntityID;
+            target.PrincipalRecordID = input.Principal.RecordID;
+            target.ResolvedAt = target.ResolvedAt ?? new Date();
+            if (input.ResolutionSource) {
+                target.ResolutionSource = input.ResolutionSource;
+            }
+        } else if (!target.PrincipalEntityID && source.PrincipalEntityID && source.PrincipalRecordID) {
+            target.PrincipalEntityID = source.PrincipalEntityID;
+            target.PrincipalRecordID = source.PrincipalRecordID;
+            target.ResolvedAt = target.ResolvedAt ?? source.ResolvedAt ?? new Date();
+            target.ResolutionSource = target.ResolutionSource ?? source.ResolutionSource;
+        }
+
+        if (!target.EnrichmentProfile && source.EnrichmentProfile && !target.IsErased) {
+            target.EnrichmentProfile = source.EnrichmentProfile;
+        }
+        if (!target.JurisdictionID && source.JurisdictionID) {
+            target.JurisdictionID = source.JurisdictionID;
+        }
+        if (target.TrackingConsentState === 'Unknown' && source.TrackingConsentState !== 'Unknown') {
+            target.TrackingConsentState = source.TrackingConsentState;
+        }
+    }
+
+    private async collectVisitorClusterForErasure(
+        input: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity[]> {
+        const anchor = await this.resolveVisitorLocator(input, contextUser, provider, false);
+        if (!anchor) {
+            return [];
+        }
+        const canonical = await this.ResolveCanonicalVisitor(anchor, contextUser, provider);
+        const cluster = new UUIDMap<MJVisitorEntity>();
+        cluster.Set(anchor.ID, anchor);
+        cluster.Set(canonical.ID, canonical);
+
+        const rv = createRunViewForProvider(provider);
+        const frontier: string[] = [canonical.ID];
+        for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS && frontier.length > 0; hop++) {
+            const batch = frontier.splice(0, frontier.length);
+            const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const result = await rv.RunView<MJVisitorEntity>(
+                {
+                    EntityName: VISITORS_ENTITY,
+                    ExtraFilter: `MergedIntoVisitorID IN (${inList})`,
+                    ResultType: 'entity_object',
+                },
+                contextUser,
+            );
+            if (!result.Success || !result.Results) {
+                break;
+            }
+            for (const child of result.Results) {
+                if (!cluster.Has(child.ID)) {
+                    cluster.Set(child.ID, child);
+                    frontier.push(child.ID);
+                }
+            }
+        }
+        return Array.from(cluster.Values());
+    }
+
+    private clearVisitorPiiFields(visitor: MJVisitorEntity): void {
+        visitor.EnrichmentProfile = null;
+        visitor.FirstTouchAttribution = null;
+        visitor.LastTouchAttribution = null;
+        visitor.Configuration = null;
+        visitor.PrincipalEntityID = null;
+        visitor.PrincipalRecordID = null;
+        visitor.IdentityConfidence = 'Anonymous';
+        visitor.ResolutionSource = null;
+        visitor.ResolvedAt = null;
+        visitor.TrackingConsentState = 'Denied';
+        visitor.IsErased = true;
+    }
+
+    private async promoteWidgetConversationsAndNotes(
+        rawVisitorKey: string,
+        applicationID: string,
+        principal: ResolvedVisitorPrincipal,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> {
+        const conversations = await this.loadWidgetConversations(rawVisitorKey, applicationID, contextUser, provider);
+        if (conversations.length === 0) {
+            return 0;
+        }
+        const conversationsEntityID = provider.EntityByName(CONVERSATIONS_ENTITY)?.ID;
+
+        let stamped = 0;
+        for (const convo of conversations) {
+            if (UUIDsEqual(convo.LinkedEntityID, principal.EntityID) && convo.LinkedRecordID === principal.RecordID) {
+                continue;
+            }
+            convo.LinkedEntityID = principal.EntityID;
+            convo.LinkedRecordID = principal.RecordID;
+            if (await convo.Save()) {
+                stamped++;
+            } else {
+                LogError(
+                    `[CoreVisitorService] failed to stamp resolved identity on conversation ${convo.ID}: ${
+                        convo.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`,
+                );
+            }
+        }
+
+        if (conversationsEntityID) {
+            await this.rekeyAnonymousWidgetNotes(
+                conversations.map((c) => c.ID),
+                conversationsEntityID,
+                principal,
+                contextUser,
+                provider,
+            );
+        }
+        LogStatus(
+            `[CoreVisitorService] merged widget visitor (hash=${HashVisitorKey(rawVisitorKey).slice(0, 12)}…) → ${principal.EntityID}/${principal.RecordID} across ${stamped} conversation(s)`,
+        );
+        return stamped;
+    }
+
+    private async loadWidgetConversations(
+        rawVisitorKey: string,
+        applicationID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJConversationEntity[]> {
+        const rv = createRunViewForProvider(provider);
+        const hash = HashVisitorKey(rawVisitorKey);
+        const result = await rv.RunView<MJConversationEntity>(
+            {
+                EntityName: CONVERSATIONS_ENTITY,
+                ExtraFilter: `(VisitorKey = '${EscapeSQLString(rawVisitorKey)}' OR VisitorKey = '${EscapeSQLString(hash)}') AND ApplicationID = '${EscapeSQLString(applicationID)}'`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success) {
+            LogError(`[CoreVisitorService] failed to load widget conversations: ${result.ErrorMessage}`);
+            return [];
+        }
+        return result.Results ?? [];
+    }
+
+    private async rekeyAnonymousWidgetNotes(
+        conversationIDs: string[],
+        conversationsEntityID: string,
+        principal: ResolvedVisitorPrincipal,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (conversationIDs.length === 0) {
+            return;
+        }
+        const inList = conversationIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJAIAgentNoteEntity>(
+            {
+                EntityName: AGENT_NOTES_ENTITY,
+                ExtraFilter: `PrimaryScopeEntityID = '${EscapeSQLString(conversationsEntityID)}' AND PrimaryScopeRecordID IN (${inList})`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success) {
+            LogError(`[CoreVisitorService] failed to load anonymous notes for re-key: ${result.ErrorMessage}`);
+            return;
+        }
+        for (const note of result.Results ?? []) {
+            note.PrimaryScopeEntityID = principal.EntityID;
+            note.PrimaryScopeRecordID = principal.RecordID;
+            if (!(await note.Save())) {
+                LogError(
+                    `[CoreVisitorService] failed to re-key note ${note.ID}: ${
+                        note.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`,
+                );
+            }
+        }
+    }
+
+    private async forgetWidgetConversationsAndNotes(
+        rawVisitorKey: string,
+        applicationID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ NotesArchived: number; ConversationsCleared: number }> {
+        let notesArchived = 0;
+        let conversationsCleared = 0;
+        const conversations = await this.loadWidgetConversations(rawVisitorKey, applicationID, contextUser, provider);
+        if (conversations.length === 0) {
+            return { NotesArchived: 0, ConversationsCleared: 0 };
+        }
+        const inList = conversations.map((c) => `'${EscapeSQLString(c.ID)}'`).join(', ');
+        const rv = createRunViewForProvider(provider);
+        const notes = await rv.RunView<MJAIAgentNoteEntity>(
+            {
+                EntityName: AGENT_NOTES_ENTITY,
+                ExtraFilter: `IsAutoGenerated = 1 AND SourceConversationID IN (${inList}) AND Status != 'Archived'`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (notes.Success) {
+            for (const note of notes.Results ?? []) {
+                note.Status = 'Archived';
+                if (await note.Save()) {
+                    notesArchived++;
+                } else {
+                    LogError(
+                        `[CoreVisitorService] failed to archive note ${note.ID}: ${
+                            note.LatestResult?.CompleteMessage ?? 'unknown'
+                        }`,
+                    );
+                }
+            }
+        } else {
+            LogError(`[CoreVisitorService] failed to load notes for forget: ${notes.ErrorMessage}`);
+        }
+
+        for (const convo of conversations) {
+            convo.VisitorKey = null;
+            if (await convo.Save()) {
+                conversationsCleared++;
+            } else {
+                LogError(
+                    `[CoreVisitorService] failed to clear VisitorKey on conversation ${convo.ID}: ${
+                        convo.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`,
+                );
+            }
+        }
+        return { NotesArchived: notesArchived, ConversationsCleared: conversationsCleared };
+    }
+
+    private async runOptionalTransaction(
+        provider: IMetadataProvider,
+        work: () => Promise<boolean>,
+    ): Promise<boolean> {
+        if (typeof RunInEntityTransaction === 'function' && isEntityTransactionCapable(provider)) {
+            return RunInEntityTransaction(provider, work);
+        }
+        return work();
+    }
+
+    private assignEnrichmentProfile(visitor: MJVisitorEntity, profile: VisitorEnrichmentProfile): void {
+        visitor.EnrichmentProfile = JSON.stringify(profile);
+    }
+
+    private assignFirstTouchAttribution(visitor: MJVisitorEntity, snapshot: VisitorAttributionSnapshot): void {
+        visitor.FirstTouchAttribution = JSON.stringify(snapshot);
+    }
+
+    private assignLastTouchAttribution(visitor: MJVisitorEntity, snapshot: VisitorAttributionSnapshot): void {
+        visitor.LastTouchAttribution = JSON.stringify(snapshot);
+    }
+
+    private assignConfiguration(visitor: MJVisitorEntity, config: VisitorConfiguration): void {
+        visitor.Configuration = JSON.stringify(config);
+    }
+}
