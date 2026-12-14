@@ -11,9 +11,11 @@
  */
 
 import type {
+    BrowserTarget,
     ExtensionBrandProfile,
     ExtensionOAuthProviderConfig,
     ExtensionOAuthProviderKind,
+    ExtensionRunPrivacyMode,
 } from '../types/extension-types.js';
 
 /**
@@ -41,6 +43,8 @@ const VALID_OAUTH_PROVIDER_KINDS: ReadonlySet<ExtensionOAuthProviderKind> = new 
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SLUG_PATTERN = /^[a-z0-9-]+$/;
+const CHROME_VERSION_PATTERN = /^\d+(?:\.\d+)*$/;
+const VALID_BROWSER_TARGETS: ReadonlySet<BrowserTarget> = new Set(['chrome', 'edge', 'firefox', 'safari']);
 
 /**
  * Canonical strongly-typed schema contract for white-label {@link ExtensionBrandProfile} payloads.
@@ -276,13 +280,17 @@ function assertNonEmptyString(
     return val;
 }
 
-function assertOptionalUrlString(record: Record<string, unknown>, key: string): string | undefined {
+function assertOptionalUrlString(
+    record: Record<string, unknown>,
+    key: string,
+    contextPrefix = 'BrandProfile'
+): string | undefined {
     const val = record[key];
     if (val === undefined || val === null || val === '') {
         return undefined;
     }
     if (typeof val !== 'string') {
-        throw new Error(`BrandProfile.${key} must be a string URL when provided.`);
+        throw new Error(`${contextPrefix}.${key} must be a string URL when provided.`);
     }
     try {
         const parsed = new URL(val);
@@ -290,7 +298,27 @@ function assertOptionalUrlString(record: Record<string, unknown>, key: string): 
             throw new Error(`Unsupported protocol "${parsed.protocol}"`);
         }
     } catch {
-        throw new Error(`BrandProfile.${key} must be a valid http:// or https:// URL.`);
+        throw new Error(`${contextPrefix}.${key} must be a valid http:// or https:// URL.`);
+    }
+    return val;
+}
+
+function assertOptionalStringField(
+    record: Record<string, unknown>,
+    key: string,
+    contextPrefix = 'BrandProfile',
+    maxLen?: number,
+    allowEmpty = false
+): string | undefined {
+    const val = record[key];
+    if (val === undefined) {
+        return undefined;
+    }
+    if (typeof val !== 'string' || (!allowEmpty && val.trim().length === 0)) {
+        throw new Error(`${contextPrefix}.${key} must be a non-empty string when provided.`);
+    }
+    if (maxLen !== undefined && val.length > maxLen) {
+        throw new Error(`${contextPrefix}.${key} exceeds maximum length ${maxLen}.`);
     }
     return val;
 }
@@ -320,26 +348,89 @@ function validateOAuthProviders(raw: unknown): ExtensionOAuthProviderConfig[] | 
         if (!isRecord(entry)) {
             throw new Error(`BrandProfile.OAuthProviders[${idx}] must be an object.`);
         }
+        const prefix = `BrandProfile.OAuthProviders[${idx}]`;
         const providerType = entry['Type'];
         if (typeof providerType !== 'string' || !VALID_OAUTH_PROVIDER_KINDS.has(providerType as ExtensionOAuthProviderKind)) {
-            throw new Error(`BrandProfile.OAuthProviders[${idx}].Type is invalid.`);
+            throw new Error(`${prefix}.Type is invalid.`);
         }
         const clientId = assertNonEmptyString(entry, 'ClientId', 1);
+        const displayName = assertOptionalStringField(entry, 'DisplayName', prefix, 64);
+        const authority = assertOptionalStringField(entry, 'Authority', prefix);
+        const domain = assertOptionalStringField(entry, 'Domain', prefix);
+        const issuer = assertOptionalStringField(entry, 'Issuer', prefix);
+        const authorizationEndpoint = assertOptionalUrlString(entry, 'AuthorizationEndpoint', prefix);
+        const tokenEndpoint = assertOptionalUrlString(entry, 'TokenEndpoint', prefix);
+        const redirectUri = assertOptionalUrlString(entry, 'RedirectUri', prefix);
         const scopes = assertOptionalStringArray(entry, 'Scopes');
         return {
             Type: providerType as ExtensionOAuthProviderKind,
-            DisplayName: typeof entry['DisplayName'] === 'string' ? entry['DisplayName'] : undefined,
+            DisplayName: displayName,
             ClientId: clientId,
-            Authority: typeof entry['Authority'] === 'string' ? entry['Authority'] : undefined,
-            Domain: typeof entry['Domain'] === 'string' ? entry['Domain'] : undefined,
-            Issuer: typeof entry['Issuer'] === 'string' ? entry['Issuer'] : undefined,
-            AuthorizationEndpoint:
-                typeof entry['AuthorizationEndpoint'] === 'string' ? entry['AuthorizationEndpoint'] : undefined,
-            TokenEndpoint: typeof entry['TokenEndpoint'] === 'string' ? entry['TokenEndpoint'] : undefined,
+            Authority: authority,
+            Domain: domain,
+            Issuer: issuer,
+            AuthorizationEndpoint: authorizationEndpoint,
+            TokenEndpoint: tokenEndpoint,
             Scopes: scopes,
-            RedirectUri: typeof entry['RedirectUri'] === 'string' ? entry['RedirectUri'] : undefined,
+            RedirectUri: redirectUri,
         };
     });
+}
+
+function validateSupportedBrowsers(raw: unknown): BrowserTarget[] | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+    if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string' || !VALID_BROWSER_TARGETS.has(item as BrowserTarget))) {
+        throw new Error('BrandProfile.SupportedBrowsers must be an array of chrome, edge, firefox, or safari.');
+    }
+    return [...(raw as BrowserTarget[])];
+}
+
+function assertOptionalNumberField(
+    record: Record<string, unknown>,
+    key: string,
+    contextPrefix = 'BrandProfile'
+): number | undefined {
+    const val = record[key];
+    if (val === undefined) {
+        return undefined;
+    }
+    if (typeof val !== 'number' || Number.isNaN(val)) {
+        throw new Error(`${contextPrefix}.${key} must be a number.`);
+    }
+    return val;
+}
+
+function validateThemeSeeds(rawSeeds: unknown): ExtensionBrandProfile['ThemeSeeds'] {
+    if (!isRecord(rawSeeds) || typeof rawSeeds['primary'] !== 'string' || !HEX_COLOR_PATTERN.test(rawSeeds['primary'])) {
+        throw new Error('BrandProfile.ThemeSeeds.primary must be a valid hex color (#RRGGBB).');
+    }
+    const accent = assertOptionalStringField(rawSeeds, 'accent', 'BrandProfile.ThemeSeeds');
+    if (accent !== undefined && !HEX_COLOR_PATTERN.test(accent)) {
+        throw new Error('BrandProfile.ThemeSeeds.accent must be a valid hex color (#RRGGBB).');
+    }
+    const tertiary = assertOptionalStringField(rawSeeds, 'tertiary', 'BrandProfile.ThemeSeeds');
+    if (tertiary !== undefined && !HEX_COLOR_PATTERN.test(tertiary)) {
+        throw new Error('BrandProfile.ThemeSeeds.tertiary must be a valid hex color (#RRGGBB).');
+    }
+    const neutralChroma = assertOptionalNumberField(rawSeeds, 'neutralChroma', 'BrandProfile.ThemeSeeds');
+    const vibrancy = assertOptionalNumberField(rawSeeds, 'vibrancy', 'BrandProfile.ThemeSeeds');
+    const radius = assertOptionalNumberField(rawSeeds, 'radius', 'BrandProfile.ThemeSeeds');
+    const depth = assertOptionalNumberField(rawSeeds, 'depth', 'BrandProfile.ThemeSeeds');
+    const fontFamily = assertOptionalStringField(rawSeeds, 'fontFamily', 'BrandProfile.ThemeSeeds', undefined, true);
+    const fontFamilyMono = assertOptionalStringField(rawSeeds, 'fontFamilyMono', 'BrandProfile.ThemeSeeds', undefined, true);
+    return {
+        primary: rawSeeds['primary'],
+        accent,
+        tertiary,
+        neutralChroma,
+        vibrancy,
+        radius,
+        depth,
+        fontFamily,
+        fontFamilyMono,
+    };
 }
 
 /**
@@ -387,10 +478,7 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         throw new Error('BrandProfile.BlockedDomains must be a string array.');
     }
 
-    const rawSeeds = input['ThemeSeeds'];
-    if (!isRecord(rawSeeds) || typeof rawSeeds['primary'] !== 'string' || !HEX_COLOR_PATTERN.test(rawSeeds['primary'])) {
-        throw new Error('BrandProfile.ThemeSeeds.primary must be a valid hex color (#RRGGBB).');
-    }
+    const themeSeeds = validateThemeSeeds(input['ThemeSeeds']);
 
     const rawIcons = input['Icons'];
     if (
@@ -403,40 +491,92 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         throw new Error('BrandProfile.Icons must define Icon16, Icon32, Icon48, and Icon128 paths.');
     }
 
+    const runPrivacyModeRaw = input['RunPrivacyMode'];
+    let runPrivacyMode: ExtensionRunPrivacyMode | undefined;
+    if (runPrivacyModeRaw !== undefined) {
+        if (runPrivacyModeRaw !== 'Standard' && runPrivacyModeRaw !== 'EphemeralPayload') {
+            throw new Error('BrandProfile.RunPrivacyMode must be Standard or EphemeralPayload.');
+        }
+        runPrivacyMode = runPrivacyModeRaw;
+    }
+
+    const defaultAuthProviderRaw = input['DefaultAuthProvider'];
+    let defaultAuthProvider: ExtensionOAuthProviderKind | undefined;
+    if (defaultAuthProviderRaw !== undefined) {
+        if (
+            typeof defaultAuthProviderRaw !== 'string' ||
+            !VALID_OAUTH_PROVIDER_KINDS.has(defaultAuthProviderRaw as ExtensionOAuthProviderKind)
+        ) {
+            throw new Error(
+                'BrandProfile.DefaultAuthProvider must be msal, auth0, okta, cognito, or custom-oidc.'
+            );
+        }
+        defaultAuthProvider = defaultAuthProviderRaw as ExtensionOAuthProviderKind;
+    }
+
+    const minChromeRaw = input['MinimumChromeVersion'];
+    let minimumChromeVersion: string | undefined;
+    if (minChromeRaw !== undefined) {
+        if (typeof minChromeRaw !== 'string' || !CHROME_VERSION_PATTERN.test(minChromeRaw)) {
+            throw new Error('BrandProfile.MinimumChromeVersion must match numeric dotted version (e.g. 122).');
+        }
+        minimumChromeVersion = minChromeRaw;
+    }
+
+    const useChromeIdentityRaw = input['UseChromeIdentityRedirect'];
+    let useChromeIdentityRedirect: boolean | undefined;
+    if (useChromeIdentityRaw !== undefined) {
+        if (typeof useChromeIdentityRaw !== 'boolean') {
+            throw new Error('BrandProfile.UseChromeIdentityRedirect must be a boolean.');
+        }
+        useChromeIdentityRedirect = useChromeIdentityRaw;
+    }
+
     const privacyPolicyUrl = assertOptionalUrlString(input, 'PrivacyPolicyURL');
     const supportUrl = assertOptionalUrlString(input, 'SupportURL');
     const homepageUrl = assertOptionalUrlString(input, 'HomepageURL');
     const oauthProviders = validateOAuthProviders(input['OAuthProviders']);
 
     return {
-        ...(input as Partial<ExtensionBrandProfile>),
         BrandSlug: brandSlug,
         BrandName: brandName,
         ShortName: shortName,
         Version: version,
         Description: description,
         AssistantDisplayName: assistantDisplayName,
+        AgentTabLabel: assertOptionalStringField(input, 'AgentTabLabel', 'BrandProfile', 32),
+        SidePanelHeaderTitle: assertOptionalStringField(input, 'SidePanelHeaderTitle', 'BrandProfile', 60),
+        PortalDisplayName: assertOptionalStringField(input, 'PortalDisplayName', 'BrandProfile', 60),
+        PlatformDisplayName: assertOptionalStringField(input, 'PlatformDisplayName', 'BrandProfile', 60),
+        HeaderLogoUrl: assertOptionalStringField(input, 'HeaderLogoUrl', 'BrandProfile'),
         Tagline: tagline,
+        DefaultServerUrl: assertOptionalStringField(input, 'DefaultServerUrl', 'BrandProfile', undefined, true),
+        DefaultPortalUrl: assertOptionalStringField(input, 'DefaultPortalUrl', 'BrandProfile', undefined, true),
+        DefaultAuthProvider: defaultAuthProvider,
+        OAuthProviders: oauthProviders,
+        UseChromeIdentityRedirect: useChromeIdentityRedirect,
+        PrivacyPolicyURL: privacyPolicyUrl,
+        SupportURL: supportUrl,
+        HomepageURL: homepageUrl,
+        MinimumChromeVersion: minimumChromeVersion,
+        RunPrivacyMode: runPrivacyMode,
+        KeyboardShortcut: assertOptionalStringField(input, 'KeyboardShortcut', 'BrandProfile', undefined, true),
+        FirefoxExtensionID: assertOptionalStringField(input, 'FirefoxExtensionID', 'BrandProfile', undefined, true),
+        SafariBundleIdentifier: assertOptionalStringField(input, 'SafariBundleIdentifier', 'BrandProfile', undefined, true),
+        SupportedBrowsers: validateSupportedBrowsers(input['SupportedBrowsers']),
+        BrandKitID: assertOptionalStringField(input, 'BrandKitID', 'BrandProfile', undefined, true),
         DefaultControlBackend: defaultBackend,
         IncludeDebuggerPermission: input['IncludeDebuggerPermission'],
         HostPermissions: hostPermissions,
         ExternallyConnectableMatches: connectable,
         BlockedDomains: [...(blockedRaw as string[])],
-        PrivacyPolicyURL: privacyPolicyUrl,
-        SupportURL: supportUrl,
-        HomepageURL: homepageUrl,
-        OAuthProviders: oauthProviders,
-        UseChromeIdentityRedirect:
-            typeof input['UseChromeIdentityRedirect'] === 'boolean'
-                ? input['UseChromeIdentityRedirect']
-                : undefined,
-        HeaderLogoUrl: typeof input['HeaderLogoUrl'] === 'string' ? input['HeaderLogoUrl'] : undefined,
-        PortalDisplayName: typeof input['PortalDisplayName'] === 'string' ? input['PortalDisplayName'] : undefined,
-        PlatformDisplayName:
-            typeof input['PlatformDisplayName'] === 'string' ? input['PlatformDisplayName'] : undefined,
-        MinimumChromeVersion:
-            typeof input['MinimumChromeVersion'] === 'string' ? input['MinimumChromeVersion'] : undefined,
-        ThemeSeeds: rawSeeds as ExtensionBrandProfile['ThemeSeeds'],
-        Icons: rawIcons as ExtensionBrandProfile['Icons'],
+        ThemeSeeds: themeSeeds,
+        Icons: {
+            Icon16: rawIcons['Icon16'],
+            Icon32: rawIcons['Icon32'],
+            Icon48: rawIcons['Icon48'],
+            Icon128: rawIcons['Icon128'],
+        },
+        SuggestedPrompts: assertOptionalStringArray(input, 'SuggestedPrompts'),
     };
 }

@@ -33,6 +33,7 @@ import type { IChannelFrameProvider } from '@memberjunction/ai-realtime-client';
 import { RegisterClass } from '@memberjunction/global';
 import {
     BaseRealtimeChannelClient,
+    type ChannelExposureSettings,
     type RealtimeChannelVerbResult,
 } from '@memberjunction/realtime-runtime';
 import type {
@@ -350,6 +351,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     private userRequestedSupportPermission: SupportPermissionLevel = 'ActSupervised';
     private orgSupportPermissionCeiling: SupportPermissionLevel | null = null;
     private managedPolicy: EnterpriseManagedPolicy | null = null;
+    private lastExposureSettings: ChannelExposureSettings | null = null;
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
 
     public override get ChannelName(): string {
@@ -414,20 +416,51 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     }
 
     /**
+     * Applies exposure policy while strictly clamping both `Policy` and `User` to any active
+     * MDM `LockedExposureCeiling`.
+     */
+    public override ApplyExposure(settings: ChannelExposureSettings): void {
+        this.lastExposureSettings = {
+            Policy: settings.Policy,
+            User: settings.User,
+            Reasons: settings.Reasons ? [...settings.Reasons] : undefined,
+        };
+        const ceiling = this.managedPolicy?.LockedExposureCeiling;
+        const clampedPolicy =
+            settings.Policy !== undefined
+                ? ControlModeCascade.ClampExposureToCeiling(settings.Policy, ceiling)
+                : ceiling ?? undefined;
+        const clampedUser =
+            settings.User !== undefined
+                ? ControlModeCascade.ClampExposureToCeiling(settings.User, ceiling)
+                : undefined;
+        super.ApplyExposure({
+            Policy: clampedPolicy,
+            User: clampedUser,
+            Reasons: settings.Reasons,
+        });
+    }
+
+    /**
      * Applies an enterprise MDM {@link EnterpriseManagedPolicy} (from `chrome.storage.managed`),
      * enforcing `LockedSupportPermissionCeiling` and `LockedExposureCeiling`.
+     * Keeps {@link SetSupportPermissionPolicy} `orgSupportPermissionCeiling` independent so calling
+     * `SetManagedPolicy(null)` cleanly restores non-MDM permission ceilings.
      */
     public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
         this.managedPolicy = policy;
-        if (policy?.LockedSupportPermissionCeiling) {
-            this.orgSupportPermissionCeiling = policy.LockedSupportPermissionCeiling;
-        }
-        if (policy?.LockedExposureCeiling) {
-            const clamped = ControlModeCascade.ClampExposureToCeiling(
-                this.Exposure,
-                policy.LockedExposureCeiling
-            );
-            this.ApplyExposure({ User: clamped });
+        if (this.lastExposureSettings !== null) {
+            this.ApplyExposure(this.lastExposureSettings);
+        } else if (policy?.LockedExposureCeiling) {
+            super.ApplyExposure({
+                Policy: policy.LockedExposureCeiling,
+                User: ControlModeCascade.ClampExposureToCeiling(
+                    this.Exposure,
+                    policy.LockedExposureCeiling
+                ),
+            });
+        } else {
+            super.ApplyExposure({});
         }
     }
 
@@ -438,14 +471,22 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         return this.managedPolicy;
     }
 
+    private getEffectiveEnterpriseSupportCeiling(): SupportPermissionLevel | null {
+        const orgCeiling = this.orgSupportPermissionCeiling;
+        const mdmCeiling = this.managedPolicy?.LockedSupportPermissionCeiling ?? null;
+        if (orgCeiling && mdmCeiling) {
+            return SupportPermissionLadder.ClampToCeiling(orgCeiling, mdmCeiling);
+        }
+        return mdmCeiling ?? orgCeiling;
+    }
+
     /**
      * Returns the effective {@link SupportPermissionLevel} after clamping to any org/MDM ceiling.
      */
     public GetEffectiveSupportPermission(): SupportPermissionLevel {
         return SupportPermissionLadder.Resolve({
             UserRequestedLevel: this.userRequestedSupportPermission,
-            EnterpriseCeiling:
-                this.managedPolicy?.LockedSupportPermissionCeiling ?? this.orgSupportPermissionCeiling,
+            EnterpriseCeiling: this.getEffectiveEnterpriseSupportCeiling(),
         }).EffectiveLevel;
     }
 
@@ -497,6 +538,77 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         }
         this.RecordChange({ Author: 'user' });
         await this.NotifyVisualChange();
+    }
+
+    /**
+     * Clears any cached page snapshot and braided context (e.g. when exposure transitions to `'none'`).
+     */
+    public ClearPageSnapshot(): void {
+        this.lastPageState = null;
+        this.lastBraidedContext = null;
+    }
+
+    /**
+     * Returns the latest cached sanitized {@link BrowserPageStateSnapshot}, if any.
+     */
+    public GetLastPageState(): BrowserPageStateSnapshot | null {
+        return this.lastPageState;
+    }
+
+    /**
+     * Evaluates {@link SupportPermissionLadder} and {@link PreActSupervisorHook} for a verb or
+     * forwarded tab command before execution. Returns `null` when permitted, or a structured
+     * failure {@link RealtimeChannelVerbResult} when denied.
+     */
+    public async EvaluatePreActPolicy(
+        verb: string,
+        args: JSONObject,
+        actor: RealtimeChannelActor
+    ): Promise<RealtimeChannelVerbResult | null> {
+        const effectiveSupportLevel = this.GetEffectiveSupportPermission();
+        const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
+            EnterpriseCeiling: this.getEffectiveEnterpriseSupportCeiling(),
+            ApprovedByUser: actor === 'user' || args['approvedByUser'] === true,
+        });
+        if (!ladderDecision.Allowed) {
+            return {
+                Success: false,
+                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                Error:
+                    ladderDecision.Reason ??
+                    `Verb "${verb}" blocked by SupportPermissionLadder (${effectiveSupportLevel}).`,
+            };
+        }
+
+        if (this.preActSupervisorHook) {
+            const activeBackend =
+                this.lastPageState?.ActiveBackend ??
+                (this.adapter?.BackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script');
+            const supervisorContext = BuildPreActSupervisorContext({
+                Verb: verb,
+                Args: args,
+                Actor: actor,
+                SupportPermissionLevel: effectiveSupportLevel,
+                Exposure: this.Exposure,
+                ActiveBackend: activeBackend,
+                IsAuthOrMfaScreen: Boolean(this.lastPageState?.IsAuthOrMfaScreen),
+                TenantOrganizationID: this.managedPolicy?.TenantOrganizationID?.trim() || null,
+                RunPrivacyMode: this.runPrivacyMode,
+                ActiveTabUrl: this.lastPageState?.Url,
+            });
+            const supervisorDecision = await this.preActSupervisorHook(supervisorContext);
+            if (!supervisorDecision.Allow) {
+                return {
+                    Success: false,
+                    ErrorCode: supervisorDecision.ErrorCode ?? 'supervisor_denied',
+                    Error:
+                        supervisorDecision.Reason ??
+                        `Verb "${verb}" denied by PreActSupervisorHook.`,
+                };
+            }
+        }
+
+        return null;
     }
 
     protected override OnInitialize(): void {
@@ -564,48 +676,9 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             }
         }
 
-        const effectiveSupportLevel = this.GetEffectiveSupportPermission();
-        const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
-            EnterpriseCeiling:
-                this.managedPolicy?.LockedSupportPermissionCeiling ?? this.orgSupportPermissionCeiling,
-            ApprovedByUser: actor === 'user' || args['approvedByUser'] === true,
-        });
-        if (!ladderDecision.Allowed) {
-            return {
-                Success: false,
-                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
-                Error:
-                    ladderDecision.Reason ??
-                    `Verb "${verb}" blocked by SupportPermissionLadder (${effectiveSupportLevel}).`,
-            };
-        }
-
-        if (this.preActSupervisorHook) {
-            const activeBackend =
-                this.lastPageState?.ActiveBackend ??
-                (this.adapter?.BackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script');
-            const supervisorContext = BuildPreActSupervisorContext({
-                Verb: verb,
-                Args: args,
-                Actor: actor,
-                SupportPermissionLevel: effectiveSupportLevel,
-                Exposure: this.Exposure,
-                ActiveBackend: activeBackend,
-                IsAuthOrMfaScreen: Boolean(this.lastPageState?.IsAuthOrMfaScreen),
-                TenantOrganizationID: this.managedPolicy?.TenantOrganizationID?.trim() || null,
-                RunPrivacyMode: this.runPrivacyMode,
-                ActiveTabUrl: this.lastPageState?.Url,
-            });
-            const supervisorDecision = await this.preActSupervisorHook(supervisorContext);
-            if (!supervisorDecision.Allow) {
-                return {
-                    Success: false,
-                    ErrorCode: supervisorDecision.ErrorCode ?? 'supervisor_denied',
-                    Error:
-                        supervisorDecision.Reason ??
-                        `Verb "${verb}" denied by PreActSupervisorHook.`,
-                };
-            }
+        const policyDenial = await this.EvaluatePreActPolicy(verb, args, actor);
+        if (policyDenial) {
+            return policyDenial;
         }
 
         if (!this.adapter) {
