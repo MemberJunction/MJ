@@ -342,7 +342,12 @@ export interface RLSEnforcementHealthReport {
 export interface RLSStartupPolicyCheckConfig {
     readonly Mode: RLSEnforcementMode;
     readonly EnableRLSSessionStamping: boolean;
-    readonly StrictStartupCheck: boolean;
+    /**
+     * The configured `rlsEnforcement.strictStartupCheck`. Omitted means "not configured": strict
+     * when session stamping is on, and lenient otherwise except for an unreadable catalog with
+     * stamping off (see {@link AssertRLSEnforcementStartupHealth}).
+     */
+    readonly StrictStartupCheck?: boolean;
     readonly BypassRoleName: string;
 }
 
@@ -357,8 +362,14 @@ export interface RLSStartupPolicyCheckConfig {
  *    When RLS is active (`Mode !== 'off'` or `EnableRLSSessionStamping === true`), refuses startup when
  *    `StrictStartupCheck === true` and logs a loud error warning when `StrictStartupCheck === false`
  *    (explicit dev opt-out).
- * 3. **General RLS misconfiguration under strict startup:**
- *    Refuses startup when `report.Status === 'misconfigured' && config.StrictStartupCheck`.
+ * 3. **Unreadable policy catalog (`report.CatalogWarning`):** refuses startup under strict checks.
+ *    With stamping off it also refuses when `StrictStartupCheck` is omitted: the login cannot see
+ *    whether policies exist, so invariant 1 cannot be proven. Only an explicit `false` downgrades
+ *    that case to a warning.
+ * 4. **General RLS misconfiguration under strict startup:**
+ *    Refuses startup when `report.Status === 'misconfigured'` under strict checks.
+ *
+ * When `StrictStartupCheck` is omitted, strict checks apply whenever session stamping is on.
  */
 export function AssertRLSEnforcementStartupHealth(
     report: RLSEnforcementHealthReport,
@@ -366,6 +377,7 @@ export function AssertRLSEnforcementStartupHealth(
     logError: (message: string) => void = LogError
 ): void {
     const stampingOff = !config.EnableRLSSessionStamping;
+    const strict = config.StrictStartupCheck ?? config.EnableRLSSessionStamping;
     const activeCount = Math.max(report.ActivePolicyCount, report.UnexpectedPolicyTables.length);
     if (stampingOff && activeCount > 0) {
         const tableDetail =
@@ -388,28 +400,49 @@ export function AssertRLSEnforcementStartupHealth(
             `or can disable security policies. Configure MJAPI to connect with a dedicated non-exempt, ` +
             `non-owner service login (never db_owner, sysadmin, or SUPERUSER), or set ` +
             `\`rlsEnforcement.strictStartupCheck: false\` explicitly in dev-only environments.`;
-        if (config.StrictStartupCheck) {
+        if (strict) {
             throw new Error(`MJAPI startup refused: ${msg}`);
         }
         logError(`[RLS Startup Check CRITICAL WARNING] ${msg}`);
     }
 
     if (report.CatalogWarning) {
-        if (config.StrictStartupCheck) {
-            throw new Error(
-                `MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}` +
-                    (report.FixHint ? ` Fix: ${report.FixHint}` : '')
-            );
-        }
-        logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
+        assertReadableRLSCatalog(report, config, strict, logError);
     }
 
-    if (report.Status === 'misconfigured' && config.StrictStartupCheck) {
+    if (report.Status === 'misconfigured' && strict) {
         throw new Error(
             `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
                 (report.FixHint ? ` Fix: ${report.FixHint}` : '')
         );
     }
+}
+
+/**
+ * Handles a policy catalog the login cannot read. With stamping off, an unreadable catalog
+ * reports zero policies whether or not any exist, so it refuses unless the operator explicitly
+ * set `strictStartupCheck: false`.
+ */
+function assertReadableRLSCatalog(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    strict: boolean,
+    logError: (message: string) => void
+): void {
+    const fix = report.FixHint ? ` Fix: ${report.FixHint}` : '';
+    if (strict) {
+        throw new Error(`MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}${fix}`);
+    }
+    const blindWithStampingOff = !config.EnableRLSSessionStamping && config.StrictStartupCheck !== false;
+    if (blindWithStampingOff) {
+        throw new Error(
+            `MJAPI startup refused: session identity stamping is off (rlsEnforcement.mode='${config.Mode}') and the login ` +
+                `cannot read the policy catalog, so MJAPI cannot confirm that no MJ RLS policies are active. ` +
+                `If any are, ordinary queries would silently return 0 rows. ${report.CatalogWarning}${fix} ` +
+                `If you are sure the database has no MJ RLS policies, set \`rlsEnforcement.strictStartupCheck: false\` explicitly.`
+        );
+    }
+    logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
 }
 
 /**
@@ -1551,6 +1584,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Schemas whose policy catalog the startup check must be able to read. With stamping on, those
+     * hosting entities RLS is expected to enforce. With stamping off, startup must confirm that no
+     * MJ policy remains anywhere, and a leftover policy can sit in any entity schema (for example
+     * one created by an earlier `entityOverrides` entry), so the schema of every entity stored in
+     * this database is inspected. Virtual and external-data-source entities have no table here.
+     */
+    private rlsCatalogTargetSchemas(expectedEnforcedEntities: readonly EntityInfo[], entities: readonly EntityInfo[]): string[] {
+        const source = this.EnableRLSSessionStamping
+            ? expectedEnforcedEntities
+            : entities.filter((e) => !e.VirtualEntity && !e.ExternalDataSourceID);
+        return [...new Set(source.map((e) => e.SchemaName?.trim()).filter((s): s is string => Boolean(s)))];
+    }
+
+    /**
      * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
      * settings at startup (W1, W2, W5):
      * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
@@ -1636,13 +1683,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             });
         }
 
-        const targetSchemas = [
-            ...new Set(
-                expectedEnforcedEntities
-                    .map((e) => e.SchemaName?.trim())
-                    .filter((s): s is string => Boolean(s))
-            ),
-        ];
+        const targetSchemas = this.rlsCatalogTargetSchemas(expectedEnforcedEntities, entities);
 
         let policyHashes = new Map<string, string | null>();
         let viewHashes = new Map<string, string | null>();
@@ -8584,6 +8625,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                 return await this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
             }
+
+            // A client cannot reconstruct a page boundary or an aggregate from a row delta,
+            // even if a defensive MaxRows happens to exceed the current count. Once we know
+            // the client is stale, take the full-refresh path before fetching changed rows
+            // and deleted IDs. Keep the earlier status check so current clients stay cheap.
+            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
+                || (params.StartRow != null && params.StartRow > 0);
+            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
+            if (isSubsetShape || hasAggregateShape) {
+                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
+                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+            }
+
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);
             if (!clientMaxUpdatedDate) {
                 // Unparseable client timestamp — can't trust the differential math; fall
@@ -8627,31 +8681,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const projectedRows = callerFields
                 ? ProjectRowsToFields(updatedRows as Record<string, unknown>[], callerFields) as T[]
                 : updatedRows;
-
-            // Never OFFER a differential the client is structurally unable to merge.
-            //
-            // The client refuses a delta merge for MaxRows/StartRow (subset) and aggregate-bearing
-            // slots — the row window and the aggregate are not derivable from a row delta in JS.
-            // But its decline path THROWS, inside a Promise.all over the whole batch, with no
-            // refetch available (a differential reply carries only a delta). So one such slot
-            // fails the caller's entire RunViews call.
-            //
-            // Verified reachable, not theoretical: a CacheLocal slot with `Aggregates`, and one
-            // with a merely DEFENSIVE `MaxRows: 50` over 3 rows (a cap that does not even
-            // truncate), both threw after a single external change. A returning browser with a
-            // persistent IndexedDB slot is the ordinary path in.
-            //
-            // Deciding it HERE is the right seam: the server is the only party that can still
-            // produce full data at this point, and runFullQueryAndCacheResult is the same
-            // fallback the implied-deletes validation above already uses. The client then takes
-            // its 'stale' branch, which carries a complete result set.
-            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
-                || (params.StartRow != null && params.StartRow > 0);
-            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
-            if (isSubsetShape || hasAggregateShape) {
-                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
-                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
-            }
 
             return {
                 viewIndex,

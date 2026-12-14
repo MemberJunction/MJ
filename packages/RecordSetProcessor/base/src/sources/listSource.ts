@@ -62,6 +62,8 @@ export class ListSource implements IRecordSetSource {
             ResultType: 'simple',
             MaxRows: batchSize,
             BypassCache: true,
+            // Progress uses the initial total. A resumed seek would count only the remaining rows.
+            SkipTotalRowCount: cursor?.Key != null || legacyOffset != null,
             ...(legacyOffset != null
                 ? { StartRow: legacyOffset }
                 : { AfterKey: cursor?.Key != null ? CompositeKey.FromID(cursor.Key) : undefined }), // first-pk-ok: keyset AfterKey over the core List Details entity's ID column (EntityName + OrderBy 'ID' above)
