@@ -421,7 +421,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           <span>{{ IsSignedIn ? 'Refresh Session from ' + PortalDisplayName : 'Sign In via ' + PortalDisplayName }}</span>
         </button>
 
-        @if (EffectiveOAuthProviders.length > 0) {
+        @if (EffectiveOAuthProviders.length > 0 || AdditionalDiscoveredProviders.length > 0) {
           <div id="mj-provider-catalog-list" class="mj-catalog-list">
             @for (prov of EffectiveOAuthProviders; track prov.Type + ':' + prov.ClientId) {
               <button
@@ -431,6 +431,16 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                 (click)="OnLaunchOAuthProvider(prov)"
               >
                 🔐 Sign In with {{ prov.DisplayName || prov.Type.toUpperCase() }}
+              </button>
+            }
+            @for (entry of AdditionalDiscoveredProviders; track entry.Type + ':' + (entry.ClientId || entry.Name)) {
+              <button
+                type="button"
+                class="mj-btn mj-btn-primary"
+                [attr.data-discovered-provider]="entry.Type"
+                (click)="OnLaunchCatalogProvider(entry)"
+              >
+                🔐 Sign In with {{ entry.Name || entry.Type.toUpperCase() }}
               </button>
             }
           </div>
@@ -1994,6 +2004,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
   }
 
+  public get AdditionalDiscoveredProviders(): DiscoveredAuthProviderCatalogEntry[] {
+    const configuredKeys = new Set(
+      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId}`)
+    );
+    return this.DiscoveredProviders.filter(
+      (d) => Boolean(d?.Type) && !configuredKeys.has(`${d.Type}:${d.ClientId ?? ''}`)
+    );
+  }
+
   public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
     return [
       { Value: 'Disabled', Label: '0. Disabled (No Extension Access)' },
@@ -2441,6 +2460,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const matchingBrandProvider = this.EffectiveOAuthProviders.find((p) => p.RedirectUri);
     if (matchingBrandProvider?.RedirectUri) {
       return matchingBrandProvider.RedirectUri;
+    }
+    if (chromeApi?.runtime?.getURL) {
+      return chromeApi.runtime.getURL('oauth-callback');
     }
     if (typeof window !== 'undefined' && window.location?.origin && !window.location.origin.startsWith('chrome-extension://')) {
       return `${window.location.origin}/oauth-callback`;

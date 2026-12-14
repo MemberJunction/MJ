@@ -89,6 +89,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         expect(source).toContain('getRedirectURL');
         expect(source).toContain('/auth/providers');
         expect(source).toContain('EffectiveOAuthProviders');
+        expect(source).toContain('AdditionalDiscoveredProviders');
+        expect(source).toContain('data-discovered-provider');
 
         // REQ-2.1.3 & REQ-2.1.4: HeaderLogoUrl inside .mj-brand-mark, --mj-* CSS tokens only, parameterized display names, UserInfoEngine persistence
         expect(source).toContain('.mj-brand-mark');
