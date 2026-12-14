@@ -731,6 +731,79 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             }
         });
 
+        it('preserves warm and shared results when a batch exceeds the L1 byte limit', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis, { MaxL1Bytes: 8 });
+            const category = 'RunQueryCache';
+            await peer.SetItem('a', 'AAAA', category);
+            await redis.SetItem('b', 'BBBB', category);
+            const get = vi.spyOn(redis, 'GetItems');
+            const warm = await peer.GetItems(['a', 'b'], category);
+            expect.soft([...warm]).toEqual([['a', 'AAAA'], ['b', 'BBBB']]);
+            expect(peer.HasL1Key('a', category)).toBe(false);
+            expect(peer.CurrentL1Bytes).toBe(8);
+
+            peer.ClearL1();
+            const owner = peer.GetItems(['a', 'b'], category);
+            const one = peer.GetItem('a', category);
+            const batch = peer.GetItems(['a', 'b'], category);
+            expect(await owner).toEqual(warm);
+            expect.soft(await one).toBe('AAAA');
+            expect.soft([...(await batch)]).toEqual([['a', 'AAAA'], ['b', 'BBBB']]);
+            expect(get).toHaveBeenCalledTimes(2);
+            expect(peer.CurrentL1Bytes).toBe(8);
+            expect(peer.L1EntryCount).toBe(1);
+            peer.Dispose();
+        });
+
+        it('keeps input order and owned values when a pending key evicts them', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis, { MaxL1Bytes: 8 });
+            const category = 'RunQueryCache';
+            await redis.SetItem('b', 'BBBB', category);
+            let release!: () => void;
+            vi.spyOn(redis.Client, 'eval').mockReturnValueOnce(new Promise(resolve => {
+                release = () => resolve(['s', '"AAAA"', -1]);
+            }));
+            const first = peer.GetItem('a', category);
+            const batch = peer.GetItems(['a', 'b', 'a'], category);
+            expect(await peer.GetItem('b', category)).toBe('BBBB');
+            release();
+            expect(await first).toBe('AAAA');
+            expect([...(await batch)]).toEqual([['a', 'AAAA'], ['b', 'BBBB']]);
+            expect(peer.CurrentL1Bytes).toBe(8);
+            expect([...(await peer.GetItems(['b', 'a'], category))]).toEqual([['b', 'BBBB'], ['a', 'AAAA']]);
+            peer.Dispose();
+        });
+
+        it.each(['expiry', 'removed', 'category_cleared'] as const)(
+            'discards a capacity-evicted batch snapshot on %s', async reason => {
+                const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+                const onChange = vi.spyOn(redis, 'OnCacheChanged');
+                const peer = new TwoTierCacheStorageProvider(redis, { MaxL1Bytes: 8 });
+                const category = 'RunQueryCache';
+                const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+                await peer.SetItem('a', 'AAAA', category, 1);
+                await redis.SetItem('b', 'BBBB', category);
+                let release!: () => void;
+                vi.spyOn(redis.Client, 'eval').mockReturnValueOnce(new Promise(resolve => { release = () => resolve(null); }));
+                const slow = peer.GetItem('slow', category);
+                const batch = peer.GetItems(['a', 'b', 'slow'], category);
+                expect(await peer.GetItem('b', category)).toBe('BBBB');
+                expect(peer.HasL1Key('a', category)).toBe(false);
+                if (reason === 'expiry') now.mockReturnValue(11_000);
+                else onChange.mock.calls[0][0]({
+                    Category: category, CacheKey: 'a', Action: reason, Timestamp: Date.now(), SourceServerId: 'peer',
+                });
+                release();
+                await slow;
+                const result = await batch;
+                expect(result.get('a')).toBeNull();
+                expect(result.get('b')).toBe(reason === 'category_cleared' ? null : 'BBBB');
+                peer.Dispose();
+            }
+        );
+
         it('coalesces eight same-key reads, sharing only the frozen L1 entry', async () => {
             const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
             const peer = new TwoTierCacheStorageProvider(redis);

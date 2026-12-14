@@ -61,6 +61,8 @@ interface PendingPromotion {
     ready?: Promise<void>;
     finish?: () => void;
     needsOwnRead: boolean;
+    /** Only a frozen, admitted entry can outlive LRU eviction for these readers. */
+    admitted?: L1Entry;
 }
 
 /**
@@ -178,6 +180,9 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     private readonly _l1Map = new Map<string, L1Entry>();
     private readonly _pendingPromotions = new Map<string, PendingPromotion>();
     private _currentL1Bytes: number = 0;
+    // An active reader may reuse an evicted snapshot only across ordinary LRU
+    // churn. Any mutation makes it consult current L1 exclusively.
+    private _invalidationSerial = 0;
     private readonly _unsubs: Array<() => void> = [];
 
     public constructor(redisProvider: RedisLocalStorageProvider, config?: TwoTierCacheConfig) {
@@ -233,8 +238,11 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         const owner = pending.readers === 1;
         try {
             if (!owner) {
+                const serial = this._invalidationSerial;
                 await pending.ready;
-                if (!this.needsOwnRead(pending)) return this.currentValue<T>(l1Key);
+                if (!this.needsOwnRead(pending)) {
+                    return this.currentValue<T>(l1Key, serial, pending.admitted?.Value as T, pending.admitted?.ExpiresAt);
+                }
             }
             const deadlines = new Map<string, number | null>();
             const value = await this._redis.GetItem<T>(key, cat, deadlines);
@@ -254,6 +262,8 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             return this._redis.GetItems<T>(keys, cat);
         }
 
+        const serial = this._invalidationSerial;
+        const deadlines = new Map<string, number | null>();
         const result = new Map<string, T | null>();
         const pending = new Map<string, PendingPromotion>();
         const owned: string[] = [];
@@ -264,7 +274,9 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             const entry = this.readL1Entry(l1Key);
             if (entry) {
                 result.set(key, entry.Value as T);
+                deadlines.set(key, entry.ExpiresAt);
             } else {
+                result.set(key, null); // preserve request order regardless of which reads finish first
                 const read = this.beginPromotion(l1Key, cat);
                 pending.set(key, read);
                 if (read.readers === 1) owned.push(key);
@@ -273,7 +285,6 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
         if (pending.size === 0) return result;
 
-        const deadlines = new Map<string, number | null>();
         try {
             // Dispatch and settle our own keys first. A follower of one of those
             // keys must not wait on unrelated reads from another batch.
@@ -300,7 +311,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             }
 
             // Invalidation, replacement or expiry can race any of the waits above.
-            // Only an unshared response from this call can be used outside L1.
+            // Keep a frozen snapshot through ordinary eviction, never through a mutation.
             for (const key of unique) {
                 const read = pending.get(key);
                 if (read && !following.length) continue; // just handled synchronously above
@@ -308,7 +319,9 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
                     const deadline = deadlines.get(key);
                     if (deadline != null && Date.now() >= deadline) result.set(key, null);
                 } else {
-                    result.set(key, this.currentValue<T>(read?.l1Key ?? this.buildL1Key(key, cat)));
+                    const snapshot = read ? read.admitted?.Value as T : result.get(key);
+                    const deadline = read ? read.admitted?.ExpiresAt : deadlines.get(key);
+                    result.set(key, this.currentValue<T>(read?.l1Key ?? this.buildL1Key(key, cat), serial, snapshot, deadline));
                 }
             }
             return result;
@@ -425,6 +438,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
      * Drops all entries currently in L1 RAM.
      */
     public ClearL1(): void {
+        this._invalidationSerial++;
         for (const pending of this._pendingPromotions.values()) pending.finish?.();
         this._pendingPromotions.clear();
         this._l1Map.clear();
@@ -540,7 +554,8 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
     }
 
-    private invalidatePromotion(l1Key: string): void {
+    private invalidatePromotion(l1Key: string, mutation = true): void {
+        if (mutation) this._invalidationSerial++;
         const pending = this._pendingPromotions.get(l1Key);
         if (pending) {
             this._pendingPromotions.delete(l1Key);
@@ -548,8 +563,12 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
     }
 
-    private currentValue<T>(l1Key: string): T | null {
-        return (this.readL1Entry(l1Key)?.Value as T) ?? null;
+    private currentValue<T>(l1Key: string, serial?: number, snapshot?: T | null, expiresAt?: number | null): T | null {
+        const entry = this.readL1Entry(l1Key);
+        if (entry) return entry.Value as T;
+        if (serial !== this._invalidationSerial || expiresAt === undefined) return null;
+        if (expiresAt !== null && Date.now() >= expiresAt) return null;
+        return snapshot ?? null;
     }
 
     private needsOwnRead(pending: PendingPromotion): boolean {
@@ -569,7 +588,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         if (value === null) return null;
         if (expiresAt !== undefined) {
             if (expiresAt !== null && Date.now() >= expiresAt) return null;
-            this.setL1Entry(key, value, pending.category, expiresAt);
+            pending.admitted = this.setL1Entry(key, value, pending.category, expiresAt);
         }
         // Oversized entries and reads without an atomic lifetime never entered
         // L1. Other callers must fetch their own copy, guarded by this generation.
@@ -583,7 +602,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         category: string,
         expiresAt: number | null,
         source: 'write' | 'promotion' = 'promotion'
-    ): void {
+    ): L1Entry | undefined {
         if (!this._categoriesInL1.has(category)) {
             return;
         }
@@ -599,8 +618,8 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             return;
         }
 
-        // Later completions now read this entry (or miss if it has since been evicted).
-        this.invalidatePromotion(l1Key);
+        // Admitting a read can evict another entry without invalidating its contents.
+        this.invalidatePromotion(l1Key, source === 'write');
         const existing = this._l1Map.get(l1Key);
         if (existing) {
             this._currentL1Bytes -= existing.SizeBytes;
@@ -608,15 +627,16 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         this._currentL1Bytes += sizeBytes;
-        this._l1Map.set(l1Key, {
+        const admitted: L1Entry = {
             Value: frozen,
             SizeBytes: sizeBytes,
             ExpiresAt: expiresAt,
             Category: category,
             Key: key,
-        });
-
+        };
+        this._l1Map.set(l1Key, admitted);
         this.evictIfNeeded();
+        return admitted;
     }
 
     private deleteL1Entry(l1Key: string): void {
@@ -632,6 +652,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     }
 
     private clearCategoryInL1(category: string): void {
+        this._invalidationSerial++;
         for (const [l1Key, pending] of this._pendingPromotions) {
             if (pending.category === category) this.invalidatePromotion(l1Key);
         }
