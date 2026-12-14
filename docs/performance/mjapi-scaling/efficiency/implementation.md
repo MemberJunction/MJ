@@ -229,6 +229,32 @@ Parallel independent calls had the lowest cold latency. We chose batching for th
 
 Across five isolated SQL snapshots, two workers returned equal decoded metadata and update timestamps. The 80 timed windows contained **554,589 validated requests** at `f103c51751`. A distinct earlier BizApps experiment contained 4,019. The Sales profile loaded 40 packages in each worker and 884 entities. With eight total callers, its refresh throughput rose from 97.47 to 137.47 requests/s, while p95 fell from 127.26 to 91.29 ms. CPU per request rose from 10.23 to 15.28 ms. See `apps/tier-comparisons.md` in the kit, including workloads that regressed. Fourteen of the 80 windows reached at least 95% host utilization. Single windows are directional and cannot establish an efficiency ceiling. No partial installation contributed requests.
 
+### Cold view lookups across Redis replicas
+
+The cache stage for **52 distinct views** took **22.52 → 4.98 ms** in the 32-row shape. Thread CPU fell **6.62 → 2.78 ms**. This fixture approximates a catalog of parallel startup views. It isolates storage after eligibility and fingerprinting. It excludes the SQL, GraphQL, network to the browser and rendering stages of a real sign-in.
+
+| Shape per cold worker | Prior serial | Parallel calls | Batch with prior pipeline | Batch with early decode | Selected combination | CPU before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 keys × 32 rows | 3.17 | 1.32 | 1.36 | 1.32 | **1.39** | 1.04 → 0.57 |
+| 52 keys × 1 row | 17.54 | 1.28 | 1.49 | 1.43 | **1.51** | 4.44 → 0.65 |
+| 52 keys × 32 rows | 22.52 | 4.66 | 5.71 | 4.63 | **4.98** | 6.62 → 2.78 |
+| 52 keys × 250 wide rows | 93.99 | 55.71 | 74.20 | 62.29 | **59.27** | 35.35 → 29.46 |
+
+All values are milliseconds, medians of nine measured windows per arm. Each of the 36 paired cold windows beat serial reads. One key stayed on the original path. With 52 locally resident 32-row views, the difference was under 0.005 ms. The 585 windows cover all arms, partial residency and warm controls. The previous methods were loaded from `a1e2bda060` with identical runtime dependencies. The final code uses `c4a6887702` and `79d1243e2e`.
+
+**Decision.** Parallel single calls sometimes finished first. On the 32-row shape they spent 3.65 ms of thread CPU and sent 22,350 bytes. Early decode alone cost 2.57 ms and sent the same bytes. The selected pipeline spent 2.78 ms and sent 6,336 bytes. Its small latency cost buys a 72% reduction on the request side, still with one Redis operation per key. Reply traffic stayed around 535 KB. Including both directions, sampled bytes fell about 3% here, 40% on one-row views and 0.14% with 250 wide rows. The wide trial sampled about 42 MB of heap growth in both variants. These are short-lived samples, insufficient to claim a retained-memory gain.
+
+**What to review and repeat**
+
+1. In `GenericDatabaseProvider.readServerCacheSlots`, keep pre-verification and post-verification reads separate. Retain scalar order for repeated fingerprints. Verify rule checks, caller order, pending writes and SQL evictions under two users.
+2. On standalone Redis, the first single-key command supplies the script. Later commands use its digest. Decode arriving replies while later chunks are in flight. After a script-cache miss, retry only the affected keys using source. Preserve the original start time for expiration. Cluster and solitary reads keep independent commands.
+3. Force a partial response, late reply and short lease. The provider must release decoded rows on timeout and skip late retries. A lease can expire during freezing, including while freezing a different key. Both new expiry regressions failed before the delivery check and passed afterward.
+4. Use `redis20/replay.sh` in the kit with a disposable Redis 7. Check the five arms and per-direction counters in `redis20/results.jsonl`. The replay also verifies recovery after clearing that container’s script cache. In deployment, monitor Redis input, SQL fallbacks, cold p95 and CPU per completed request.
+
+### Downstream compatibility follow-up
+
+A separate build with Committees `d91ca92331` got past the original Part 3 failure. Part 5 then failed on duplicate UI data. The next seed also disagrees with the installed Developer role's administration permission. No permissions or seeds were changed. The incomplete snapshot is excluded from performance results. See `downstream/pre-c4/results.md` in the kit for the exact pins, checks and stopping point.
+
 ## Verification and rollout
 
 1. Extract the [kit](MJAPI-implementation-evidence.zip). Run `shasum -a 256 -c SHA256SUMS.txt` and `node validate.cjs` there. See the included README for fresh experiments. The earlier [baseline kit](MJAPI-scaling-efficiency-evidence.zip) has a separate verifier.
