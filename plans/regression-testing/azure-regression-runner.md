@@ -112,7 +112,7 @@ The `prepare`, `run`, and `stop` jobs use the GitHub environment `regression`. D
 
 `.github/workflows/regression-targets.yml` implements four jobs (`prepare`, `run`, `stop`, `propose-scripts`) with every action pinned to a commit SHA:
 
-- **Prepare (`ubuntu-latest`, `id-token: write`):** resolves targets and lanes (including the nightly skip check when `next` has not changed since the last successful scheduled run), signs in to Azure with OIDC, starts `vm-mj-regression-test`, mints an org runner token via `actions/create-github-app-token`, generates a one-time JIT config in runner group `mj-regression-test`, runs `/usr/local/bin/start-runner.sh` via Azure Run Command, and waits up to 20 minutes for the runner to come online.
+- **Prepare (`ubuntu-latest`, `id-token: write`):** resolves targets and lanes (including the skip check when `next` has not changed since the last successful scheduled run), signs in to Azure with OIDC, starts `vm-mj-regression-test`, mints an org runner token via `actions/create-github-app-token`, generates a one-time JIT config in runner group `mj-regression-test`, runs `/usr/local/bin/start-runner.sh` via Azure Run Command, and waits up to 20 minutes for the runner to come online.
 - **Run (`group: mj-regression-test`, unique per-run label, no `id-token`):** updates `/data/repo`, moves `/run/mj-regression/env.test` into `/data/repo/docker/regression/.env.test`, runs `docker/regression/azure/run-suite.sh` (which runs `run-target.sh --down`, collects results, records memory/disk/timings, and writes `summary.md`), publishes `$GITHUB_STEP_SUMMARY`, uploads `/data/results` as a 30-day artifact, and runs cleanup.
 - **Stop (`ubuntu-latest`, `if: always()`, `id-token: write`):** signs in to Azure with OIDC, deallocates the VM, and writes an infrastructure failure notice to `$GITHUB_STEP_SUMMARY` if the Run job did not finish.
 - **Propose Scripts (`ubuntu-latest`, `next` only, no `environment: regression`, no `id-token`):** downloads `regression-<run id>`, runs `node docker/regression/lanes/run-target.mjs apply-scripts` against `next` using the collected `next` target results, verifies only `metadata-optional/regression-test/` changed, mints a repo App token (`contents: write`, `pull-requests: write`), force-pushes the rolling bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next`.
@@ -121,14 +121,13 @@ The `prepare`, `run`, and `stop` jobs use the GitHub environment `regression`. D
 
 | Trigger | Targets | When |
 |---|---|---|
-| Schedule `0 6 * * 1-6` | `next`, skipped when `next` did not change since the last successful night run | Monday to Saturday, 06:00 UTC |
-| Schedule `0 6 * * 0` | `next`, then `edge`, then `lts` | Sunday, 06:00 UTC |
-| Manual start | Any of `next`, `edge`, `lts`; lanes `script`, `llm` or both | From the Actions page, or `gh workflow run regression-targets.yml -f targets=lts` |
+| Schedule `0 6 * * 1,4` | `next`, skipped when `next` did not change since the last successful scheduled run | Monday and Thursday, 06:00 UTC (twice a week) |
+| Manual start (`workflow_dispatch`) | Any of `next`, `edge`, `lts` (space- or comma-separated); lanes `script`, `llm`, or both | On demand from the Actions page, or `gh workflow run regression-targets.yml -f targets=lts` / `-f targets=edge` |
 | Release workflow (optional) | `lts` after an LTS patch release; `edge` after the apps of an edge release are published | The release workflow calls `gh workflow run` one time, with all its targets |
 
 A schedule runs on the default branch, `next`. The concurrency group lets one run use the VM at a time; a second start waits for it. GitHub keeps only one waiting run: a third start cancels the run that waits.
 
-The Sunday run of three targets takes about 15 hours, so the Run job has a limit of 20 hours and ends before the auto-shutdown at 04:00 UTC. Do not start a manual run that is still active at 04:00 UTC.
+A manual multi-target run (`next edge lts`) fits comfortably inside the 20-hour Run job timeout. Do not start a manual run that will still be active at the daily 04:00 UTC auto-shutdown.
 
 ## 8. Results
 
@@ -140,26 +139,24 @@ The Sunday run of three targets takes about 15 hours, so the Run job has a limit
 
 ## 9. Cost
 
-Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lane alone takes about 3.5 hours on a developer machine; the image build and the LLM lane come on top. Build step 4 measures the real time. 26 night runs of `next` and 4 Sundays with three targets make about 190 hours a month. The skip rule lowers this.
+Compute cost is measured at about 2.5 to 3 hours per target run on `Standard_D8as_v7` (8 vCPU, 32 GB) with deduplicated Dockerfiles and BuildKit pnpm cache mounts. Twice-weekly scheduled runs on `next` (about 9 runs a month) plus on-demand `edge` and `lts` release runs total roughly 30 to 45 compute hours a month. The skip rule lowers this further when `next` has no new commits.
 
 | Item | Price | Per month |
 |---|---|---|
-| VM, regular price, East US | about $0.36 an hour | about $69 |
-| VM, Spot price, East US | about $0.07 an hour | about $13 |
-| OS disk, data disk, public IP | fixed, also while the VM is off | about $19: data disk $10 (128 GiB; $21 at 256 GiB), OS disk $5, IP $4 |
-| **Azure total** | regular price, or Spot | about $88, or about $32 |
+| VM, regular price, East US | about $0.36 an hour | about $11 to $16 |
+| OS disk, data disk (256 GiB Premium SSD v2), public IP | fixed, also while the VM is off | about $30: data disk $21, OS disk $5, IP $4 |
+| **Azure total** | regular price | about $41 to $46 |
 | Model APIs | per call | a separate budget at each vendor |
-| For comparison: GitHub-hosted 16-core Linux runner | about $2.52 an hour | about $480, and no cache between runs |
+| For comparison: GitHub-hosted 16-core Linux runner | about $2.52 an hour | about $75 to $115, and no cache between runs |
 
 ### What keeps the cost low
 
 - The VM is deallocated except during a run, so compute is paid only for run hours.
 - The disks stay, so the Docker cache makes each build incremental.
-- A night with no change on `next` does not start the VM.
-- `edge` and `lts` run once a week, not each night.
+- Scheduled runs happen twice a week on `next` (Monday and Thursday at 06:00 UTC), and a scheduled slot with no new commits on `next` does not start the VM.
+- `edge` and `lts` run on demand via `workflow_dispatch` for releases rather than on a fixed schedule.
 - The script lane uses the model only for checkpoint judges. The LLM lane runs only the tests that failed in the script lane or have no script.
-- Spot lowers the VM price by about 80%. The disks cost the same. A night that loses the VM to eviction runs again the next night.
-- The VM size comes from measurement, starting with `D8as_v7`.
+- The VM size comes from measurement (`D8as_v7`, regular pricing, no Spot eviction risk).
 - The data disk is Premium SSD v2. It costs about the same for each GiB as a Standard SSD, and its included IOPS do not depend on the size, so the disk is only as large as the data.
 
 ## 10. Security
@@ -179,7 +176,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 
 | What fails | What happens |
 |---|---|
-| The VM does not start (no Spot capacity, quota) | Prepare fails with the Azure error. Stop deallocates. The next night runs again. |
+| The VM does not start (no capacity, quota) | Prepare fails with the Azure error. Stop deallocates. The next scheduled run tries again. |
 | The runner is not online in 20 minutes | Prepare fails, Run is skipped, Stop deallocates. |
 | Spot eviction or a VM crash during Run | Run fails because GitHub loses the runner. Stop deallocates and writes "infrastructure failure" in the summary. The results of the targets that ended are on the data disk, and the next run uploads them. |
 | A target cannot run (`run-target.sh` exit 2) | The other targets still run. The summary names the target and the reason. |
@@ -198,7 +195,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 | 2 | Access: the user-assigned managed identity with its federated credential and custom VM role (in `main.bicep`), the GitHub App `MJ Regression Test Runner`, the runner group `mj-regression-test`, and the `regression` environment | A manual workflow logs in to Azure with OIDC, starts the VM and deallocates it |
 | 3 | The workflow, and the `collect` and `summary` subcommands of `run-target.mjs` (new) | A manual run on `next` ends with the artifact and the job summary, and the VM is deallocated |
 | 4 | Measurement: three manual runs | Time for each target, peak memory, disk use and disk speed are known; the VM size, the disk size and the price model are chosen |
-| 5 | Schedule and budget | A night run on `next` writes a report with no person in the loop |
+| 5 | Schedule and budget | A scheduled Monday/Thursday run on `next` writes a report with no person in the loop, and manual `edge`/`lts` runs work on demand |
 
 ## 13. Decisions and open choices
 
@@ -214,7 +211,7 @@ Compute cost assumes about 5 hours for each target run on 8 vCPU. The script lan
 ### Open follow-ups
 
 1. **Who is told about a failed night.** Currently the workflow run page and GitHub notice to the workflow owner; optional team channel notification can be added later.
-2. **A commit that failed.** The skip rule checks the last successful night run, so a commit with a failed test runs again each night until `next` changes.
+2. **A commit that failed.** The skip rule checks the last successful scheduled run, so a commit with a failed test runs again on the next scheduled slot until `next` changes.
 
 ### Not in this design
 
