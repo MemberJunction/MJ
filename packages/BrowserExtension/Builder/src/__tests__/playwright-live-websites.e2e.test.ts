@@ -17,6 +17,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
@@ -643,54 +644,96 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
         }
     }, 60000);
 
-    it('E2E 3 (Side Panel OAuth2 PKCE Popup): clicking MSAL and Auth0 sign-in buttons opens real OAuth2 PKCE popup windows to Microsoft Entra ID and Auth0', async () => {
+    it('E2E 3 (Side Panel OAuth2 PKCE Discovery & Popup): discovers /auth/providers from MJAPI and launches S256 PKCE OAuth popup windows without hardcoded dev tenants', async () => {
         expect(context).not.toBeNull();
         const sidePanelPage = await context!.newPage();
 
+        const authStubServer = http.createServer((_req, rsp) => {
+            rsp.writeHead(200, { 'Content-Type': 'text/html' });
+            rsp.end('<!doctype html><html><head><title>OAuth Authorize</title></head><body>OAuth PKCE Authorize Stub</body></html>');
+        });
+        await new Promise<void>((resolve) => authStubServer.listen(0, '127.0.0.1', resolve));
+        const authAddr = authStubServer.address();
+        if (!authAddr || typeof authAddr === 'string') {
+            throw new Error('Failed to bind local OAuth stub HTTP server port');
+        }
+        const localAuthBase = `http://127.0.0.1:${authAddr.port}`;
+
         try {
+            await sidePanelPage.route('**/auth/providers', async (route) => {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({
+                        providers: [
+                            {
+                                name: 'Microsoft Entra ID',
+                                type: 'msal',
+                                clientId: 'test-msal-client-id',
+                                clientConfiguration: {
+                                    authority: 'https://login.microsoftonline.com/common',
+                                },
+                                scopes: ['openid', 'profile', 'email'],
+                            },
+                            {
+                                name: 'Enterprise OIDC',
+                                type: 'auth0',
+                                clientId: 'test-auth0-client-id',
+                                domain: 'auth.example.com',
+                                authorizeUrl: `${localAuthBase}/authorize`,
+                                tokenEndpoint: `${localAuthBase}/oauth/token`,
+                                scopes: ['openid', 'profile', 'email'],
+                            },
+                        ],
+                    }),
+                });
+            });
+
             const sidePanelUrl = `chrome-extension://${extensionId}/sidepanel.html`;
             await sidePanelPage.goto(sidePanelUrl, { waitUntil: 'domcontentloaded' });
             await sidePanelPage.waitForSelector('#mj-extension-sidepanel-root[data-ready="true"]', {
                 timeout: 15000,
             });
 
-            // Expand the Direct OAuth / Server Endpoint details section
+            // Auth drawer starts open when signed out; expand options & discover /auth/providers
             await sidePanelPage.click('#mj-auth-advanced-details > summary');
+            await sidePanelPage.click('#mj-btn-discover-catalog');
+            await sidePanelPage.waitForSelector('[data-discovered-provider="msal"]', { timeout: 10000 });
+            await sidePanelPage.waitForSelector('[data-discovered-provider="auth0"]', { timeout: 10000 });
 
-            // 1. Click "Sign In with Microsoft (MSAL)" and verify real popup window opens to login.microsoftonline.com
+            // 1. Click discovered MSAL provider and verify PKCE popup opens
             const msalPopupPromise = context!.waitForEvent('page', { timeout: 15000 });
-            await sidePanelPage.click('#mj-btn-idp-msal');
+            await sidePanelPage.click('[data-discovered-provider="msal"]');
             const msalPopup = await msalPopupPromise;
-            await msalPopup.waitForLoadState('domcontentloaded', { timeout: 20000 });
+            await msalPopup.waitForLoadState('domcontentloaded', { timeout: 15000 });
 
             const msalOAuthUrl = await sidePanelPage.getAttribute(
                 '#mj-extension-sidepanel-root',
                 'data-last-oauth-url'
             );
-            expect(msalOAuthUrl).toContain(
-                'https://login.microsoftonline.com/ff10ade7-5d03-40a9-be28-cb7ab99670b1/oauth2/v2.0/authorize'
-            );
-            expect(msalOAuthUrl).toContain('client_id=7e6e6ecf-66ff-4733-9c60-1e6def949897');
+            expect(msalOAuthUrl).toContain('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
+            expect(msalOAuthUrl).toContain('client_id=test-msal-client-id');
             expect(msalOAuthUrl).toContain('code_challenge_method=S256');
             expect(msalPopup.url()).toContain('login.microsoftonline.com');
             await msalPopup.close();
 
-            // 2. Click "Auth0 / OIDC" and verify real popup window opens to bluecypress-dev.us.auth0.com
+            // 2. Click discovered Auth0/OIDC provider and verify PKCE popup opens
             const auth0PopupPromise = context!.waitForEvent('page', { timeout: 15000 });
-            await sidePanelPage.click('#mj-btn-idp-auth0');
+            await sidePanelPage.click('[data-discovered-provider="auth0"]');
             const auth0Popup = await auth0PopupPromise;
-            await auth0Popup.waitForLoadState('domcontentloaded', { timeout: 20000 });
+            await auth0Popup.waitForLoadState('domcontentloaded', { timeout: 15000 });
 
             const auth0OAuthUrl = await sidePanelPage.getAttribute(
                 '#mj-extension-sidepanel-root',
                 'data-last-oauth-url'
             );
-            expect(auth0OAuthUrl).toContain('https://bluecypress-dev.us.auth0.com/authorize');
-            expect(auth0OAuthUrl).toContain('client_id=uRNpH3B0sFKVc2yrfBGBalfiUphUK5JI');
+            expect(auth0OAuthUrl).toContain(`${localAuthBase}/authorize`);
+            expect(auth0OAuthUrl).toContain('client_id=test-auth0-client-id');
             expect(auth0OAuthUrl).toContain('code_challenge_method=S256');
-            expect(auth0Popup.url()).toContain('bluecypress-dev.us.auth0.com');
+            expect(auth0Popup.url()).toContain(`${localAuthBase}/authorize`);
             await auth0Popup.close();
         } finally {
+            authStubServer.close();
             await sidePanelPage.close();
         }
     }, 60000);

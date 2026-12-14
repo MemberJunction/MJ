@@ -134,7 +134,17 @@ describe('ExtensionBrandBuilder Side Panel Playwright Smoke', () => {
                             HeaderLogoUrl: 'icons/icon-32.png',
                             Tagline: 'Acme Intelligence',
                             DefaultServerUrl: 'https://api.acme.example.com/graphql',
-                            DefaultAuthProvider: 'custom-oidc',
+                            DefaultAuthProvider: 'msal',
+                            UseChromeIdentityRedirect: true,
+                            OAuthProviders: [
+                                {
+                                    Type: 'msal',
+                                    DisplayName: 'Acme SSO',
+                                    ClientId: '11111111-2222-3333-4444-555555555555',
+                                    Authority: 'https://login.microsoftonline.com/common',
+                                    Scopes: ['openid', 'profile'],
+                                },
+                            ],
                             DefaultControlBackend: 'content-script',
                             IncludeDebuggerPermission: false,
                             HostPermissions: ['<all_urls>'],
@@ -184,15 +194,17 @@ describe('ExtensionBrandBuilder Side Panel Playwright Smoke', () => {
 
                     await wlPage.goto(`http://127.0.0.1:${wlAddr.port}/sidepanel.html`, { waitUntil: 'networkidle' });
                     await wlPage.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
-                    await wlPage.waitForTimeout(500);
+                    await wlPage.waitForSelector('[data-oauth-provider="msal"]', { timeout: 5000 });
 
                     const wlMetrics = await wlPage.evaluate(() => {
                         const markImg = document.querySelector('.mj-brand-mark .mj-brand-mark-img') as HTMLImageElement | null;
+                        const oauthBtnText = document.querySelector('[data-oauth-provider="msal"]')?.textContent?.trim() ?? '';
                         const bodyText = document.body.innerText;
                         return {
                             title: document.title,
                             hasMarkImg: Boolean(markImg),
                             markImgNaturalWidth: markImg?.naturalWidth ?? 0,
+                            oauthBtnText,
                             bodyText,
                             containsPortalName: bodyText.includes('Acme Portal'),
                             containsMemberJunction: bodyText.includes('MemberJunction'),
@@ -202,6 +214,7 @@ describe('ExtensionBrandBuilder Side Panel Playwright Smoke', () => {
                     expect(wlMetrics.title).toBe('Acme Sidekick');
                     expect(wlMetrics.hasMarkImg).toBe(true);
                     expect(wlMetrics.markImgNaturalWidth).toBeGreaterThan(0);
+                    expect(wlMetrics.oauthBtnText).toContain('Acme SSO');
                     expect(wlMetrics.containsPortalName).toBe(true);
                     expect(wlMetrics.containsMemberJunction).toBe(false);
                     expect(wlPageErrors).toEqual([]);
