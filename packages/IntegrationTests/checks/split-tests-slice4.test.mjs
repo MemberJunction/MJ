@@ -171,7 +171,12 @@ function createSplitTestsWorldProvider() {
       const field = normalizeId(fieldRaw);
       const desc = dirRaw?.toUpperCase() === 'DESC';
       matched = [...matched].sort((a, b) => {
-        const cmp = String(a[field] ?? '').localeCompare(String(b[field] ?? ''));
+        const av = a[field];
+        const bv = b[field];
+        if (av instanceof Date && bv instanceof Date) {
+          return desc ? bv.getTime() - av.getTime() : av.getTime() - bv.getTime();
+        }
+        const cmp = String(av ?? '').localeCompare(String(bv ?? ''));
         return desc ? -cmp : cmp;
       });
     }

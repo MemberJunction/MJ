@@ -1255,4 +1255,129 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(condSnap.ConversionsCount).toBe(1); // Only 'Acct-AbC' is Enterprise
     expect(eventSnap.ConversionsCount).toBe(2); // Both 'Acct-AbC' and 'Acct-abc' converted without key collision
   });
+
+  it('uses ResultType simple with explicit Fields for read-only aggregation in ComputeSnapshots, GetResults, and latest-only bandit snapshot loads', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Simple Projection Bandit Test',
+        Slug: 'simple-projection-bandit',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Thompson Sampling',
+        MinSampleSizePerVariant: 2,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Primary Purchase',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    const varBId = created.VariantIDsByKey['variant-b'];
+    const goalId = created.GoalIDsByName['Primary Purchase'];
+
+    // Seed two historical snapshot timestamps so online bandit must fetch only the latest (MaxRows: 1)
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: ctrlId,
+      SplitTestGoalID: goalId,
+      AssignedCount: 5,
+      ExposedCount: 5,
+      ConversionsCount: 1,
+      ValueSum: 0,
+      ConversionRate: 0.2,
+      BayesianProbBeatBest: 0.2,
+      SnapshotAt: t0,
+    });
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: ctrlId,
+      SplitTestGoalID: goalId,
+      AssignedCount: 10,
+      ExposedCount: 10,
+      ConversionsCount: 2,
+      ValueSum: 0,
+      ConversionRate: 0.2,
+      BayesianProbBeatBest: 0.1,
+      SnapshotAt: t1,
+    });
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: varBId,
+      SplitTestGoalID: goalId,
+      AssignedCount: 10,
+      ExposedCount: 10,
+      ConversionsCount: 8,
+      ValueSum: 0,
+      ConversionRate: 0.8,
+      BayesianProbBeatBest: 0.9,
+      SnapshotAt: t1,
+    });
+
+    // 1. Inspect ComputeSnapshots read-only queries
+    const beforeComputeIdx = provider.RecordedRunViews.length;
+    await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 42 },
+    );
+    const computeQueries = provider.RecordedRunViews.slice(beforeComputeIdx);
+    const eventQuery = computeQueries.find(
+      (q) => q.EntityName === 'MJ: Engagement Events' && q.ResultType !== 'count_only',
+    );
+    const assignmentQuery = computeQueries.find((q) => q.EntityName === 'MJ: Split Test Assignments');
+    const goalQuery = computeQueries.find((q) => q.EntityName === 'MJ: Split Test Goals');
+
+    expect(eventQuery?.ResultType).toBe('simple');
+    expect(eventQuery?.Fields?.length).toBeGreaterThan(0);
+    expect(assignmentQuery?.ResultType).toBe('simple');
+    expect(assignmentQuery?.Fields?.length).toBeGreaterThan(0);
+    expect(goalQuery?.ResultType).toBe('simple');
+    expect(goalQuery?.Fields?.length).toBeGreaterThan(0);
+
+    // 2. Inspect online bandit Assign queries — snapshots MUST be simple, MaxRows: 1, OrderBy SnapshotAt DESC, scoped by GoalID & VariantID
+    const beforeAssignIdx = provider.RecordedRunViews.length;
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '55000001-0000-0000-0000-000000000001' },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 42 },
+    );
+    const assignQueries = provider.RecordedRunViews.slice(beforeAssignIdx);
+    const banditSnapshotQueries = assignQueries.filter((q) => q.EntityName === 'MJ: Split Test Snapshots');
+    expect(banditSnapshotQueries).toHaveLength(2);
+    for (const q of banditSnapshotQueries) {
+      expect(q.ResultType).toBe('simple');
+      expect(q.MaxRows).toBe(1);
+      expect(q.OrderBy).toBe('SnapshotAt DESC');
+      expect(q.ExtraFilter).toContain(`SplitTestGoalID = '${goalId}'`);
+      expect(q.ExtraFilter).toContain('SplitTestVariantID =');
+      expect(q.Fields?.length).toBeGreaterThan(0);
+    }
+
+    // 3. Inspect GetResults snapshot & goal loads
+    const beforeResultsIdx = provider.RecordedRunViews.length;
+    await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    const resultsQueries = provider.RecordedRunViews.slice(beforeResultsIdx);
+    const resultsSnapshotQuery = resultsQueries.find((q) => q.EntityName === 'MJ: Split Test Snapshots');
+    expect(resultsSnapshotQuery?.ResultType).toBe('simple');
+    expect(resultsSnapshotQuery?.Fields?.length).toBeGreaterThan(0);
+  });
 });

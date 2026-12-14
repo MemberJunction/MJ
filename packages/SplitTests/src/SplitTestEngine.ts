@@ -116,6 +116,72 @@ interface CommsLogProjection {
   CorrelationData: string | null;
 }
 
+interface EngagementEventProjection {
+  ID: string;
+  SplitTestID: string | null;
+  SplitTestVariantID: string | null;
+  VisitorID: string | null;
+  PrincipalEntityID: string | null;
+  PrincipalRecordID: string | null;
+  EventType: MJEngagementEventEntity['EventType'];
+  Channel: MJEngagementEventEntity['Channel'];
+  SourceEntityID: string | null;
+  SourceRecordID: string | null;
+  IsMachineEvent: boolean;
+  OccurredAt: Date | string;
+  Properties: string | null;
+}
+
+interface AssignmentProjection {
+  ID: string;
+  SplitTestID: string;
+  SplitTestVariantID: string;
+  SubjectKind: MJSplitTestAssignmentEntity['SubjectKind'];
+  EntityID: string | null;
+  RecordID: string | null;
+  VisitorID: string | null;
+  SubjectKey: string;
+  PromotedFromVisitorID: string | null;
+  AssignedAt: Date | string | null;
+  FirstExposedAt: Date | string | null;
+  ExposureCount: number | null;
+}
+
+interface GoalProjection {
+  ID: string;
+  Name: string;
+  GoalRole: MJSplitTestGoalEntity['GoalRole'];
+  GoalKind: MJSplitTestGoalEntity['GoalKind'];
+  Configuration: string | null;
+  Direction: MJSplitTestGoalEntity['Direction'];
+  GuardrailKillThreshold: number | null;
+}
+
+interface SnapshotProjection {
+  ID: string;
+  SplitTestVariantID: string;
+  SplitTestGoalID: string;
+  AssignedCount: number;
+  ExposedCount: number;
+  ConversionsCount: number;
+  ValueSum: number;
+  ConversionRate: number;
+  BayesianProbBeatBest: number | null;
+  FrequentistPValue: number | null;
+  CredibleIntervalLow: number | null;
+  CredibleIntervalHigh: number | null;
+  SnapshotAt: Date | string;
+}
+
+interface BanditSnapshotProjection {
+  SplitTestVariantID: string;
+  SplitTestGoalID: string;
+  ExposedCount: number;
+  ConversionsCount: number;
+  BayesianProbBeatBest: number | null;
+  SnapshotAt: Date | string;
+}
+
 interface CommsSendLinkageScope {
   RunIds: string[];
   SenderIds: string[];
@@ -828,8 +894,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       let latestAt: Date | null = null;
       const variantSummaries: VariantResultsSummary[] = variants.map((variant) => {
         const snap = latestByPair.get(this.snapshotPairKey(variant.ID, goal.ID));
-        if (snap && (!latestAt || snap.SnapshotAt > latestAt)) {
-          latestAt = snap.SnapshotAt;
+        if (snap) {
+          const snapDate = snap.SnapshotAt instanceof Date ? snap.SnapshotAt : new Date(snap.SnapshotAt);
+          if (!latestAt || snapDate.getTime() > latestAt.getTime()) {
+            latestAt = snapDate;
+          }
         }
         return {
           VariantID: variant.ID,
@@ -1702,13 +1771,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     // O(1) cross-channel carryover lookup by denormalized SplitTestGroupID + SubjectKey
-    const groupRes = await rv.RunView<MJSplitTestAssignmentEntity>(
+    const groupRes = await rv.RunView<{ SplitTestVariantID: string }>(
       {
         EntityName: 'MJ: Split Test Assignments',
         ExtraFilter: `SplitTestGroupID = '${EscapeSQLString(splitTest.SplitTestGroupID)}' AND SubjectKey = '${EscapeSQLString(subjectKey)}'`,
         OrderBy: 'AssignedAt ASC',
         MaxRows: 1,
-        ResultType: 'entity_object',
+        Fields: ['SplitTestVariantID'],
+        ResultType: 'simple',
       },
       options.ContextUser,
     );
@@ -1722,12 +1792,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const priorAssignment = groupRes.Results[0];
-    const priorVariantRes = await rv.RunView<MJSplitTestVariantEntity>(
+    const priorVariantRes = await rv.RunView<{ VariantKey: string }>(
       {
         EntityName: 'MJ: Split Test Variants',
         ExtraFilter: `ID = '${EscapeSQLString(priorAssignment.SplitTestVariantID)}'`,
         MaxRows: 1,
-        ResultType: 'entity_object',
+        Fields: ['VariantKey'],
+        ResultType: 'simple',
       },
       options.ContextUser,
     );
@@ -1938,16 +2009,18 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestVariantEntity> {
-    const [snapshots, goals, liveExposedByVariant] = await Promise.all([
-      this.loadSnapshots(rv, splitTest.ID, options),
-      this.loadGoals(rv, splitTest.ID, options),
+    const [goals, liveExposedByVariant] = await Promise.all([
+      this.loadBanditGoalProjections(rv, splitTest.ID, options),
       this.loadLiveExposureCountsByVariant(rv, splitTest.ID, options),
     ]);
     const primaryGoal = goals.find((g) => g.GoalRole === 'Primary') ?? goals[0];
-    const latest = this.indexLatestSnapshots(snapshots);
+    const activeVariants = variants.filter((v) => !v.IsHoldout);
+    const latestByVariant = primaryGoal
+      ? await this.loadLatestBanditSnapshots(rv, splitTest.ID, primaryGoal.ID, activeVariants, options)
+      : new UUIDMap<BanditSnapshotProjection>();
 
     const arms: BanditArmState[] = variants.map((v) => {
-      const snap = primaryGoal ? latest.get(this.snapshotPairKey(v.ID, primaryGoal.ID)) : undefined;
+      const snap = latestByVariant.Get(v.ID);
       const liveExposed = liveExposedByVariant.Get(v.ID) ?? 0;
       return {
         VariantID: v.ID,
@@ -1972,6 +2045,75 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     const found = variants.find((v) => UUIDsEqual(v.ID, chosen.VariantID));
     return found ?? variants[0];
+  }
+
+  private async loadBanditGoalProjections(
+    rv: RunView,
+    splitTestId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<Array<{ ID: string; GoalRole: MJSplitTestGoalEntity['GoalRole']; Direction: MJSplitTestGoalEntity['Direction'] }>> {
+    const res = await rv.RunView<{
+      ID: string;
+      GoalRole: MJSplitTestGoalEntity['GoalRole'];
+      Direction: MJSplitTestGoalEntity['Direction'];
+    }>(
+      {
+        EntityName: 'MJ: Split Test Goals',
+        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
+        OrderBy: 'Name ASC',
+        Fields: ['ID', 'GoalRole', 'Direction'],
+        ResultType: 'simple',
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to load goals for split test '${splitTestId}': ${res.ErrorMessage}`);
+    }
+    return res.Results;
+  }
+
+  private async loadLatestBanditSnapshots(
+    rv: RunView,
+    splitTestId: string,
+    goalId: string,
+    activeVariants: readonly MJSplitTestVariantEntity[],
+    options: SplitTestExecutionOptions,
+  ): Promise<UUIDMap<BanditSnapshotProjection>> {
+    const latest = new UUIDMap<BanditSnapshotProjection>();
+    if (activeVariants.length === 0) {
+      return latest;
+    }
+    const escapedTestId = EscapeSQLString(splitTestId);
+    const escapedGoalId = EscapeSQLString(goalId);
+    const queries = activeVariants.map((variant) => ({
+      EntityName: 'MJ: Split Test Snapshots',
+      ExtraFilter: `SplitTestID = '${escapedTestId}' AND SplitTestGoalID = '${escapedGoalId}' AND SplitTestVariantID = '${EscapeSQLString(variant.ID)}'`,
+      OrderBy: 'SnapshotAt DESC',
+      MaxRows: 1,
+      Fields: [
+        'SplitTestVariantID',
+        'SplitTestGoalID',
+        'ExposedCount',
+        'ConversionsCount',
+        'BayesianProbBeatBest',
+        'SnapshotAt',
+      ],
+      ResultType: 'simple' as const,
+    }));
+    const results = await rv.RunViews<BanditSnapshotProjection>(queries, options.ContextUser);
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      if (!res.Success) {
+        throw new Error(
+          `Failed to load latest bandit snapshot for split test '${splitTestId}': ${res.ErrorMessage}`,
+        );
+      }
+      const row = res.Results[0];
+      if (row) {
+        latest.Set(row.SplitTestVariantID ?? activeVariants[i].ID, row);
+      }
+    }
+    return latest;
   }
 
   private buildAssignResult(
@@ -2130,14 +2272,29 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
-  ): Promise<{ humanEvents: MJEngagementEventEntity[]; excludedMachineCount: number }> {
+  ): Promise<{ humanEvents: EngagementEventProjection[]; excludedMachineCount: number }> {
     const escapedId = EscapeSQLString(splitTestId);
-    const [humanRes, machineCountRes] = await rv.RunViews<MJEngagementEventEntity>(
+    const [humanRes, machineCountRes] = await rv.RunViews<EngagementEventProjection>(
       [
         {
           EntityName: 'MJ: Engagement Events',
           ExtraFilter: `SplitTestID = '${escapedId}' AND IsMachineEvent = 0`,
-          ResultType: 'entity_object',
+          Fields: [
+            'ID',
+            'SplitTestID',
+            'SplitTestVariantID',
+            'VisitorID',
+            'PrincipalEntityID',
+            'PrincipalRecordID',
+            'EventType',
+            'Channel',
+            'SourceEntityID',
+            'SourceRecordID',
+            'IsMachineEvent',
+            'OccurredAt',
+            'Properties',
+          ],
+          ResultType: 'simple',
         },
         {
           EntityName: 'MJ: Engagement Events',
@@ -2157,7 +2314,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     // Defense-in-depth: also filter out any IsMachineEvent = true rows in memory in case a custom provider ignores SQL filters.
-    const humanEvents: MJEngagementEventEntity[] = [];
+    const humanEvents: EngagementEventProjection[] = [];
     let inMemoryExcluded = 0;
     for (const event of humanRes.Results) {
       if (event.IsMachineEvent) {
@@ -2178,8 +2335,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     md: IMetadataProvider,
     rv: RunView,
     splitTest: MJSplitTestEntity,
-    goals: readonly MJSplitTestGoalEntity[],
-    assignments: readonly MJSplitTestAssignmentEntity[],
+    goals: readonly GoalProjection[],
+    assignments: readonly AssignmentProjection[],
     now: Date,
     options: SplitTestExecutionOptions,
   ): Promise<{
@@ -2263,7 +2420,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private resolveCommsWindowStart(
     splitTest: MJSplitTestEntity,
-    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    exposedAssignments: readonly AssignmentProjection[],
     now: Date,
   ): Date {
     if (splitTest.StartedAt) {
@@ -2285,7 +2442,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private collectCommsSendLinkageScope(
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
-    goals: readonly MJSplitTestGoalEntity[],
+    goals: readonly GoalProjection[],
   ): CommsSendLinkageScope {
     const runIds = new UUIDSet();
     const senderIds = new UUIDSet();
@@ -2379,7 +2536,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private async loadScopedCommsLogs(
     rv: RunView,
-    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    exposedAssignments: readonly AssignmentProjection[],
     scope: CommsSendLinkageScope,
     options: SplitTestExecutionOptions,
   ): Promise<UUIDMap<CommsLogProjection>> {
@@ -2441,9 +2598,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
-    goal: MJSplitTestGoalEntity,
-    assignmentsByVariant: UUIDMap<MJSplitTestAssignmentEntity[]>,
-    humanEvents: readonly MJEngagementEventEntity[],
+    goal: GoalProjection,
+    assignmentsByVariant: UUIDMap<AssignmentProjection[]>,
+    humanEvents: readonly EngagementEventProjection[],
     commsActivities: readonly CommsActivityProjection[],
     commsLogsById: UUIDMap<CommsLogProjection>,
     options: SplitTestExecutionOptions,
@@ -2519,13 +2676,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private countEngagementGoalConversions(
     variantId: string,
-    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
-    humanEvents: readonly MJEngagementEventEntity[],
+    exposedAssignments: readonly AssignmentProjection[],
+    humanEvents: readonly EngagementEventProjection[],
     goalConfig: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
     windowMs: number,
   ): { ConversionsCount: number; ValueSum: number } {
-    const exposedBySubject = new Map<string, MJSplitTestAssignmentEntity>();
-    const exposedByVisitor = new UUIDMap<MJSplitTestAssignmentEntity>();
+    const exposedBySubject = new Map<string, AssignmentProjection>();
+    const exposedByVisitor = new UUIDMap<AssignmentProjection>();
 
     for (const assignment of exposedAssignments) {
       exposedBySubject.set(this.normalizeSubjectMapKey(assignment.SubjectKey), assignment);
@@ -2573,7 +2730,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private matchesEngagementGoalConfig(
-    event: MJEngagementEventEntity,
+    event: EngagementEventProjection,
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
   ): boolean {
     if (!config) {
@@ -2595,10 +2752,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private matchEventToExposedAssignment(
-    event: MJEngagementEventEntity,
-    exposedBySubject: Map<string, MJSplitTestAssignmentEntity>,
-    exposedByVisitor: UUIDMap<MJSplitTestAssignmentEntity>,
-  ): MJSplitTestAssignmentEntity | undefined {
+    event: EngagementEventProjection,
+    exposedBySubject: Map<string, AssignmentProjection>,
+    exposedByVisitor: UUIDMap<AssignmentProjection>,
+  ): AssignmentProjection | undefined {
     if (event.PrincipalRecordID) {
       if (event.PrincipalEntityID) {
         const principalKey = this.normalizeSubjectMapKey(
@@ -2650,7 +2807,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private countCommsGoalConversions(
     splitTest: MJSplitTestEntity,
     variant: MJSplitTestVariantEntity,
-    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    exposedAssignments: readonly AssignmentProjection[],
     activities: readonly CommsActivityProjection[],
     logsById: UUIDMap<CommsLogProjection>,
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
@@ -2659,7 +2816,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!config?.CommsEventType || exposedAssignments.length === 0) {
       return { ConversionsCount: 0, ValueSum: 0 };
     }
-    const exposedBySubject = new Map<string, MJSplitTestAssignmentEntity>();
+    const exposedBySubject = new Map<string, AssignmentProjection>();
     for (const assignment of exposedAssignments) {
       exposedBySubject.set(this.normalizeSubjectMapKey(assignment.SubjectKey), assignment);
     }
@@ -2802,7 +2959,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private async countEntityConditionConversions(
     md: IMetadataProvider,
     rv: RunView,
-    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    exposedAssignments: readonly AssignmentProjection[],
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
     options: SplitTestExecutionOptions,
   ): Promise<{ ConversionsCount: number; ValueSum: number }> {
@@ -2921,7 +3078,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private async persistGoalSnapshots(
     md: IMetadataProvider,
     splitTestId: string,
-    goal: MJSplitTestGoalEntity,
+    goal: GoalProjection,
     statsList: ReturnType<typeof ComputeGoalStatistics>,
     now: Date,
     options: SplitTestExecutionOptions,
@@ -2972,7 +3129,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private countExposedByVariant(
-    assignmentsByVariant: UUIDMap<MJSplitTestAssignmentEntity[]>,
+    assignmentsByVariant: UUIDMap<AssignmentProjection[]>,
   ): UUIDMap<number> {
     const counts = new UUIDMap<number>();
     for (const [variantId, list] of assignmentsByVariant) {
@@ -3117,13 +3274,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestGoalEntity[]> {
-    const res = await rv.RunView<MJSplitTestGoalEntity>(
+  ): Promise<GoalProjection[]> {
+    const res = await rv.RunView<GoalProjection>(
       {
         EntityName: 'MJ: Split Test Goals',
         ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
         OrderBy: 'Name ASC',
-        ResultType: 'entity_object',
+        Fields: ['ID', 'Name', 'GoalRole', 'GoalKind', 'Configuration', 'Direction', 'GuardrailKillThreshold'],
+        ResultType: 'simple',
       },
       options.ContextUser,
     );
@@ -3137,12 +3295,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestAssignmentEntity[]> {
-    const res = await rv.RunView<MJSplitTestAssignmentEntity>(
+  ): Promise<AssignmentProjection[]> {
+    const res = await rv.RunView<AssignmentProjection>(
       {
         EntityName: 'MJ: Split Test Assignments',
         ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
-        ResultType: 'entity_object',
+        Fields: [
+          'ID',
+          'SplitTestID',
+          'SplitTestVariantID',
+          'SubjectKind',
+          'EntityID',
+          'RecordID',
+          'VisitorID',
+          'SubjectKey',
+          'PromotedFromVisitorID',
+          'AssignedAt',
+          'FirstExposedAt',
+          'ExposureCount',
+        ],
+        ResultType: 'simple',
       },
       options.ContextUser,
     );
@@ -3156,13 +3328,28 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestSnapshotEntity[]> {
-    const res = await rv.RunView<MJSplitTestSnapshotEntity>(
+  ): Promise<SnapshotProjection[]> {
+    const res = await rv.RunView<SnapshotProjection>(
       {
         EntityName: 'MJ: Split Test Snapshots',
         ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
         OrderBy: 'SnapshotAt DESC',
-        ResultType: 'entity_object',
+        Fields: [
+          'ID',
+          'SplitTestVariantID',
+          'SplitTestGoalID',
+          'AssignedCount',
+          'ExposedCount',
+          'ConversionsCount',
+          'ValueSum',
+          'ConversionRate',
+          'BayesianProbBeatBest',
+          'FrequentistPValue',
+          'CredibleIntervalLow',
+          'CredibleIntervalHigh',
+          'SnapshotAt',
+        ],
+        ResultType: 'simple',
       },
       options.ContextUser,
     );
@@ -3198,9 +3385,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private indexLatestSnapshots(
-    snapshots: readonly MJSplitTestSnapshotEntity[],
-  ): Map<string, MJSplitTestSnapshotEntity> {
-    const latest = new Map<string, MJSplitTestSnapshotEntity>();
+    snapshots: readonly SnapshotProjection[],
+  ): Map<string, SnapshotProjection> {
+    const latest = new Map<string, SnapshotProjection>();
     for (const snap of snapshots) {
       const key = this.snapshotPairKey(snap.SplitTestVariantID, snap.SplitTestGoalID);
       const existing = latest.get(key);
@@ -3221,7 +3408,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return this.safeParseJson<MJSplitTestEntity_ISplitTestVariantConfiguration>(entity.Configuration);
   }
 
-  private parseGoalConfig(entity: MJSplitTestGoalEntity): MJSplitTestEntity_ISplitTestGoalConfiguration | null {
+  private parseGoalConfig(entity: { Configuration: string | null }): MJSplitTestEntity_ISplitTestGoalConfiguration | null {
     return this.safeParseJson<MJSplitTestEntity_ISplitTestGoalConfiguration>(entity.Configuration);
   }
 
