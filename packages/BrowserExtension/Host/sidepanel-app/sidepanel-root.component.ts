@@ -4939,7 +4939,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private setActiveConversationSelection(conversationId: string | null): boolean {
+  private invalidateConversationDisplayState(): void {
+    this.ActiveConversation = null;
+    this.ActiveConversationName = null;
+    this.SyncedLightweightMessages = [];
+    this.conversationLoadSeq += 1;
+    this.inFlightConversationLoad = null;
+    this.loadedConversationKey = null;
+  }
+
+  private setActiveConversationSelection(
+    conversationId: string | null,
+    options?: { forceInvalidate?: boolean }
+  ): boolean {
     const normalized = conversationId?.trim() || null;
     if (!normalized) {
       const changed =
@@ -4952,14 +4964,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.ActiveConversationName = null;
       this.SyncedLightweightMessages = [];
       this.IsNewConversation = true;
-      if (changed) {
+      if (changed || options?.forceInvalidate) {
         this.conversationLoadSeq += 1;
         this.inFlightConversationLoad = null;
         this.loadedConversationKey = null;
       }
       return changed;
     }
-    if (UUIDsEqual(normalized, this.ActiveConversationId)) {
+    if (!options?.forceInvalidate && UUIDsEqual(normalized, this.ActiveConversationId)) {
       this.IsNewConversation = false;
       return false;
     }
@@ -5435,6 +5447,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     this.IsSignedIn = true;
+    this.IsProviderReady = false;
+    this.GraphQLProvider = null;
+    this.Provider = null;
+    this.CurrentUser = null;
     this.ProviderConnectionError = null;
     this.ApiTokenInput = session.IdToken;
     this.AuthProviderLabel = session.Provider || this.PortalDisplayName;
@@ -5453,7 +5469,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.ExplorerOrigin = session.ExplorerOrigin;
     }
     if (session.ActiveConversationId) {
-      this.setActiveConversationSelection(session.ActiveConversationId);
+      this.setActiveConversationSelection(session.ActiveConversationId, { forceInvalidate: true });
+    } else {
+      this.invalidateConversationDisplayState();
     }
     this.AuthDrawerOpen = false;
     this.SettingsDrawerOpen = false;
