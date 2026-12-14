@@ -18,7 +18,7 @@ import {
   CreateTestContextUser,
 } from './testProviderHelper';
 
-describe('Split Tests Core Actions, Predictive Studio & Guided Tours hooks', () => {
+describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', () => {
   afterEach(() => {
     SplitTestEngine.Instance.RegisterPredictiveScorer(null);
   });
