@@ -353,4 +353,69 @@ describe('@memberjunction/browser-extension-host', () => {
             }
         }
     });
+
+    it('restores requested exposure and support permission levels when restrictive managed policy ceilings are removed', () => {
+        const controller = new ExtensionSidePanelController({
+            BrandSlug: 'restore-test',
+            BrandName: 'Restore Test',
+            ShortName: 'Restore',
+            Version: '1.0.0',
+            Description: 'Verify MDM policy removal restores requested exposure and support permission',
+            AssistantDisplayName: 'Restore',
+            Tagline: 'MDM restoration test',
+            DefaultControlBackend: 'content-script',
+            IncludeDebuggerPermission: false,
+            HostPermissions: ['<all_urls>'],
+            ExternallyConnectableMatches: ['https://portal.example.com/*'],
+            BlockedDomains: [],
+            ThemeSeeds: { primary: '#0f766e' },
+            Icons: {
+                Icon16: 'icons/16.png',
+                Icon32: 'icons/32.png',
+                Icon48: 'icons/48.png',
+                Icon128: 'icons/128.png',
+            },
+        });
+
+        // User requests permissive exposure and support permission
+        expect(controller.SetExposure('pixels')).toBe('pixels');
+        expect(controller.SetSupportPermissionLevel('ActSupervised')).toBe('ActSupervised');
+
+        // Apply restrictive MDM ceilings -> both clamp down
+        const clamped = controller.ApplyManagedPolicy({
+            LockedExposureCeiling: 'none',
+            LockedSupportPermissionCeiling: 'Disabled',
+        });
+        expect(clamped.EffectiveExposure).toBe('none');
+        expect(clamped.EffectiveSupportPermission).toBe('Disabled');
+        expect(controller.Channel.Exposure).toBe('none');
+        expect(controller.SupportPermissionLevel).toBe('Disabled');
+
+        // User updates requested settings while restrictive policy is active -> still clamped
+        expect(controller.SetExposure('state')).toBe('none');
+        expect(controller.SetSupportPermissionLevel('ActWithApproval')).toBe('Disabled');
+
+        // Remove restrictive policy -> independently requested settings ('state' and 'ActWithApproval') restore
+        const restored = controller.ApplyManagedPolicy(null);
+        expect(restored.EffectiveExposure).toBe('state');
+        expect(restored.EffectiveSupportPermission).toBe('ActWithApproval');
+        expect(controller.Channel.Exposure).toBe('state');
+        expect(controller.SupportPermissionLevel).toBe('ActWithApproval');
+
+        // Raise to pixels / ActSupervised, clamp via empty-to-restrictive cycle, and clear with {}
+        expect(controller.SetExposure('pixels')).toBe('pixels');
+        expect(controller.SetSupportPermissionLevel('ActSupervised')).toBe('ActSupervised');
+        controller.ApplyManagedPolicy({
+            LockedExposureCeiling: 'state',
+            LockedSupportPermissionCeiling: 'SeeOnly',
+        });
+        expect(controller.Channel.Exposure).toBe('state');
+        expect(controller.SupportPermissionLevel).toBe('SeeOnly');
+
+        const cleared = controller.ApplyManagedPolicy({});
+        expect(cleared.EffectiveExposure).toBe('pixels');
+        expect(cleared.EffectiveSupportPermission).toBe('ActSupervised');
+        expect(controller.Channel.Exposure).toBe('pixels');
+        expect(controller.SupportPermissionLevel).toBe('ActSupervised');
+    });
 });

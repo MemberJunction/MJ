@@ -40,16 +40,21 @@ export class ExtensionSidePanelController {
     private hydratedTheme: HydratedExtensionBrandTheme | null = null;
     private latestContext: BraidedPageContextPayload | null = null;
     private controlMode: BrowserControlBackendMode = 'content-script';
+    private requestedControlMode: BrowserControlBackendMode = 'content-script';
     private managedPolicy: EnterpriseManagedPolicy | null = null;
     private supportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+    private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+    private requestedExposure: RealtimeChannelExposure = 'pixels';
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
     private contextResolutionGeneration = 0;
 
     public constructor(brandProfile: ExtensionBrandProfile) {
         this.activeBrand = brandProfile;
         this.controlMode = brandProfile.DefaultControlBackend;
+        this.requestedControlMode = brandProfile.DefaultControlBackend;
         this.runPrivacyMode = brandProfile.RunPrivacyMode ?? 'EphemeralPayload';
         this.Channel = new LocalBrowserChannel();
+        this.requestedExposure = this.Channel.Exposure;
         this.Channel.SetRunPrivacyMode(this.runPrivacyMode);
         this.Hydrator = new RuntimeBrandKitHydrator();
     }
@@ -135,18 +140,18 @@ export class ExtensionSidePanelController {
         this.Channel.SetManagedPolicy(sanitizedPolicy);
         const resolution = this.cascade.Resolve({
             BrandDefaultBackend: this.activeBrand.DefaultControlBackend,
-            UserRuntimeOverride: this.controlMode,
+            UserRuntimeOverride: this.requestedControlMode,
             AgentAllowDebuggerCDP: this.activeBrand.IncludeDebuggerPermission,
             ManagedPolicy: sanitizedPolicy,
-            UserRequestedExposure: this.Channel.Exposure,
-            UserRequestedSupportPermission: this.supportPermissionLevel,
+            UserRequestedExposure: this.requestedExposure,
+            UserRequestedSupportPermission: this.requestedSupportPermissionLevel,
             BrandDefaultServerUrl: this.activeBrand.DefaultServerUrl,
         });
         this.controlMode = resolution.EffectiveMode;
         this.supportPermissionLevel = resolution.EffectiveSupportPermission;
-        this.Channel.ApplyExposure({ User: resolution.EffectiveExposure });
+        this.Channel.ApplyExposure({ User: this.requestedExposure });
         this.Channel.SetSupportPermissionPolicy({
-            UserRequestedLevel: this.supportPermissionLevel,
+            UserRequestedLevel: this.requestedSupportPermissionLevel,
             OrgCeilingLevel: sanitizedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
         if (this.isPerceptionSuppressed()) {
@@ -167,13 +172,14 @@ export class ExtensionSidePanelController {
      */
     public SetSupportPermissionLevel(level: SupportPermissionLevel): SupportPermissionLevel {
         this.contextResolutionGeneration += 1;
+        this.requestedSupportPermissionLevel = SupportPermissionLadder.NormalizeLevel(level, 'Disabled');
         const resolved = SupportPermissionLadder.Resolve({
-            UserRequestedLevel: level,
+            UserRequestedLevel: this.requestedSupportPermissionLevel,
             EnterpriseCeiling: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
         this.supportPermissionLevel = resolved.EffectiveLevel;
         this.Channel.SetSupportPermissionPolicy({
-            UserRequestedLevel: this.supportPermissionLevel,
+            UserRequestedLevel: this.requestedSupportPermissionLevel,
             OrgCeilingLevel: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
         if (this.isPerceptionSuppressed()) {
@@ -188,11 +194,8 @@ export class ExtensionSidePanelController {
      */
     public SetExposure(exposure: RealtimeChannelExposure): RealtimeChannelExposure {
         this.contextResolutionGeneration += 1;
-        const clamped = ControlModeCascade.ClampExposureToCeiling(
-            exposure,
-            this.managedPolicy?.LockedExposureCeiling
-        );
-        this.Channel.ApplyExposure({ User: clamped });
+        this.requestedExposure = ControlModeCascade.NormalizeExposure(exposure, 'none');
+        this.Channel.ApplyExposure({ User: this.requestedExposure });
         if (this.isPerceptionSuppressed()) {
             this.clearPerceptionState();
         }
@@ -203,9 +206,10 @@ export class ExtensionSidePanelController {
      * Update the user's active browser control mode (`'content-script' | 'debugger-cdp' | 'auto'`).
      */
     public SetControlMode(mode: BrowserControlBackendMode): BrowserControlBackendMode {
+        this.requestedControlMode = ControlModeCascade.NormalizeBackendMode(mode, 'content-script');
         const resolution = this.cascade.Resolve({
             BrandDefaultBackend: this.activeBrand.DefaultControlBackend,
-            UserRuntimeOverride: mode,
+            UserRuntimeOverride: this.requestedControlMode,
             AgentAllowDebuggerCDP: this.activeBrand.IncludeDebuggerPermission,
             ManagedPolicy: this.managedPolicy,
         });
