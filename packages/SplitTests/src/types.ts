@@ -380,7 +380,7 @@ export interface VariantGoalSnapshotDTO {
   ConversionsCount: number;
   /** Sum of extracted numeric conversion values. */
   ValueSum: number;
-  /** Conversion rate (`ConversionsCount / ExposedCount`, or 0 when unexposed). */
+  /** Conversion rate (`ConversionsCount / ExposedCount` for active arms, or `ConversionsCount / AssignedCount` for holdout arms). */
   ConversionRate: number;
   /** Bayesian posterior probability of beating all competing active arms. */
   BayesianProbBeatBest: number | null;

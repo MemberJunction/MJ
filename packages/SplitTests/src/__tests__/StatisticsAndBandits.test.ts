@@ -1279,6 +1279,185 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(snap.Snapshots.find((s) => s.VariantKey === 'alt')?.ConversionsCount).toBe(1);
   });
 
+  it('measures holdout baseline conversions using AssignedCount as denominator and AssignedAt attribution window', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const assignedAt = new Date('2026-12-14T10:00:00.000Z');
+    const beforeAssignedAt = new Date('2026-12-14T09:00:00.000Z');
+    const inWindowAt = new Date('2026-12-14T16:00:00.000Z');
+    const afterWindowAt = new Date('2026-12-16T12:00:00.000Z'); // > 24h after AssignedAt
+    const entityId = TEST_ENTITY_IDS.Contacts;
+
+    const contactIds = Array.from({ length: 10 }, (_, i) => `holdout-c-${i + 1}`);
+    for (let i = 0; i < contactIds.length; i++) {
+      provider.InsertRow('Contacts', {
+        ID: contactIds[i],
+        Name: `Contact ${i + 1}`,
+        Tier: i < 4 ? 'Enterprise' : 'Growth',
+      });
+    }
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Holdout Baseline Measurement Test',
+        Slug: 'holdout-baseline-measurement-test',
+        TargetKind: 'Email',
+        HoldoutPct: 40,
+        AttributionWindowHours: 24,
+        MinSampleSizePerVariant: 2,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'treatment', Name: 'Treatment', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Organic Purchase',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete', ValuePropertyPath: 'Revenue' },
+          },
+          {
+            Name: 'Enterprise Upgrade',
+            GoalRole: 'Secondary',
+            GoalKind: 'Entity Condition',
+            Direction: 'Maximize',
+            Configuration: { EntityName: 'Contacts', EntityFilter: "Tier = 'Enterprise'" },
+          },
+          {
+            Name: 'Holdout Guardrail Never Kills',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.1,
+            Configuration: { EventType: 'Custom' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: assignedAt },
+    );
+
+    const holdoutId = created.VariantIDsByKey['holdout'];
+    // Seed 4 unexposed holdout assignments (ExposureCount = 0, FirstExposedAt = null)
+    for (let i = 0; i < 4; i++) {
+      const recId = contactIds[i];
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: holdoutId,
+        SubjectKind: 'Principal',
+        EntityID: entityId,
+        RecordID: recId,
+        SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: entityId, RecordID: recId }),
+        AssignmentSource: 'Audience Partition',
+        AssignedAt: assignedAt,
+        FirstExposedAt: null,
+        ExposureCount: 0,
+      });
+    }
+
+    // holdout-c-1 & holdout-c-2 convert within [AssignedAt, AssignedAt + 24h] (SplitTestVariantID null = organic)
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: null,
+      PrincipalEntityID: entityId,
+      PrincipalRecordID: contactIds[0],
+      EventType: 'Checkout Complete',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Revenue: 100 }),
+      OccurredAt: inWindowAt,
+    });
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: null,
+      PrincipalEntityID: entityId,
+      PrincipalRecordID: contactIds[1],
+      EventType: 'Checkout Complete',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Revenue: 150 }),
+      OccurredAt: inWindowAt,
+    });
+    // holdout-c-3 converted BEFORE AssignedAt -> MUST NOT attribute
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: null,
+      PrincipalEntityID: entityId,
+      PrincipalRecordID: contactIds[2],
+      EventType: 'Checkout Complete',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Revenue: 999 }),
+      OccurredAt: beforeAssignedAt,
+    });
+    // holdout-c-4 converted AFTER 24h window -> MUST NOT attribute
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: null,
+      PrincipalEntityID: entityId,
+      PrincipalRecordID: contactIds[3],
+      EventType: 'Checkout Complete',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Revenue: 888 }),
+      OccurredAt: afterWindowAt,
+    });
+    // Guardrail events on all 4 holdout subjects -> holdout MUST NEVER trigger guardrail kill
+    for (let i = 0; i < 4; i++) {
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: null,
+        PrincipalEntityID: entityId,
+        PrincipalRecordID: contactIds[i],
+        EventType: 'Custom',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: inWindowAt,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: afterWindowAt, Seed: 41 },
+    );
+
+    expect(snap.Killed).toBe(false);
+    expect(snap.Status).toBe('Running');
+
+    const holdoutPrimary = snap.Snapshots.find(
+      (s) => s.VariantKey === 'holdout' && s.GoalName === 'Organic Purchase',
+    )!;
+    expect(holdoutPrimary.AssignedCount).toBe(4);
+    expect(holdoutPrimary.ExposedCount).toBe(0);
+    expect(holdoutPrimary.ConversionsCount).toBe(2);
+    expect(holdoutPrimary.ValueSum).toBe(250);
+    expect(holdoutPrimary.ConversionRate).toBeCloseTo(0.5, 6);
+    expect(holdoutPrimary.BayesianProbBeatBest).toBeNull();
+    expect(holdoutPrimary.FrequentistPValue).toBeNull();
+    expect(holdoutPrimary.CredibleIntervalLow).not.toBeNull();
+    expect(holdoutPrimary.CredibleIntervalHigh).not.toBeNull();
+
+    const holdoutEntityCond = snap.Snapshots.find(
+      (s) => s.VariantKey === 'holdout' && s.GoalName === 'Enterprise Upgrade',
+    )!;
+    expect(holdoutEntityCond.AssignedCount).toBe(4);
+    expect(holdoutEntityCond.ExposedCount).toBe(0);
+    expect(holdoutEntityCond.ConversionsCount).toBe(4);
+    expect(holdoutEntityCond.ConversionRate).toBeCloseTo(1.0, 6);
+
+    const results = await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    const holdoutResult = results.Goals
+      .find((g) => g.GoalName === 'Organic Purchase')!
+      .Variants.find((v) => v.VariantKey === 'holdout')!;
+    expect(holdoutResult.AssignedCount).toBe(4);
+    expect(holdoutResult.ExposedCount).toBe(0);
+    expect(holdoutResult.ConversionsCount).toBe(2);
+    expect(holdoutResult.ConversionRate).toBeCloseTo(0.5, 6);
+  });
+
   it('distinguishes case-sensitive non-UUID record IDs in Entity Condition, Engagement Event, and Comms Activity goals', async () => {
     const provider = CreateInMemorySplitTestProvider();
     const contextUser = CreateTestContextUser();

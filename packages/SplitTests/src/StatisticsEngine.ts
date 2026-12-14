@@ -41,7 +41,10 @@ export interface VariantGoalStatisticsOutput {
   ConversionsCount: number;
   /** Sum of extracted numeric conversion values. */
   ValueSum: number;
-  /** Observed conversion rate (`ConversionsCount / ExposedCount`), rounded to 6 decimals. */
+  /**
+   * Observed conversion rate (`ConversionsCount / ExposedCount` for active arms,
+   * or `ConversionsCount / AssignedCount` for unexposed holdout arms), rounded to 6 decimals.
+   */
   ConversionRate: number;
   /** Beta posterior alpha parameter. */
   PosteriorAlpha: number;
@@ -280,16 +283,19 @@ export function ComputeGoalStatistics(
   const controlVariant = activeVariants.find((v) => v.IsControl) ?? activeVariants[0] ?? null;
 
   const posteriors = variants.map((v) => {
+    const safeAssigned = Math.max(0, v.AssignedCount);
     const safeExposed = Math.max(0, v.ExposedCount);
-    const safeConversions = Math.max(0, Math.min(safeExposed, v.ConversionsCount));
+    const denominator = v.IsHoldout ? safeAssigned : safeExposed;
+    const safeConversions = Math.max(0, Math.min(denominator, v.ConversionsCount));
     const alphaPrior = v.AlphaPrior != null && v.AlphaPrior > 0 ? v.AlphaPrior : UNINFORMATIVE_PRIOR;
     const betaPrior = v.BetaPrior != null && v.BetaPrior > 0 ? v.BetaPrior : UNINFORMATIVE_PRIOR;
     return {
       Input: v,
       SafeExposed: safeExposed,
+      Denominator: denominator,
       SafeConversions: safeConversions,
       Alpha: alphaPrior + safeConversions,
-      Beta: betaPrior + Math.max(0, safeExposed - safeConversions),
+      Beta: betaPrior + Math.max(0, denominator - safeConversions),
       Samples: new Array<number>(sampleCount),
     };
   });
@@ -336,7 +342,7 @@ export function ComputeGoalStatistics(
   return posteriors.map((p, idx) => {
     const sorted = [...p.Samples].sort((a, b) => a - b);
     const ci = computeCredibleIntervalFromSamples(sorted, credibleLevel);
-    const conversionRate = p.SafeExposed > 0 ? RoundToSixDecimals(p.SafeConversions / p.SafeExposed) : 0;
+    const conversionRate = p.Denominator > 0 ? RoundToSixDecimals(p.SafeConversions / p.Denominator) : 0;
 
     const probBeatBest = p.Input.IsHoldout
       ? null

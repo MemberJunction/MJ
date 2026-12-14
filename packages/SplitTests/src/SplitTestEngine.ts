@@ -572,7 +572,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
     const batch = await this.loadSnapshotBatchInputs(rv, splitTest.ID, options);
     const comms = batch.Goals.some((g) => g.GoalKind === 'Comms Activity')
-      ? await this.loadHumanCommsActivities(md, rv, splitTest, batch.Goals, batch.Assignments, now, options)
+      ? await this.loadHumanCommsActivities(md, rv, splitTest, batch.Variants, batch.Goals, batch.Assignments, now, options)
       : { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
 
     const assignmentsByVariant = GroupByUUID(batch.Assignments, (a) => a.SplitTestVariantID);
@@ -3114,6 +3114,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     md: IMetadataProvider,
     rv: RunView,
     splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
     goals: readonly GoalProjection[],
     assignments: readonly AssignmentProjection[],
     now: Date,
@@ -3123,20 +3124,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     logsById: UUIDMap<CommsLogProjection>;
     excludedMachineCount: number;
   }> {
-    const exposedAssignments = assignments.filter((a) => (a.ExposureCount ?? 0) > 0 && a.RecordID);
-    if (exposedAssignments.length === 0) {
+    const holdoutVariantIds = new UUIDSet(variants.filter((v) => v.IsHoldout).map((v) => v.ID));
+    const eligibleAssignments = assignments.filter(
+      (a) => ((a.ExposureCount ?? 0) > 0 || holdoutVariantIds.Has(a.SplitTestVariantID)) && a.RecordID,
+    );
+    if (eligibleAssignments.length === 0) {
       return { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
     }
 
     const scope = this.collectCommsSendLinkageScope(md, splitTest, goals);
-    const logsById = await this.loadScopedCommsLogs(rv, splitTest.ID, exposedAssignments, scope, options);
+    const logsById = await this.loadScopedCommsLogs(rv, splitTest.ID, eligibleAssignments, scope, options);
     const uniqueLogIds = Array.from(logsById.Keys());
     if (uniqueLogIds.length === 0) {
       return { activities: [], logsById, excludedMachineCount: 0 };
     }
 
     const windowMs = (splitTest.AttributionWindowHours ?? DEFAULT_ATTRIBUTION_WINDOW_HOURS) * MS_PER_HOUR;
-    const windowStart = this.resolveCommsWindowStart(splitTest, exposedAssignments, now);
+    const windowStart = this.resolveCommsWindowStart(splitTest, eligibleAssignments, now);
     const windowEnd = new Date(now.getTime() + windowMs);
     const timeClause = `OccurredAt >= '${EscapeSQLString(windowStart.toISOString())}' AND OccurredAt <= '${EscapeSQLString(windowEnd.toISOString())}'`;
     const eventTypeClause =
@@ -3441,6 +3445,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       const variantAssignments = assignmentsByVariant.Get(variant.ID) ?? [];
       const exposedAssignments = variantAssignments.filter((a) => (a.ExposureCount ?? 0) > 0);
       const exposedCount = exposedAssignments.length;
+      // Holdout subjects are intentionally unexposed; measure organic baseline conversions
+      // over all assigned holdout subjects anchored at AssignedAt.
+      const eligibleAssignments = variant.IsHoldout ? variantAssignments : exposedAssignments;
+      const denominatorCount = variant.IsHoldout ? variantAssignments.length : exposedCount;
 
       let conversionsCount = 0;
       let valueSum = 0;
@@ -3454,10 +3462,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       } else if (goal.GoalKind === 'Engagement Event') {
         const matched = this.countEngagementGoalConversions(
           variant.ID,
-          exposedAssignments,
+          eligibleAssignments,
           humanEvents,
           goalConfig,
           windowMs,
+          variant.IsHoldout,
         );
         conversionsCount = matched.ConversionsCount;
         valueSum = matched.ValueSum;
@@ -3466,7 +3475,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           md,
           splitTest,
           variant,
-          exposedAssignments,
+          eligibleAssignments,
           commsActivities,
           commsLogsById,
           goalConfig,
@@ -3478,7 +3487,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         const matched = await this.countEntityConditionConversions(
           md,
           rv,
-          exposedAssignments,
+          eligibleAssignments,
           goalConfig,
           options,
         );
@@ -3493,7 +3502,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         IsHoldout: variant.IsHoldout,
         AssignedCount: variantAssignments.length,
         ExposedCount: exposedCount,
-        ConversionsCount: Math.min(exposedCount, conversionsCount),
+        ConversionsCount: Math.min(denominatorCount, conversionsCount),
         ValueSum: valueSum,
         AlphaPrior: variant.AlphaPrior,
         BetaPrior: variant.BetaPrior,
@@ -3504,15 +3513,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private countEngagementGoalConversions(
     variantId: string,
-    exposedAssignments: readonly AssignmentProjection[],
+    eligibleAssignments: readonly AssignmentProjection[],
     humanEvents: readonly EngagementEventProjection[],
     goalConfig: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
     windowMs: number,
+    isHoldout: boolean = false,
   ): { ConversionsCount: number; ValueSum: number } {
     const exposedBySubject = new Map<string, AssignmentProjection>();
     const exposedByVisitor = new UUIDMap<AssignmentProjection>();
 
-    for (const assignment of exposedAssignments) {
+    for (const assignment of eligibleAssignments) {
       exposedBySubject.set(this.normalizeSubjectMapKey(assignment.SubjectKey), assignment);
       if (assignment.VisitorID) {
         exposedByVisitor.Set(assignment.VisitorID, assignment);
@@ -3541,8 +3551,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         continue;
       }
 
-      if (matchedAssignment.FirstExposedAt && event.OccurredAt) {
-        const deltaMs = new Date(event.OccurredAt).getTime() - new Date(matchedAssignment.FirstExposedAt).getTime();
+      const anchorTimestamp = isHoldout ? matchedAssignment.AssignedAt : matchedAssignment.FirstExposedAt;
+      if (anchorTimestamp && event.OccurredAt) {
+        const deltaMs = new Date(event.OccurredAt).getTime() - new Date(anchorTimestamp).getTime();
         if (deltaMs < 0 || deltaMs > windowMs) {
           continue;
         }
@@ -3682,8 +3693,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!matched) {
         continue;
       }
-      if (matched.FirstExposedAt && act.OccurredAt) {
-        const deltaMs = new Date(act.OccurredAt).getTime() - new Date(matched.FirstExposedAt).getTime();
+      const anchorTimestamp = variant.IsHoldout ? matched.AssignedAt : matched.FirstExposedAt;
+      if (anchorTimestamp && act.OccurredAt) {
+        const deltaMs = new Date(act.OccurredAt).getTime() - new Date(anchorTimestamp).getTime();
         if (deltaMs < 0 || deltaMs > windowMs) {
           continue;
         }
