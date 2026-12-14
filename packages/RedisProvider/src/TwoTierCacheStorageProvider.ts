@@ -227,14 +227,12 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
         const pending = this.beginPromotion(l1Key, cat);
         try {
-            const value = await this._redis.GetItem<T>(key, cat);
+            const deadlines = new Map<string, number | null>();
+            const value = await this._redis.GetItem<T>(key, cat, deadlines);
             if (this._pendingPromotions.get(l1Key) !== pending) {
                 return (this.readL1Entry(l1Key)?.Value as T) ?? null;
             }
-            if (value !== null) {
-                this.setL1Entry(key, value, cat, undefined);
-            }
-            return value;
+            return this.promote(key, value, cat, deadlines.get(key));
         } finally {
             this.endPromotion(pending);
         }
@@ -266,7 +264,8 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
         const pending = missingKeys.map(key => this.beginPromotion(this.buildL1Key(key, cat), cat));
         try {
-            const redisMap = await this._redis.GetItems<T>(missingKeys, cat);
+            const deadlines = new Map<string, number | null>();
+            const redisMap = await this._redis.GetItems<T>(missingKeys, cat, deadlines);
             for (const [i, key] of missingKeys.entries()) {
                 const { l1Key } = pending[i];
                 if (this._pendingPromotions.get(l1Key) !== pending[i]) {
@@ -274,10 +273,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
                     continue;
                 }
                 const val = redisMap.get(key) ?? null;
-                if (val !== null) {
-                    this.setL1Entry(key, val, cat, undefined);
-                }
-                result.set(key, val);
+                result.set(key, this.promote(key, val, cat, deadlines.get(key)));
             }
         } finally {
             for (const read of pending) this.endPromotion(read);
@@ -296,7 +292,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         options?: number | ExtendedWriteOptions
     ): Promise<void> {
         const cat = category ?? 'default';
-        this.setL1Entry(key, value, cat, options, 'write');
+        this.setL1Entry(key, value, cat, this.writeDeadline(cat, options), 'write');
         await this._redis.SetItem(key, value, cat, options);
     }
 
@@ -347,7 +343,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         options?: ExtendedWriteOptions
     ): Promise<boolean> {
         // Immediately store deep-frozen updated value into L1
-        this.setL1Entry(fingerprint, updatedSlotValue, 'RunViewCache', options, 'write');
+        this.setL1Entry(fingerprint, updatedSlotValue, 'RunViewCache', this.writeDeadline('RunViewCache', options), 'write');
 
         // Delegate to L2 Redis
         const applied = await this._redis.ApplyRunViewRowDelta(
@@ -383,7 +379,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         const l1Key = this.buildL1Key(key, cat);
         const entry = this._l1Map.get(l1Key);
         if (!entry) return false;
-        if (entry.ExpiresAt !== null && Date.now() > entry.ExpiresAt) {
+        if (entry.ExpiresAt !== null && Date.now() >= entry.ExpiresAt) {
             this.deleteL1Entry(l1Key);
             return false;
         }
@@ -466,7 +462,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     private readL1Entry(l1Key: string): L1Entry | undefined {
         const entry = this._l1Map.get(l1Key);
         if (!entry) return undefined;
-        if (entry.ExpiresAt !== null && Date.now() > entry.ExpiresAt) {
+        if (entry.ExpiresAt !== null && Date.now() >= entry.ExpiresAt) {
             this.deleteL1Entry(l1Key);
             return undefined;
         }
@@ -495,11 +491,26 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
     }
 
+    private writeDeadline(category: string, options?: number | ExtendedWriteOptions): number | null {
+        const seconds = this._redis.ResolveWriteTTLSeconds?.(category, options)
+            ?? (typeof options === 'number' ? options : options?.TTLSeconds ?? 0);
+        return seconds > 0 ? Date.now() + seconds * 1000 : null;
+    }
+
+    private promote<T>(key: string, value: T | null, category: string, expiresAt: number | null | undefined): T | null {
+        // A plain GET from a provider without atomic TTL support can satisfy this
+        // request, but only an explicit persistent or still-live deadline can enter L1.
+        if (value === null || expiresAt === undefined) return value;
+        if (expiresAt !== null && Date.now() >= expiresAt) return null;
+        this.setL1Entry(key, value, category, expiresAt);
+        return value;
+    }
+
     private setL1Entry(
         key: string,
         value: unknown,
         category: string,
-        options?: number | ExtendedWriteOptions,
+        expiresAt: number | null,
         source: 'write' | 'promotion' = 'promotion'
     ): void {
         if (!this._categoriesInL1.has(category)) {
@@ -519,13 +530,6 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
         // Later completions now read this entry (or miss if it has since been evicted).
         this._pendingPromotions.delete(l1Key);
-        let expiresAt: number | null = null;
-        if (typeof options === 'number' && options > 0) {
-            expiresAt = Date.now() + options * 1000;
-        } else if (typeof options === 'object' && options?.TTLSeconds && options.TTLSeconds > 0) {
-            expiresAt = Date.now() + options.TTLSeconds * 1000;
-        }
-
         const existing = this._l1Map.get(l1Key);
         if (existing) {
             this._currentL1Bytes -= existing.SizeBytes;

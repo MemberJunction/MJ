@@ -235,16 +235,18 @@ vi.mock('ioredis', () => {
                 // 3. GetRunViewSlot (inspect string vs hash)
                 if (script.includes("GET_RUNVIEW_SLOT_SCRIPT") || (script.includes("HGETALL") && script.includes("TYPE"))) {
                     const key = String(args[0]);
+                    const ttl = mockState.ttls.get(key);
+                    const pttl = ttl == null ? -1 : ttl * 1000;
                     if (mockState.hashes.has(key)) {
                         const hash = mockState.hashes.get(key)!;
                         const arr: string[] = [];
                         for (const [f, v] of hash.entries()) {
                             arr.push(f, v);
                         }
-                        return Promise.resolve(['h', arr]);
+                        return Promise.resolve(['h', arr, pttl]);
                     }
                     if (mockState.store.has(key)) {
-                        return Promise.resolve(['s', mockState.store.get(key)!]);
+                        return Promise.resolve(['s', mockState.store.get(key)!, pttl]);
                     }
                     return Promise.resolve(null);
                 }
@@ -345,17 +347,22 @@ vi.mock('ioredis', () => {
                         ops.push(() => { mockState.ttls.set(key, ttl); });
                         return pipe;
                     }),
-                    eval: vi.fn(() => {
-                        ops.push(() => 1);
+                    eval: vi.fn((script: string, count: number, ...args: (string | number)[]) => {
+                        ops.push(() => this.eval(script, count, ...args));
                         return pipe;
                     }),
-                    exec: vi.fn(() => {
-                        for (const op of ops) op();
-                        return Promise.resolve(ops.map(() => [null, 'OK']));
-                    }),
+                    exec: vi.fn(() => Promise.all(ops.map(async op => {
+                        try {
+                            return [null, (await op()) ?? null];
+                        } catch (error) {
+                            return [error, null];
+                        }
+                    }))),
                 };
                 return pipe;
             });
+
+            public multi = vi.fn(() => this.pipeline());
 
             public publish = vi.fn((channel: string, message: string) => {
                 mockState.pubsub.emit(channel, message);
@@ -435,6 +442,85 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             expect(fetched!.results).toEqual(rows);
             expect(fetched!.totalRowCount).toBe(3);
             expect(fetched!.schemaHash).toBe('hash-abc');
+        });
+
+        it.each([false, true])('writes all chunks in one transaction separate from group registration (cluster=$0)', async cluster => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            redis.Client.isCluster = cluster;
+            const slot = { results: Array.from({ length: 1001 }, (_, ID) => ({ ID })), maxUpdatedAt: '' };
+            const write = redis.SetItem('chunked', slot, 'RunViewCache', { IndexGroup: 'views', TTLSeconds: 60 });
+            expect(redis.Client.multi).toHaveBeenCalledTimes(1);
+            expect(redis.Client.eval).toHaveBeenCalledTimes(cluster ? 0 : 1);
+            await write;
+            expect(redis.Client.eval).toHaveBeenCalledWith(
+                expect.stringContaining('SADD'), 1, 'test:__group__:RunViewCache:views', 'chunked', 60
+            );
+            expect(mockState.ttls.get('test:RunViewCache:chunked')).toBe(60);
+            expect(await redis.GetItem('chunked', 'RunViewCache')).toEqual(slot);
+        });
+
+        it.each([false, true])('publishes committed hashes even if group registration fails (cluster=$0)', async cluster => {
+            const redis = new RedisLocalStorageProvider({
+                keyPrefix: 'test', useHashForRunViewSlots: true, enablePubSub: true, enableLogging: false,
+            });
+            redis.Client.isCluster = cluster;
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            const register = vi.spyOn(redis.Client, 'eval').mockRejectedValueOnce(new Error('group unavailable'));
+            await redis.SetItem('written', slot, 'RunViewCache', { IndexGroup: 'views' });
+            expect(register).toHaveBeenCalledWith(
+                expect.stringContaining('SADD'), 1, 'test:__group__:RunViewCache:views', 'written', expect.any(Number)
+            );
+            expect(await redis.GetItem('written', 'RunViewCache')).toEqual(slot);
+            expect(redis.Client.publish).toHaveBeenCalledTimes(1);
+            expect(redis.Client.publish).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('"Action":"set"'));
+            await redis.Disconnect();
+        });
+
+        it.each(['missing', 'malformed', 'extra', 'duplicate order', 'missing order', 'null row'])(
+            'rejects a hash with %s in single and batch reads', async fault => {
+                const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+                const slot = { results: [{ ID: 1 }, { ID: 2 }], maxUpdatedAt: '' };
+                await redis.SetItem('bad', slot, 'RunViewCache');
+                await redis.SetItem('good', slot, 'RunViewCache');
+                const hash = mockState.hashes.get('test:RunViewCache:bad')!;
+                if (fault === 'missing') hash.delete('r:1');
+                if (fault === 'malformed') hash.set('r:1', '{');
+                if (fault === 'extra') hash.set('r:3', '{"ID":3}');
+                if (fault === 'duplicate order') hash.set('__meta__', '{"rowOrder":["r:1","r:1"]}');
+                if (fault === 'missing order') hash.set('__meta__', '{}');
+                if (fault === 'null row') hash.set('r:1', 'null');
+
+                expect.soft(await redis.GetItem('bad', 'RunViewCache')).toBeNull();
+                const batch = await redis.GetItems(['bad', 'good'], 'RunViewCache');
+                expect(batch.get('good')).toEqual(slot);
+                expect(batch.get('bad')).toBeNull();
+            }
+        );
+
+        it.each([
+            { fields: ['ID'], rows: [{ ID: 'Abc' }, { ID: 'abc' }], key: 'r:abc' },
+            { fields: ['A', 'B'], rows: [{ A: 'a\u001fb', B: 'c' }, { A: 'a', B: 'b\u001fc' }], key: 'r:a\u001fb\u001fc' },
+        ])('rejects legacy collisions in $fields and writes lossless strings', async ({ fields, rows, key }) => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            mockState.hashes.set('test:RunViewCache:legacy', new Map([
+                ['__meta__', JSON.stringify({ rowOrder: [key, key] })],
+                [key, JSON.stringify(rows[1])],
+            ]));
+            expect(await redis.GetItem('legacy', 'RunViewCache')).toBeNull();
+            const slot = { results: rows, maxUpdatedAt: '' };
+            await redis.SetItem('fresh', slot, 'RunViewCache', { PrimaryKeyFields: fields });
+            const batch = await redis.GetItems(['legacy', 'fresh'], 'RunViewCache');
+            expect(batch.get('legacy')).toBeNull();
+            expect(batch.get('fresh')).toEqual(slot);
+        });
+
+        it('preserves an empty hash including Redis Lua cjson encoding after a final deletion', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const empty = { results: [], maxUpdatedAt: '' };
+            await redis.SetItem('empty', empty, 'RunViewCache', { PrimaryKeyFields: ['ID'] });
+            expect(await redis.GetItem('empty', 'RunViewCache')).toEqual(empty);
+            mockState.hashes.get('test:RunViewCache:empty')!.set('__meta__', '{"rowOrder":{}}');
+            expect((await redis.GetItems(['empty'], 'RunViewCache')).get('empty')).toEqual(empty);
         });
 
         it('supports composite primary keys and UUID case normalization in HASH fields', async () => {
@@ -578,6 +664,7 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
     describe('TwoTierCacheStorageProvider', () => {
         it.each([
             { category: 'RunViewCache', hash: true, batch: false },
+            { category: 'RunViewCache', hash: true, batch: true },
             { category: 'RunViewCache', hash: false, batch: true },
             { category: 'RunQueryCache', hash: false, batch: false },
         ])('proves a fresh $category promotion (hash=$hash, batch=$batch) once per array', async ({ category, hash, batch }) => {
@@ -590,7 +677,7 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             await redis.SetItem('view', slot, category);
             const read = () => peer.GetItem<typeof slot>('view', category);
             const promoted = batch ? (await peer.GetItems<typeof slot>(['view'], category)).get('view') : await read();
-            expect(promoted!.results).toEqual(slot.results);
+            expect(promoted?.results).toEqual(slot.results);
             expect(promoted!.results).not.toBe(slot.results);
             expect((await read())!.results).toBe(promoted!.results);
             expect(Object.isFrozen(promoted!.results[0].Settings)).toBe(true);
@@ -726,6 +813,115 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             await Promise.all([peer.Remove('view', category), peer.SetItem('view', newer, category)]);
             expect(await peer.GetItem('view', category)).toBe(newer);
             peer.Dispose();
+        });
+
+        it('expires local writes at the same per-key, category or default deadline as Redis', async () => {
+            const redis = new RedisLocalStorageProvider({
+                keyPrefix: 'test', defaultTTLSeconds: 2, categoryTTLSeconds: { RunQueryCache: 1 },
+            });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+            await peer.SetItem('default', 1, 'RunViewCache');
+            await peer.SetItem('category', 2, 'RunQueryCache');
+            await peer.SetItem('explicit', 3, 'RunQueryCache', { TTLSeconds: 3 });
+            await peer.SetItem('persistent', 4, 'RunQueryCache', 0);
+            now.mockReturnValue(11_000);
+            expect(peer.HasL1Key('category', 'RunQueryCache')).toBe(false);
+            expect(peer.HasL1Key('default', 'RunViewCache')).toBe(true);
+            now.mockReturnValue(12_000);
+            expect(peer.HasL1Key('default', 'RunViewCache')).toBe(false);
+            expect(peer.HasL1Key('explicit', 'RunQueryCache')).toBe(true);
+            now.mockReturnValue(13_000);
+            expect(peer.HasL1Key('explicit', 'RunQueryCache')).toBe(false);
+            expect(peer.HasL1Key('persistent', 'RunQueryCache')).toBe(true);
+            peer.Dispose();
+        });
+
+        it.each(['RunQueryCache', 'RunViewCache'])('honors remaining Redis TTL after promotion of %s', async category => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+            await redis.SetItem('single', slot, category, 1);
+            await redis.SetItem('batch', slot, category, 1);
+            const first = peer.GetItem('single', category);
+            const batch = peer.GetItems(['batch'], category);
+            now.mockReturnValue(10_450);
+            expect(await first).toEqual(slot);
+            expect((await batch).get('batch')).toEqual(slot);
+            expect(peer.L1EntryCount).toBe(2);
+            await redis.Remove('single', category);
+            await redis.Remove('batch', category);
+            now.mockReturnValue(11_000);
+            expect(await peer.GetItem('single', category)).toBeNull();
+            expect((await peer.GetItems(['batch'], category)).get('batch')).toBeNull();
+            expect(peer.CurrentL1Bytes).toBe(0);
+            peer.Dispose();
+        });
+
+        it.each([false, true])('reads mixed storage with one command per distinct key (cluster=$0)', async cluster => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const hash = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            const legacy = { results: [{ Key: 2 }], maxUpdatedAt: '' };
+            await redis.SetItem('hash', hash, 'RunViewCache', 0);
+            await redis.SetItem('legacy', legacy, 'RunViewCache', 0);
+            mockState.store.set('test:RunViewCache:corrupt', '{');
+            redis.Client.isCluster = cluster;
+            const exec = vi.spyOn(redis.Client, 'eval').mockRejectedValueOnce(new Error('per-key failure'));
+            const pipeline = vi.spyOn(redis.Client, 'pipeline');
+            pipeline.mockClear();
+            const result = await peer.GetItems(['failed', 'hash', 'legacy', 'missing', 'corrupt', 'hash'], 'RunViewCache');
+            expect(result).toEqual(new Map([
+                ['failed', null], ['hash', hash], ['legacy', legacy], ['missing', null], ['corrupt', null],
+            ]));
+            expect(pipeline).toHaveBeenCalledTimes(cluster ? 0 : 1);
+            expect(exec).toHaveBeenCalledTimes(5);
+            expect(exec.mock.calls.every(([, count]) => count === 1)).toBe(true);
+            expect(await peer.GetItem('hash', 'RunViewCache')).toBe(result.get('hash'));
+            expect(exec).toHaveBeenCalledTimes(5);
+            peer.Dispose();
+        });
+
+        it('does not grant an L1 lifetime when a restricted Redis account cannot execute the script', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', enableLogging: false, useHashForRunViewSlots: true });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            await redis.SetItem('hash', slot, 'RunViewCache');
+            await redis.SetItem('legacy', 'text', 'RunViewCache');
+            const exec = vi.spyOn(redis.Client, 'eval').mockRejectedValueOnce(new Error('NOPERM eval'));
+            expect(await peer.GetItem('hash', 'RunViewCache')).toBeNull();
+            const result = await peer.GetItems(['hash', 'legacy'], 'RunViewCache');
+            expect(result.get('hash')).toEqual(slot);
+            expect(result.get('legacy')).toBe('text');
+            expect(peer.L1EntryCount).toBe(0);
+            expect(exec).toHaveBeenCalledTimes(1);
+            peer.Dispose();
+        });
+
+        it('discards late replies at the configured timeout and never promotes an elapsed lease', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', readTimeoutMs: 75, enableLogging: false });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            vi.useFakeTimers();
+            try {
+                const late = (ms: number) => new Promise<[string, string, number]>(resolve =>
+                    setTimeout(() => resolve(['s', '"old"', 50]), ms));
+                vi.spyOn(redis.Client, 'eval').mockImplementation(() => late(100));
+                const single = peer.GetItem('one', 'RunQueryCache');
+                const many = peer.GetItems(['two', 'three'], 'RunQueryCache');
+                await vi.advanceTimersByTimeAsync(75);
+                expect(await single).toBeNull();
+                expect(await many).toEqual(new Map([['two', null], ['three', null]]));
+                await vi.advanceTimersByTimeAsync(25);
+                vi.mocked(redis.Client.eval).mockImplementationOnce(() => late(60));
+                const expired = peer.GetItem('one', 'RunQueryCache');
+                await vi.advanceTimersByTimeAsync(60);
+                expect(await expired).toBeNull();
+                expect(peer.L1EntryCount).toBe(0);
+            } finally {
+                vi.useRealTimers();
+                peer.Dispose();
+            }
         });
 
         it('serves warm L1 hits with frozen references in 0 Redis reads', async () => {

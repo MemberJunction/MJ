@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import Redis from 'ioredis';
 import { RedisLocalStorageProvider } from '../RedisLocalStorageProvider.js';
+import { TwoTierCacheStorageProvider } from '../TwoTierCacheStorageProvider.js';
 import { ClearSharedCacheCategories } from '../SharedCacheClear.js';
 
 const REDIS_URL = process.env.REDIS_URL;
@@ -77,6 +78,111 @@ describeRedis('Integration: index groups and TTL', () => {
 
         expect(await provider.GetIndexGroupKeys(CAT, 'G6')).toEqual(['G6|stays']);
         expect(await raw.smembers(groupKey('G6'))).toEqual(['G6|stays']);
+    });
+
+    it('commits a multi-chunk hash with its expiry and rejects an incomplete result', async () => {
+        const writer = new RedisLocalStorageProvider({
+            url: REDIS_URL, keyPrefix: prefix, useHashForRunViewSlots: true, enableLogging: false,
+        });
+        const peer = new TwoTierCacheStorageProvider(writer);
+        const key = 'chunked';
+        const redisKey = `${prefix}:${CAT}:${key}`;
+        const group = 'chunked-views';
+        const slot = { results: Array.from({ length: 1001 }, (_, ID) => ({ ID })), maxUpdatedAt: '' };
+        try {
+            await writer.SetItem(key, slot, CAT, { IndexGroup: group, TTLSeconds: 60 });
+            expect(await raw.hlen(redisKey)).toBe(slot.results.length + 1);
+            expect(await raw.ttl(redisKey)).toBeGreaterThan(0);
+            expect(await raw.smembers(groupKey(group))).toEqual([key]);
+            expect(await writer.GetItem(key, CAT)).toEqual(slot);
+
+            await raw.hdel(redisKey, 'r:1000');
+            expect(await peer.GetItem(key, CAT)).toBeNull();
+            expect((await peer.GetItems([key, 'absent'], CAT)).get(key)).toBeNull();
+            expect(peer.L1EntryCount).toBe(0);
+
+            // cjson encodes an empty Lua table as {} when deleting the only row.
+            await writer.SetItem(key, { results: [{ ID: 1 }], maxUpdatedAt: '' }, CAT);
+            const delta = {
+                deletedPrimaryKeys: [{ ID: 1 }], upsertedRows: [], primaryKeyFields: ['ID'],
+                maxUpdatedAt: '', rowCount: 0, totalRowCount: 0,
+            };
+            expect(await writer.ApplyRunViewRowDelta(key, JSON.stringify(delta), { results: [] })).toBe(true);
+            expect(await peer.GetItem(key, CAT)).toMatchObject({ results: [] });
+        } finally {
+            await raw.del(redisKey, groupKey(group));
+            await peer.Disconnect();
+        }
+    });
+
+    it('rejects a delta collision before changing the old hash, then stores and publishes the full slot', async () => {
+        const writer = new RedisLocalStorageProvider({
+            url: REDIS_URL, keyPrefix: prefix, useHashForRunViewSlots: true, enablePubSub: true, enableLogging: false,
+        });
+        const tiered = new TwoTierCacheStorageProvider(writer);
+        const key = 'delta-collision';
+        const redisKey = `${prefix}:${CAT}:${key}`;
+        const initial = { results: [{ ID: 'Abc' }], maxUpdatedAt: '' };
+        const added = { ID: 'abc' };
+        const updated = { ...initial, results: [...initial.results, added] };
+        const delta = JSON.stringify({
+            deletedPrimaryKeys: [], upsertedRows: [added], primaryKeyFields: ['ID'],
+            maxUpdatedAt: '', rowCount: 2, totalRowCount: 2,
+        });
+        const options = {
+            PrimaryKeyFields: ['ID'], TTLSeconds: 60, pubSubAction: 'row_delta' as const, pubSubData: delta,
+        };
+        try {
+            const publish = vi.spyOn(writer.Client, 'publish');
+            await writer.SetItem(key, initial, CAT);
+            await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+            publish.mockClear();
+
+            expect.soft(await writer.ApplyRunViewRowDelta(key, delta, updated, options)).toBe(false);
+            expect.soft(await writer.GetItem(key, CAT)).toEqual(initial);
+            expect.soft(publish).not.toHaveBeenCalled();
+
+            await tiered.ApplyRunViewRowDelta(key, delta, updated, options);
+            expect.soft(await raw.type(redisKey)).toBe('string');
+            expect.soft(await writer.GetItem(key, CAT)).toEqual(updated);
+            expect(await raw.ttl(redisKey)).toBeGreaterThan(0);
+            await vi.waitFor(() => expect(publish).toHaveBeenCalled());
+            expect(publish).toHaveBeenCalledTimes(1);
+            const event = JSON.parse(String(publish.mock.calls[0][1]));
+            expect(event.Action).toBe('set');
+            expect(JSON.parse(event.Data)).toEqual(updated);
+        } finally {
+            await raw.del(redisKey);
+            await tiered.Disconnect();
+        }
+    });
+
+    it('expires peer queries and mixed hash/string views with Redis while retaining persistent slots', async () => {
+        const options = { url: REDIS_URL, keyPrefix: prefix, useHashForRunViewSlots: true, enableLogging: false };
+        const writer = new RedisLocalStorageProvider(options);
+        const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider(options));
+        const slot = { results: [{ ID: 'row' }], maxUpdatedAt: '' };
+        try {
+            await writer.SetItem('ttl-hash', slot, CAT, 1);
+            await writer.SetItem('ttl-query', slot, 'RunQueryCache', 1);
+            await provider.SetItem('ttl-string', slot, CAT, 0);
+            expect(await peer.GetItem('ttl-query', 'RunQueryCache')).toEqual(slot);
+            const views = await peer.GetItems(['ttl-hash', 'ttl-string'], CAT);
+            expect(views.get('ttl-hash')).toEqual(slot);
+            expect(views.get('ttl-string')).toEqual(slot);
+            expect(peer.L1EntryCount).toBe(3);
+
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            expect(await writer.GetTTL('ttl-query', 'RunQueryCache')).toBe(-2);
+            expect(await writer.GetTTL('ttl-hash', CAT)).toBe(-2);
+            expect(await peer.GetItem('ttl-query', 'RunQueryCache')).toBeNull();
+            expect(await peer.GetItem('ttl-hash', CAT)).toBeNull();
+            expect(await peer.GetItem('ttl-string', CAT)).toBe(views.get('ttl-string'));
+            expect(peer.L1EntryCount).toBe(1);
+        } finally {
+            await provider.Remove('ttl-string', CAT);
+            await Promise.all([writer.Disconnect(), peer.Disconnect()]);
+        }
     });
 
     it('lists and clears a category with SCAN, leaving other categories alone', async () => {

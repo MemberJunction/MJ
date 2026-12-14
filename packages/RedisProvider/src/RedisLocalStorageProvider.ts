@@ -411,22 +411,27 @@ return seq
 `;
 
 /**
- * Reads a RunView slot, inspecting whether it is stored as string or hash and returning its content.
+ * Read one value and its remaining lifetime from the same Redis snapshot. A separate
+ * PTTL could observe a replacement's longer lifetime and keep the older rows alive.
  * @internal
  */
-const GET_RUNVIEW_SLOT_SCRIPT = `
+const READ_SLOT_SCRIPT = `
 local t = redis.call('TYPE', KEYS[1])
 local typeStr = type(t) == 'table' and t.ok or t
 if typeStr == 'string' then
   local val = redis.call('GET', KEYS[1])
-  return { 's', val }
+  return { 's', val, redis.call('PTTL', KEYS[1]) }
 elseif typeStr == 'hash' then
   local val = redis.call('HGETALL', KEYS[1])
-  return { 'h', val }
+  return { 'h', val, redis.call('PTTL', KEYS[1]) }
 else
   return nil
 end
 `;
+
+type SlotReply = Awaited<ReturnType<Redis['eval']>>;
+/** Local clock deadline in milliseconds. Null means persistent. An absent key must not enter L1. */
+type SlotDeadlines = Map<string, number | null>;
 
 /**
  * Atomically applies row delta (upserts and deletes) to a RunView HASH cache slot.
@@ -452,36 +457,31 @@ if p.metaUpdates then
   if p.metaUpdates.schemaHash then meta.schemaHash = p.metaUpdates.schemaHash end
 end
 
-if not meta.rowOrder then
-  meta.rowOrder = {}
+-- Plan the final order before mutating the hash. A normalized key can
+-- represent two distinct text keys, in which case a full snapshot is needed.
+if type(meta.rowOrder) ~= 'table' then return 0 end
+local removed = {}
+if #p.delKeys > 0 then
+  for _, k in ipairs(p.delKeys) do removed[k] = true end
+  local newOrder = {}
+  for _, k in ipairs(meta.rowOrder) do
+    if not removed[k] then newOrder[#newOrder + 1] = k end
+  end
+  meta.rowOrder = newOrder
 end
 
-if p.delKeys and #p.delKeys > 0 then
-  for i = 1, #p.delKeys do
-    local k = p.delKeys[i]
-    redis.call('HDEL', fullKey, k)
-    local newOrder = {}
-    for j = 1, #meta.rowOrder do
-      if meta.rowOrder[j] ~= k then
-        newOrder[#newOrder + 1] = meta.rowOrder[j]
-      end
-    end
-    meta.rowOrder = newOrder
+local added = {}
+for _, item in ipairs(p.upserts) do
+  local k = item.k
+  if not added[k] and (removed[k] or redis.call('HEXISTS', fullKey, k) == 0) then
+    meta.rowOrder[#meta.rowOrder + 1] = k
+    added[k] = true
   end
 end
+if #meta.rowOrder ~= p.rowCount then return 0 end
 
-if p.upserts and #p.upserts > 0 then
-  for i = 1, #p.upserts do
-    local item = p.upserts[i]
-    local k = item.k
-    local v = item.v
-    local exists = redis.call('HEXISTS', fullKey, k)
-    if exists == 0 then
-      meta.rowOrder[#meta.rowOrder + 1] = k
-    end
-    redis.call('HSET', fullKey, k, v)
-  end
-end
+for _, k in ipairs(p.delKeys) do redis.call('HDEL', fullKey, k) end
+for _, item in ipairs(p.upserts) do redis.call('HSET', fullKey, item.k, item.v) end
 
 redis.call('HSET', fullKey, '__meta__', cjson.encode(meta))
 
@@ -573,6 +573,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private _keyPrefix: string;
     private _defaultTTLSeconds: number;
     private _categoryTTLSeconds: Readonly<Record<string, number>>;
+    /** A restricted Redis deployment can still serve ordinary reads without populating L1. */
+    private _slotScriptsUnavailable = false;
     private _enableLogging: boolean;
     /** Tokens of the leases this provider holds, so it releases only its own. */
     private readonly _leaseTokens = new Map<string, string>();
@@ -1039,11 +1041,15 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * means no expiry.
      * @internal
      */
-    private resolveWriteOptions(options: number | LocalStorageWriteOptions | undefined, category: string): { ttlSeconds: number; group?: string } {
+    public ResolveWriteTTLSeconds(category: string, options?: number | LocalStorageWriteOptions): number {
         const explicit = typeof options === 'number' ? options : options?.TTLSeconds;
         const ttlSeconds = explicit ?? this._categoryTTLSeconds[category] ?? this._defaultTTLSeconds;
+        return ttlSeconds > 0 ? Math.ceil(ttlSeconds) : 0;
+    }
+
+    private resolveWriteOptions(options: number | LocalStorageWriteOptions | undefined, category: string): { ttlSeconds: number; group?: string } {
         const group = typeof options === 'object' ? options.IndexGroup : undefined;
-        return { ttlSeconds: ttlSeconds > 0 ? Math.ceil(ttlSeconds) : 0, group };
+        return { ttlSeconds: this.ResolveWriteTTLSeconds(category, options), group };
     }
 
     /**
@@ -1092,19 +1098,15 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * }
      * ```
      */
-    public async GetItem<T = unknown>(key: string, category?: string): Promise<T | null> {
+    public async GetItem<T = unknown>(key: string, category?: string, deadlines?: SlotDeadlines): Promise<T | null> {
         if (this.shouldFailFast) {
             return null; // a miss: the caller refetches from the source of truth
         }
         const cat = category ?? DEFAULT_CATEGORY;
-        if (
-            this._config.useHashForRunViewSlots === true &&
-            cat === 'RunViewCache' &&
-            typeof (this._client as unknown as { hset?: unknown }).hset === 'function'
-        ) {
-            return this.getRunViewHashItem<T>(key);
-        }
         try {
+            if (deadlines || this.readsRunViewHashes(cat)) {
+                return (await this.readSlots<T>([key], cat, deadlines)).get(key) ?? null;
+            }
             const redisKey = this.buildKey(key, cat);
             const raw = await this.withReadTimeout('GET', this._client.get(redisKey));
             if (raw === null) return null;
@@ -1130,9 +1132,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     }
 
     /**
-     * Batched read using Redis `MGET` — one command, one network round-trip,
-     * N values returned. For N keys this is ~N× faster than individual `GET`s
-     * which each pay full RTT.
+     * Batched read using Redis MGET for ordinary strings. Mixed RunView slots
+     * and reads for L1 promotion use concurrent single-key snapshots instead.
      *
      * Inputs are deduplicated (same key requested twice → one Redis fetch, one
      * map entry). Missing keys, corrupt JSON entries, and Redis errors all map
@@ -1142,7 +1143,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * @param keys - The keys to retrieve.
      * @param category - Optional category for key isolation.
      */
-    public async GetItems<T = unknown>(keys: string[], category?: string): Promise<Map<string, T | null>> {
+    public async GetItems<T = unknown>(keys: string[], category?: string, deadlines?: SlotDeadlines): Promise<Map<string, T | null>> {
         const out = new Map<string, T | null>();
         if (keys.length === 0) return out;
 
@@ -1155,6 +1156,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         try {
             const cat = category ?? DEFAULT_CATEGORY;
             const uniqueKeys = Array.from(new Set(keys));
+            if (deadlines || this.readsRunViewHashes(cat)) {
+                return await this.readSlots<T>(uniqueKeys, cat, deadlines);
+            }
             const redisKeys = uniqueKeys.map(k => this.buildKey(k, cat));
 
             // MGET returns an array of strings/nulls in the same order as the inputs.
@@ -1237,6 +1241,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             await this.setRunViewHashItem(key, value, options);
             return;
         }
+        await this.setStringItem(key, value, cat, options);
+    }
+
+    private async setStringItem<T>(key: string, value: T, cat: string, options?: number | ExtendedWriteOptions): Promise<void> {
         try {
             const redisKey = this.buildKey(key, cat);
 
@@ -2046,6 +2054,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         const luaPayload = JSON.stringify({
             delKeys,
             upserts,
+            rowCount: delta.rowCount,
             metaUpdates,
         });
 
@@ -2063,7 +2072,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
 
             if (Number(res) === 1) {
                 if (group) {
-                    await this._client.eval(ADD_TO_GROUP_SCRIPT, 1, this.buildGroupSetKey(cat, group), fingerprint, ttlSeconds);
+                    await this.registerRunViewGroup(fingerprint, group, ttlSeconds);
                 }
                 this.publishChange(fingerprint, cat, 'row_delta', deltaPayloadJson);
                 return true;
@@ -2074,6 +2083,18 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 LogError(`Redis ApplyRunViewRowDelta failed for "${fingerprint}": ${(err as Error).message}`);
             }
             return false;
+        }
+    }
+
+    /** A failed secondary index update must not suppress notification of a committed slot. */
+    private async registerRunViewGroup(key: string, group: string, ttlSeconds: number): Promise<void> {
+        try {
+            const index = this.buildGroupSetKey('RunViewCache', group);
+            await this._client.eval(ADD_TO_GROUP_SCRIPT, 1, index, key, ttlSeconds);
+        } catch (error) {
+            if (this._enableLogging) {
+                LogError(`Redis RunView group registration failed for "${key}": ${(error as Error).message}`);
+            }
         }
     }
 
@@ -2124,6 +2145,14 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 rowFieldPairs.push(rowKey, JSON.stringify(row));
             }
 
+            // Legacy UUID normalization and composite delimiters can collapse
+            // distinct text keys. Preserve the result in the existing string format.
+            if (new Set(rowOrder).size !== rowOrder.length) {
+                // Peers cannot safely apply a compact delta to colliding fields either.
+                const fullWrite = writeOpts ? { ...writeOpts, pubSubAction: 'set' as const } : options;
+                return this.setStringItem(key, value, cat, fullWrite);
+            }
+
             const meta: Record<string, unknown> = {
                 v: 1,
                 primaryKeyFields: pkFields,
@@ -2142,36 +2171,25 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             const metaJson = JSON.stringify(meta);
             const { ttlSeconds, group } = this.resolveWriteOptions(options, cat);
 
-            const pipeline = this._client.pipeline();
-            const pipeWithHash = pipeline as unknown as {
-                del: (k: string) => unknown;
-                hset: (k: string, ...args: (string | number)[]) => unknown;
-                expire: (k: string, seconds: number) => unknown;
-                eval: (script: string, numKeys: number, ...args: (string | number)[]) => unknown;
-            };
-
-            pipeWithHash.del(redisKey);
-
-            const CHUNK_SIZE = 1000 * 2;
-            if (rowFieldPairs.length === 0) {
-                pipeWithHash.hset(redisKey, '__meta__', metaJson);
-            } else {
-                const firstChunk = rowFieldPairs.slice(0, CHUNK_SIZE);
-                pipeWithHash.hset(redisKey, '__meta__', metaJson, ...firstChunk);
-                for (let i = CHUNK_SIZE; i < rowFieldPairs.length; i += CHUNK_SIZE) {
-                    const nextChunk = rowFieldPairs.slice(i, i + CHUNK_SIZE);
-                    pipeWithHash.hset(redisKey, ...nextChunk);
-                }
+            // A plain pipeline can be split across socket reads. Expose all rows and
+            // their expiry together, even when the result needs several HSETs.
+            const transaction = this._client.multi();
+            transaction.del(redisKey);
+            const chunkSize = 1000 * 2; // up to 1,000 field/value pairs per HSET
+            transaction.hset(redisKey, '__meta__', metaJson, ...rowFieldPairs.slice(0, chunkSize));
+            for (let i = chunkSize; i < rowFieldPairs.length; i += chunkSize) {
+                transaction.hset(redisKey, ...rowFieldPairs.slice(i, i + chunkSize));
             }
+            if (ttlSeconds > 0) transaction.expire(redisKey, ttlSeconds);
 
-            if (ttlSeconds > 0) {
-                pipeWithHash.expire(redisKey, ttlSeconds);
-            }
-            if (group) {
-                pipeWithHash.eval(ADD_TO_GROUP_SCRIPT, 1, this.buildGroupSetKey(cat, group), key, ttlSeconds);
-            }
-
-            this.logPipelineErrors(await pipeline.exec(), `SetItem (Hash) "${key}"`);
+            // Queue group registration after EXEC on the same connection without
+            // waiting a round trip. A cluster may route the group to a different
+            // master, so wait for a successful transaction before registering there.
+            const register = () => group && this.registerRunViewGroup(key, group, ttlSeconds);
+            const [replies] = await Promise.all([transaction.exec(), this._client.isCluster ? null : register()]);
+            this.logPipelineErrors(replies, `SetItem (Hash) "${key}"`);
+            if (!replies || replies.some(([error]) => error)) return;
+            if (this._client.isCluster) await register();
 
             const rowDeltaPayload = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
             const pubAction: CacheChangedEvent['Action'] = rowDeltaPayload !== null ? 'row_delta' : 'set';
@@ -2184,58 +2202,74 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
     }
 
-    private async getRunViewHashItem<T>(key: string): Promise<T | null> {
-        const cat = 'RunViewCache';
-        const redisKey = this.buildKey(key, cat);
-        try {
-            const raw = await this.withReadTimeout('GetItem(Hash)', this._client.eval(GET_RUNVIEW_SLOT_SCRIPT, 1, redisKey));
-            if (raw === null || raw === undefined) {
-                return null;
+    private readsRunViewHashes(category: string): boolean {
+        return category === 'RunViewCache' && this._config.useHashForRunViewSlots === true;
+    }
+
+    private async readSlots<T>(keys: string[], category: string, deadlines?: SlotDeadlines): Promise<Map<string, T | null>> {
+        const hash = this.readsRunViewHashes(category);
+        const redisKeys = keys.map(key => this.buildKey(key, category));
+        // Start the clock BEFORE the round trip. Network and decoding delays must
+        // consume the remaining lease, never extend it.
+        const started = Date.now();
+        const replies = await this.withReadTimeout('slot read', this.fetchSlotReplies(redisKeys, hash));
+        const result = new Map<string, T | null>();
+        for (const [index, key] of keys.entries()) {
+            const reply = replies[index];
+            if (!Array.isArray(reply)) {
+                result.set(key, null);
+                continue;
             }
-            if (Array.isArray(raw) && raw.length >= 2) {
-                const typeFlag = raw[0];
-                const content = raw[1];
-                if (typeFlag === 's' && typeof content === 'string') {
-                    try {
-                        return JSON.parse(content) as T;
-                    } catch {
-                        return null;
-                    }
-                }
-                if (typeFlag === 'h') {
-                    return this.reconstructRunViewFromHash<T>(content);
-                }
-            }
-            const strVal = await this._client.get(redisKey);
-            if (strVal !== null) {
-                return JSON.parse(strVal) as T;
-            }
-            return null;
-        } catch (err) {
-            if (err instanceof RedisReadTimeoutError) {
-                this.noteReadTimeout(err);
-                return null;
-            }
+            const [kind, data, pttl] = reply;
             try {
-                const strVal = await this._client.get(redisKey);
-                if (strVal !== null) {
-                    return JSON.parse(strVal) as T;
-                }
-                const clientWithHash = this._client as unknown as { hgetall?: (k: string) => Promise<Record<string, string> | string[]> };
-                if (typeof clientWithHash.hgetall === 'function') {
-                    const hashData = await clientWithHash.hgetall(redisKey);
-                    if (hashData) {
-                        return this.reconstructRunViewFromHash<T>(hashData);
-                    }
-                }
+                const value = kind === 's' && typeof data === 'string' ? JSON.parse(data) as T :
+                    kind === 'h' && hash ? this.reconstructRunViewFromHash<T>(data) : null;
+                if (pttl === -1) deadlines?.set(key, null);
+                else if (Number.isSafeInteger(pttl) && pttl > 0) deadlines?.set(key, started + pttl);
+                result.set(key, pttl === -2 || pttl === 0 ? null : value);
             } catch {
-                // ignore fallback error
+                result.set(key, null);
             }
-            if (this._enableLogging) {
-                LogError(`Redis GetItem (Hash) failed for key "${key}": ${(err as Error).message}`);
-            }
-            return null;
         }
+        return result;
+    }
+
+    private async fetchSlotReplies(redisKeys: string[], hash: boolean): Promise<SlotReply[]> {
+        if (this._slotScriptsUnavailable) {
+            return Promise.all(redisKeys.map(key => this.readWithoutPromotion(key, hash)));
+        }
+        // A cluster pipeline cannot span masters. Dispatch independent single-key
+        // commands together so there is no cross-slot dependency or serial RTT.
+        if (redisKeys.length === 1 || this._client.isCluster) {
+            return Promise.all(redisKeys.map(key =>
+                this._client.eval(READ_SLOT_SCRIPT, 1, key).catch(error => this.slotReadFailed(error))
+            ));
+        }
+        const pipeline = this._client.pipeline();
+        for (const key of redisKeys) pipeline.eval(READ_SLOT_SCRIPT, 1, key);
+        const replies = await pipeline.exec();
+        return replies?.map(([error, reply]) => error ? this.slotReadFailed(error) : reply) ?? [];
+    }
+
+    /** A command denied by configuration stays unavailable for this provider's lifetime. */
+    private slotReadFailed(error: Error): null {
+        if (!this._slotScriptsUnavailable && /NOPERM|no permissions|unknown command.*eval/i.test(error.message)) {
+            this._slotScriptsUnavailable = true;
+            if (this._enableLogging) {
+                LogError('Redis slot scripts unavailable. Subsequent reads will bypass L1 promotion.');
+            }
+        }
+        return null;
+    }
+
+    /** No atomic PTTL is available. Return the actual value for this read only. */
+    private async readWithoutPromotion(key: string, hash: boolean): Promise<SlotReply> {
+        const [text, fields] = await Promise.all([
+            this._client.get(key).catch(() => null),
+            hash ? this._client.hgetall(key).catch(() => null) : null
+        ]);
+        if (text !== null) return ['s', text];
+        return fields ? ['h', fields] : null;
     }
 
     private reconstructRunViewFromHash<T>(hashData: unknown): T | null {
@@ -2263,31 +2297,24 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             return null;
         }
 
-        const results: unknown[] = [];
-        const visited = new Set<string>();
+        if (!meta || typeof meta !== 'object') return null;
+        // Lua cjson re-encodes an empty table as {} after removing the final row.
+        const order = meta.rowOrder;
+        const emptyTable = !Array.isArray(order) && order && typeof order === 'object' && Object.keys(order).length === 0;
+        const rowOrder = Array.isArray(order) ? order : emptyTable ? [] : null;
+        if (!rowOrder || rowOrder.length !== hashRecord.size - 1) return null;
 
-        if (Array.isArray(meta.rowOrder)) {
-            for (const rKey of meta.rowOrder as string[]) {
-                visited.add(rKey);
-                const rowStr = hashRecord.get(rKey);
-                if (rowStr !== undefined) {
-                    try {
-                        results.push(JSON.parse(rowStr));
-                    } catch {
-                        // ignore corrupt row
-                    }
-                }
-            }
-        }
-
-        for (const [k, v] of hashRecord.entries()) {
-            if (k.startsWith('r:') && !visited.has(k)) {
-                try {
-                    results.push(JSON.parse(v));
-                } catch {
-                    // ignore corrupt row
-                }
-            }
+        // Never promote a partial snapshot. Consume each field once to reject
+        // duplicate references as well as missing, corrupt and unordered rows.
+        const results: object[] = [];
+        for (const rowKey of rowOrder) {
+            if (typeof rowKey !== 'string' || !rowKey.startsWith('r:')) return null;
+            const serialized = hashRecord.get(rowKey);
+            if (!serialized) return null;
+            hashRecord.delete(rowKey);
+            const row: object | null = JSON.parse(serialized);
+            if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+            results.push(row);
         }
 
         const reconstructed: Record<string, unknown> = {
