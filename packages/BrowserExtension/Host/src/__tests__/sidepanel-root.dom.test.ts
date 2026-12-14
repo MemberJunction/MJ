@@ -2845,4 +2845,221 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('routes executable playbook steps through GuidedPlaybookRunner and channel policy without advancing unsupported steps (Finding 7)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const sendMessage = vi.fn(async (_tabId: number, msg: { Type: string }) => {
+            if (msg.Type === 'MJ_CS_HIGHLIGHT_ELEMENT') {
+                return { Success: true };
+            }
+            if (msg.Type === 'MJ_CS_CLICK_ELEMENT') {
+                return { Success: true };
+            }
+            return null;
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, url: 'https://app.example.com/' }]),
+                sendMessage,
+            },
+        });
+
+        try {
+            // 1. Without configured adapter/executor, executable steps must fail explicitly and never advance
+            panel.SelectPlaybook({
+                Id: 'pb-unwired',
+                Name: 'Unwired Playbook',
+                Description: 'Missing executor',
+                Steps: [
+                    { StepId: 's-click', Title: 'Click', Instruction: 'Click', Kind: 'ClickElement', TargetSelector: '#go' },
+                    { StepId: 's-wait', Title: 'Manual Wait', Instruction: 'Confirm manually', Kind: 'WaitForUserAction' },
+                ],
+            });
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-unwired', StepID: 's-click', StepIndex: 0, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+            expect(panel.ToastMessage).toContain('executor');
+
+            // 2. Manual WaitForUserAction preserves intentional manual completion semantics when permitted
+            panel.SelectPlaybook({
+                Id: 'pb-wait',
+                Name: 'Wait Playbook',
+                Description: 'Manual step',
+                Steps: [
+                    { StepId: 's-wait', Title: 'Manual Wait', Instruction: 'Confirm manually', Kind: 'WaitForUserAction' },
+                    { StepId: 's-done', Title: 'Done', Instruction: 'Done', Kind: 'WaitForUserAction' },
+                ],
+            });
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-wait', StepID: 's-wait', StepIndex: 0, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+
+            // 3. Configure adapter & GuidedPlaybookRunner on LocalBrowserChannel
+            Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+
+            // CopySecretToMJVault without ModelBlindSecretVaultPipe must fail explicitly and NOT advance
+            panel.SelectPlaybook({
+                Id: 'pb-vault',
+                Name: 'Vault Playbook',
+                Description: 'Copy secret',
+                Steps: [
+                    {
+                        StepId: 's-secret',
+                        Title: 'Copy Secret',
+                        Instruction: 'Vault secret',
+                        Kind: 'CopySecretToMJVault',
+                        TargetSelector: '#secret',
+                        VaultCredentialName: 'Cred',
+                        VaultTargetFieldName: 'ClientSecret',
+                    },
+                    { StepId: 's-after', Title: 'After', Instruction: 'After', Kind: 'WaitForUserAction' },
+                ],
+            });
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-vault', StepID: 's-secret', StepIndex: 0, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+            expect(panel.ToastMessage).toContain('ModelBlindSecretVaultPipe');
+
+            // Navigate without NavigateUrl/StartUrl must fail explicitly and NOT advance
+            panel.SelectPlaybook({
+                Id: 'pb-nav-empty',
+                Name: 'Empty Nav',
+                Description: 'Missing URL',
+                Steps: [
+                    { StepId: 's-nav', Title: 'Navigate', Instruction: 'Navigate', Kind: 'Navigate' },
+                    { StepId: 's-after', Title: 'After', Instruction: 'After', Kind: 'WaitForUserAction' },
+                ],
+            });
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-nav-empty', StepID: 's-nav', StepIndex: 0, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+
+            // CoBrowseHighlight allows HighlightElement but blocks mutating ClickElement
+            panel.SupportPermissionLevel = 'CoBrowseHighlight';
+            Reflect.get(panel, 'browserChannel') &&
+                (Reflect.get(panel, 'browserChannel') as {
+                    SetSupportPermissionPolicy: (p: { UserRequestedLevel: 'CoBrowseHighlight' }) => void;
+                }).SetSupportPermissionPolicy({ UserRequestedLevel: 'CoBrowseHighlight' });
+
+            panel.SelectPlaybook({
+                Id: 'pb-mixed',
+                Name: 'Mixed Playbook',
+                Description: 'Highlight then click',
+                Steps: [
+                    { StepId: 's-hl', Title: 'Highlight', Instruction: 'Look here', Kind: 'HighlightElement', TargetSelector: '#btn' },
+                    { StepId: 's-clk', Title: 'Click', Instruction: 'Click here', Kind: 'ClickElement', TargetSelector: '#btn' },
+                ],
+            });
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-mixed', StepID: 's-hl', StepIndex: 0, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+            await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-mixed', StepID: 's-clk', StepIndex: 1, ConfirmedByUser: true });
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+            expect(sendMessage).not.toHaveBeenCalledWith(1, expect.objectContaining({ Type: 'MJ_CS_CLICK_ELEMENT' }), expect.anything());
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('prevents duplicate step execution and invalidates in-flight playbook steps on selection switch or suppression (Finding 8)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        let resolveClick!: (res: { Success: boolean }) => void;
+        let clickDispatchCount = 0;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, url: 'https://app.example.com/' }]),
+                sendMessage: vi.fn((_tabId: number, msg: { Type: string }) => {
+                    if (msg.Type === 'MJ_CS_CLICK_ELEMENT') {
+                        clickDispatchCount += 1;
+                        return new Promise<{ Success: boolean }>((resolve) => {
+                            resolveClick = resolve;
+                        });
+                    }
+                    return Promise.resolve(null);
+                }),
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+            const playbookA = {
+                Id: 'pb-a',
+                Name: 'Playbook A',
+                Description: 'First playbook',
+                Steps: [
+                    { StepId: 'a-1', Title: 'Click A1', Instruction: 'Click A1', Kind: 'ClickElement' as const, TargetSelector: '#a1' },
+                    { StepId: 'a-2', Title: 'Wait A2', Instruction: 'Wait A2', Kind: 'WaitForUserAction' as const },
+                ],
+            };
+            const playbookB = {
+                Id: 'pb-b',
+                Name: 'Playbook B',
+                Description: 'Second playbook',
+                Steps: [
+                    { StepId: 'b-1', Title: 'Wait B1', Instruction: 'Wait B1', Kind: 'WaitForUserAction' as const },
+                    { StepId: 'b-2', Title: 'Wait B2', Instruction: 'Wait B2', Kind: 'WaitForUserAction' as const },
+                ],
+            };
+
+            panel.SelectPlaybook(playbookA);
+            const firstRun = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-a',
+                StepID: 'a-1',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            // Duplicate click while firstRun is in-flight must NOT dispatch a second click
+            const duplicateRun = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-a',
+                StepID: 'a-1',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            await vi.waitFor(() => expect(clickDispatchCount).toBe(1));
+
+            // Switch to Playbook B before Playbook A's click finishes
+            panel.SelectPlaybook(playbookB);
+            expect(panel.SelectedPlaybook?.Id).toBe('pb-b');
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+
+            resolveClick({ Success: true });
+            await Promise.all([firstRun, duplicateRun]);
+
+            // Playbook B MUST stay at step 0 and never advance from Playbook A's stale completion
+            expect(panel.SelectedPlaybook?.Id).toBe('pb-b');
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+            expect(clickDispatchCount).toBe(1);
+
+            // Also verify perception suppression mid-flight prevents step advancement
+            panel.SelectPlaybook(playbookA);
+            const suppressedRun = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-a',
+                StepID: 'a-1',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            await vi.waitFor(() => expect(clickDispatchCount).toBe(2));
+            panel.ExposureMode = 'none';
+            Reflect.apply(Reflect.get(panel, 'invalidatePendingPlaybookExecutions') as () => void, panel, []);
+            resolveClick({ Success: true });
+            await suppressedRun;
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -71,6 +71,7 @@ import {
   ExtensionOAuthProviderConfig,
   ExtensionOAuthProviderKind,
   ExtensionRunPrivacyMode,
+  GuidedPlaybookRunner,
   type IBrowserControlAdapter,
   LocalBrowserChannel,
   type PreActSupervisorContext,
@@ -2016,6 +2017,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       StartDomainHostname: string | null;
     };
   } = {};
+  private playbookRunner: GuidedPlaybookRunner | null = null;
+  private playbookExecutionSeq = 0;
+  private pendingPlaybookStepKey: string | null = null;
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
@@ -2193,6 +2197,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public ngOnDestroy(): void {
     this.tabActivatedEpoch += 1;
     this.managedPolicyLoadSeq += 1;
+    this.invalidatePendingPlaybookExecutions();
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
     this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
@@ -2273,6 +2278,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
+        this.invalidatePendingPlaybookExecutions();
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else {
@@ -2357,6 +2363,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
+        this.invalidatePendingPlaybookExecutions();
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else if (prevSuppressed) {
@@ -2455,6 +2462,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.authDiscoverySeq += 1;
     this.sessionHydrationSeq += 1;
     this.handoffMetadataSeq += 1;
+    this.invalidatePendingPlaybookExecutions();
     this.tabActivatedEpoch += 1;
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
@@ -2955,6 +2963,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!options?.keepDomainHostname) {
       this.activeDomainHostname = null;
       this.resetDomainRequestedPreferences(null);
+      this.invalidatePendingPlaybookExecutions();
       this.ContextualQuickActions = [];
       this.AvailablePlaybooks = [];
       this.SelectedPlaybook = null;
@@ -3216,66 +3225,160 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.showToast('Cleared Coach-Mark highlights on page.');
   }
 
+  private invalidatePendingPlaybookExecutions(): void {
+    this.playbookExecutionSeq += 1;
+    this.pendingPlaybookStepKey = null;
+  }
+
   public SelectPlaybook(playbook: BrowserPlaybookDefinition): void {
+    this.invalidatePendingPlaybookExecutions();
     this.SelectedPlaybook = playbook;
     this.ActivePlaybookStepIndex = 0;
     this.cdr.markForCheck();
   }
 
   public async OnExecutePlaybookStep(event: PlaybookStepExecuteEvent): Promise<void> {
-    if (!this.SelectedPlaybook) {
+    if (!this.SelectedPlaybook || this.isPerceptionSuppressed()) {
+      if (this.isPerceptionSuppressed()) {
+        this.showToast('Playbook execution is blocked while browser perception is paused or disabled.');
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (event.PlaybookID && event.PlaybookID !== this.SelectedPlaybook.Id) {
       return;
     }
     const step = this.SelectedPlaybook.Steps[event.StepIndex];
-    if (!step) {
+    if (!step || (event.StepID && step.StepId !== event.StepID)) {
       return;
     }
-    let verbResult: { Success: boolean; Error?: string } = { Success: true };
-    if (step.Kind === 'Navigate' && step.NavigateUrl) {
-      verbResult = await this.browserChannel.ApplyVerb(
-        'Navigate',
-        { url: step.NavigateUrl, approvedByUser: true },
-        'user'
-      );
-    } else if (step.Kind === 'HighlightElement') {
-      verbResult = await this.browserChannel.ApplyVerb(
-        'HighlightElement',
-        {
-          selector: step.TargetSelector ?? null,
-          label: step.Instruction,
-          stepBadge: `Step ${event.StepIndex + 1} of ${this.SelectedPlaybook.Steps.length}`,
-          approvedByUser: true,
-        },
-        'user'
-      );
-    } else if (step.Kind === 'ClickElement') {
-      verbResult = await this.browserChannel.ApplyVerb(
-        'ClickElement',
-        { selector: step.TargetSelector ?? null, approvedByUser: true },
-        'user'
-      );
-    } else if (step.Kind === 'FillInput') {
-      verbResult = await this.browserChannel.ApplyVerb(
-        'FillInput',
-        {
-          selector: step.TargetSelector ?? null,
-          value: step.InputValue ?? '',
-          approvedByUser: true,
-        },
-        'user'
-      );
+
+    const playbook = this.SelectedPlaybook;
+    const stepKey = `${playbook.Id}:${step.StepId}:${event.StepIndex}`;
+    if (this.pendingPlaybookStepKey === stepKey) {
+      return;
     }
-    if (!verbResult.Success) {
-      this.showToast(verbResult.Error || `Step blocked by permission policy.`);
+
+    const executionSeq = ++this.playbookExecutionSeq;
+    this.pendingPlaybookStepKey = stepKey;
+
+    const isExecutionValid = (): boolean =>
+      executionSeq === this.playbookExecutionSeq &&
+      !this.isPerceptionSuppressed() &&
+      this.SelectedPlaybook?.Id === playbook.Id &&
+      this.SelectedPlaybook.Steps[event.StepIndex]?.StepId === step.StepId &&
+      this.ActivePlaybookStepIndex === event.StepIndex;
+
+    try {
+      let receipt: { Success: boolean; Error?: string } = {
+        Success: false,
+        Error: `Unsupported playbook step kind "${String(step.Kind)}".`,
+      };
+
+      if (step.Kind === 'WaitForUserAction') {
+        const waitPolicyArgs = {
+          actionKind: step.WaitForActionKind ?? 'click',
+          selector: step.TargetSelector ?? null,
+          urlPattern: step.ExpectedUrlPattern ?? null,
+        };
+        const policyDenial = await this.browserChannel.EvaluatePreActPolicy(
+          'WaitForUserAction',
+          waitPolicyArgs,
+          'user'
+        );
+        if (!isExecutionValid()) {
+          return;
+        }
+        if (policyDenial) {
+          receipt = { Success: false, Error: policyDenial.Error };
+        } else if (this.browserChannel.GetAdapter()) {
+          const waitRes = await this.browserChannel.GetAdapter()!.WaitForUserAction({
+            ActionKind: step.WaitForActionKind ?? 'click',
+            Selector: step.TargetSelector,
+            UrlPattern: step.ExpectedUrlPattern,
+          });
+          receipt = waitRes.Success
+            ? { Success: true }
+            : { Success: false, Error: waitRes.ErrorMessage ?? 'Manual step confirmation failed.' };
+        } else {
+          receipt = { Success: true };
+        }
+      } else {
+        if (this.playbookRunner) {
+          this.playbookRunner.RegisterPlaybook(playbook);
+        }
+        const executor = this.browserChannel.GetPlaybookExecutor();
+        if (!executor) {
+          receipt = {
+            Success: false,
+            Error: `Unsupported or unavailable guided playbook executor for "${step.Kind}" step "${step.Title}".`,
+          };
+        } else if (step.Kind === 'HighlightElement') {
+          const policyDenial = await this.browserChannel.EvaluatePreActPolicy(
+            'HighlightElement',
+            {
+              selector: step.TargetSelector ?? null,
+              label: step.Instruction,
+              stepBadge: `Step ${event.StepIndex + 1} of ${playbook.Steps.length}`,
+              approvedByUser: true,
+            },
+            'user'
+          );
+          if (!isExecutionValid()) {
+            return;
+          }
+          if (policyDenial) {
+            receipt = { Success: false, Error: policyDenial.Error };
+          } else {
+            const outcome = await executor.ExecuteStepById(playbook.Id, step.StepId);
+            receipt = outcome.Success
+              ? { Success: true }
+              : { Success: false, Error: outcome.ErrorMessage ?? `Playbook step "${step.Title}" failed.` };
+          }
+        } else if (
+          step.Kind === 'Navigate' ||
+          step.Kind === 'ClickElement' ||
+          step.Kind === 'FillInput' ||
+          step.Kind === 'CopySecretToMJVault'
+        ) {
+          const verbRes = await this.browserChannel.ApplyVerb(
+            'RunPlaybookStep',
+            {
+              playbookId: playbook.Id,
+              stepId: step.StepId,
+            },
+            'user'
+          );
+          receipt = verbRes.Success
+            ? { Success: true }
+            : { Success: false, Error: verbRes.Error ?? `Playbook step "${step.Title}" failed.` };
+        } else {
+          receipt = {
+            Success: false,
+            Error: `Unsupported playbook step kind "${String(step.Kind)}".`,
+          };
+        }
+      }
+
+      if (!isExecutionValid()) {
+        return;
+      }
+      if (!receipt.Success) {
+        this.showToast(receipt.Error || 'Step blocked by permission policy.');
+        this.cdr.markForCheck();
+        return;
+      }
+      if (this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1) {
+        this.ActivePlaybookStepIndex += 1;
+      } else {
+        this.showToast(`Completed playbook "${this.SelectedPlaybook.Name}"!`);
+      }
       this.cdr.markForCheck();
-      return;
+    } finally {
+      if (executionSeq === this.playbookExecutionSeq && this.pendingPlaybookStepKey === stepKey) {
+        this.pendingPlaybookStepKey = null;
+      }
     }
-    if (this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1) {
-      this.ActivePlaybookStepIndex += 1;
-    } else {
-      this.showToast(`Completed playbook "${this.SelectedPlaybook.Name}"!`);
-    }
-    this.cdr.markForCheck();
   }
 
   public OnOpenMatchedRecordInExplorer(dossier: LivePageContextDossier): void {
@@ -3528,6 +3631,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       DetachDebugger: async () => {},
     };
     this.browserChannel.SetAdapter(adapter);
+    this.playbookRunner = new GuidedPlaybookRunner({
+      Adapter: adapter,
+      Playbooks: [],
+      AutoApproveDomMutations: true,
+    });
+    this.browserChannel.SetPlaybookExecutor(this.playbookRunner);
   }
 
   private async loadManagedPolicyFromChromeStorage(): Promise<boolean> {
@@ -3717,6 +3826,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (options?.invalidateInFlightScans !== false) {
         this.activeScanSeq += 1;
       }
+      this.invalidatePendingPlaybookExecutions();
       this.clearPagePerceptionState({ keepDomainHostname: true });
     }
     this.rebuildAgentAppContext();
@@ -4180,9 +4290,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.AvailablePlaybooks = matchingPlaybooks;
     if (matchingPlaybooks.length === 0) {
+      if (this.SelectedPlaybook !== null) {
+        this.invalidatePendingPlaybookExecutions();
+      }
       this.SelectedPlaybook = null;
       this.ActivePlaybookStepIndex = 0;
     } else if (!this.SelectedPlaybook || !matchingPlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id)) {
+      this.invalidatePendingPlaybookExecutions();
       this.SelectedPlaybook = matchingPlaybooks[0];
       this.ActivePlaybookStepIndex = 0;
     }

@@ -157,7 +157,17 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
 
         switch (step.Kind) {
             case 'Navigate': {
-                const url = step.NavigateUrl ?? playbook.StartUrl ?? '';
+                const url = (step.NavigateUrl ?? playbook.StartUrl ?? '').trim();
+                if (!url) {
+                    return {
+                        StepId: step.StepId,
+                        Kind: step.Kind,
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorMessage: 'Navigate step requires NavigateUrl or playbook StartUrl.',
+                    };
+                }
                 const res = await this.adapter.Navigate(url);
                 return {
                     StepId: step.StepId,
@@ -261,6 +271,17 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     EscalatedToDebugger: false,
                     VaultedFieldName: vaultRes.Success ? vaultRes.VaultTargetFieldName : undefined,
                     ErrorMessage: vaultRes.ErrorMessage,
+                };
+            }
+
+            default: {
+                return {
+                    StepId: step.StepId,
+                    Kind: step.Kind,
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorMessage: `Unsupported playbook step kind "${String(step.Kind)}".`,
                 };
             }
         }
