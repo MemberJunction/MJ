@@ -289,6 +289,11 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
   },
 };
 
+/**
+ * Root Angular standalone component for the Chrome side panel shell.
+ * Hydrates runtime branding, authenticates via typed OAuthProviders or MJAPI discovery,
+ * enforces MDM policy and SupportPermissionLadder bounds, and hosts chat/context/playbook tabs.
+ */
 @Component({
   selector: 'mj-extension-sidepanel-app',
   standalone: true,
