@@ -202,9 +202,15 @@ async function resolveDefaultProviderHandler(
                 RequestUrl: req.originalUrl,
             };
             const parsed = await providerInstance.ParseNotification(input, credentials);
-            if (!parsed.Success) {
+            const invalidSignature =
+                parsed.SignatureValid === false ||
+                (providerSlug === 'twilio' && parsed.SignatureValid !== true);
+            if (!parsed.Success || invalidSignature) {
+                const failureStatus = invalidSignature
+                    ? 401
+                    : (parsed.SuggestedResponseStatus >= 400 ? parsed.SuggestedResponseStatus : 401);
                 return {
-                    Status: 401,
+                    Status: failureStatus,
                     Body: { error: parsed.ErrorMessage ?? 'Provider webhook verification failed' },
                 };
             }
@@ -216,7 +222,7 @@ async function resolveDefaultProviderHandler(
                 ...(ctx.CredentialID ? { CredentialID: ctx.CredentialID } : {}),
                 RawBody: ctx.RawBodyText,
                 Headers: ctx.Headers,
-                SignatureVerifiedAtIngress: true,
+                SignatureVerifiedAtIngress: parsed.SignatureValid === true,
             });
             return {
                 Status: 202,

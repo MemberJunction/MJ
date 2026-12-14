@@ -18,6 +18,13 @@ import { ApiRoute } from '../../apiRoot.js';
 import { MountCommsWebhookRouter } from '../../coreRoutes.js';
 import { CreateCommsWebhookRouter } from '../../comms/CommsWebhookRouter.js';
 import type { CommsActivityWorkPayload } from '../../rest/CommsWebhookHandler.js';
+import { CommunicationEngine } from '@memberjunction/communication-engine';
+import {
+    BaseCommunicationProvider,
+    MJCommunicationProviderEntityExtended,
+    type ParseNotificationResult,
+    type WebhookNotificationInput,
+} from '@memberjunction/communication-types';
 
 /**
  * Tests for REQ-2.2.1 Bug 4:
@@ -148,6 +155,67 @@ describe('CommsWebhookRouter (pluggable /comms/webhooks/:provider via ApiRoute)'
             });
         } finally {
             server.close();
+        }
+    });
+
+    it('rejects with 401 and publishes nothing when ParseNotification returns SignatureValid: false (even if Success is true)', async () => {
+        class InvalidSigProvider extends BaseCommunicationProvider {
+            public override async SendSingleMessage() {
+                return { Success: true, Error: '', Message: null as never };
+            }
+            public override async GetMessages() {
+                return { Success: true, Messages: [] };
+            }
+            public override async ForwardMessage() {
+                return { Success: false };
+            }
+            public override async ReplyToMessage() {
+                return { Success: false };
+            }
+            public override async ParseNotification(_input: WebhookNotificationInput): Promise<ParseNotificationResult> {
+                return {
+                    Success: true,
+                    SignatureValid: false,
+                    Notifications: [],
+                    SuggestedResponseStatus: 200,
+                };
+            }
+        }
+
+        const published: CommsActivityWorkPayload[] = [];
+        const providerMeta = Object.create(MJCommunicationProviderEntityExtended.prototype) as MJCommunicationProviderEntityExtended;
+        Object.defineProperty(providerMeta, 'Name', { value: 'Twilio', configurable: true });
+        const loadedSpy = vi.spyOn(CommunicationEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const providersSpy = vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([providerMeta]);
+        const getProviderSpy = vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue(new InvalidSigProvider());
+
+        const app = express();
+        app.use(
+            ApiRoute('/comms/webhooks'),
+            CreateCommsWebhookRouter({
+                PublishActivity: async (payload) => {
+                    published.push(payload);
+                },
+            }),
+        );
+
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+            const { port } = server.address() as AddressInfo;
+
+            const res = await fetch(`http://127.0.0.1:${port}/comms/webhooks/twilio`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'MessageSid=SM123&Body=forged',
+            });
+            expect(res.status).toBe(401);
+            expect(published).toHaveLength(0);
+        } finally {
+            server.close();
+            getProviderSpy.mockRestore();
+            providersSpy.mockRestore();
+            loadedSpy.mockRestore();
         }
     });
 });
