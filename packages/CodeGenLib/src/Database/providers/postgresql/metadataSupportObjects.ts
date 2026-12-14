@@ -17,6 +17,14 @@
  * counterparts ship in the baseline migrations); see
  * CodeGenDatabaseProvider.getMetadataSupportObjectsSQL.
  *
+ * A migrate-only PostgreSQL install never runs CodeGen, so
+ * migrations-pg/v5/R__RefreshMetadata.pg-only.sql carries a copy of this DDL,
+ * generated from this module, and runs the same routines on every
+ * `mj migrate` (#6570). That copy is not kept in step by convention:
+ * `node scripts/sync-pg-metadata-support-objects.mjs` rewrites it, and the
+ * PostgreSQL migrations workflow fails (`--check`) when it differs from this
+ * module. After changing the DDL below, rebuild this package and run the script.
+ *
  * The DDL is authored as plain PostgreSQL against the literal __mj schema
  * and parameterized at runtime; String.raw keeps regex backslashes intact.
  */
