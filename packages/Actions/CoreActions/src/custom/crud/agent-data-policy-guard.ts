@@ -1118,12 +1118,18 @@ export class AgentDataPolicyGuard {
                         entities,
                         dialect,
                         `stored query "${ queryInfo.Name }"`,
-                        protectedBaseTables
+                        protectedBaseTables,
+                        // A saved query may read declared views/table functions (#7624); the ad-hoc
+                        // path above leaves this off so a declaration never widens agent-written SQL.
+                        { AllowDeclaredRelations: true }
                     );
                     for (const pe of parsedEntities) {
                         resolved.set(pe.ID || pe.Name, pe);
                     }
-                } catch {
+                } catch (err) {
+                    // Fails closed (the caller blocks the run); log why, since the agent only sees
+                    // "could not be verified" and an undeclared view or table function is the usual cause.
+                    LogError(`AgentDataPolicyGuard: stored query "${ queryInfo.Name }" entity references could not be resolved: ${ err instanceof Error ? err.message : String(err) }`);
                     return null;
                 }
             }

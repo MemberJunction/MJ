@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
+import { ClientClauseScreen } from '../clientClauseScreen';
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
 
 vi.mock('sql-formatter', () => ({
@@ -15,6 +16,8 @@ import {
     IMetadataProvider,
     Metadata,
     RegisterPostRunViewProtectedEntity,
+    RegisterDeclaredQueryRelation,
+    ClearDeclaredQueryRelations,
     QueryCacheAuthorization,
     RunQueryParams,
     RunQueryResult,
@@ -751,5 +754,91 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
                 process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV] = prevLimit;
             }
         }
+    });
+});
+
+describe('Approved saved queries over declared non-entity relations (#7624)', () => {
+    const PROMPT_RUNS_ID = 'E0000000-0000-0000-0000-0000000000E1';
+    const RUN_STEPS_ID = 'E0000000-0000-0000-0000-0000000000E2';
+    const BUSINESS_TODAY = 'SELECT u.ID, t.Today FROM __mj.vwUsers u CROSS JOIN [__mj_BizAppsCommon].[fnBusinessToday]() t';
+    let provider: DraftScreenProvider;
+
+    beforeEach(() => {
+        // Every MJAPI registers Record Changes at startup, which turns the relation gate on.
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        provider = setUp();
+        provider.SeedEntities([
+            ...provider.Entities,
+            entity(PROMPT_RUNS_ID, 'MJ: AI Prompt Runs', 'AIPromptRun', 'vwAIPromptRuns'),
+            entity(RUN_STEPS_ID, 'MJ: AI Agent Run Steps', 'AIAgentRunStep', 'vwAIAgentRunSteps'),
+        ]);
+        GenericDatabaseProvider.RegisterMJDeclaredQueryRelations('__mj');
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({ Queries: [], QueryDependencies: [] } as unknown as typeof Metadata.Provider);
+        vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({ Queries: [], QuerySQLs: [], Dependencies: [] } as unknown as QueryEngine);
+    });
+    afterEach(() => {
+        ClearDeclaredQueryRelations();
+        vi.restoreAllMocks();
+    });
+
+    it('runs an Approved query over MJ\'s declared reporting view for a UI user, on both platforms\' spellings', async () => {
+        for (const sql of [
+            'SELECT HourBucket, COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts] GROUP BY HourBucket',
+            'SELECT "HourBucket", COUNT(*) AS "Runs" FROM __mj."vwAIUsageFacts" GROUP BY "HourBucket"',
+        ]) {
+            const result = await run(provider, sql, uiUser, 'Approved');
+            expect(result.ErrorMessage || null).toBeNull();
+            expect(result.Success).toBe(true);
+        }
+    });
+
+    it('runs MJ\'s System queries over Flyway history and the SQL Server column catalog for a UI user', async () => {
+        const history = await run(provider, 'SELECT * FROM [__mj].flyway_schema_history ORDER BY installed_on DESC', uiUser, 'Approved');
+        expect(history.Success).toBe(true);
+        const fingerprint = await run(provider, 'SELECT (SELECT COUNT(*) FROM sys.columns) AS ColumnCount, (SELECT COUNT(*) FROM [__mj].flyway_schema_history) AS MigrationCount', uiUser, 'Approved');
+        expect(fingerprint.Success).toBe(true);
+    });
+
+    it('runs an Approved query joining an entity view to a declared, schema-qualified table function', async () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj_BizAppsCommon', ObjectName: 'fnBusinessToday', ReadsEntities: [] });
+        const result = await run(provider, BUSINESS_TODAY, uiUser, 'Approved');
+        expect(result.ErrorMessage || null).toBeNull();
+        expect(result.Success).toBe(true);
+    });
+
+    it('still refuses an Approved query over an undeclared table function or view (Finding 470)', async () => {
+        expect((await run(provider, BUSINESS_TODAY, uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+        expect((await run(provider, 'SELECT * FROM __mj.vwCustomRecordChangeWrapper', uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('refuses a declared relation that says it reads a PostRunView-protected entity', async () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: 'vwConversationDigest', ReadsEntities: ['MJ: Conversations'] });
+        const result = await run(provider, 'SELECT * FROM __mj.vwConversationDigest', uiUser, 'Approved');
+        expect(result.ErrorMessage).toBe(UNAVAILABLE);
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('refuses a declared relation that names an entity the server does not have', async () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: 'vwOrphanFacts', ReadsEntities: ['MJ: No Such Entity'] });
+        expect((await run(provider, 'SELECT * FROM __mj.vwOrphanFacts', uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+    });
+
+    it('does not match a declared relation referenced without its schema', async () => {
+        expect((await run(provider, 'SELECT HourBucket FROM vwAIUsageFacts', uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+    });
+
+    it('keeps refusing a draft over a declared relation for a user who cannot approve', async () => {
+        expect((await run(provider, 'SELECT HourBucket FROM [__mj].[vwAIUsageFacts]', uiUser, 'Pending')).ErrorMessage).toBe(UNAVAILABLE);
+    });
+    it('honors declarations only for saved queries, never for caller-written SQL such as an agent\'s ad-hoc query', () => {
+        const sql = 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts]';
+        const dialect = ClientClauseScreen.DialectFor(provider);
+
+        expect(() => ClientClauseScreen.ResolveStatementEntities(sql, provider.Entities, dialect, 'ad-hoc SQL'))
+            .toThrow(/does not resolve to a registered MemberJunction entity$/);
+
+        const read = ClientClauseScreen.ResolveStatementEntities(sql, provider.Entities, dialect, 'saved query', undefined, { AllowDeclaredRelations: true });
+        expect(read.map(e => e.Name).sort()).toEqual(['MJ: AI Agent Run Steps', 'MJ: AI Agent Runs', 'MJ: AI Prompt Runs']);
     });
 });

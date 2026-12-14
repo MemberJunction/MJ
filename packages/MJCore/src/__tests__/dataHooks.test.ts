@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook, HookName } from '../generic/dataHooks';
+import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook, HookName, RegisterDeclaredQueryRelation, GetDeclaredQueryRelation, ClearDeclaredQueryRelations } from '../generic/dataHooks';
 
 describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
   beforeEach(() => {
@@ -176,5 +176,42 @@ describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
         ClearAllDataHooks();
       }
     });
+  });
+});
+
+describe('Declared query relations (RegisterDeclaredQueryRelation / GetDeclaredQueryRelation)', () => {
+  beforeEach(() => {
+    ClearDeclaredQueryRelations();
+  });
+
+  it('returns a declaration case-insensitively and trimmed, and undefined for an undeclared object', () => {
+    RegisterDeclaredQueryRelation({ SchemaName: ' __mj ', ObjectName: 'vwAIUsageFacts', ReadsEntities: [' MJ: AI Prompt Runs '] });
+    expect(GetDeclaredQueryRelation('__MJ', 'VWAIUSAGEFACTS')).toEqual({
+      SchemaName: '__mj', ObjectName: 'vwAIUsageFacts', ReadsEntities: ['MJ: AI Prompt Runs'],
+    });
+    expect(GetDeclaredQueryRelation('__mj', 'vwOther')).toBeUndefined();
+    expect(GetDeclaredQueryRelation('', 'vwAIUsageFacts')).toBeUndefined();
+  });
+
+  it('ignores a repeat declaration with the same entity list, in any order or case', () => {
+    RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'vwFacts', ReadsEntities: ['A', 'B'] });
+    expect(() => RegisterDeclaredQueryRelation({ SchemaName: 'APP', ObjectName: 'vwfacts', ReadsEntities: ['b', 'a'] })).not.toThrow();
+  });
+
+  it('refuses a second declaration that reads a different entity list, keeping the first', () => {
+    RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'vwFacts', ReadsEntities: ['A', 'B'] });
+    expect(() => RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'vwFacts', ReadsEntities: ['A'] })).toThrow(/already declared/);
+    expect(GetDeclaredQueryRelation('app', 'vwFacts')?.ReadsEntities).toEqual(['A', 'B']);
+  });
+
+  it('refuses a blank schema, object or entity name', () => {
+    expect(() => RegisterDeclaredQueryRelation({ SchemaName: ' ', ObjectName: 'x', ReadsEntities: [] })).toThrow(/required/);
+    expect(() => RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: '', ReadsEntities: [] })).toThrow(/required/);
+    expect(() => RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'x', ReadsEntities: [' '] })).toThrow(/ReadsEntities/);
+  });
+
+  it('accepts an object that reads no entity data', () => {
+    RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    expect(GetDeclaredQueryRelation('sys', 'columns')?.ReadsEntities).toEqual([]);
   });
 });
