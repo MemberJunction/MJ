@@ -62,7 +62,7 @@
     "lodash": "4.18.1",
     "luxon": "3.7.1",
     "marked": "^17.0.1",
-    "mathjs": "12.2.1",
+    "mathjs": "15.2.0",
     "metro-runtime": "^0.83.0",
     "moment": "2.29.4",
     "prismjs": "^1.30.0",
