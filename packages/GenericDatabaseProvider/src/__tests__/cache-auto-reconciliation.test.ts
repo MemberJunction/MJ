@@ -457,8 +457,8 @@ describe('Zero-Restart Cache Auto-Reconciliation (RunViewsWithCacheCheck & GetDa
             provider.queueSQLResults([
                 [entitiesMetaRow, fieldsMetaRow],
                 [entitiesMetaRow, fieldsMetaRow],
-                [{ UpdateDate: '2026-04-20T12:00:00.000Z', TheRowCount: 2 }],
-                [{ UpdateDate: '2026-04-20T12:05:00.000Z', TheRowCount: 7 }],
+                [{ d: '2026-04-20T12:00:00.000Z', n: 2 }],
+                [{ d: '2026-04-20T12:05:00.000Z', n: 7 }],
                 freshSQLFields as unknown as Record<string, unknown>[],
             ]);
 
@@ -529,7 +529,7 @@ describe('Zero-Restart Cache Auto-Reconciliation (RunViewsWithCacheCheck & GetDa
             // Step 1: Call GetDatasetStatusByName (as RefreshIfNeeded does)
             provider.queueSQLResults([
                 [fieldsMetaRow],
-                [{ UpdateDate: '2026-04-20T12:05:00.000Z', TheRowCount: 3 }],
+                [{ d: '2026-04-20T12:05:00.000Z', n: 3 }],
                 // Step 2: GetDatasetByName will run next; it reuses the status from Step 1
                 // and only executes metadata query + SQL fetch for the mismatched EntityFields item
                 [fieldsMetaRow],

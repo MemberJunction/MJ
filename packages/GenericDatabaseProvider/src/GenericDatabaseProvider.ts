@@ -13628,6 +13628,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         }
 
+        // Each aggregate is a separate result set. The aliases travel both in
+        // the batch text and again in every result header. Keep them private:
+        // callers still receive UpdateDate and RowCount below.
+        const dateAlias = 'd';
+        const countAlias = 'n';
         const itemMeta: Array<{ entityID: string; entityName: string }> = [];
         const queries = items.map((item, index) => {
             const entitySchemaName = String(item['EntitySchemaName'] ?? schema);
@@ -13649,8 +13654,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `CASE ` +
                 `WHEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) > '${datasetMaxUpdatedAt}' THEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) ` +
                 `ELSE '${datasetMaxUpdatedAt}' ` +
-                `END AS ${provider.QuoteIdentifier('UpdateDate')}, ` +
-                `COUNT(*) AS ${provider.QuoteIdentifier('TheRowCount')} ` +
+                `END AS ${provider.QuoteIdentifier(dateAlias)}, ` +
+                `COUNT(*) AS ${provider.QuoteIdentifier(countAlias)} ` +
                 `FROM ${provider.QuoteSchemaAndView(entitySchemaName, entityBaseView)}${filterSQL}`;
         });
 
@@ -13667,11 +13672,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const meta = itemMeta[i];
             const statusRows = batchResults[i];
             if (statusRows && statusRows.length > 0) {
-                const updateDate = new Date(String(statusRows[0]['UpdateDate']));
+                const updateDate = new Date(String(statusRows[0][dateAlias]));
                 updateDates.push({
                     EntityID: meta.entityID,
                     EntityName: meta.entityName,
-                    RowCount: Number(statusRows[0]['TheRowCount']),
+                    RowCount: Number(statusRows[0][countAlias]),
                     UpdateDate: updateDate,
                 });
                 if (updateDate > overallLatestDate) {

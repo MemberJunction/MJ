@@ -411,7 +411,7 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         });
 
         const itemRow = buildDatasetItemRow();
-        const statusResult = [{ UpdateDate: '2026-04-01T00:00:00.000Z', TheRowCount: 7 }];
+        const statusResult = [{ d: '2026-04-01T00:00:00.000Z', n: 7 }];
         provider.setExecuteSQLResults([
             [itemRow],    // Dataset metadata
             statusResult, // SQL status query — ALWAYS executed
@@ -422,6 +422,7 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         expect(result.Success).toBe(true);
         expect(result.EntityUpdateDates).toHaveLength(1);
         expect(result.EntityUpdateDates[0].EntityName).toBe('MJ: Entities');
+        expect(provider.executeSQLCalls[1].sql).toContain('END AS "d", COUNT(*) AS "n"');
         // Status is the SQL answer, not the cached slot's
         expect(result.EntityUpdateDates[0].RowCount).toBe(7);
         expect(new Date(result.EntityUpdateDates[0].UpdateDate).toISOString()).toBe('2026-04-01T00:00:00.000Z');
@@ -440,7 +441,7 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         cacheGetSpy.mockResolvedValue(null); // Cache miss
 
         const itemRow = buildDatasetItemRow();
-        const statusResult = [{ UpdateDate: '2026-03-01T00:00:00.000Z', TheRowCount: 5 }];
+        const statusResult = [{ d: '2026-03-01T00:00:00.000Z', n: 5 }];
         provider.setExecuteSQLResults([
             [itemRow],      // Dataset metadata
             statusResult,   // SQL status query
@@ -456,7 +457,7 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
 
     it('composes the stored item WhereClause with the runtime filter in the status query, matching the data read', async () => {
         const itemRow = buildDatasetItemRow({ WhereClause: "Status = 'Active'" });
-        const statusResult = [{ UpdateDate: '2026-03-01T00:00:00.000Z', TheRowCount: 5 }];
+        const statusResult = [{ d: '2026-03-01T00:00:00.000Z', n: 5 }];
         provider.setExecuteSQLResults([
             [itemRow],
             statusResult,
