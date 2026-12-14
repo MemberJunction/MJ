@@ -4,6 +4,10 @@
 
 For a repeated 100-row cache hit, the median paired reduction in CPU spent recording and analyzing the telemetry event was **68.7%**. This isolates the MJCore component. The experiment did not execute a GraphQL request, read the cache, or measure browser rendering. The study's target of a 10% CPU reduction for a complete cached read still needs an end-to-end comparison.
 
+## Follow-up on repeated findings
+
+A later experiment in `773e450dff` checks suppression before collecting overlap details or formatting a duplicate batch. It also skips the intermediate filtered array for a single entity. Seven alternating pairs of 60,000 events each reduced median paired CPU by **5.1%** for a registered engine hit, **3.2%** for a miss and **3.9%** for a one-entity batch. Insight counts matched. This compares with `42ec2c856c` after the earlier optimizations. The percentages cannot be added to the earlier result. A shorter pilot without the array change was inconsistent, especially for misses and batches. Both samples are in the [implementation kit](MJAPI-implementation-evidence.zip).
+
 ## What changed
 
 [TelemetryManager](../../../../packages/MJCore/src/generic/telemetryManager.ts) now checks the existing suppression window before doing expensive work on repeated insights. For a same-entity suggestion, it checks for three distinct fingerprints before collecting the full event list. Repeated calls with a single fingerprint no longer allocate an array of matches and a set on every call. The sequence rule still checks completion times, calling sites and event order whenever a finding can be emitted.
