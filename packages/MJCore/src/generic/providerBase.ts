@@ -9952,7 +9952,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Converts BaseInfo instances and nested objects into plain structured-cloneable
      * objects without JSON.stringify/JSON.parse, stripping functions and WeakRefs.
      */
-    private static toCloneableValue(val: unknown): unknown {
+    private static toCloneableValue(val: unknown, fieldRow = false): unknown {
         if (val == null || typeof val !== 'object') {
             return val;
         }
@@ -9962,18 +9962,35 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (Array.isArray(val)) {
             const out = new Array(val.length);
             for (let i = 0; i < val.length; i++) {
-                out[i] = ProviderBase.toCloneableValue(val[i]);
+                out[i] = ProviderBase.toCloneableValue(val[i], fieldRow);
             }
             return out;
         }
         const maybeToJson = val as { toJSON?: () => unknown };
         if (typeof maybeToJson.toJSON === 'function') {
-            return ProviderBase.toCloneableValue(maybeToJson.toJSON());
+            return ProviderBase.toCloneableValue(maybeToJson.toJSON(), fieldRow);
+        }
+        // Entity snapshots contain many wide field records, mostly scalar.
+        // A spread preserves key order and creates an independent row even
+        // when a custom toJSON returned a frozen or shared object. Only
+        // nested or non-cloneable values need a second write. Use the
+        // ordinary path for keys whose spread/assignment semantics differ.
+        if (fieldRow && Object.getPrototypeOf(val) === Object.prototype &&
+            !Object.hasOwn(val, '__proto__') && Object.getOwnPropertySymbols(val).length === 0) {
+            const row: Record<string, unknown> = { ...val };
+            for (const [key, value] of Object.entries(row)) {
+                if (typeof value === 'function' || (typeof WeakRef !== 'undefined' && value instanceof WeakRef)) {
+                    delete row[key];
+                } else if (value !== null && typeof value === 'object') {
+                    row[key] = ProviderBase.toCloneableValue(value);
+                }
+            }
+            return row;
         }
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(val)) {
             if (typeof v !== 'function' && !(typeof WeakRef !== 'undefined' && v instanceof WeakRef)) {
-                out[k] = ProviderBase.toCloneableValue(v);
+                out[k] = ProviderBase.toCloneableValue(v, k === 'Fields' && Array.isArray(v));
             }
         }
         return out;
