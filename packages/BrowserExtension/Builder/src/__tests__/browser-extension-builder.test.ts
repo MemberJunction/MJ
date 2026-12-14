@@ -1024,6 +1024,84 @@ describe('@memberjunction/browser-extension-builder', () => {
         expect(persistedIds.at(-1)).toBe('B');
     });
 
+    it('serializes external handoffs and MJ_EXT_HOST_SYNC updates and preserves newest successful handoff on later write failure', async () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        const source = builder['generateServiceWorkerBundle'](profile).replace("import './brand-config.js';", '');
+        let releaseExt!: () => void;
+        const extGate = new Promise<void>((resolve) => {
+            releaseExt = resolve;
+        });
+        type Listener = (
+            m: { Type: string; Payload: { ConversationID: string; Topology?: string } },
+            sender: object,
+            reply: (r: Record<string, unknown>) => void
+        ) => void;
+        let receiveInternal!: Listener;
+        let receiveExternal!: Listener;
+        const notifications: string[] = [];
+        let committedStorage: Record<string, unknown> | null = null;
+        let failNextWrite = false;
+        const runtime = {
+            onMessage: { addListener: (fn: Listener) => { receiveInternal = fn; } },
+            onMessageExternal: { addListener: (fn: Listener) => { receiveExternal = fn; } },
+            sendMessage: async (m: { Type: string; Payload: { ConversationID: string } }) => {
+                if (m.Type === 'MJ_EXT_HANDOFF_COMMITTED') {
+                    notifications.push(m.Payload.ConversationID);
+                }
+            },
+        };
+        const local = {
+            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
+                if (v.mj_ext_handoff_session.ConversationID === 'ext-1') {
+                    await extGate;
+                }
+                if (failNextWrite) {
+                    throw new Error('QuotaExceededError');
+                }
+                committedStorage = v.mj_ext_handoff_session;
+            },
+        };
+        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+
+        const sendExt = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                receiveExternal(
+                    {
+                        Type: 'MJ_EXT_SESSION_HANDOFF',
+                        Payload: { ConversationID: id, Topology: 'topology-a-shared-daemon' },
+                    },
+                    {},
+                    resolve
+                )
+            );
+        const sendSync = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                receiveInternal({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+            );
+
+        // External handoff 'ext-1' stalls on storage; internal sync 'sync-2' supersedes it
+        const extPending = sendExt('ext-1');
+        const syncPending = sendSync('sync-2');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        releaseExt();
+        const [extAck, syncAck] = await Promise.all([extPending, syncPending]);
+        expect(extAck['Accepted']).toBe(false);
+        expect(syncAck['Accepted']).toBe(true);
+        expect(notifications).toEqual(['sync-2']);
+        expect((committedStorage as { ConversationID?: string } | null)?.ConversationID).toBe('sync-2');
+
+        // Subsequent failing handoff 'ext-fail' must NOT overwrite storage or leave stale state
+        failNextWrite = true;
+        const failAck = await sendExt('ext-fail');
+        expect(failAck['Accepted']).toBe(false);
+        expect((committedStorage as { ConversationID?: string } | null)?.ConversationID).toBe('sync-2');
+        expect(notifications.at(-1)).toBe('sync-2');
+    });
+
     it('rejects whitespace-only OAuth ClientIds and normalizes identifiers consistently across Core and Builder schemas', () => {
         const builder = new ExtensionBrandBuilder();
         const baseProfile = builder.LoadBrandProfileFromMetadata({

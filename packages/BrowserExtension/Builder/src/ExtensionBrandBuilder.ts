@@ -1966,47 +1966,73 @@ function notifyPanelHandoffCommitted(normalizedPayload) {
   }
 }
 
-async function persistOrDeliverHandoff(normalizedPayload) {
-  if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
-    await extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload });
-    notifyPanelHandoffCommitted(normalizedPayload);
-    return;
-  }
-  if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
-    await extApi.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedPayload });
-    return;
-  }
-  throw new Error('Extension handoff storage and runtime delivery are unavailable.');
+let handoffOrderSeq = 0;
+let handoffWriteQueue = Promise.resolve();
+let lastCommittedHandoff = null;
+
+function commitOrderedHandoff(normalizedPayload, options) {
+  const requireLocalStorage = Boolean(options && options.requireLocalStorage);
+  const orderSeq = ++handoffOrderSeq;
+  const runCommit = async () => {
+    if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
+      try {
+        await extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload });
+      } catch (err) {
+        if (orderSeq === handoffOrderSeq && lastCommittedHandoff !== null) {
+          notifyPanelHandoffCommitted(lastCommittedHandoff);
+        }
+        throw err;
+      }
+      lastCommittedHandoff = normalizedPayload;
+      if (orderSeq === handoffOrderSeq) {
+        notifyPanelHandoffCommitted(normalizedPayload);
+      }
+      return { Superseded: orderSeq !== handoffOrderSeq };
+    }
+    if (requireLocalStorage) {
+      throw new Error('Extension local storage is unavailable.');
+    }
+    if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
+      if (orderSeq === handoffOrderSeq) {
+        await extApi.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedPayload });
+        lastCommittedHandoff = normalizedPayload;
+      }
+      return { Superseded: orderSeq !== handoffOrderSeq };
+    }
+    throw new Error('Extension handoff storage and runtime delivery are unavailable.');
+  };
+  const nextCommit = handoffWriteQueue.then(runCommit, runCommit);
+  handoffWriteQueue = nextCommit.catch(() => {});
+  return nextCommit;
 }
 
 if (extApi && extApi.runtime && extApi.runtime.onMessage) {
   extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
-      if (extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
-        const normalized = normalizeHandoffPayload(msg.Payload);
-        Promise.resolve(extApi.storage.local.set({ mj_ext_handoff_session: normalized }))
-          .then(() => {
-            notifyPanelHandoffCommitted(normalized);
-            if (typeof sendResponse === 'function') {
-              sendResponse({ Accepted: true, RunPrivacyMode: normalized.RunPrivacyMode });
-            }
-          })
-          .catch((err) => {
-            if (typeof sendResponse === 'function') {
+      const normalized = normalizeHandoffPayload(msg.Payload);
+      commitOrderedHandoff(normalized, { requireLocalStorage: true })
+        .then((outcome) => {
+          if (typeof sendResponse === 'function') {
+            if (outcome && outcome.Superseded) {
               sendResponse({
                 Accepted: false,
-                ErrorMessage: err && err.message ? String(err.message) : String(err)
+                Superseded: true,
+                RunPrivacyMode: normalized.RunPrivacyMode,
+                ErrorMessage: 'Session handoff superseded by a newer request.'
               });
+            } else {
+              sendResponse({ Accepted: true, RunPrivacyMode: normalized.RunPrivacyMode });
             }
-          });
-        return true;
-      }
-      if (typeof sendResponse === 'function') {
-        sendResponse({
-          Accepted: false,
-          ErrorMessage: 'Extension local storage is unavailable.'
+          }
+        })
+        .catch((err) => {
+          if (typeof sendResponse === 'function') {
+            sendResponse({
+              Accepted: false,
+              ErrorMessage: err && err.message ? String(err.message) : String(err)
+            });
+          }
         });
-      }
       return true;
     }
     if (msg && msg.Type === 'MJ_EXT_FORWARD_TO_ACTIVE_TAB' && msg.Payload) {
@@ -2072,8 +2098,20 @@ if (extApi && extApi.runtime && extApi.runtime.onMessageExternal) {
       const normalizedPayload = normalizeHandoffPayload(msg.Payload);
       const activeTopology = normalizedPayload.Topology || 'topology-a-shared-daemon';
       const zeroBlipGuaranteed = activeTopology === 'topology-a-shared-daemon';
-      persistOrDeliverHandoff(normalizedPayload)
-        .then(() => {
+      commitOrderedHandoff(normalizedPayload, { requireLocalStorage: false })
+        .then((outcome) => {
+          if (outcome && outcome.Superseded) {
+            sendResponse({
+              Accepted: false,
+              ActiveTopology: activeTopology,
+              ZeroBlipGuaranteed: false,
+              ExtensionVersion: EXTENSION_VERSION,
+              BrandSlug: BRAND_SLUG,
+              RunPrivacyMode: normalizedPayload.RunPrivacyMode,
+              ErrorMessage: 'Session handoff superseded by a newer request.'
+            });
+            return;
+          }
           sendResponse({
             Accepted: true,
             ActiveTopology: activeTopology,
