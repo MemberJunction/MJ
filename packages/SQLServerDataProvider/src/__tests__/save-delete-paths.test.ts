@@ -272,15 +272,33 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     expect(message).not.toContain("N'Doomed'");
   });
 
-  it('a failed save keeps the full message for a caller with no denials', async () => {
+  it('a failed save gives a caller with no denials the database message, values included, but not the SQL', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
     entity.Set('Name', 'Doomed');
     mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
 
+    const thrown = await provider.Save(entity, TEST_USER, new EntitySaveOptions()).then(
+      () => null,
+      (e: Error) => e,
+    );
+
+    expect(entity.LatestResult?.Message).toBe(DUPLICATE_KEY_ERROR);
+    // The thrown error is what the server logs; it keeps the SQL.
+    expect(thrown?.message).toContain('Query:');
+  });
+
+  it('a save that returns no rows gives a caller with no denials the message without the inline SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Vanished');
+    mssqlState.QueueResult({ rows: [] });
+
     await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
 
-    expect(entity.LatestResult?.Message).toContain('stored-secret');
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toMatch(/Error updating record, no MATCHING rows found within the database:$/);
+    expect(message).not.toContain('spUpdateWidget');
   });
 
   it('a save that returns no rows gives a caller denied a field of the entity the message without the inline SQL', async () => {
@@ -382,14 +400,14 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     expect(message).not.toContain('spCreateRecordChange_Internal');
   });
 
-  it('a failed delete keeps the full message for a caller with no denials', async () => {
+  it('a failed delete gives a caller with no denials the database message, values included, but not the SQL', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
     mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
 
     expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
 
-    expect(entity.LatestResult?.Message).toContain('stored-secret');
+    expect(entity.LatestResult?.Message).toBe(DUPLICATE_KEY_ERROR);
   });
 
   it('validates against the LAST result set when CASCADE deletes return multiple result sets', async () => {

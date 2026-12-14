@@ -7,10 +7,12 @@ import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '../generic/entityInfo';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
 import {
+    ContainsExecutedSQL,
     RedactConstraintValues,
     REDACTED_CONSTRAINT_VALUES,
     SaveErrorMessageForUser,
     StripExecutedSQL,
+    UnwrapSQLExecutionError,
 } from '../generic/constraintErrorRedaction';
 
 const HR_ROLE = 'A0000000-0000-0000-0000-000000000001';
@@ -159,6 +161,30 @@ describe('StripExecutedSQL', () => {
     });
 });
 
+describe('ContainsExecutedSQL', () => {
+    it('recognizes the provider wrapper and the inline save lead-ins', () => {
+        expect(ContainsExecutedSQL('Error executing SQL\n    Error: boom\n    Query: SELECT 1')).toBe(true);
+        expect(ContainsExecutedSQL('SQL Error: Error creating new record, no rows returned from SQL: EXEC spCreate')).toBe(true);
+    });
+
+    it('does not flag other text, even a line that starts with Query:', () => {
+        expect(ContainsExecutedSQL('Agent failed\nQuery: what were sales last week?')).toBe(false);
+        expect(ContainsExecutedSQL('')).toBe(false);
+    });
+});
+
+describe('UnwrapSQLExecutionError', () => {
+    it("removes the provider's wrapper and keeps the database's message", () => {
+        expect(UnwrapSQLExecutionError('Error executing SQL\n    Error: boom\n    Preceding errors: a | b')).toBe('boom\n    Preceding errors: a | b');
+    });
+
+    it('leaves a message without the wrapper unchanged', () => {
+        expect(UnwrapSQLExecutionError('Error executing SQL went sideways')).toBe('Error executing SQL went sideways');
+        expect(UnwrapSQLExecutionError('boom')).toBe('boom');
+        expect(UnwrapSQLExecutionError('')).toBe('');
+    });
+});
+
 describe('SaveErrorMessageForUser', () => {
     const msg = "Violation of UNIQUE KEY constraint 'UQ_x'. The duplicate key value is (a@example.com, 90000).";
 
@@ -180,7 +206,24 @@ describe('SaveErrorMessageForUser', () => {
         expect(out).toContain('UQ_x');
         expect(out).not.toContain('Query:');
         expect(out).not.toContain('90000');
-        expect(SaveErrorMessageForUser(withSQL, employees(), user(HR_ROLE))).toBe(withSQL);
+    });
+
+    it('drops the executed SQL and its wrapper for a caller with no denials too', () => {
+        const withSQL = `Error executing SQL\n    Error: ${msg}\n    Query: EXEC spUpdate @FullRecordJSON=N'{"Salary":90000}'\n    Parameters: None`;
+        const out = SaveErrorMessageForUser(withSQL, employees(), user(HR_ROLE));
+        expect(out).toBe(msg);
+    });
+
+    it('drops the executed SQL when field-level security is off for the entity', () => {
+        const withSQL = `Error executing SQL\n    Error: ${msg}\n    Query: DECLARE @Email_1 NVARCHAR(MAX) = N'a@example.com'\n    Parameters: None`;
+        const out = SaveErrorMessageForUser(withSQL, employees(false), user(STAFF_ROLE));
+        expect(out).toBe(msg);
+        expect(out).not.toContain('DECLARE');
+    });
+
+    it('keeps a transaction group lead-in but not the SQL behind it', () => {
+        const withSQL = `Transaction rolled back due to operation failure: Error executing SQL\n    Error: boom\n    Query: EXEC spDelete\n    Parameters: None`;
+        expect(SaveErrorMessageForUser(withSQL, employees(false), undefined)).toBe('Transaction rolled back due to operation failure: boom');
     });
 
     it('redacts when there is no user to check against', () => {
