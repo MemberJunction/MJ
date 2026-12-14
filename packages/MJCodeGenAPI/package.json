@@ -29,7 +29,7 @@
     "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.4",
     "@memberjunction/codegen-lib": "6.3.0-edge.4",
     "@types/mssql": "^9.1.9",
-    "compression": "^1.8.1",
+    "compression": "^1.8.2",
     "dotenv": "^17.2.4",
     "env-var": "^7.4.1",
     "express": "^5.2.1",

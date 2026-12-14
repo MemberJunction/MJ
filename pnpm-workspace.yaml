@@ -60,6 +60,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: compression@1.8.2
+  - compression@1.8.2
 
 packages:
   - 'packages/*'
