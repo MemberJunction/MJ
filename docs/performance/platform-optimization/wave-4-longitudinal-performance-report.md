@@ -41,7 +41,7 @@ Across **Waves 1, 2, 3, and 4**, MemberJunction underwent a systematic, full-sta
 
 ## 2. Longitudinal `IT128` Benchmark Suite Comparison (Waves 1 → 2 → 3 → 4)
 
-All rows below were collected by running the canonical **`IT128 - Performance and Agent Overhead Benchmark`** (`9E412A8C-73F1-4D25-8B19-6A5E2C90D417`) in [`performance-benchmark.checks.ts`](file:///Users/amith/Dropbox/develop/M5/MJ/packages/TestingFramework/integration-test-suite/src/checks/performance-benchmark.checks.ts), which persists structured JSON snapshots to [`benchmark-logs/`](file:///Users/amith/Dropbox/develop/M5/MJ/packages/TestingFramework/integration-test-suite/benchmark-logs/README.md).
+All rows below were collected by running the canonical **`IT128 - Performance and Agent Overhead Benchmark`** (`9E412A8C-73F1-4D25-8B19-6A5E2C90D417`) in [`performance-benchmark.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/performance-benchmark.checks.ts), which persists structured JSON snapshots to [`benchmark-logs/`](../../../packages/TestingFramework/integration-test-suite/benchmark-logs/README.md).
 
 ### 2.1 Core & AI Primitives (`PB1`–`PB6`, `PB13`, `PB14`)
 
@@ -72,7 +72,7 @@ All rows below were collected by running the canonical **`IT128 - Performance an
 
 ## 3. Wave 4 (`4.0`–`4.7`) Side-by-Side Targeted Benchmarks (`20f7ff0d4a` vs. `5936989e00`)
 
-The table below reports the isolated side-by-side measurements from `/Users/amith/.gemini/antigravity/brain/b83d2c34-c07d-4027-94ea-b2ebeda2d0a5/scratch/run-wave4-targeted-benchmarks.ts`, full `MJExplorer` production builds (`npx turbo build --filter=mj_explorer`), and `IT24` (`DD414986-2531-4CC6-BF9D-50198C292B92`) across `MJ_Wave4_Baseline` (`20f7ff0d4a`) and `MJ_Wave4_Post` (`5936989e00`):
+The table below reports the isolated side-by-side measurements from the original local `run-wave4-targeted-benchmarks.ts` script, full `MJExplorer` production builds (`npx turbo build --filter=mj_explorer`), and `IT24` (`DD414986-2531-4CC6-BF9D-50198C292B92`) across `MJ_Wave4_Baseline` (`20f7ff0d4a`) and `MJ_Wave4_Post` (`5936989e00`):
 
 | Wave & PR | Optimization Target & Benchmark Scenario | Pre-Wave-4 (`20f7ff0d4a`) | Post-Wave-4 (`5936989e00`) | Measured Speedup / Resource Reduction |
 |---|---|---:|---:|---|
