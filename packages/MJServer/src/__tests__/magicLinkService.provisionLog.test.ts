@@ -21,7 +21,7 @@ vi.mock('../isolatedProvider.js', () => ({
   CreateIsolatedProvider: async () => isolated.provider,
 }));
 
-import { Metadata, type IMetadataProvider, type RoleInfo, type UserInfo } from '@memberjunction/core';
+import { Metadata, type DatabaseProviderBase, type IMetadataProvider, type RoleInfo, type UserInfo } from '@memberjunction/core';
 import type { MJMagicLinkInviteEntity } from '@memberjunction/core-entities';
 import type { MagicLinkConfig } from '../config.js';
 import { MagicLinkService } from '../auth/magicLink/MagicLinkService.js';
@@ -58,6 +58,7 @@ describe('MagicLinkService provisioning log policy', () => {
   let invite: MJMagicLinkInviteEntity;
   let role: RoleInfo;
   let contextUser: UserInfo;
+  let isoProvider: DatabaseProviderBase;
 
   beforeEach(() => {
     const provider = {
@@ -67,6 +68,7 @@ describe('MagicLinkService provisioning log policy', () => {
       GetEntityObject: async (entityName: string) => makeMockEntity(`mock-${entityName}`),
     };
     isolated.provider = provider;
+    isoProvider = provider as unknown as DatabaseProviderBase;
     Metadata.Provider = provider as unknown as IMetadataProvider;
 
     service = new MagicLinkService('https://mj.example.com', {} as MagicLinkConfig);
@@ -88,13 +90,17 @@ describe('MagicLinkService provisioning log policy', () => {
     }
   });
 
-  async function provisionAndCollectLogs(): Promise<{ success: boolean; provisionLines: string[] }> {
+  async function provisionAndCollectLogs(): Promise<{ success: boolean; beforeCommit: number; provisionLines: string[] }> {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const result = await service['createScopedUser'](invite, role, contextUser);
-    const provisionLines = logSpy.mock.calls
-      .map((call) => String(call[0]))
-      .filter((line) => line.includes('[MagicLink] Provisioned'));
-    return { success: result.success, provisionLines };
+    const result = await service['createScopedUser'](invite, role, contextUser, isoProvider);
+    const provisionLines = (): string[] =>
+      logSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('[MagicLink] Provisioned'));
+    // The notice waits for the redemption's commit (MJ-132): creating the rows is not yet provisioning.
+    const beforeCommit = provisionLines().length;
+    if (result.createdUser) {
+      service['announceCreatedUser'](result.createdUser.Entity, result.createdUser.Role);
+    }
+    return { success: result.success, beforeCommit, provisionLines: provisionLines() };
   }
 
   // Deliberate policy (do not verbose-gate this like the startup notices in 2ddb865e40):
@@ -103,8 +109,9 @@ describe('MagicLinkService provisioning log policy', () => {
   // being exercised without needing MJ_VERBOSE.
   it('emits the provisioned-user notice on the default (non-verbose) server log', async () => {
     delete process.env.MJ_VERBOSE;
-    const { success, provisionLines } = await provisionAndCollectLogs();
+    const { success, beforeCommit, provisionLines } = await provisionAndCollectLogs();
     expect(success).toBe(true);
+    expect(beforeCommit).toBe(0);
     expect(provisionLines).toHaveLength(1);
     expect(provisionLines[0]).toContain("guest@example.com with role 'External Guest'");
   });
