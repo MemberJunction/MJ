@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": patch
+"@memberjunction/global": patch
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-agents": patch
@@ -24,3 +25,5 @@ Transfer dense batch views between tabs as compact columnar tuples, decoding onc
 Preserve milliseconds on native dataset dates and status checks. This keeps SQL and Redis reads consistent and makes a newer update within the same second visible to dataset clients.
 
 Recheck item timestamps before accepting cached rows and dataset deltas. Store native SQL precision alongside the whole-second timestamps older servers expect during a rolling upgrade.
+
+Index application settings and entity links once during metadata assembly and remove three nested UUID scans from the guard baseline.

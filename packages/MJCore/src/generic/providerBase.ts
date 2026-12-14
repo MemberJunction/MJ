@@ -13,7 +13,7 @@ import type { CacheChangedEvent, QueryDefinitionSignature } from "./localCacheMa
 import { ApplicationInfo } from "../generic/applicationInfo";
 import { AuditLogTypeInfo, AuthorizationInfo, AuthorizationRoleInfo, RoleInfo, RowLevelSecurityFilterInfo, UserInfo } from "./securityInfo";
 import { TransactionGroupBase } from "./transactionGroup";
-import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqual, UUIDSet, IndexByUUID, EscapeSQLString, ordinalCompare } from "@memberjunction/global";
+import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqual, UUIDSet, GroupByUUID, IndexByUUID, EscapeSQLString, ordinalCompare } from "@memberjunction/global";
 import { FieldSecuritySQLContext, FieldSecuritySQLGate, FieldSecurityViolation } from "./fieldSecuritySQLGate";
 import { TelemetryManager } from "./telemetryManager";
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from "./logging";
@@ -7789,10 +7789,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     simpleMetadata.EntityUniqueKeys,
                 );
 
-                // Post Process the Applications, because we want to handle the sub-objects properly.
+                // Group once in source order. Each ApplicationInfo constructs its
+                // own typed children for this provider, including duplicate IDs.
+                type ApplicationChild = BaseMetadataRow & { ApplicationID: string };
+                const entitiesByApp = GroupByUUID<ApplicationChild>(simpleMetadata.ApplicationEntities ?? [], row => row.ApplicationID);
+                const settingsByApp = GroupByUUID<ApplicationChild>(simpleMetadata.ApplicationSettings ?? [], row => row.ApplicationID);
                 const applications: ApplicationInfo[] = simpleMetadata.Applications.map((a: BaseMetadataRow & { ID: string }) => {
-                    a.ApplicationEntities = simpleMetadata.ApplicationEntities.filter((ae: { ApplicationID: string }) => UUIDsEqual(ae.ApplicationID, a.ID))
-                    a.ApplicationSettings = simpleMetadata.ApplicationSettings.filter((as: { ApplicationID: string }) => UUIDsEqual(as.ApplicationID, a.ID))
+                    a.ApplicationEntities = entitiesByApp.Get(a.ID) ?? [];
+                    a.ApplicationSettings = settingsByApp.Get(a.ID) ?? [];
                     return new ApplicationInfo(a, this);
                 });
 

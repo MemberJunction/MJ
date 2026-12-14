@@ -84,6 +84,30 @@ describe('fresh metadata assembly', () => {
         }
     });
 
+    it('preserves link and setting order, ownership and empty groups across case variants', async () => {
+        const provider = new FreshProvider();
+        const data = fixture();
+        data.Applications.push({ ID: 'empty', Name: 'Empty' }, { ID: 'APP', Name: 'Duplicate' });
+        data.ApplicationEntities.push({ ID: 'second', EntityID: 'other', ApplicationID: ' app ' });
+        data.ApplicationSettings.push(
+            { ID: 'orphan', Name: 'Unused', ApplicationID: 'missing' },
+            { ID: 'also', Name: 'Also', ApplicationID: ' APP ' },
+        );
+        provider.setMockMetadata(data);
+        const { AllApplications: apps } = await provider.Load();
+        const first = apps.find(app => app.Name === 'People')!;
+        const empty = apps.find(app => app.Name === 'Empty')!;
+        const duplicate = apps.find(app => app.Name === 'Duplicate')!;
+        expect(first.ApplicationEntities.map(link => link.ID)).toEqual(['link', 'second']);
+        expect(first.ApplicationSettings.map(setting => setting.ID)).toEqual(['setting', 'also']);
+        expect(first.ApplicationSettings[1].OwningProvider).toBe(provider);
+        expect(first.ApplicationEntities[1].OwningProvider).toBe(provider);
+        expect(empty.ApplicationEntities).toHaveLength(0);
+        expect(empty.ApplicationSettings).toHaveLength(0);
+        expect(duplicate.ApplicationEntities[0].ID).toBe('link');
+        expect(duplicate.ApplicationEntities[0]).not.toBe(first.ApplicationEntities[0]);
+    });
+
     it('isolates the deferred value and permission rows from subsequent dataset edits', async () => {
         const provider = new FreshProvider();
         const data = fixture();
