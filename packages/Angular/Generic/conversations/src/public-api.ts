@@ -113,7 +113,6 @@ export * from './lib/components/agent/agent-process-panel.component';
 export * from './lib/components/agent/active-agent-indicator.component';
 export * from './lib/components/agent/agent-instance-editor-modal.component';
 export * from './lib/components/active-tasks/active-tasks-panel.component';
-export * from './lib/components/share/share-modal.component';
 export * from './lib/components/notification/notification-badge.component';
 export * from './lib/components/notification/activity-indicator.component';
 export * from './lib/components/toast/toast.component';

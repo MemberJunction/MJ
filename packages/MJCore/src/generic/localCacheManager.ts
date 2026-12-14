@@ -695,6 +695,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         return super.getInstance<LocalCacheManager>();
     }
 
+    /**
+     * True only for result arrays recorded by this cache after a successful freeze walk.
+     * A caller's shallow Object.freeze is insufficient. Consumers must still handle Date
+     * internal slots, binary buffers and accessors, which a freeze cannot make immutable.
+     */
+    public static IsFullyFrozenResultArray(rows: readonly object[]): boolean {
+        return fullyFrozenResultArrays.has(rows);
+    }
+
     private _storageProvider: ILocalStorageProvider | null = null;
 
     /**

@@ -412,6 +412,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
 
+  /** Dialog provider. Request a projection only when no existing output needs complete rows. */
+  @Input() ListDataProvider: ((project: boolean) => Promise<ViewingRecord[]>) | null = null;
+
   /** True while an export is fetching the full result set via ExportDataProvider. */
   public IsPreparingExport: boolean = false;
 
@@ -1996,6 +1999,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     recordIds: string[];
   }>();
 
+  /** Dialog-only event. Unlike the public full-record events, these rows can be keys and labels only. */
+  @Output() ListDialogRequested = new EventEmitter<{ Entity: EntityInfo; Records: ViewingRecord[]; Projected: boolean }>();
+
   // Entity Action Events
   /**
    * Emitted when entity actions need to be loaded.
@@ -2292,6 +2298,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   // Cleanup
   private destroy$ = new Subject<void>();
+  private destroyed = false;
   private refreshSubject = new Subject<void>();
   private statesSaveSubject = new Subject<void>();
   private statePersistSubject = new Subject<ViewGridState>();
@@ -2417,6 +2424,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     // Flush any pending state persistence immediately before destroying
     this.EnsurePendingChangesSaved();
     if (this._patchedRowClearTimer) {
@@ -5855,40 +5863,50 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   async OnAddToListClick(): Promise<void> {
-    let rows = this.GetSelectedRows();
+    if (this.IsPreparingAddToList) return;
+    const selected = this.GetSelectedRows();
+    // A selection that no longer resolves to loaded rows must never turn into Add All.
+    if (!selected.length && this.HasSelection) return;
+    const entity = this._entityInfo;
+    // An explicit selection or either existing output requires complete rows. Only the built-in
+    // dialog opts in to a narrow fetch, and it still waits for confirmation before writing.
+    const dialogProvider = this.ListDialogRequested.observed && this.ListDataProvider;
+    const useProjection = !selected.length && !!dialogProvider &&
+      !this.AddToListButtonClick.observed && !this.AddToListRequested.observed;
+    const fetchRows = dialogProvider ? () => dialogProvider(useProjection) : this.ExportDataProvider;
+    const rows = selected.length || !fetchRows ? selected : await this.fetchRowsForList(fetchRows);
+    if (this.destroyed || !rows.length || entity !== this._entityInfo) return;
 
-    // No explicit selection → add EVERY matching record, not just the loaded page. Without this,
-    // building a list from a sizeable view meant selecting-all page by page (bug E3). We fetch the
-    // full result set via the host-supplied provider; the downstream list dialog still requires the
-    // user to pick a target list and confirm, so nothing is committed implicitly.
-    if (rows.length === 0 && this.ExportDataProvider) {
-      this.IsPreparingAddToList = true;
-      this.cdr.detectChanges();
-      try {
-        rows = await this.ExportDataProvider();
-      } catch {
-        rows = [];
-      } finally {
-        this.IsPreparingAddToList = false;
-        this.cdr.detectChanges();
+    if (!useProjection) {
+      this.AddToListButtonClick.emit(rows);
+      if (entity) {
+        this.AddToListRequested.emit({
+          entityInfo: entity,
+          records: rows,
+          recordIds: rows.map(row => BuildPkString(row, entity))
+        });
       }
     }
+    if (entity) {
+      this.ListDialogRequested.emit({ Entity: entity, Records: rows, Projected: useProjection });
+    }
+  }
 
-    if (rows.length > 0) {
-      // Emit legacy event for backward compatibility
-      this.AddToListButtonClick.emit(rows);
-
-      // Emit new structured event with record IDs for list management
-      if (this._entityInfo) {
-        const recordIds = rows.map(r => {
-          return BuildPkString(r, this._entityInfo!);
-        });
-        this.AddToListRequested.emit({
-          entityInfo: this._entityInfo,
-          records: rows,
-          recordIds
-        });
+  private async fetchRowsForList(fetchRows: () => Promise<ViewingRecord[]>): Promise<ViewingRecord[]> {
+    this.IsPreparingAddToList = true;
+    this.cdr.detectChanges();
+    try {
+      return await fetchRows();
+    } catch {
+      if (!this.destroyed) {
+        MJNotificationService.Instance?.CreateSimpleNotification(
+          'Unable to load all matching records with their complete keys. No records were added.', 'error', 6000
+        );
       }
+      return [];
+    } finally {
+      this.IsPreparingAddToList = false;
+      if (!this.destroyed) this.cdr.detectChanges();
     }
   }
 

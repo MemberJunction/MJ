@@ -4,6 +4,49 @@
       <mj-loading [text]="BootstrapLoadingText" size="medium"></mj-loading>
     </div>
   } @else {
+    <ng-template #navPanelTemplate>
+      <mj-explorer-navigation-panel
+        [ShowWorkspaceNav]="true"
+        [entities]="Entities"
+        [appEntityGroups]="AppEntityGroups"
+        [selectedEntityName]="State.selectedEntityName"
+        [favorites]="State.favorites"
+        [recentItems]="State.recentItems"
+        [collapsed]="!IsMobileViewport && State.navigationPanelCollapsed"
+        [allowedEntityNames]="AllowedEntityNames"
+        [favoritesSectionExpanded]="State.favoritesSectionExpanded"
+        [recentSectionExpanded]="State.recentSectionExpanded"
+        [entitiesSectionExpanded]="State.entitiesSectionExpanded"
+        [viewsSectionExpanded]="State.viewsSectionExpanded"
+        [PinnedViews]="RailPinnedViews"
+        [ActiveViewId]="State.selectedViewId"
+        [EntityViewCounts]="EntityViewCounts"
+        [FavoriteEntityIds]="FavoriteEntityIdSet"
+        [SharedViewsCount]="SavedViewCounts.Shared"
+        [RailMode]="RailMode"
+        [ActiveOverviewScope]="IsAtHomeLevel ? HomeViewsScope : null"
+        (entitySelected)="OnEntitySelected($event)"
+        (toggleCollapse)="ToggleNavigationPanel()"
+        (sectionToggled)="StateService.toggleSection($event)"
+        (openRecord)="OnOpenRecordFromNav($event)"
+        (selectRecord)="OnSelectRecordFromNav($event)"
+        (expandAndFocus)="OnExpandAndFocus($event)"
+        (AppGroupToggled)="ToggleAppGroup($event)"
+        (OverviewSelected)="OnOverviewSelected()"
+        (SavedViewSelected)="OnSavedViewCardSelected($event)"
+        (ViewsLibraryRequested)="OpenViewsLibrary($event)"
+        (EntityFavoriteToggled)="ToggleEntityFavorite($event.Entity, $event.Event)"
+        (RailModeChanged)="OnRailModeChanged($event)">
+      </mj-explorer-navigation-panel>
+    </ng-template>
+
+    @if (IsMobileViewport && MobileNavOpen) {
+      <div class="dx-mobile-nav-backdrop" (click)="CloseMobileNav()" aria-hidden="true"></div>
+      <aside class="dx-mobile-nav-drawer" role="dialog" aria-modal="true" aria-label="Entities navigation">
+        <ng-container *ngTemplateOutlet="navPanelTemplate"></ng-container>
+      </aside>
+    }
+
     <mj-split-pane
       Direction="horizontal"
       PrimaryPane="first"
@@ -11,7 +54,7 @@
       [DefaultSize]="280"
       [MinSize]="180"
       [MaxSize]="480"
-      [Collapsed]="State.navigationPanelCollapsed"
+      [Collapsed]="IsMobileViewport || State.navigationPanelCollapsed"
       [Collapsible]="true"
       AriaLabel="Resize navigation panel"
       (PrimarySizeChange)="OnNavWidthChanged($event)"
@@ -19,39 +62,9 @@
       (CollapsedChange)="OnNavCollapsedChanged($event)">
       <!-- Persistent Command Studio Left Rail -->
       <div paneFirst class="navigation-panel" [@slideInLeft]>
-        <mj-explorer-navigation-panel
-          [ShowWorkspaceNav]="true"
-          [entities]="Entities"
-          [appEntityGroups]="AppEntityGroups"
-          [selectedEntityName]="State.selectedEntityName"
-          [favorites]="State.favorites"
-          [recentItems]="State.recentItems"
-          [collapsed]="State.navigationPanelCollapsed"
-          [allowedEntityNames]="AllowedEntityNames"
-          [favoritesSectionExpanded]="State.favoritesSectionExpanded"
-          [recentSectionExpanded]="State.recentSectionExpanded"
-          [entitiesSectionExpanded]="State.entitiesSectionExpanded"
-          [viewsSectionExpanded]="State.viewsSectionExpanded"
-          [PinnedViews]="RailPinnedViews"
-          [ActiveViewId]="State.selectedViewId"
-          [EntityViewCounts]="EntityViewCounts"
-          [FavoriteEntityIds]="FavoriteEntityIdSet"
-          [SharedViewsCount]="SavedViewCounts.Shared"
-          [RailMode]="RailMode"
-          [ActiveOverviewScope]="IsAtHomeLevel ? HomeViewsScope : null"
-          (entitySelected)="OnEntitySelected($event)"
-          (toggleCollapse)="ToggleNavigationPanel()"
-          (sectionToggled)="StateService.toggleSection($event)"
-          (openRecord)="OnOpenRecordFromNav($event)"
-          (selectRecord)="OnSelectRecordFromNav($event)"
-          (expandAndFocus)="OnExpandAndFocus($event)"
-          (AppGroupToggled)="ToggleAppGroup($event)"
-          (OverviewSelected)="OnOverviewSelected()"
-          (SavedViewSelected)="OnSavedViewCardSelected($event)"
-          (ViewsLibraryRequested)="OpenViewsLibrary($event)"
-          (EntityFavoriteToggled)="ToggleEntityFavorite($event.Entity, $event.Event)"
-          (RailModeChanged)="OnRailModeChanged($event)">
-        </mj-explorer-navigation-panel>
+        @if (!IsMobileViewport) {
+          <ng-container *ngTemplateOutlet="navPanelTemplate"></ng-container>
+        }
       </div>
 
       <!-- Main Right Canvas: Live Workspace (Entity Selected) OR Command Studio Home -->
@@ -60,16 +73,16 @@
           <!-- Consolidated Context Strip (Breadcrumbs + Entity Title + Count + Quick Filter) -->
           <div class="content-header ws-context-strip" data-testid="ws-context-strip">
             <div class="header-left">
-              @if (State.navigationPanelCollapsed) {
+              @if (State.navigationPanelCollapsed || IsMobileViewport) {
                 <button
                   mjButton
                   type="button"
                   variant="outline"
                   size="sm"
-                  aria-label="Expand navigation panel"
-                  title="Expand navigation panel"
+                  [attr.aria-label]="IsMobileViewport ? 'Open entities navigation' : 'Expand navigation panel'"
+                  [title]="IsMobileViewport ? 'Browse entities' : 'Expand navigation panel'"
                   (click)="ToggleNavigationPanel()">
-                  <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                  <i [class]="IsMobileViewport ? 'fa-solid fa-bars' : 'fa-solid fa-angles-right'" aria-hidden="true"></i>
                 </button>
               }
               @if (Breadcrumbs.length > 0) {
@@ -162,16 +175,16 @@
           <!-- Command Studio Home Header -->
           <div class="content-header home-header">
             <div class="header-left">
-              @if (State.navigationPanelCollapsed) {
+              @if (State.navigationPanelCollapsed || IsMobileViewport) {
                 <button
                   mjButton
                   type="button"
                   variant="outline"
                   size="sm"
-                  aria-label="Expand navigation panel"
-                  title="Expand navigation panel"
+                  [attr.aria-label]="IsMobileViewport ? 'Open entities navigation' : 'Expand navigation panel'"
+                  [title]="IsMobileViewport ? 'Browse entities' : 'Expand navigation panel'"
                   (click)="ToggleNavigationPanel()">
-                  <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                  <i [class]="IsMobileViewport ? 'fa-solid fa-bars' : 'fa-solid fa-angles-right'" aria-hidden="true"></i>
                 </button>
               }
               @if (DisplayIcon) {

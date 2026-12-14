@@ -787,6 +787,36 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
+#### Reusing columnar view results
+
+For repeated columnar responses, MJAPI can reuse the JSON tuple string when the **same frozen result array** reaches the serializer again. Field protection runs first on every read. The second read checks eligibility and the third can reuse the encoding. A different projection, refreshed array or new mapping will miss. The server always recomputes primary key positions and returns a fresh column list. It checks timestamps on each hit because JavaScript dates can change even when frozen. Binary, sparse, accessor-backed and nested values take the ordinary encoding path.
+
+Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. This allowance is in addition to the row and compression caches. A weak key lets the entry expire with its rows. On reaching the budget the server discards the memo and starts over. The allowance covers estimated strings, column and date bookkeeping, so measure actual process memory separately.
+
+#### Tuning large response compression
+
+Large Brotli and gzip cache misses use Node's asynchronous zlib workers. Cache hits, conditional 304s and small responses stay on the immediate path. The queue groups identical JSON bytes by their computed digest and encoding. A validator supplied by a route is still honored for conditional requests. Two routes that happen to use the same validator cannot substitute their compressed bodies for each other.
+
+The optional `responseCompression` section of `mj.config.cjs` controls each API process independently. The defaults below leave room in Node's default worker pool for other tasks.
+
+```js
+module.exports = {
+  responseCompression: {
+    asyncMinBytes: 128 * 1024,
+    maxConcurrent: 2,
+    maxPendingBytes: 16 * 1024 * 1024,
+  },
+}
+```
+
+- `asyncMinBytes` is the size of the uncompressed response at which to start offloading work. It does not change the 1 KiB threshold for compression itself.
+- `maxConcurrent` limits active asynchronous jobs, including overflow streams. Set it to zero to restore synchronous compression at the usual quality.
+- `maxPendingBytes` counts distinct input bytes reserved by buffered jobs. Subscribers to the same job share one reservation. Each response completes in the original caller’s async context. For buffered responses the `compress` entry in `Server-Timing` includes time in the queue.
+- If a distinct body cannot fit and a worker is free, the middleware streams compressed output without a fixed content length or a cache entry. When the workers and byte budget are both saturated, Brotli and gzip use synchronous level 1 to avoid adding an unbounded backlog. This can still delay requests and increase wire bytes.
+- The byte budget excludes streams, request objects, native codec memory, socket buffers and the separate 32 MiB cache of compressed responses. An overflow stream holds its input until the encoder consumes it. Size the worker count and request limits accordingly.
+
+Measure small and large request latency separately at a fixed arrival rate. Track event-loop delay, worker CPU, resident memory, compressed bytes and SQL pool wait. A saturated worker pool can increase the time to finish large responses. Each additional API process has its own queues and caches even when the deployment uses Redis. Streaming drivers flush file headers before piping, and byte ranges bypass compression.
+
 ### WebSocket Subscriptions
 
 Real-time updates are supported via WebSocket at the same path as the GraphQL endpoint:
