@@ -118,7 +118,7 @@ export interface PlaybookStepExecuteEvent {
                                                             I Completed This Step — Continue
                                                         }
                                                         @case ('CopySecretToMJVault') {
-                                                            Vault Secret to MJ (Model-Blind)
+                                                            Vault Secret to {{ PlatformDisplayName }} (Model-Blind)
                                                         }
                                                         @default {
                                                             Run Step

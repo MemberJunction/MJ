@@ -81,4 +81,33 @@ describe('MJExtensionPlaybookStepperComponent (DOM TestBed)', () => {
         expect(emptyRegion?.textContent).toContain('No guided playbooks configured for wsj.com');
         expect(host.querySelectorAll('.mj-step-item').length).toBe(0);
     });
+
+    it('interpolates white-label PlatformDisplayName in populated CopySecretToMJVault action labels', () => {
+        const fixture = TestBed.createComponent(MJExtensionPlaybookStepperComponent);
+        const comp = fixture.componentInstance;
+        comp.PlatformDisplayName = 'Acme Workspace';
+        comp.Playbook = {
+            Id: 'pb-white-label',
+            Name: 'Acme OAuth Setup',
+            Description: 'Configure Acme credentials',
+            Steps: [
+                {
+                    StepId: 'step-vault',
+                    Title: 'Store Client Secret',
+                    Instruction: 'Copy secret into vault',
+                    Kind: 'CopySecretToMJVault',
+                    VaultCredentialName: 'Acme OAuth',
+                    VaultTargetFieldName: 'ClientSecret',
+                    RequiresConfirmationGate: false,
+                },
+            ],
+        };
+        comp.ActiveStepIndex = 0;
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        const btnText = host.querySelector('.mj-primary-step-btn')?.textContent?.trim() ?? '';
+        expect(btnText).toBe('Vault Secret to Acme Workspace (Model-Blind)');
+        expect(host.textContent).not.toContain('Vault Secret to MJ');
+    });
 });
