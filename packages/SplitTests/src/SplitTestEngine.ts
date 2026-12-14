@@ -697,8 +697,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   /**
    * Computes statistical snapshots across all variants and goals, strictly excluding
-   * `IsMachineEvent = 1` events, evaluates guardrail kill-switches, and updates
-   * bandit traffic weights when all active arms have cleared `MinSampleSizePerVariant`.
+   * `IsMachineEvent = 1` events, and evaluates guardrail breaches for reporting.
+   *
+   * Automated lifecycle mutations — guardrail auto-kill (`Status = 'Killed'`),
+   * bandit traffic-weight updates (once every active arm clears `MinSampleSizePerVariant`),
+   * and winner auto-promotion — execute strictly when `splitTest.Status === 'Running'`,
+   * leaving `Paused`, `Draft`, `Scheduled`, and terminal tests unmodified while still
+   * persisting fresh statistical snapshots.
    */
   public async ComputeSnapshots(
     input: ComputeSnapshotsInput,
@@ -797,15 +802,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     const config = this.parseSplitTestConfig(splitTest);
     const breachedGuardrails = EvaluateGuardrailBreaches(guardrailInputs);
-    const wasAlreadyTerminal =
-      splitTest.Status === 'Killed' || splitTest.Status === 'Completed' || splitTest.Status === 'Promoted';
+    const isRunning = splitTest.Status === 'Running';
     let killed = splitTest.Status === 'Killed';
     let killReason: string | null = splitTest.KillReason ?? null;
 
     if (
+      isRunning &&
       breachedGuardrails.length > 0 &&
-      config?.AutoKillOnGuardrailBreach !== false &&
-      !wasAlreadyTerminal
+      config?.AutoKillOnGuardrailBreach !== false
     ) {
       killReason = FormatGuardrailKillReason(breachedGuardrails);
       splitTest.Status = 'Killed';
@@ -823,9 +827,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     let banditWeightsUpdated = false;
     let updatedWeights: BanditWeightUpdateInfo[] = [];
 
-    const canMutateActiveTest = !killed && !wasAlreadyTerminal;
+    const canMutateRunningTest = isRunning && !killed;
     if (
-      canMutateActiveTest &&
+      canMutateRunningTest &&
       (splitTest.PartitionStrategy === 'Thompson Sampling' ||
         splitTest.PartitionStrategy === 'Upper Confidence Bound')
     ) {
@@ -842,7 +846,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       updatedWeights = banditResult.UpdatedWeights;
     }
 
-    if (canMutateActiveTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
+    if (canMutateRunningTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
       await this.tryAutoPromoteWinner(splitTest, activeVariants, primaryGoalStats, now);
     }
 

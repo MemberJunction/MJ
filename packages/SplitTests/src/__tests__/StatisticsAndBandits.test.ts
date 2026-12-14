@@ -14,6 +14,7 @@ import {
 import {
   CreateInMemorySplitTestProvider,
   CreateTestContextUser,
+  TEST_ENTITY_IDS,
 } from './testProviderHelper';
 
 describe('StatisticsEngine (Bayesian & Frequentist)', () => {
@@ -1379,5 +1380,123 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     const resultsSnapshotQuery = resultsQueries.find((q) => q.EntityName === 'MJ: Split Test Snapshots');
     expect(resultsSnapshotQuery?.ResultType).toBe('simple');
     expect(resultsSnapshotQuery?.Fields?.length).toBeGreaterThan(0);
+  });
+});
+
+describe('ComputeSnapshots must not mutate non-Running tests', () => {
+  it('does not auto-promote a Paused test', async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `42000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+    const provider = CreateInMemorySplitTestProvider();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: t0 };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Paused Promote', Slug: 'paused-promote', TargetKind: 'Email', MinSampleSizePerVariant: 2,
+        Configuration: { AutoPromoteWinner: true },
+        AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: ids },
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'G', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize', Configuration: { EventType: 'Checkout Complete' } }],
+      },
+      opts,
+    );
+    const rows = provider.GetTableRows('MJ: Split Test Assignments').filter((a) => a['SplitTestID'] === created.SplitTestID);
+    for (const a of rows) {
+      await SplitTestEngine.Instance.RecordExposure({ AssignmentID: String(a['ID']), Channel: 'Email' }, opts);
+    }
+    for (const a of rows.filter((r) => r['SplitTestVariantID'] === created.VariantIDsByKey['alt'])) {
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID, SplitTestVariantID: a['SplitTestVariantID'],
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts, PrincipalRecordID: a['RecordID'],
+        EventType: 'Checkout Complete', Channel: 'Web', IsMachineEvent: false,
+        OccurredAt: new Date('2026-12-14T10:30:00.000Z'),
+      });
+    }
+    provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!['Status'] = 'Paused';
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ...opts, Now: new Date('2026-12-14T11:00:00.000Z') },
+    );
+    expect(snap.Status).toBe('Paused');
+    expect(snap.WinnerVariantID).toBeNull();
+  });
+
+  it('persists snapshots and reports guardrail breaches without shifting bandit weights, auto-killing, or auto-promoting Paused, Draft, or Scheduled tests', async () => {
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:30:00.000Z');
+    for (const status of ['Paused', 'Draft', 'Scheduled'] as const) {
+      const provider = CreateInMemorySplitTestProvider();
+      const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: t0 };
+      const ids = Array.from({ length: 12 }, (_, i) => `42100000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+      const created = await SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: `${status} Guarded Bandit`,
+          Slug: `${status.toLowerCase()}-guarded-bandit`,
+          TargetKind: 'Email',
+          PartitionStrategy: 'Thompson Sampling',
+          MinSampleSizePerVariant: 2,
+          Configuration: { AutoPromoteWinner: true, AutoKillOnGuardrailBreach: true },
+          AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: ids },
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+          ],
+          Goals: [
+            { Name: 'Primary', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize', Configuration: { EventType: 'Checkout Complete' } },
+            { Name: 'Bounce', GoalRole: 'Guardrail', GoalKind: 'Engagement Event', Direction: 'Minimize', GuardrailKillThreshold: 0.2, Configuration: { EventType: 'Custom' } },
+          ],
+        },
+        opts,
+      );
+      const rows = provider.GetTableRows('MJ: Split Test Assignments').filter((a) => a['SplitTestID'] === created.SplitTestID);
+      for (const a of rows) {
+        await SplitTestEngine.Instance.RecordExposure({ AssignmentID: String(a['ID']), Channel: 'Email' }, opts);
+      }
+      for (const a of rows.filter((r) => r['SplitTestVariantID'] === created.VariantIDsByKey['alt'])) {
+        provider.InsertRow('MJ: Engagement Events', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: a['SplitTestVariantID'],
+          PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+          PrincipalRecordID: a['RecordID'],
+          EventType: 'Checkout Complete',
+          Channel: 'Web',
+          IsMachineEvent: false,
+          OccurredAt: t1,
+        });
+        provider.InsertRow('MJ: Engagement Events', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: a['SplitTestVariantID'],
+          PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+          PrincipalRecordID: a['RecordID'],
+          EventType: 'Custom',
+          Channel: 'Web',
+          IsMachineEvent: false,
+          OccurredAt: t1,
+        });
+      }
+      provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!['Status'] = status;
+
+      const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+        { SplitTestID: created.SplitTestID },
+        { ...opts, Now: new Date('2026-12-14T11:00:00.000Z'), Seed: 13 },
+      );
+
+      expect(snap.Snapshots.length).toBeGreaterThan(0);
+      expect(snap.BreachedGuardrails.length).toBeGreaterThan(0);
+      expect(snap.Status).toBe(status);
+      expect(snap.Killed).toBe(false);
+      expect(snap.KillReason).toBeNull();
+      expect(snap.WinnerVariantID).toBeNull();
+      expect(snap.BanditWeightsUpdated).toBe(false);
+      const savedVariants = provider
+        .GetTableRows('MJ: Split Test Variants')
+        .filter((v) => v['SplitTestID'] === created.SplitTestID);
+      for (const v of savedVariants) {
+        expect(v['TrafficWeight']).toBe(50);
+      }
+    }
   });
 });
