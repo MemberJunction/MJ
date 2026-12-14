@@ -100,8 +100,8 @@ function isRawToken(strippedSql: string, paramName: string): boolean {
 }
 
 /**
- * True for queries created by OTHER integration bundles (runquery-cache, `zzz-it*`,
- * `zzz-integrationtest-*`, or `(mj-integration-test — safe to delete)` fixtures).
+ * True for queries created by OTHER integration bundles (runquery-cache, runquery-rendering,
+ * `IT Render *`, `zzz-it*`, `zzz-integrationtest-*`, `it<N>-*`, or `(safe to delete)` fixtures).
  */
 export function IsIntegrationFixtureQuery(q: Pick<MJQueryEntityExtended, 'CategoryPath' | 'Name'>): boolean {
     const categoryPath = q.CategoryPath ?? '';
@@ -109,9 +109,16 @@ export function IsIntegrationFixtureQuery(q: Pick<MJQueryEntityExtended, 'Catego
     return /integration test/i.test(categoryPath)
         || /mj-integration-test/i.test(categoryPath)
         || /mj-integration-test/i.test(name)
+        || /\(safe to delete\)/i.test(categoryPath)
+        || /\(safe to delete\)/i.test(name)
+        || /(?:^|\/)IT Render\b/i.test(categoryPath)
+        || /(?:^|\/)it\d+-/i.test(categoryPath)
+        || /^IT\d+\b/i.test(name)
         || /(?:^|\/)zzz-/i.test(categoryPath)
         || /^zzz-/i.test(name)
-        || /^CacheTest /.test(name);
+        || /^CacheTest /.test(name)
+        || /^QF\d+\b/.test(name)
+        || /^RunQuery Features\b/.test(name);
 }
 
 /**
