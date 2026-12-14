@@ -211,6 +211,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     private currentZoomTransform: d3.ZoomTransform = d3.zoomIdentity;
 
     private isDestroyed = false;
+    private loadGeneration = 0;
     private renderTimer?: ReturnType<typeof setTimeout>;
     private fitTimer?: ReturnType<typeof setTimeout>;
     private resizeObserver: ResizeObserver | null = null;
@@ -245,9 +246,18 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
 
     public ngOnChanges(changes: SimpleChanges): void {
         this.log('[HierarchyTree:ngOnChanges] Changes detected:', Object.keys(changes));
-        if (changes['Config'] && !changes['Config'].isFirstChange()) {
-            this.initializeConfig();
-            if (this.hasDataConfigChanged(this.Config)) {
+        if (this.isDestroyed) return;
+        const configChanged = changes['Config'] && !changes['Config'].isFirstChange();
+        if (configChanged) this.initializeConfig();
+        const sourceChanged = configChanged && this.hasDataConfigChanged(this.Config);
+
+        // A host may replace Data, Config and the active record in the same change cycle.
+        // Build from the new inputs before considering selection changes on the old tree.
+        if (changes['Data'] && !changes['Data'].isFirstChange()) {
+            if (sourceChanged) this.resolveEntityInfo();
+            this.replaceInputData();
+        } else if (configChanged) {
+            if (sourceChanged) {
                 this.log('[HierarchyTree:ngOnChanges] Data config changed, triggering loadData');
                 this.loadData();
             } else {
@@ -257,8 +267,6 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
             }
         } else if (changes['ActiveRecordID'] && !changes['ActiveRecordID'].isFirstChange()) {
             this.updateActiveNodeSelection(this.ActiveRecordID);
-        } else if (changes['Data'] && !changes['Data'].isFirstChange()) {
-            this.BuildTreeFromData(this.Data || []);
         } else if (changes['FocusRecordID'] && !changes['FocusRecordID'].isFirstChange()) {
             this.SetFocusRoot(this.FocusRecordID);
         } else if (changes['ZoomLevel'] && !changes['ZoomLevel'].isFirstChange() && this.ZoomLevel !== undefined) {
@@ -353,11 +361,42 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
 
     // --- Data Loading & Tree Construction ---
 
+    private resolveEntityInfo(): void {
+        // ProviderToUse, not `new Metadata()` — this is an L1 widget, so it must read metadata
+        // from whatever provider the host bound via @Input() Provider (BaseAngularComponent
+        // falls back to the ambient one). Binding the global provider here would silently query
+        // the wrong database wherever the component is hosted against a non-default connection.
+        const configEntityLower = this.Config.EntityName.toLowerCase();
+        const configEntityStripped = this.Config.EntityName.replace(/^mj[:_\s]+/i, '').trim().toLowerCase();
+        this.entityInfo = this.ProviderToUse.Entities.find((e) => {
+            const eNameLower = e.Name.toLowerCase();
+            const eNameStripped = e.Name.replace(/^mj[:_\s]+/i, '').trim().toLowerCase();
+            return eNameLower === configEntityLower || eNameStripped === configEntityStripped;
+        }) || null;
+    }
+
+    private replaceInputData(): void {
+        // A remote response that started before the input was bound must not overwrite it.
+        this.loadGeneration++;
+        clearTimeout(this.renderTimer);
+        clearTimeout(this.fitTimer);
+        this.svgSelection?.interrupt();
+        this.Loading = false;
+        this.ErrorMessage = null;
+        this.BuildTreeFromData(this.Data ?? []);
+        if (this.SearchQuery.trim()) {
+            this.OnSearchInput();
+        } else {
+            this.RenderTree();
+        }
+    }
+
     /**
      * Loads records from the server via `RunView` using entity metadata.
      */
     public async loadData(): Promise<void> {
         if (this.isDestroyed || !this.Config?.EntityName) return;
+        const generation = ++this.loadGeneration;
         clearTimeout(this.renderTimer);
 
         this.Loading = true;
@@ -365,18 +404,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
         this.cdr?.detectChanges();
 
         try {
-            // ProviderToUse, not `new Metadata()` — this is an L1 widget, so it must read metadata
-            // from whatever provider the host bound via @Input() Provider (BaseAngularComponent
-            // falls back to the ambient one). Binding the global provider here would silently query
-            // the wrong database wherever the component is hosted against a non-default connection.
-            const configEntityLower = this.Config.EntityName.toLowerCase();
-            const configEntityStripped = this.Config.EntityName.replace(/^mj[:_\s]+/i, '').trim().toLowerCase();
-            this.entityInfo = this.ProviderToUse.Entities.find((e) => {
-                const eNameLower = e.Name.toLowerCase();
-                const eNameStripped = e.Name.replace(/^mj[:_\s]+/i, '').trim().toLowerCase();
-                return eNameLower === configEntityLower || eNameStripped === configEntityStripped;
-            }) || null;
-
+            this.resolveEntityInfo();
             const targetEntityName = this.entityInfo ? this.entityInfo.Name : this.Config.EntityName;
             this.log('[HierarchyTree:loadData] Starting load for:', targetEntityName, {
                 configuredEntity: this.Config.EntityName,
@@ -403,7 +431,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
             };
             this.log('[HierarchyTree:loadData] Calling RunView with params:', rvParams);
             const result = await rv.RunView(rvParams);
-            if (this.isDestroyed) return;
+            if (this.isDestroyed || generation !== this.loadGeneration) return;
 
             this.log('[HierarchyTree:loadData] RunView response:', {
                 success: result.Success,
@@ -421,11 +449,11 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
             const rawItems = (result.Results as Record<string, unknown>[]) || [];
             this.BuildTreeFromData(rawItems);
         } catch (err) {
-            if (this.isDestroyed) return;
+            if (this.isDestroyed || generation !== this.loadGeneration) return;
             this.ErrorMessage = err instanceof Error ? err.message : 'Error loading hierarchy tree.';
             console.error('[HierarchyTree:loadData] Error:', err);
         } finally {
-            if (!this.isDestroyed) {
+            if (!this.isDestroyed && generation === this.loadGeneration) {
                 this.Loading = false;
                 this.cdr?.detectChanges();
                 this.scheduleInitialRender();
@@ -464,6 +492,11 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     public BuildTreeFromData(items: Record<string, unknown>[]): void {
         this.nodeMap.clear();
         this.AllNodes = [];
+        this.RootNodes = [];
+        this.SelectedNode = null;
+        this.FocusedNode = null;
+        this.ShowDetailsDrawer = false;
+        this.MatchingNodeCount = 0;
 
         const parentFieldName = this.resolveParentFieldName();
         const nameFieldName = this.resolveNameFieldName();
@@ -701,7 +734,8 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
         this.log(`[HierarchyTree:renderTree] Starting render for ${activeRoots.length} active root(s):`, activeRoots.map(r => r.Name));
 
         if (activeRoots.length === 0) {
-            this.gSelection.selectAll('*').remove();
+            // Angular owns the SVG groups and node views. D3 owns only the link paths.
+            this.gSelection.selectAll('path.mj-tree-link').remove();
             return;
         }
 

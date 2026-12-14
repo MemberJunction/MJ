@@ -1,6 +1,6 @@
 import '@angular/compiler';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { ElementRef } from '@angular/core';
+import { ElementRef, SimpleChange } from '@angular/core';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { select } from 'd3';
 import { HierarchyTreeComponent } from '../lib/components/hierarchy-tree.component';
@@ -193,6 +193,58 @@ describe('HierarchyTreeComponent lifecycle', () => {
         expect(fit).toHaveBeenCalledTimes(3);
         expect(fit).toHaveBeenLastCalledWith(false, true);
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('redraws cached rows when only Data changes after an empty render', async () => {
+        tree.Data = [];
+        await tree.loadData();
+        vi.runOnlyPendingTimers();
+        const render = vi.spyOn(tree, 'RenderTree');
+        const previous = tree.Data;
+        tree.Data = [
+            { ID: 'root', Name: 'Director', ParentID: null },
+            { ID: 'child', Name: 'Manager', ParentID: 'root' }
+        ];
+
+        tree.ngOnChanges({ Data: new SimpleChange(previous, tree.Data, false) });
+        vi.runOnlyPendingTimers();
+
+        expect(tree.RootNodes[0].Children[0].Name).toBe('Manager');
+        expect(render).toHaveBeenCalledOnce();
+    });
+
+    it('keeps newly bound Data when an earlier provider request resolves', async () => {
+        const pending = tree.loadData();
+        expect(tree.Loading).toBe(true);
+
+        tree.Data = [{ ID: 'current', Name: 'Current director', ParentID: null }];
+        tree.ngOnChanges({ Data: new SimpleChange(undefined, tree.Data, false) });
+        expect(tree.Loading).toBe(false);
+
+        await pending;
+        vi.runOnlyPendingTimers();
+        expect(tree.AllNodes.map(node => node.Name)).toEqual(['Current director']);
+    });
+
+    it('clears selection and focus when the refreshed data omits the active record', async () => {
+        tree.ActiveRecordID = 'former';
+        tree.Data = [
+            { ID: 'former', Name: 'Former director', ParentID: null },
+            { ID: 'remaining', Name: 'Director', ParentID: null }
+        ];
+        await tree.loadData();
+        vi.runOnlyPendingTimers();
+        expect(tree.SelectedNode?.ID).toBe('former');
+        expect(tree.FocusedNode?.ID).toBe('former');
+
+        const previous = tree.Data;
+        tree.Data = previous.slice(1);
+        tree.ngOnChanges({ Data: new SimpleChange(previous, tree.Data, false) });
+        vi.runOnlyPendingTimers();
+
+        expect(tree.SelectedNode).toBeNull();
+        expect(tree.FocusedNode).toBeNull();
+        expect(tree.RootNodes.map(node => node.Name)).toEqual(['Director']);
     });
 
     it('cancels a pending initial render and toolbar refit when switching away', async () => {
