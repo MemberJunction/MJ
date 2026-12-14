@@ -235,6 +235,30 @@ describe('Read-only columnar normalization', () => {
         return result.Results;
     }
 
+    it('rechecks a previously native batch when metadata changes a numeric field to a date', () => {
+        let charges = 0;
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => true,
+            TryReserveNativeShape: () => { charges++; return true; },
+        });
+        const rows = [{
+            OrderDate: new Date(timestamp), DueDate: null, 'Ship Date': null, ShipDate: null,
+            Balance: 1234, ExternalRef: 890,
+        }];
+        expect(read(rows)).toBe(rows);
+        expect(charges).toBe(0);
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        expect(read(rows)).toBe(rows);
+        expect(read(rows)).toBe(rows);
+        expect(charges).toBe(1);
+
+        const changed = makeEntityInfo();
+        Object.defineProperty(changed, 'Fields', { value: [{ Name: 'Balance', TSType: EntityFieldTSType.Date }] });
+        Object.defineProperty(provider, 'Entities', { value: [changed] });
+        expect(read(rows)[0].Balance).toEqual(new Date(1234));
+        expect(rows[0].Balance).toBe(1234);
+    });
+
     it('reuses only the exact immutable batch and rechecks converted dates after setTime', () => {
         const rows = [{ ID: 'a', OrderDate: timestamp, Balance: '003' }];
         LocalCacheManager.FreezeSharedCachePayload({ results: rows });

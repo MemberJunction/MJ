@@ -3,6 +3,12 @@ import { LocalCacheManager } from './localCacheManager';
 type Row = Record<string, unknown>;
 type Rows = Row[];
 
+/** @internal Shared allowance for a shape check on a previously encoded result. */
+export interface NativeViewBudget {
+    HasEncodedView(rows: readonly object[]): boolean;
+    TryReserveNativeShape(bytes: number): boolean;
+}
+
 interface NormalizedSnapshot {
     Rows: Rows;
     Shape: string;
@@ -21,19 +27,60 @@ export class FrozenViewNormalization {
     private static snapshots = new WeakMap<Rows, NormalizedSnapshot | 'seen' | 'bypass'>();
     private static reserve?: (bytes: number, normalized: readonly object[]) => boolean;
 
+    private static native?: NativeViewBudget;
+
     /** The encoder resets this map when its shared memory allowance rotates. */
-    public static Configure(reserve?: (bytes: number, normalized: readonly object[]) => boolean): void {
+    public static Configure(
+        reserve?: (bytes: number, normalized: readonly object[]) => boolean,
+        native?: NativeViewBudget
+    ): void {
+        this.native = native;
         this.reserve = reserve;
         this.snapshots = new WeakMap();
     }
 
     public static Find(source: Rows, dateKeys: string[][], numberKeys: string[][]): Rows | undefined {
         const cached = this.snapshots.get(source);
+        if (!cached && this.native?.HasEncodedView(source)) {
+            return this.checkNativeRows(source, dateKeys, numberKeys, this.native);
+        }
         if (typeof cached === 'object' && cached.Shape === JSON.stringify([dateKeys, numberKeys]) &&
             cached.Dates.every((date, i) => Object.is(date.getTime(), cached.Timestamps[i]))) {
             return cached.Rows;
         }
         return undefined;
+    }
+
+    /** On a repeat read, prove every requested alias is already native. The
+     * result is the source itself. Date.setTime cannot make a Date need parsing,
+     * and the wire encoder still checks timestamps before reusing its bytes. */
+    private static checkNativeRows(source: Rows, dateKeys: string[][], numberKeys: string[][], budget: NativeViewBudget): Rows | undefined {
+        const shape = JSON.stringify([dateKeys, numberKeys]);
+        // Entry, two empty arrays and the UTF-16 shape. Never evict an encoding for this.
+        const bytes = 256 + 2 * shape.length;
+        if (!this.allNative(source, dateKeys.flat(), numberKeys.flat()) || !budget.TryReserveNativeShape(bytes)) {
+            this.snapshots.set(source, 'bypass');
+            return;
+        }
+        this.snapshots.set(source, { Rows: source, Shape: shape, Dates: [], Timestamps: [] });
+        return source;
+    }
+
+    private static allNative(source: Rows, dates: string[], numbers: string[]): boolean {
+        const keys = dates.concat(numbers);
+        for (let i = 0; i < source.length; i++) {
+            const slot = Object.getOwnPropertyDescriptor(source, i);
+            if (!slot || !('value' in slot)) return false;
+            const row = source[i];
+            if (!row || Object.getPrototypeOf(row) !== Object.prototype || !Object.isFrozen(row)) return false;
+            for (let j = 0; j < keys.length; j++) {
+                const cell = Object.getOwnPropertyDescriptor(row, keys[j]);
+                if (!cell || !('value' in cell)) return false;
+                const value = cell.value;
+                if (value != null && (j < dates.length ? !(value instanceof Date) : typeof value !== 'number')) return false;
+            }
+        }
+        return true;
     }
 
     public static Remember(source: Rows, rows: Rows, dateKeys: string[][], numberKeys: string[][]): void {

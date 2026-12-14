@@ -35,6 +35,18 @@ export class ColumnarMemo {
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
 
+    /** A successful view admission justifies checking its native field types once. */
+    public HasEncodedView(rows: ResultArray): boolean {
+        return typeof this.mappedEntries.get(rows) === 'object' ||
+            typeof this.entries.get(rows) === 'object' || typeof this.rowEntries?.get(rows) === 'object';
+    }
+
+    public TryReserveNativeShape(bytes: number): boolean {
+        if (this.estimatedBytes + bytes > this.budgetBytes) return false;
+        this.estimatedBytes += bytes;
+        return true;
+    }
+
     /** One process allowance covers normalized snapshots, tuples and legacy row strings.
      * Charge collected entries until rotation so no list of strong keys is needed. */
     public Reserve(bytes: number, normalized?: ResultArray): boolean {

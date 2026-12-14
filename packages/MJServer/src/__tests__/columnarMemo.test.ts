@@ -22,6 +22,24 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         await cache.Initialize(new InMemoryLocalStorageProvider(), { enabled: true, evictionSweepIntervalMs: 0 });
     });
 
+    it('only lends spare bytes to native type checks on admitted views', async () => {
+        const memo = new ColumnarMemo(1024);
+        const rows = await cacheRows([{ ID: 1 }]);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+        expect(memo.HasEncodedView(rows)).toBe(false);
+        memo.GetOrEncode(rows, encode, true);
+        expect(memo.HasEncodedView(rows)).toBe(false);
+        memo.GetOrEncode(rows, encode, true);
+        expect(memo.HasEncodedView(rows)).toBe(true);
+        expect(memo.TryReserveNativeShape(500)).toBe(true);
+        expect(memo.TryReserveNativeShape(500)).toBe(false);
+        memo.GetOrEncode(rows, encode, true);
+        expect(encode).toHaveBeenCalledTimes(2);
+        memo.Reserve(1024);
+        expect(memo.HasEncodedView(rows)).toBe(false);
+        expect(new ColumnarMemo(0).TryReserveNativeShape(1)).toBe(false);
+    });
+
     afterAll(async () => {
         ConfigureColumnarMemo(0);
         await cache.ClearAll();

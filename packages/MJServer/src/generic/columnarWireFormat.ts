@@ -99,7 +99,7 @@ export const MappedViewBody = Symbol('MappedViewBody');
 export function ConfigureColumnarMemo(budgetMiB = 0): void {
     const configureNormalization = () => {
         const memo = columnarMemo;
-        ProviderBase.ConfigureColumnarNormalization(memo ? (bytes, rows) => memo.Reserve(bytes, rows) : undefined);
+        ProviderBase.ConfigureColumnarNormalization(memo ? (bytes, rows) => memo.Reserve(bytes, rows) : undefined, memo);
     };
     columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024, configureNormalization) : undefined;
     configureNormalization();

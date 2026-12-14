@@ -1,5 +1,5 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
-import { FrozenViewNormalization } from './frozenViewNormalization';
+import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
 import { IsTransportError } from './transportError';
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
@@ -501,8 +501,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     /** @internal The server encoder supplies its per-process budget. Reconfiguration
      * drops all normalized snapshots. Without a budget, no copies are retained. */
-    public static ConfigureColumnarNormalization(reserve?: (estimatedBytes: number, normalized: readonly object[]) => boolean): void {
-        FrozenViewNormalization.Configure(reserve);
+    public static ConfigureColumnarNormalization(
+        reserve?: (estimatedBytes: number, normalized: readonly object[]) => boolean,
+        native?: NativeViewBudget
+    ): void {
+        FrozenViewNormalization.Configure(reserve, native);
     }
 
     /** When the last SUCCESSFUL refresh check's status request completed; 0 = never. */
