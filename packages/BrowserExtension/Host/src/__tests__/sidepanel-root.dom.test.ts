@@ -5043,4 +5043,67 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('clears a peer panel when shared sessions are removed', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const p = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const changed = vi.fn();
+        const message = vi.fn();
+        const sendMessage = vi.fn(async () => undefined);
+        const removeStorage = vi.fn();
+        vi.stubGlobal('chrome', {
+            storage: {
+                local: { remove: removeStorage },
+                onChanged: { addListener: changed },
+            },
+            runtime: {
+                sendMessage,
+                onMessage: { addListener: message },
+            },
+        });
+        try {
+            p['wireChromeExtensionListeners']();
+            p.IsSignedIn = true;
+            p.ActiveConversationId = 'shared';
+            p.RunPrivacyMode = 'Standard';
+            const preSignOutHydrationSeq = p['sessionHydrationSeq'];
+            const preSignOutConvLoadSeq = p['conversationLoadSeq'];
+            changed.mock.calls[0][0](
+                {
+                    mj_ext_auth_session: { oldValue: {} },
+                    mj_ext_handoff_session: { oldValue: { ConversationID: 'shared' } },
+                },
+                'local'
+            );
+            message.mock.calls[0][0]({ Type: 'MJ_EXT_SIGN_OUT' }, {}, vi.fn());
+            await Promise.resolve();
+            expect(p.IsSignedIn).toBe(false);
+            expect(p.ActiveConversationId).toBeNull();
+            expect(p.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(p['sessionHydrationSeq']).toBeGreaterThan(preSignOutHydrationSeq);
+            expect(p['conversationLoadSeq']).toBeGreaterThan(preSignOutConvLoadSeq);
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(removeStorage).not.toHaveBeenCalled();
+
+            // Also verify MJ_EXT_SIGN_OUT alone clears peer panel without rebroadcasting
+            p.IsSignedIn = true;
+            p.ActiveConversationId = 'shared-2';
+            p.RunPrivacyMode = 'Standard';
+            message.mock.calls[0][0]({ Type: 'MJ_EXT_SIGN_OUT' }, {}, vi.fn());
+            expect(p.IsSignedIn).toBe(false);
+            expect(p.ActiveConversationId).toBeNull();
+            expect(p.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(removeStorage).not.toHaveBeenCalled();
+        } finally {
+            p.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -2029,6 +2029,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private sessionHydrationSeq = 0;
   private handoffMetadataSeq = 0;
   private lastCommittedHandoffGeneration = 0;
+  private suppressedExpiredAuthToken: string | null = null;
   private conversationLoadSeq = 0;
   private inFlightConversationLoad: { AuthSeq: number; ConversationID: string; Seq: number } | null = null;
   private loadedConversationKey: string | null = null;
@@ -2771,7 +2772,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  public OnSignOut(): void {
+  private clearLocalSessionState(options?: { showSignOutToast?: boolean }): void {
     this.agentClient.StopSession();
     this.IsSignedIn = false;
     this.IsProviderReady = false;
@@ -2781,10 +2782,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ApiTokenInput = '';
     this.SignedInUserDisplay = '';
     this.SignedInUserEmail = '';
-    this.setActiveConversationSelection(null);
-    this.conversationLoadSeq += 1;
-    this.inFlightConversationLoad = null;
-    this.loadedConversationKey = null;
+    this.setActiveConversationSelection(null, { forceInvalidate: true });
     this.installedAppNames = [];
     this.dynamicContextRules = [];
     this.dynamicEntityFacets = [];
@@ -2809,19 +2807,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.DiscoveredProviders = [];
     this.clearPagePerceptionState({ keepDomainHostname: false });
     this.ActiveTabId = null;
-    const chromeApi = this.getChromeApi();
-    chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
-    if (typeof chromeApi?.runtime?.sendMessage === 'function') {
-      Promise.resolve(chromeApi.runtime.sendMessage({ Type: 'MJ_EXT_SIGN_OUT' })).catch(() => {});
-    }
     const defaultPrivacyMode: ExtensionRunPrivacyMode =
       this.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload';
     this.RunPrivacyMode = defaultPrivacyMode;
     this.browserChannel.SetRunPrivacyMode(defaultPrivacyMode);
     this.rebuildAgentAppContext();
     void this.ScanActiveTab();
-    this.showToast(`Signed out of ${this.PlatformDisplayName}.`);
+    if (options?.showSignOutToast) {
+      this.showToast(`Signed out of ${this.PlatformDisplayName}.`);
+    }
     this.cdr.markForCheck();
+  }
+
+  public OnSignOut(): void {
+    this.suppressedExpiredAuthToken = null;
+    this.clearLocalSessionState({ showSignOutToast: true });
+    const chromeApi = this.getChromeApi();
+    chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+    if (typeof chromeApi?.runtime?.sendMessage === 'function') {
+      Promise.resolve(chromeApi.runtime.sendMessage({ Type: 'MJ_EXT_SIGN_OUT' })).catch(() => {});
+    }
   }
 
   public OnOpenMjExplorer(): void {
@@ -5276,7 +5281,34 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           }
         });
       } else if (areaName === 'local') {
+        const hasAuthChange = Boolean(
+          changes && Object.prototype.hasOwnProperty.call(changes, 'mj_ext_auth_session')
+        );
+        const hasHandoffChange = Boolean(
+          changes && Object.prototype.hasOwnProperty.call(changes, 'mj_ext_handoff_session')
+        );
+        const authChange = changes?.['mj_ext_auth_session'];
         const handoffChange = changes?.['mj_ext_handoff_session'];
+        const authRemoved =
+          hasAuthChange &&
+          (authChange?.newValue === undefined || authChange?.newValue === null) &&
+          authChange?.oldValue !== undefined;
+        const handoffRemoved =
+          hasHandoffChange &&
+          (handoffChange?.newValue === undefined || handoffChange?.newValue === null) &&
+          handoffChange?.oldValue !== undefined;
+        const oldAuthToken = (authChange?.oldValue as PersistedAuthSession | undefined)?.IdToken;
+        const isSelfExpiredAuthCleanup =
+          authRemoved &&
+          !handoffRemoved &&
+          typeof oldAuthToken === 'string' &&
+          this.suppressedExpiredAuthToken === oldAuthToken;
+        if (isSelfExpiredAuthCleanup) {
+          this.suppressedExpiredAuthToken = null;
+        } else if (authRemoved || handoffRemoved) {
+          this.clearLocalSessionState();
+          return;
+        }
         const nextHandoff = handoffChange?.newValue as PersistedHandoffSession | undefined;
         if (nextHandoff && nextHandoff.AuthoritativeEventChannel !== 'MJ_EXT_HANDOFF_COMMITTED') {
           void this.applyHandoffSessionPayload(nextHandoff);
@@ -5363,6 +5395,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.notifyActiveTabNavigation(msgTabId, msgUrl);
         }
         void this.ScanActiveTab();
+        return;
+      }
+      if (message?.Type === 'MJ_EXT_SIGN_OUT') {
+        this.clearLocalSessionState();
         return;
       }
       if (message?.Type === 'MJ_EXT_HANDOFF_COMMITTED' && message.Payload) {
@@ -5646,6 +5682,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               return;
             }
           } else {
+            this.suppressedExpiredAuthToken = storedItems.auth.IdToken;
             chromeApi.storage.local.remove('mj_ext_auth_session');
           }
         }
