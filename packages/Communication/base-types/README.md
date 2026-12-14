@@ -305,13 +305,14 @@ Each is registered with `@RegisterClass(<base>, '<DriverClass>')` and named in a
 | `BaseCommunicationPrincipal` | `MJ: Communication Principals`.`DriverClass` | `ResolveEndpoints`, `ResolveJurisdiction`, `ResolveAttributes`; optional `PreProcess`, `PostProcess`, `OnActivity` |
 | `BaseCommunicationSender` | `MJ: Communication Sender Types`.`DriverClass` | Optional `ResolveTemplateContext` |
 | `BaseCommunicationSuppressionPolicy` | `MJ: Communication Suppression Policies`.`DriverClass` | `Evaluate(events, parameters, contextUser)` |
-| `BaseCommunicationConsentBridge` | Discovered dynamically via `MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge)` | `BridgeKey`, `AppliesToEntity(entityID)`, `EvaluateExternalConsent(ctx)`, `OnConsentChanged(event)` |
+| `BaseCommunicationConsentBridge` | Discovered dynamically via `MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge)` | `BridgeKey`, `AppliesToEntity(entityID, entityName?)`, `EvaluateExternalConsent(ctx, contextUser)`, `OnConsentChanged(event, contextUser)` |
 
 ### External Consent Bridges (`BaseCommunicationConsentBridge`)
 
 Applications and external connectors can integrate external consent systems without coupling MJ Core to any domain-specific schema by subclassing `BaseCommunicationConsentBridge` and registering the class with `@RegisterClass(BaseCommunicationConsentBridge, '<BridgeKey>')`:
 
 ```typescript
+import type { UserInfo } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BaseCommunicationConsentBridge,
@@ -330,11 +331,17 @@ export class MyCrmConsentBridge extends BaseCommunicationConsentBridge {
         return UUIDsEqual(entityID, MY_CONTACTS_ENTITY_ID);
     }
 
-    public async EvaluateExternalConsent(ctx: ExternalConsentEvalContext): Promise<ExternalConsentDecision> {
+    public async EvaluateExternalConsent(
+        ctx: ExternalConsentEvalContext,
+        contextUser: UserInfo,
+    ): Promise<ExternalConsentDecision> {
         return { State: 'Unknown' };
     }
 
-    public async OnConsentChanged(event: ConsentChangeEvent): Promise<void> {
+    public async OnConsentChanged(
+        event: ConsentChangeEvent,
+        contextUser: UserInfo,
+    ): Promise<void> {
         // Propagate MJ consent updates to the external store
     }
 }

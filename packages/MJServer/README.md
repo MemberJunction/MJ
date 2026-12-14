@@ -919,7 +919,7 @@ app.use(ApiRoute('/comms'), CreateCommsWebhookHandler({
 `CommsWebhookHandlerOptions` also lets a host replace how the webhook key is resolved, how activity is
 published, how tokens are verified and how preference data is loaded and saved; each has TSDoc. To mount
 only the pluggable provider webhook router independently (always under `ApiRoute('/comms/webhooks')`), use
-`MountCommsWebhookRouter(app, options)` or `CommsWebhookRouter.Mount(app, options)`.
+`MountCommsWebhookRouter(app, options)` or `new CommsWebhookRouter(options).Mount(app)`.
 
 ### Work-queue handlers
 

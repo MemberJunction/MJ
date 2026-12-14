@@ -202,14 +202,15 @@ export function DiscoverConsentBridges(
     return [];
   }
 
-  const seenKeys = new Set<string>();
+  const seenRegKeys = new Set<string>();
+  const seenBridgeKeys = new Set<string>();
   const bridges: BaseCommunicationConsentBridge[] = [];
   for (const reg of registrations) {
     const regKey = reg.Key?.trim();
     if (!regKey) continue;
     const normalizedRegKey = regKey.toLowerCase();
-    if (seenKeys.has(normalizedRegKey)) continue;
-    seenKeys.add(normalizedRegKey);
+    if (seenRegKeys.has(normalizedRegKey)) continue;
+    seenRegKeys.add(normalizedRegKey);
 
     const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
       BaseCommunicationConsentBridge,
@@ -220,6 +221,9 @@ export function DiscoverConsentBridges(
     }
     const bridgeKey = instance.BridgeKey?.trim();
     if (!bridgeKey) continue;
+    const normalizedBridgeKey = bridgeKey.toLowerCase();
+    if (seenBridgeKeys.has(normalizedBridgeKey)) continue;
+    seenBridgeKeys.add(normalizedBridgeKey);
     if (entityID && !instance.AppliesToEntity(entityID, entityName)) {
       continue;
     }

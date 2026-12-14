@@ -219,7 +219,7 @@ deployment requirements and the extension points; this section is the package's 
 | `PrincipalRecordKey`, `NormalizeEndpointAddress`, `ComputeEndpointHash` | Keys, address normalization and the endpoint hash |
 | `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows, consent bridge fan-out; `EraseEndpointPII()` |
 | `SuppressionListService` | Non-destructive delta sync of `MJ: Lists` members into `MJ: Communication Suppressions` strictly scoped by `CommunicationSuppressionListID` |
-| `SendToAudience`, `SendAudienceParams`, `SendAudienceResult` | Audience-level send helper with `ExcludeSources`, `PerRecipientCorrelation`, and `PreviewOnly` dry-run estimation |
+| `SendToAudience`, `SendAudienceParams`, `SendToAudienceResult` | Audience-level send helper with `ExcludeSources`, `PerRecipientCorrelation`, and `PreviewOnly` dry-run estimation |
 | `InitiateDoubleOptIn`, `RecordPublicConsent`, `BulkImportConsent`, `SyncExternalConsent`, `DiscoverConsentBridges`, `EvaluateConsentBridges`, `NotifyConsentBridges` | Consent lifecycle APIs and dynamic `BaseCommunicationConsentBridge` ClassFactory orchestration |
 | `SoftBounceThresholdPolicy` | Built-in suppression policy |
 | `ComputeTrackingSignature`, `VerifyTrackingSignature`, `RewriteLinksForTracking`, `InjectOpenPixel`, `ComputeProtectedElementsHash` | Tracking and integrity helpers |
