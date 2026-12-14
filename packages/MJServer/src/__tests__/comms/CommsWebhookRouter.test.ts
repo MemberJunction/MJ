@@ -278,4 +278,51 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             },
         );
     });
+
+    it('fails closed with 401 when dynamic ParseNotification throws and returns 500 when a custom adapter throws', async () => {
+        const throwingAdapter: CommsWebhookProviderAdapter = {
+            ProviderKey: 'broken-adapter',
+            HandleWebhook: async () => {
+                throw new Error('Unexpected adapter failure');
+            },
+        };
+        const throwingProvider = {
+            ParseNotification: async () => {
+                throw new Error('Malformed signature payload');
+            },
+        };
+
+        await withMountedApp(
+            (app) => {
+                MountCommsWebhookRouter(app, {
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    Providers: [throwingAdapter],
+                    ResolveDynamicProvider: async (key) =>
+                        key === 'throwing-provider'
+                            ? {
+                                  CommunicationProviderID: 'prov-throw-1',
+                                  ProviderInstance: throwingProvider as never,
+                              }
+                            : null,
+                });
+            },
+            async (baseUrl) => {
+                const parseErrRes = await fetch(`${baseUrl}/comms/webhooks/throwing-provider`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event: 'bounce' }),
+                });
+                expect(parseErrRes.status).toBe(401);
+                expect(published).toHaveLength(0);
+
+                const adapterErrRes = await fetch(`${baseUrl}/comms/webhooks/broken-adapter`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event: 'bounce' }),
+                });
+                expect(adapterErrRes.status).toBe(500);
+                expect(published).toHaveLength(0);
+            },
+        );
+    });
 });

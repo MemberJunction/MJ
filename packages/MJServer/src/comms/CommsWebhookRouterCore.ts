@@ -13,6 +13,7 @@ import { LogError } from '@memberjunction/core';
 import {
     BaseCommunicationProvider,
     type NormalizedActivityEvent,
+    type ParseNotificationResult,
     type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
@@ -181,15 +182,22 @@ export class CommsWebhookRouterCore {
             ResolveWebhookKey: this.Options.ResolveWebhookKey ?? (async () => process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID),
         };
 
-        const adapter = this.adapters.get(normalizedKey);
-        if (adapter) {
-            const response = await adapter.HandleWebhook(ctx);
-            sendDispatchResponse(res, response);
-            return;
-        }
+        try {
+            const adapter = this.adapters.get(normalizedKey);
+            if (adapter) {
+                const response = await adapter.HandleWebhook(ctx);
+                sendDispatchResponse(res, response);
+                return;
+            }
 
-        const dynamicResult = await this.handleDynamicProvider(ctx);
-        sendDispatchResponse(res, dynamicResult);
+            const dynamicResult = await this.handleDynamicProvider(ctx);
+            sendDispatchResponse(res, dynamicResult);
+        } catch (ex) {
+            LogError(`[CommsWebhookRouter] Unhandled error processing '${normalizedKey}' webhook: ${ex instanceof Error ? ex.message : String(ex)}`);
+            if (!res.headersSent) {
+                res.status(500).json({ error: 'Internal webhook processing error' });
+            }
+        }
     }
 
     private async handleDynamicProvider(ctx: CommsWebhookRequestContext): Promise<CommsWebhookDispatchResponse> {
@@ -206,14 +214,20 @@ export class CommsWebhookRouterCore {
             return { Status: 404, Body: { error: `Unknown webhook provider '${ctx.ProviderKey}'` } };
         }
 
-        const parsed = await resolved.ProviderInstance.ParseNotification(
-            {
-                RawBody: ctx.RawBody.toString('utf8'),
-                Headers: ctx.Headers,
-                QueryParams: ctx.QueryParams,
-            },
-            resolved.Credentials,
-        );
+        let parsed: ParseNotificationResult;
+        try {
+            parsed = await resolved.ProviderInstance.ParseNotification(
+                {
+                    RawBody: ctx.RawBody.toString('utf8'),
+                    Headers: ctx.Headers,
+                    QueryParams: ctx.QueryParams,
+                },
+                resolved.Credentials,
+            );
+        } catch (ex) {
+            LogError(`[CommsWebhookRouter] Provider '${ctx.ProviderKey}' ParseNotification threw: ${ex instanceof Error ? ex.message : String(ex)}`);
+            return { Status: 401, Body: { error: 'Webhook signature verification failed' } };
+        }
 
         if (parsed.Handshake) {
             return {
