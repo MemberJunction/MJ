@@ -550,6 +550,28 @@ describe('dependency security in this repository', () => {
         expect(config.extends).toContain('local>MemberJunction/MJ//renovate/default');
     });
 
+    it('lets Renovate update an npm lockfile only where npm waits for release age', () => {
+        // Every package-lock.json here sits outside the pnpm workspace, so the wait in
+        // pnpm-workspace.yaml does not reach it. Renovate must either skip the directory or find
+        // `min-release-age` in an .npmrc beside the lockfile; otherwise the gate holds every
+        // pull request that touches it.
+        const config = JSON.parse(readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8'));
+        const escape = (text) => text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+        const ignored = config.ignorePaths.map(
+            (glob) => new RegExp(`^${glob.split('**/').map((part) => part.split('**').map(escape).join('.*')).join('(?:.*/)?')}$`),
+        );
+        const listed = spawnSync('git', ['ls-files', '--', '*package-lock.json'], { cwd: REPO_ROOT, encoding: 'utf8' });
+        expect(listed.status, listed.stderr).toBe(0);
+        const updated = listed.stdout.split('\n').filter((file) => /(^|\/)package-lock\.json$/.test(file) && !ignored.some((re) => re.test(file)));
+        expect(updated).toEqual(['docs-site/package-lock.json']);
+        for (const lock of updated) {
+            const npmrc = join(REPO_ROOT, dirname(lock), '.npmrc');
+            expect(existsSync(npmrc) && hasReleaseAgeWait(readFileSync(npmrc, 'utf8'), npmrc), `${lock} needs min-release-age in an .npmrc beside it`).toBe(true);
+        }
+        // npm before 11.10 ignores `min-release-age`, so the gate would pass on a wait nobody enforced.
+        expect(config.constraints?.npm).toBe('>=11.10.0');
+    });
+
     it('runs the tool from both workflows, by the path that exists', () => {
         for (const name of ['dependency-security.yml', 'dependency-pr-gate.yml']) {
             const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', name), 'utf8');

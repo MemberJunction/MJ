@@ -3,11 +3,15 @@
   "description": [
     "MJ follows the shared policy in renovate/default.json; see guides/DEPENDENCY_SECURITY_GUIDE.md.",
     "github-actions is off here only because Dependabot already keeps this repository's Actions current (.github/dependabot.yml). Turn it on and drop Dependabot's github-actions block together, never both.",
-    "ignorePaths is not merged with the inherited value, so the config:recommended defaults are restated before MJ's own entries."
+    "ignorePaths is not merged with the inherited value, so the config:recommended defaults are restated before MJ's own entries.",
+    "Every package-lock.json in this repository sits outside the pnpm workspace. Renovate updates one only where an .npmrc beside it sets min-release-age (docs-site); the rest are ignored here. constraints.npm keeps Renovate on an npm that enforces that setting: 11.10 is the first, and older versions ignore it."
   ],
   "extends": ["local>MemberJunction/MJ//renovate/default"],
   "github-actions": {
     "enabled": false
+  },
+  "constraints": {
+    "npm": ">=11.10.0"
   },
   "ignorePaths": [
     "**/node_modules/**",
@@ -19,6 +23,7 @@
     "**/tests/**",
     "**/__fixtures__/**",
     "Demos/**",
-    "experiments/**"
+    "experiments/**",
+    "packages/React/test-harness/react-test-example/**"
   ]
 }

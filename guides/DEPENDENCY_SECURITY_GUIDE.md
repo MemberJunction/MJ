@@ -47,7 +47,7 @@ nothing a customer runs.
 | Shared Renovate policy | [`renovate/default.json`](../renovate/default.json) | One policy for every repository. Each repository extends it with one line. |
 | MJ's Renovate config | [`renovate.json`](../renovate.json) | Extends the policy. Actions stay with Dependabot here. |
 | Renovate runner | [`.github/workflows/renovate.yml`](../.github/workflows/renovate.yml) | Runs Renovate self-hosted on GitHub Actions using a dedicated GitHub App token (avoids Mend's 3 GB hosted memory cap). Reusable. |
-| Release-age wait | [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) `minimumReleaseAge` | No version resolves until it has been public for three days. |
+| Release-age wait | [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) `minimumReleaseAge` | No version resolves until it has been public for three days. [`docs-site/.npmrc`](../docs-site/.npmrc) sets the same wait for the docs site, which installs with npm outside the workspace. |
 | Weekly report | [`.github/workflows/dependency-security.yml`](../.github/workflows/dependency-security.yml) | Audit → one row per package → one issue, updated each Monday. Reusable. |
 | Dependency PR gate | [`.github/workflows/dependency-pr-gate.yml`](../.github/workflows/dependency-pr-gate.yml) | Decides whether a Renovate PR may merge itself. Reusable. |
 | The tool behind both | [`.github/scripts/dependency-security.mjs`](../.github/scripts/dependency-security.mjs) | No dependencies. Its header documents every rule and exit code. |
@@ -170,7 +170,7 @@ One pull request per repository, cut from `next`:
        - '@askskip/*'
      ```
      `bizapps-collaboration` and `bizapps-community` already carry exclude lists for exact MJ edge versions, but set no wait.
-   - npm: `min-release-age=3` in `.npmrc` works only on an npm version that supports it (npm 12 documents it). Until then, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
+   - npm: `min-release-age=3` in `.npmrc`. npm 11.10 or later enforces it; older versions ignore it with a warning, so also set `"constraints": { "npm": ">=11.10.0" }` in `renovate.json`, as MJ does for `docs-site`. Without the `.npmrc` line, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
 3. **Caller workflows**, `.github/workflows/dependency-security.yml` and `.github/workflows/renovate.yml`:
    ```yaml
    # .github/workflows/dependency-security.yml
