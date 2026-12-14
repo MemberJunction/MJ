@@ -42,6 +42,10 @@ export default class AppUpgrade extends Command {
       description: 'Skip interactive prompts; post-upgrade hooks use environment variables / defaults (for CI/headless upgrades)',
       default: false,
     }),
+    'allow-disabled': Flags.boolean({
+      description: 'Exit 0 even when package installation fails and leaves the app Disabled',
+      default: false,
+    }),
     'dependencies-from-head': Flags.string({
       description:
         "For development: read the dependencies of this installed app from its repository's default branch, instead of those recorded for its installed version. Repeat for more apps, or give 'all'",
@@ -76,7 +80,18 @@ export default class AppUpgrade extends Command {
       );
 
       if (result.Success) {
-        spinner.succeed(chalk.green(`Upgraded ${result.AppName} to v${result.Version}`));
+        const leftDisabled = result.Status === 'Disabled';
+        if (leftDisabled) {
+          const label = `Upgraded ${result.AppName} to v${result.Version} (status: Disabled — package install failed)`;
+          if (flags['allow-disabled']) {
+            spinner.warn(chalk.yellow(label));
+          } else {
+            spinner.fail(chalk.red(label));
+            failed = true;
+          }
+        } else {
+          spinner.succeed(chalk.green(`Upgraded ${result.AppName} to v${result.Version}`));
+        }
         // The app's migrations granted its roles in SQL, which neither builds field-security rows nor
         // compiles native RLS predicates. Do it before the cache clear so the clear covers these writes.
         await ReconcileDerivedSecurityAfterAppChange('mj app upgrade', {

@@ -4,14 +4,16 @@
  * `CodeGen_Run_*.sql` (#7579).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { EntityInfo, Metadata, UserInfo } from '@memberjunction/core';
+import { Metadata, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { GetDialect } from '@memberjunction/sql-dialect';
+import fs from 'node:fs';
 
 const state = vi.hoisted(() => ({
     config: {
         mjCoreSchema: '__mj',
         includeSchemas: [] as string[],
         excludeSchemas: [] as string[],
+        additionalSchemaInfo: '/tmp/fake-additional-schema-info.json',
     },
     softPKFKConfig: null as Record<string, unknown> | null,
 }));
@@ -31,6 +33,7 @@ vi.mock('../Config/config', async (importOriginal) => {
 
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
+import { AdvancedGeneration } from '../Misc/advanced_generation';
 import type { CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 
 class ScopedMetadataHarness extends ManageMetadataBase {
@@ -40,11 +43,20 @@ class ScopedMetadataHarness extends ManageMetadataBase {
     public VirtualEntityRows: Array<Record<string, unknown>> = [];
     public ExternalEntityRows: Array<Record<string, unknown>> = [];
     public QueriedSchemas: string[] = [];
+    public AppliedOrganicKeyOwners: string[] = [];
+    public DecoratedVirtualEntities: string[] = [];
+    public NullabilityFixCalls: Array<{ coreSchema: string; excludeSchemas: string[] | undefined }> = [];
 
     protected override get dbProvider() {
         return {
             Dialect: GetDialect('postgresql'),
+            NeedsVirtualFieldNullabilityFix: true,
             getViewExistsSQL: () => 'SELECT 1',
+            callRoutineSQL: () => 'SELECT 1',
+            getFixVirtualFieldNullabilitySQL: (coreSchema: string, excludeSchemas?: string[]) => {
+                this.NullabilityFixCalls.push({ coreSchema, excludeSchemas });
+                return '';
+            },
         } as unknown as ManageMetadataBase['dbProvider'];
     }
 
@@ -127,7 +139,77 @@ class ScopedMetadataHarness extends ManageMetadataBase {
         return tables.length;
     }
 
+    protected override async loadEntityRefsForRetraction(_pool: CodeGenConnection) {
+        return [
+            { ID: 'ent-mj-user', Name: 'MJ: Users', SchemaName: '__mj', BaseTable: 'User' },
+            { ID: 'ent-app-item', Name: 'App: Items', SchemaName: 'app_openapp', BaseTable: 'Item' },
+        ];
+    }
+
+    protected override async loadOrganicKeyRows(_pool: CodeGenConnection) {
+        return [];
+    }
+
+    protected override async loadOrganicKeyRelatedRows(_pool: CodeGenConnection) {
+        return [];
+    }
+
+    protected override async applyOrganicKey(
+        _pool: CodeGenConnection,
+        _entities: unknown,
+        tableConfig: { SchemaName: string; TableName: string },
+    ): Promise<'created' | 'updated' | 'unchanged' | 'failed'> {
+        this.AppliedOrganicKeyOwners.push(`${tableConfig.SchemaName}.${tableConfig.TableName}`);
+        return 'created';
+    }
+
+    protected override async decorateSingleVirtualEntityWithLLM(
+        _pool: CodeGenConnection,
+        entity: EntityInfo,
+    ): Promise<'decorated' | 'skipped'> {
+        this.DecoratedVirtualEntities.push(`${entity.SchemaName}.${entity.Name}`);
+        return 'decorated';
+    }
+
+    protected override async createNewEntityFieldsFromSchema(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async updateExistingEntityFieldsFromSchema(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async syncEntityUniqueKeys(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async syncEntityIndexes(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async createEntityFieldValuesFromConstraints(): Promise<boolean> {
+        return true;
+    }
+
+    protected override async updateEntityFieldValuesFromConstraints(): Promise<boolean> {
+        return true;
+    }
+
     // Expose protected methods for direct unit testing.
+    public RunProcessOrganicKeyConfig(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { processOrganicKeyConfig: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; createdCount: number }> })
+            .processOrganicKeyConfig(pool, excludeSchemas);
+    }
+
+    public RunApplySoftPKFKConfig(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { applySoftPKFKConfig: (p: CodeGenConnection, e?: string[]) => Promise<boolean> })
+            .applySoftPKFKConfig(pool, excludeSchemas);
+    }
+
+    public RunDecorateVirtualEntitiesWithLLM(pool: CodeGenConnection, user: UserInfo, excludeSchemas?: string[]) {
+        return (this as unknown as { decorateVirtualEntitiesWithLLM: (p: CodeGenConnection, u: UserInfo, e?: string[]) => Promise<void> })
+            .decorateVirtualEntitiesWithLLM(pool, user, excludeSchemas);
+    }
     public RunManageVirtualEntities(pool: CodeGenConnection, excludeSchemas?: string[]) {
         return (this as unknown as { manageVirtualEntities: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; anyUpdates: boolean }> })
             .manageVirtualEntities(pool, excludeSchemas);
@@ -281,5 +363,66 @@ describe('Schema scope enforcement in ManageMetadataBase (#7579)', () => {
 
         const unscopedSQL = provider.getFixVirtualFieldNullabilitySQL('__mj', []);
         expect(unscopedSQL).not.toContain('NOT IN');
+    });
+
+    it('processOrganicKeyConfig skips organic keys on schemas outside scope', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+            __mj: [{ TableName: 'User', OrganicKeys: [{ Name: 'Email', MatchFieldNames: ['Email'], RelatedEntities: [] }] }],
+            app_openapp: [{ TableName: 'Item', OrganicKeys: [{ Name: 'Code', MatchFieldNames: ['Code'], RelatedEntities: [] }] }],
+        } as never);
+
+        const result = await harness.RunProcessOrganicKeyConfig(dummyPool, state.config.excludeSchemas);
+
+        expect(result.success).toBe(true);
+        expect(result.createdCount).toBe(1);
+        expect(harness.AppliedOrganicKeyOwners).toEqual(['app_openapp.Item']);
+    });
+
+    it('applySoftPKFKConfig filters out tables on schemas outside scope before applying soft keys', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+        vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+            __mj: [{ TableName: 'User', PrimaryKey: [{ FieldName: 'ID' }] }],
+            app_openapp: [{ TableName: 'Item', PrimaryKey: [{ FieldName: 'ID' }] }],
+        } as never);
+
+        const ok = await harness.RunApplySoftPKFKConfig(dummyPool, state.config.excludeSchemas);
+
+        expect(ok).toBe(true);
+        expect(harness.AppliedSoftKeyTables).toEqual([{ SchemaName: 'app_openapp', TableName: 'Item' }]);
+    });
+
+    it('decorateVirtualEntitiesWithLLM skips virtual entities on schemas outside scope', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(AdvancedGeneration.prototype, 'featureEnabled').mockReturnValue(true);
+        vi.spyOn(Metadata.prototype, 'Entities', 'get').mockReturnValue([
+            { Name: 'MJ: Latest Feature Values', SchemaName: '__mj', VirtualEntity: true, PrimaryKeys: [] },
+            { Name: 'App: Summary View', SchemaName: 'app_openapp', VirtualEntity: true, PrimaryKeys: [] },
+        ] as unknown as EntityInfo[]);
+
+        await harness.RunDecorateVirtualEntitiesWithLLM(dummyPool, dummyUser, state.config.excludeSchemas);
+
+        expect(harness.DecoratedVirtualEntities).toEqual(['app_openapp.App: Summary View']);
+    });
+
+    it('ManageEntityFields forwards excludeSchemas to dbProvider.getFixVirtualFieldNullabilitySQL', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(Metadata.prototype, 'Refresh').mockResolvedValue(true);
+        vi.spyOn(Metadata.prototype, 'Entities', 'get').mockReturnValue([]);
+
+        await harness.ManageEntityFields(
+            dummyPool,
+            state.config.excludeSchemas,
+            true,  // skipCreatedAtUpdatedAtDeletedAtFieldValidation
+            true,  // skipEntityFieldValues
+            dummyUser,
+            true,  // skipAdvancedGeneration
+            true,  // skipDeleteUnneededFields
+        );
+
+        expect(harness.NullabilityFixCalls).toEqual([
+            { coreSchema: '__mj', excludeSchemas: ['__mj', 'dbo'] },
+        ]);
     });
 });

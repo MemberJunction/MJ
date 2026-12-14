@@ -17,10 +17,22 @@ let nextInstallResult: AppOperationResult = {
     Summary: 'App installed but left DISABLED — npm install failed.',
 };
 
+let nextUpgradeResult: AppOperationResult = {
+    Success: true,
+    Action: 'Upgrade',
+    AppName: 'acme-app',
+    Version: '2.0.0',
+    DurationSeconds: 1,
+    Status: 'Disabled',
+    PackageInstallFailed: true,
+    Summary: 'App upgraded but left DISABLED — npm install failed.',
+};
+
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: vi.fn(async () => nextInstallResult),
     InstallAppPackages: vi.fn(async () => nextInstallResult),
+    UpgradeApp: vi.fn(async () => nextUpgradeResult),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
@@ -90,6 +102,54 @@ describe('mj app install — Disabled exit behavior (#7577)', () => {
         const { default: AppInstall } = await import('../commands/app/install.js');
         await expect(
             AppInstall.run(['https://github.com/Acme/App', '--non-interactive'], packageRoot)
+        ).resolves.toBeUndefined();
+    }, 60_000);
+});
+
+describe('mj app upgrade — Disabled exit behavior', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        nextUpgradeResult = {
+            Success: true,
+            Action: 'Upgrade',
+            AppName: 'acme-app',
+            Version: '2.0.0',
+            DurationSeconds: 1,
+            Status: 'Disabled',
+            PackageInstallFailed: true,
+            Summary: 'App upgraded but left DISABLED — npm install failed.',
+        };
+    });
+
+    it('exits 1 by default when package install fails during upgrade and leaves the app Disabled', async () => {
+        const { default: AppUpgrade } = await import('../commands/app/upgrade.js');
+        const result = await runAndCatch(() =>
+            AppUpgrade.run(['acme-app', '--non-interactive'], packageRoot)
+        );
+        expect(result.exit).toBe(1);
+        expect(result.message).toBe('EEXIT: 1');
+    }, 60_000);
+
+    it('exits 0 when --allow-disabled is explicitly passed to mj app upgrade', async () => {
+        const { default: AppUpgrade } = await import('../commands/app/upgrade.js');
+        await expect(
+            AppUpgrade.run(['acme-app', '--non-interactive', '--allow-disabled'], packageRoot)
+        ).resolves.toBeUndefined();
+    }, 60_000);
+
+    it('exits 0 when the upgraded app finishes Active', async () => {
+        nextUpgradeResult = {
+            Success: true,
+            Action: 'Upgrade',
+            AppName: 'acme-app',
+            Version: '2.0.0',
+            DurationSeconds: 1,
+            Status: 'Active',
+            Summary: 'App upgraded successfully.',
+        };
+        const { default: AppUpgrade } = await import('../commands/app/upgrade.js');
+        await expect(
+            AppUpgrade.run(['acme-app', '--non-interactive'], packageRoot)
         ).resolves.toBeUndefined();
     }, 60_000);
 });

@@ -145,6 +145,12 @@ describe('Computed / GENERATED columns excluded from CRUD SQL (#7578)', () => {
             const sql = BuildMetadataSupportObjectsSQL('__mj');
             expect(sql).toMatch(/new_is_computed.*THEN\s+FALSE/i);
         });
+
+        it('marks PostgreSQL generated columns as IsVirtual=1 alongside IsComputed=1 in vwSQLColumnsAndEntityFields', () => {
+            const sql = BuildMetadataSupportObjectsSQL('__mj');
+            const view = sql.slice(sql.indexOf('CREATE VIEW __mj."vwSQLColumnsAndEntityFields"'));
+            expect(view).toContain(`CASE WHEN bt_a.attnum IS NULL OR COALESCE(bt_a.attgenerated, '') <> '' THEN 1 ELSE 0 END AS "IsVirtual"`);
+        });
     });
 
     describe('SQLServerCodeGenProvider', () => {

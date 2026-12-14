@@ -151,6 +151,49 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     expect(eifByIndexDel).toBeLessThan(eiDel);
     expect(entityDel).toBeGreaterThan(Math.max(efDel, eiDel));
   });
+
+  it('clears paired CHECK-constrained columns together on nullable Entity unlink (Conversation, AIAgentSession, RubricEvaluation, etc.)', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Conversation', childCol: 'LinkedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'AIAgentSession', childCol: 'LinkedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'RubricEvaluation', childCol: 'ContextEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'FieldSuggestion', childCol: 'EvidenceEntityID', childNullable: true },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    const convSql = statements.find((s) => s.includes(`UPDATE ${q('Conversation')}`));
+    expect(convSql).toBeDefined();
+    expect(convSql).toContain(`${col('LinkedEntityID')} = NULL`);
+    expect(convSql).toContain(`${col('LinkedRecordID')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorType')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorKey')} = NULL`);
+    expect(convSql).toContain(`${col('AnchorMetadata')} = NULL`);
+
+    const sessionSql = statements.find((s) => s.includes(`UPDATE ${q('AIAgentSession')}`));
+    expect(sessionSql).toContain(`${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
+
+    const rubricSql = statements.find((s) => s.includes(`UPDATE ${q('RubricEvaluation')}`));
+    expect(rubricSql).toContain(`${col('ContextEntityID')} = NULL, ${col('ContextRecordID')} = NULL`);
+
+    const suggestionSql = statements.find((s) => s.includes(`UPDATE ${q('FieldSuggestion')}`));
+    expect(suggestionSql).toContain(`${col('EvidenceEntityID')} = NULL, ${col('EvidenceRecordID')} = NULL, ${col('EvidencePassageRef')} = NULL`);
+  });
+
+  it('omits companion columns absent from existingTableColumns so older MJ schemas stay compatible', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Conversation', childCol: 'LinkedEntityID', childNullable: true },
+    ];
+    const existingColumns = new Map<string, ReadonlySet<string>>([
+      ['Conversation', new Set(['ID', 'LinkedEntityID', 'LinkedRecordID'])],
+    ]);
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT, existingColumns);
+
+    const convSql = statements.find((s) => s.includes(`UPDATE ${q('Conversation')}`));
+    expect(convSql).toContain(`${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
+    expect(convSql).not.toContain('AnchorType');
+    expect(convSql).not.toContain('AnchorKey');
+    expect(convSql).not.toContain('AnchorMetadata');
+  });
 });
 
 describe('buildRootDoomedPredicate — dialect-quoted, case-insensitive', () => {

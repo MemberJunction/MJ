@@ -69,6 +69,44 @@ const DELETE_ON_NULLABLE_FK: ReadonlySet<string> = new Set([
   'EntityField.EntityIndexField.EntityFieldID',
 ]);
 
+/**
+ * Companion columns that must be cleared alongside a nullable FK column on unlink to satisfy
+ * table-level CHECK constraints (e.g. `CK_Conversation_LinkBinding`, `CK_AIAgentSession_LinkBinding`,
+ * `CK_RubricEvaluation_ContextPair`). Mirrors `spDeleteEntityWithCoreDependencies`.
+ */
+const PAIRED_NULL_COLUMNS_ON_UNLINK: Readonly<Record<string, readonly string[]>> = {
+  'Entity.AIAgentLearningCycleProposal.AppliedEntityID': ['AppliedRecordID'],
+  'Entity.AIAgentSession.LinkedEntityID': ['LinkedRecordID'],
+  'Entity.Artifact.DelegateEntityID': ['DelegateRecordID'],
+  'Entity.CommunicationLog.EntityID': ['RecordID'],
+  'Entity.Conversation.LinkedEntityID': ['LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata'],
+  'Entity.ConversationDetail.SourceEntityID': ['SourceRecordID'],
+  'Entity.FieldSuggestion.EvidenceEntityID': ['EvidenceRecordID', 'EvidencePassageRef'],
+  'Entity.NotetakerSession.HostEntityID': ['HostRecordID'],
+  'Entity.NotetakerSessionParticipant.ParticipantEntityID': ['ParticipantRecordID'],
+  'Entity.RubricEvaluation.ContextEntityID': ['ContextRecordID'],
+  'Entity.Transcript.HostEntityID': ['HostRecordID'],
+  'Entity.TranscriptSegment.SpeakerEntityID': ['SpeakerRecordID'],
+  'Entity.WorkActivity.SourceEntityID': ['SourceRecordID'],
+};
+
+function resolveColumnsToNull(
+  parentTable: string,
+  edge: FkEdge,
+  existingTableColumns?: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] {
+  const companions = PAIRED_NULL_COLUMNS_ON_UNLINK[`${parentTable}.${edge.childTable}.${edge.childCol}`] ?? [];
+  if (companions.length === 0) {
+    return [edge.childCol];
+  }
+  const tableCols = existingTableColumns?.get(edge.childTable)
+    ?? existingTableColumns?.get(edge.childTable.toLowerCase());
+  const validCompanions = tableCols
+    ? companions.filter((c) => tableCols.has(c) || tableCols.has(c.toLowerCase()))
+    : companions;
+  return [edge.childCol, ...validCompanions];
+}
+
 function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
   if (!edge.childNullable) {
     return true;
@@ -91,12 +129,14 @@ function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
  * @param dialect the provider's {@link SQLDialect}, used to quote identifiers (`[x]` vs. `"x"`)
  * @param mjSchema the MJ core schema name (e.g. `__mj`)
  * @param rootDoomedPredicate the predicate selecting the doomed `Entity` rows (already dialect-quoted)
+ * @param existingTableColumns optional table -> column-name lookup used to omit paired companion columns that do not exist on older MJ schemas
  */
 export function BuildEntityTeardownPlan(
   fkEdges: FkEdge[],
   dialect: SQLDialect,
   mjSchema: string,
   rootDoomedPredicate: string,
+  existingTableColumns?: ReadonlyMap<string, ReadonlySet<string>>,
 ): TeardownPlan {
   const byParent = new Map<string, FkEdge[]>();
   for (const e of fkEdges) {
@@ -124,7 +164,10 @@ export function BuildEntityTeardownPlan(
     );
     for (const c of children) {
       const where = `${col(c.childCol)} IN (SELECT ${col(c.parentRefCol)} FROM ${q(parentTable)} WHERE ${parentDoomed})`;
-      const setNull = `UPDATE ${q(c.childTable)} SET ${col(c.childCol)} = NULL WHERE ${where}`;
+      const setNullCols = resolveColumnsToNull(parentTable, c, existingTableColumns)
+        .map((name) => `${col(name)} = NULL`)
+        .join(', ');
+      const setNull = `UPDATE ${q(c.childTable)} SET ${setNullCols} WHERE ${where}`;
       const del = `DELETE FROM ${q(c.childTable)} WHERE ${where}`;
       const deleteEdge = shouldDeleteChildEdge(parentTable, c);
       if (c.childTable === parentTable) {
@@ -308,6 +351,42 @@ export async function ExecTeardownBatch(
 }
 
 /**
+ * Enumerates table -> column names in `mjSchema` via `information_schema.columns` so
+ * paired-column unlink updates only reference columns that exist on the target database.
+ */
+async function enumerateSchemaTableColumns(
+  dbProvider: DatabaseProviderBase,
+  mjSchema: string,
+): Promise<Map<string, Set<string>> | undefined> {
+  try {
+    const schemaLiteral = dbProvider.Dialect.QuoteStringLiteral(mjSchema);
+    const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE LOWER(table_schema) = LOWER(${schemaLiteral})`,
+      undefined,
+      { description: 'OpenApp enumerate schema columns for teardown' },
+      dbProvider.CurrentUser,
+    );
+    const map = new Map<string, Set<string>>();
+    for (const r of rows ?? []) {
+      const table = String(r.table_name ?? r.TABLE_NAME ?? '');
+      const column = String(r.column_name ?? r.COLUMN_NAME ?? '');
+      if (!table || !column) continue;
+      let cols = map.get(table);
+      if (!cols) {
+        cols = new Set<string>();
+        map.set(table, cols);
+        map.set(table.toLowerCase(), cols);
+      }
+      cols.add(column);
+      cols.add(column.toLowerCase());
+    }
+    return map.size > 0 ? map : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Orchestrates the full FK-graph teardown for the doomed entities of a schema:
  * enumerate the live FK graph → build the plan → surface any warnings → dry-run report →
  * execute the atomic batch. Runs on SQL Server or PostgreSQL (dialect-driven).
@@ -327,7 +406,8 @@ export async function RunFkGraphTeardown(
 ): Promise<void> {
   const dialect = dbProvider.Dialect;
   const fkEdges = await EnumerateMjEntityFkGraph(dbProvider, mjSchema, callbacks);
-  const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate);
+  const existingTableColumns = await enumerateSchemaTableColumns(dbProvider, mjSchema);
+  const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate, existingTableColumns);
   for (const w of planned.warnings) callbacks?.OnWarn?.('Metadata', `Teardown: ${w}`);
   await ReportTeardownPlan(dbProvider, dialect, mjSchema, planned.plan, callbacks);
   await ExecTeardownBatch(dbProvider, dialect, planned.statements);

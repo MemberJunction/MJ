@@ -23,12 +23,8 @@ import { Hook } from '@oclif/core';
 
 const hook: Hook<'postrun'> = async function (options) {
   const commandId = options.Command?.id ?? '';
-  // Pools are opened by `app:*` (or space-separated `app *`) and `user:clone` commands.
-  const opensPool =
-    commandId.startsWith('app:') ||
-    commandId.startsWith('app ') ||
-    commandId === 'user:clone' ||
-    commandId === 'user clone';
+  // Pools are opened by `app:*` and `user:clone` commands.
+  const opensPool = commandId.startsWith('app:') || commandId === 'user:clone';
   if (!opensPool) {
     return;
   }
