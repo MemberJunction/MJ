@@ -27,6 +27,7 @@ import {
     type KernelHostToClientMessage,
     type KernelMutationNoticeMessage,
     type KernelRefreshTokenResponseMessage,
+    type KernelRunViewAcquireAckMessage,
     type KernelRunViewAcquireMessage,
     type KernelRunViewCompleteMessage,
     type KernelStatsRequestMessage,
@@ -61,6 +62,7 @@ interface ConnectedTabState {
     Port: TabPortLike;
     DetachListener: () => void;
     CanRefreshToken: boolean;
+    SupportsRunViewPromotionBatch: boolean;
     LastHeartbeatAt: number;
     SubscriptionIds: Set<string>;
 }
@@ -673,6 +675,7 @@ export class SharedTabKernelHost {
                 Port: port,
                 DetachListener: detach,
                 CanRefreshToken: msg.CanRefreshToken,
+                SupportsRunViewPromotionBatch: msg.SupportsRunViewPromotionBatch === true,
                 LastHeartbeatAt: Date.now(),
                 SubscriptionIds: new Set(),
             });
@@ -733,6 +736,7 @@ export class SharedTabKernelHost {
 
         // Fail over any in-flight RunView owned by the departed tab
         const departedTabs = new UUIDSet([tabId]);
+        const promotions = new Map<ConnectedTabState, KernelRunViewAcquireAckMessage>();
         for (const entry of Array.from(scope.InFlightRunViewsByRequestId.values())) {
             if (departedTabs.Has(entry.OwnerTabId) || entry.OwnerTabId === tabId) {
                 scope.InFlightRunViewsByRequestId.delete(entry.RequestId);
@@ -746,13 +750,7 @@ export class SharedTabKernelHost {
                     scope.InFlightRunViewsByRequestId.set(entry.RequestId, entry);
                     const nextTab = scope.Tabs.get(nextOwner.TabId);
                     if (nextTab) {
-                        this.sendToPort(nextTab.Port, {
-                            Type: 'kernel_rv_acquire_ack',
-                            RequestId: nextOwner.RequestId,
-                            ScopeKey: scope.ScopeKey,
-                            Outcome: 'execute',
-                            Epoch: entry.StartGlobalEpoch,
-                        });
+                        this.queueRunViewPromotion(promotions, nextTab, entry);
                     }
                 } else {
                     const current = scope.InFlightRunViews.get(entry.CacheKey);
@@ -763,6 +761,10 @@ export class SharedTabKernelHost {
             } else {
                 entry.Waiters = ExcludeByUUIDs(entry.Waiters, departedTabs, (w) => w.TabId);
             }
+        }
+
+        for (const [recipient, message] of promotions) {
+            this.sendToPort(recipient.Port, message);
         }
 
         // Fail over in-flight token refresh if the refreshing tab disappeared
@@ -782,6 +784,29 @@ export class SharedTabKernelHost {
             if (this.countActiveTabs() === 0) {
                 this.stopHeartbeatSweeper();
             }
+        }
+    }
+
+    // Each native postMessage creates a separate task. Keep a departing owner's
+    // promotions together per recipient, with individual replies for older tabs.
+    private queueRunViewPromotion(
+        batches: Map<ConnectedTabState, KernelRunViewAcquireAckMessage>,
+        tab: ConnectedTabState,
+        entry: InFlightRunViewEntry
+    ): void {
+        const promotion = { RequestId: entry.RequestId, Epoch: entry.StartGlobalEpoch };
+        const batch = batches.get(tab);
+        if (batch) {
+            (batch.AdditionalPromotions ??= []).push(promotion);
+            return;
+        }
+        const message: KernelRunViewAcquireAckMessage = {
+            Type: 'kernel_rv_acquire_ack', ScopeKey: tab.ScopeKey, Outcome: 'execute', ...promotion,
+        };
+        if (tab.SupportsRunViewPromotionBatch) {
+            batches.set(tab, message);
+        } else {
+            this.sendToPort(tab.Port, message);
         }
     }
 

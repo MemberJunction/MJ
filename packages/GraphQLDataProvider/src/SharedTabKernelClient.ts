@@ -249,6 +249,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 MJAPIKey: this._kernelOptions.MJAPIKey,
                 UserAPIKey: this._kernelOptions.UserAPIKey,
                 CanRefreshToken: this._canRefreshToken,
+                SupportsRunViewPromotionBatch: true,
                 LastSequence: this._kernelOptions.Callbacks.GetCurrentSequence(),
                 ServerProcessId: this._kernelOptions.Callbacks.GetServerProcessId(),
             });
@@ -991,10 +992,15 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             }
             case 'kernel_rv_acquire_ack': {
                 const rvMsg = msg as KernelRunViewAcquireAckMessage;
-                const pending = this._pendingRunViewAcquires.get(rvMsg.RequestId);
-                if (pending) {
-                    this._pendingRunViewAcquires.delete(rvMsg.RequestId);
-                    pending.Resolve(rvMsg);
+                this.resolveRunViewAck(rvMsg);
+                if (rvMsg.Outcome === 'execute' && rvMsg.AdditionalPromotions) {
+                    // Resolve all promotions in one task so each waiting batch retries once.
+                    for (const promotion of rvMsg.AdditionalPromotions) {
+                        this.resolveRunViewAck({
+                            Type: 'kernel_rv_acquire_ack', ScopeKey: rvMsg.ScopeKey, Outcome: 'execute',
+                            RequestId: promotion.RequestId, Epoch: promotion.Epoch,
+                        });
+                    }
                 }
                 break;
             }
@@ -1020,6 +1026,14 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 }
                 break;
             }
+        }
+    }
+
+    private resolveRunViewAck(msg: KernelRunViewAcquireAckMessage): void {
+        const pending = this._pendingRunViewAcquires.get(msg.RequestId);
+        if (pending) {
+            this._pendingRunViewAcquires.delete(msg.RequestId);
+            pending.Resolve(msg);
         }
     }
 

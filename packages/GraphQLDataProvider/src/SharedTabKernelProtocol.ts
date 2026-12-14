@@ -170,6 +170,8 @@ export interface KernelHelloMessage {
     MJAPIKey?: string;
     UserAPIKey?: string;
     CanRefreshToken: boolean;
+    /** Older tabs can only receive one execute acknowledgement per promoted view. */
+    SupportsRunViewPromotionBatch?: boolean;
     LastSequence: number;
     ServerProcessId: string | null;
 }
@@ -386,6 +388,8 @@ export interface KernelRunViewAcquireAckMessage {
     Data?: unknown;
     ErrorMessage?: string;
     Epoch?: number;
+    /** Other slots promoted to this same tab by the same owner departure. */
+    AdditionalPromotions?: Array<{ RequestId: string; Epoch: number }>;
 }
 
 export interface KernelRunViewCompleteMessage {

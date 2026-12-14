@@ -47,6 +47,7 @@ import type {
     WebLocksLike,
 } from '../ClientTabInvalidationMultiplexer';
 import { GraphQLWire } from './support/graphQLWire';
+import { FakeCreateClient, GraphQLWsWire } from './support/graphQLWs';
 import {
     ResetGraphQLProviderSingleton,
     WireTestGraphQLProvider,
@@ -56,6 +57,11 @@ vi.mock('graphql-request', async () => {
     const wire = await import('./support/graphQLWire');
     return { gql: wire.FakeGql, GraphQLClient: wire.FakeGraphQLClient };
 });
+
+// Fallback leaders open a direct provider socket outside the host's injected WS factory.
+vi.mock('graphql-ws', () => ({
+    createClient: (options: Parameters<typeof FakeCreateClient>[0]) => FakeCreateClient(options),
+}));
 
 // ── Test Fakes: MessageChannel Port Pairs, WebSocket Client, Storage & Fallback Hubs ──
 
@@ -555,6 +561,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
 
     beforeEach(() => {
         GraphQLWire.Reset();
+        GraphQLWsWire.Reset();
         GraphQLDataProvider.SetSharedWorkerFactory(null);
         GraphQLDataProvider.EnableSharedTabKernel = true;
         GraphQLDataProvider.EnableMultiTabInvalidationMultiplexing = true;
@@ -1190,6 +1197,67 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         ]);
     });
 
+    it.each(['current', 'legacy'])('recovers three views across a native channel with a %s handshake', async version => {
+        const { tabs: [owner], host } = await createRunViewTabs(1);
+        const views = ['Users', 'Roles', 'Entities'].map(EntityName => ({ EntityName }));
+        const { port1, port2 } = new MessageChannel();
+        const clientPort = WrapNativeMessagePortForKernel(port2);
+        host.AttachPort(WrapNativeMessagePortForKernel(port1));
+        if (version === 'legacy') {
+            const send = clientPort.PostMessage;
+            clientPort.PostMessage = message => {
+                if (message && typeof message === 'object' && 'SupportsRunViewPromotionBatch' in message) {
+                    delete message.SupportsRunViewPromotionBatch;
+                }
+                send(message);
+            };
+        }
+
+        const promotions: KernelRunViewAcquireAckMessage[] = [];
+        let waitCount = 0;
+        const registered = new Promise<void>(resolve => {
+            port2.addEventListener('message', event => {
+                const ack = event.data as KernelRunViewAcquireAckMessage;
+                if (ack.Type !== 'kernel_rv_acquire_ack') return;
+                if (ack.Outcome === 'execute') promotions.push(ack);
+                if (ack.Outcome === 'wait' && ++waitCount === views.length) resolve();
+            });
+        });
+        const waiter = createTestTabProvider({
+            sessionId: 'native-waiter',
+            kernelEnv: { CreateKernelPort: () => clientPort },
+        });
+        providersToDispose.push(waiter);
+        waiter.SubscribeToCacheInvalidation();
+        await waiter.SharedTabKernel!.WaitUntilReady();
+        const response = (input: typeof views) => ({
+            RunViews: input.map(view => ({ Success: true, Columns: ['Name'], RowsJSON: JSON.stringify([[view.EntityName]]) })),
+        });
+        let release!: () => void;
+        GraphQLWire.EnqueueResponder(() => new Promise(resolve => {
+            release = () => resolve(response(views));
+        }));
+        const original = owner.CallInternalRunViews(views);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        for (const _view of views) {
+            GraphQLWire.EnqueueResponder((_query, variables) => response(variables!.input as typeof views));
+        }
+        const waiting = waiter.CallInternalRunViews<{ Name: string }>([views[2], views[0], views[1], views[2]]);
+        await registered;
+        await owner.SharedTabKernel!.Dispose();
+        const recovered = await waiting;
+        release();
+        await original;
+
+        expect(recovered.map(view => view.Results[0].Name)).toEqual(['Entities', 'Users', 'Roles', 'Entities']);
+        if (version === 'current') {
+            expect(GraphQLWire.Requests).toHaveLength(2);
+            expect(promotions).toHaveLength(1);
+        } else {
+            expect(promotions).toHaveLength(views.length);
+        }
+    });
+
     it.each(['success', 'error', 'failover', 'dispose'])('captures early %s before a waiter starts reading', async (outcome) => {
         const { tabs: [first, second] } = await createRunViewTabs(2);
         const owner = first.SharedTabKernel!;
@@ -1786,7 +1854,6 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
     // ── 6. Graceful Fallback to BroadcastChannel + Web Locks ─────────────────
 
     it('automatically falls back to BroadcastChannel + Web Locks when SharedWorker is unavailable, errors, or times out', async () => {
-        const wsRegistry = new FakeWsServerRegistry();
         const fallbackHub = new FakeFallbackBroadcastHub();
         const locks = new FakeWebLocks();
 
@@ -1842,8 +1909,6 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
             sessionId: 'timeout-tab-d',
             kernelEnv: silentPortEnv,
         });
-        void wsRegistry;
-
         providersToDispose.push(tabA, tabB, tabC, tabD);
         tabA.SubscribeToCacheInvalidation();
         tabB.SubscribeToCacheInvalidation();
@@ -1870,6 +1935,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         // BroadcastChannel + Web Locks elected strictly 1 leader among Tabs A..D sharing the same scope
         const leaders = [tabA, tabB, tabC, tabD].filter((t) => t.SharedTabKernel!.IsLeader);
         expect(leaders).toHaveLength(1);
+        expect(GraphQLWsWire.Clients).toHaveLength(1);
     });
 
     // ── 7. Reproducible BEFORE vs AFTER 10-Tab Stress Benchmark ──────────────
