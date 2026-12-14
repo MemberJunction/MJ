@@ -723,6 +723,8 @@ Packages at the top level of the `packages/` directory, not part of a multi-pack
 | [MJExportEngine](./packages/MJExportEngine/README.md) | `@memberjunction/export-engine` | Export engine for Excel, CSV, and JSON with sampling and formatting |
 | [MJQueue](./packages/MJQueue/README.md) | `@memberjunction/queue` | Server-side queue management |
 | [QueryGen](./packages/QueryGen/README.md) | `@memberjunction/query-gen` | AI-powered SQL query template generation with automatic testing and refinement |
+| [SplitTests](./packages/SplitTests/README.md) | `@memberjunction/split-tests` | Server-side experimentation engine with stratified audience partitioning, HMAC cross-channel carryover, Bayesian/frequentist statistics, bandits, guardrail kill-switches, and Core Actions |
+| [SplitTestsClient](./packages/SplitTestsClient/README.md) | `@memberjunction/split-tests-client` | Zero-server-dependency split test surface adapters and `?mj_stg=` carryover helpers for Pages, Comms, Prompts, Agents, Checkout, and Guided Tours |
 | [TaskGraph](./packages/TaskGraph/README.md) | `@memberjunction/task-graph` | DAG workflow orchestration with per-graph isolation runners, queued dispatch, and durable `Enqueue` steps |
 | [VersionHistory](./packages/VersionHistory/README.md) | `@memberjunction/version-history` | Label-based versioning, dependency-graph snapshots, cross-entity diffs, and point-in-time restore |
 | [WorkQueue](./packages/WorkQueue/README.md) | `@memberjunction/work-queue-engine` | Durable work queue across Database, AWS SNS/SQS (`work-queue-aws`), Azure Service Bus (`work-queue-azure`), and GCP Pub/Sub (`work-queue-gcp`) |
