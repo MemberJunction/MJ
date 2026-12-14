@@ -15,6 +15,7 @@ import {
   LogStatus,
   type DatabaseProviderBase,
   type IMetadataProvider,
+  type IRunViewProvider,
   type RoleInfo,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
@@ -23,6 +24,7 @@ import {
   type MJMagicLinkRedemptionEntity,
   type MJMagicLinkInviteApplicationEntity,
   type MJMagicLinkInviteRoleEntity,
+  type MJMagicLinkInviteAllowedDomainEntity,
   type MJUserEntity,
   type MJUserRoleEntity,
   type MJUserApplicationEntity,
@@ -36,11 +38,30 @@ import { Message } from '@memberjunction/communication-types';
 import { configInfo, type MagicLinkConfig } from '../../config.js';
 import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import { MagicLinkKeyManager } from './MagicLinkKeys.js';
-import { GenerateRawToken, GenerateSessionId, HashToken, EvaluateInvite, BuildSessionClaims, BuildConsumeInvitePostgresSQL, CanIssueInvites, IsRoleGrantable, MAGIC_LINK_TOKEN_PREFIX } from './magicLinkCore.js';
-import type { IServerExtensionMagicLinkService } from '@memberjunction/server-extensions-core';
+import {
+  GenerateRawToken,
+  GenerateSessionId,
+  HashToken,
+  EvaluateInvite,
+  BuildSessionClaims,
+  BuildConsumeInvitePostgresSQL,
+  CanIssueInvites,
+  IsRoleGrantable,
+  ValidateAllowedEmbedDomains,
+  DoesEmbedOriginMatchAllowedDomains,
+  BuildEmbedFrameAncestorsCsp,
+  ValidateRedirectPathTemplate,
+  ResolveRedirectPathTemplate,
+  MAGIC_LINK_TOKEN_PREFIX,
+} from './magicLinkCore.js';
+import type {
+  IServerExtensionMagicLinkService,
+  ServerExtensionMintAnonymousResourceInviteParams,
+} from '@memberjunction/server-extensions-core';
 import type {
   CreateMagicLinkInviteParams,
   MintableMagicLinkInviteKind,
+  MintAnonymousResourceInviteParams,
   CreateMagicLinkInviteResult,
   ManageMagicLinkInviteResult,
   MagicLinkJWTClaims,
@@ -49,6 +70,7 @@ import type {
 } from './types.js';
 
 const INVITE_ENTITY = 'MJ: Magic Link Invites';
+const INVITE_ALLOWED_DOMAIN_ENTITY = 'MJ: Magic Link Invite Allowed Domains';
 const REDEMPTION_ENTITY = 'MJ: Magic Link Redemptions';
 /** Shared Anonymous principal — seeded by the Phase-4 migration; must match that UUID. */
 const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
@@ -127,26 +149,30 @@ export interface InviteShape {
   Kind: MJMagicLinkInviteEntity['Kind'];
   ResourceTypeID: string | null;
   ResourceID: string | null;
+  AllowedDomains?: string[];
+  RedirectPathTemplate?: string | null;
 }
 
 /** Why {@link ValidateInviteShape} refused a request. */
 export interface InviteShapeError {
   Ok: false;
   Error: string;
+  ErrorCode?: 'invalid_allowed_domain' | 'invalid_redirect_path_template';
 }
 
-/** Kinds `CreateInvite` mints; anything else (including `anonymous-embed`) is refused. */
-const MINTABLE_KINDS: readonly MintableMagicLinkInviteKind[] = ['app-session', 'resource-share'];
+/** Kinds `CreateInvite` and `MintAnonymousResourceInvite` mint, including `anonymous-embed`. */
+export const MINTABLE_KINDS: readonly MintableMagicLinkInviteKind[] = ['app-session', 'resource-share', 'anonymous-embed'];
 
 /**
- * Checks the identity-mode, kind and resource fields of an invite request and resolves the column
- * values to write. Pure: reads only `params`.
+ * Checks the identity-mode, kind, resource, allowed-domain, and redirect-template fields of an
+ * invite request and resolves the column values to write. Pure: reads only `params`.
  *
  * - `email` mode (the default) requires an email, which becomes the redeeming user's identity.
  * - `anonymous` mode takes an optional email as a delivery address only: it is stored on the
  *   invite and used to send the link, but redemption never reads it, so it binds no identity.
- * - `resource-share` requires both `ResourceTypeID` and `ResourceID`; other kinds refuse them.
- * - `anonymous-embed` is not minted here (its framing-domain and tier checks do not exist yet).
+ * - `resource-share` requires both `ResourceTypeID` and `ResourceID`; `app-session` refuses them.
+ * - `anonymous-embed` requires `IdentityMode='anonymous'`, both `ResourceTypeID` and `ResourceID`,
+ *   and at least one valid origin in `AllowedDomains`.
  */
 export function ValidateInviteShape(params: CreateMagicLinkInviteParams): InviteShape | InviteShapeError {
   const identityMode = params.IdentityMode ?? 'email';
@@ -161,16 +187,49 @@ export function ValidateInviteShape(params: CreateMagicLinkInviteParams): Invite
   if (!MINTABLE_KINDS.includes(kind)) {
     return { Ok: false, Error: `Invite kind '${String(kind)}' cannot be minted through MagicLinkService.` };
   }
-  const resourceTypeId = params.ResourceTypeID?.trim() ? params.ResourceTypeID.trim() : null;
-  const resourceId = params.ResourceID?.trim() ? params.ResourceID.trim() : null;
-  if (kind === 'resource-share' && (!resourceTypeId || !resourceId)) {
-    return { Ok: false, Error: "A 'resource-share' invite requires both ResourceTypeID and ResourceID." };
-  }
-  if (kind !== 'resource-share' && (resourceTypeId || resourceId)) {
-    return { Ok: false, Error: "ResourceTypeID and ResourceID are only valid on a 'resource-share' invite." };
+  if (kind === 'anonymous-embed' && identityMode !== 'anonymous') {
+    return { Ok: false, Error: "An 'anonymous-embed' invite requires IdentityMode='anonymous'." };
   }
 
-  return { Ok: true, Email: email, IdentityMode: identityMode, Kind: kind, ResourceTypeID: resourceTypeId, ResourceID: resourceId };
+  const resourceTypeId = params.ResourceTypeID?.trim() ? params.ResourceTypeID.trim() : null;
+  const resourceId = params.ResourceID?.trim() ? params.ResourceID.trim() : null;
+  const requiresResource = kind === 'resource-share' || kind === 'anonymous-embed';
+  if (requiresResource && (!resourceTypeId || !resourceId)) {
+    return { Ok: false, Error: `A '${kind}' invite requires both ResourceTypeID and ResourceID.` };
+  }
+  if (!requiresResource && (resourceTypeId || resourceId)) {
+    return { Ok: false, Error: "ResourceTypeID and ResourceID are only valid on 'resource-share' or 'anonymous-embed' invites." };
+  }
+
+  const templateCheck = ValidateRedirectPathTemplate(params.RedirectPathTemplate);
+  if ('Error' in templateCheck) {
+    return { Ok: false, Error: templateCheck.Error, ErrorCode: 'invalid_redirect_path_template' };
+  }
+
+  let validatedDomains: string[] | undefined;
+  if (kind === 'anonymous-embed' || (params.AllowedDomains && params.AllowedDomains.length > 0)) {
+    const domainCheck = ValidateAllowedEmbedDomains(params.AllowedDomains);
+    if ('Error' in domainCheck) {
+      return { Ok: false, Error: domainCheck.Error, ErrorCode: 'invalid_allowed_domain' };
+    }
+    validatedDomains = domainCheck.Domains;
+  }
+
+  const shape: InviteShape = {
+    Ok: true,
+    Email: email,
+    IdentityMode: identityMode,
+    Kind: kind,
+    ResourceTypeID: resourceTypeId,
+    ResourceID: resourceId,
+  };
+  if (validatedDomains !== undefined) {
+    shape.AllowedDomains = validatedDomains;
+  }
+  if (params.RedirectPathTemplate !== undefined) {
+    shape.RedirectPathTemplate = templateCheck.Template;
+  }
+  return shape;
 }
 
 /**
@@ -260,6 +319,54 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
   }
 
   /**
+   * Mints an anonymous resource-scoped invite (`'resource-share'` or `'anonymous-embed'`),
+   * enforcing issuer authorization, `AllowedDomains` for embeds, `RedirectPathTemplate`,
+   * and role allowlists.
+   */
+  public async MintAnonymousResourceInvite(
+    params: MintAnonymousResourceInviteParams | ServerExtensionMintAnonymousResourceInviteParams,
+    actingUser: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<CreateMagicLinkInviteResult> {
+    const resolvedKind: Extract<MJMagicLinkInviteEntity['Kind'], 'resource-share' | 'anonymous-embed'> =
+      params.Kind ?? (params.AllowedDomains && params.AllowedDomains.length > 0 ? 'anonymous-embed' : 'resource-share');
+
+    return this.createInviteInternal(
+      {
+        ApplicationId: params.ApplicationId,
+        IdentityMode: 'anonymous',
+        Kind: resolvedKind,
+        ResourceTypeID: params.ResourceTypeID,
+        ResourceID: params.ResourceID,
+        AllowedDomains: params.AllowedDomains,
+        RedirectPathTemplate: params.RedirectPathTemplate,
+        RedirectUrl: params.RedirectUrl,
+        RoleId: params.RoleId,
+        ExpiresInHours: params.ExpiresInHours,
+        MaxUses: params.MaxUses,
+        SendEmail: params.SendEmail,
+        email: params.email,
+      },
+      actingUser,
+      provider,
+      false,
+    );
+  }
+
+  /**
+   * Updates the expiration timestamp on an active or expired (non-revoked, non-consumed) invite.
+   * Alias matching {@link IServerExtensionMagicLinkService.SetInviteExpiry}.
+   */
+  public async SetInviteExpiry(
+    inviteId: string,
+    expiresAt: Date,
+    actingUser: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<ManageMagicLinkInviteResult> {
+    return this.UpdateInviteExpiry(inviteId, expiresAt, actingUser, provider);
+  }
+
+  /**
    * Creates a single-use, app-scoped invite, persists its hashed token, and
    * (when a communication provider is configured and `params.SendEmail !== false`) emails the link.
    *
@@ -334,7 +441,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
 
       const checked = ValidateInviteShape(params);
       if ('Error' in checked) {
-        return { success: false, error: checked.Error };
+        return { success: false, errorCode: checked.ErrorCode, error: checked.Error };
       }
       const shape: InviteShape = checked;
 
@@ -361,9 +468,23 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       invite.UseCount = 0;
       invite.CreatedByUserID = creatingUser.ID;
       invite.Status = 'Active';
+      invite.RedirectPathTemplate = shape.RedirectPathTemplate ?? null;
 
       if (!(await invite.Save())) {
         return { success: false, error: `Failed to create invite: ${invite.LatestResult?.CompleteMessage ?? 'unknown error'}` };
+      }
+
+      if (shape.AllowedDomains && shape.AllowedDomains.length > 0) {
+        const domainPersistOk = await this.writeInviteAllowedDomainRows(invite.ID, shape.AllowedDomains, persistenceUser, md);
+        if (!domainPersistOk && shape.Kind === 'anonymous-embed') {
+          invite.Status = 'Revoked';
+          await invite.Save();
+          return {
+            success: false,
+            errorCode: 'invalid_allowed_domain',
+            error: 'Failed to persist allowed framing domains for anonymous-embed invite; invite revoked fail-closed.',
+          };
+        }
       }
 
       // Phase 2: pre-stage the multi-scope child rows (one app + one role) mirroring
@@ -578,6 +699,46 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
   }
 
   /**
+   * Resolves the CSP `frame-ancestors` policy and allowed framing domains for a raw invite token
+   * without consuming a use (used on `GET /magic-link/redeem` to guard iframe framing before render).
+   */
+  public async GetEmbedFramePolicyForToken(
+    rawToken: string,
+    provider?: IMetadataProvider,
+  ): Promise<{ IsAnonymousEmbed: boolean; AllowedDomains: string[]; CspHeader: string } | null> {
+    if (!rawToken || !rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX)) {
+      return null;
+    }
+    const ctxUser = this.resolveProvisioningContextUser();
+    if (!ctxUser) {
+      return null;
+    }
+    const md = provider ?? Metadata.Provider; // global-provider-ok: pre-auth redeem landing policy lookup
+    const tokenHash = HashToken(rawToken);
+    const rv = createRunViewForProvider(md);
+    const found = await rv.RunView<{ ID: string; Kind: MJMagicLinkInviteEntity['Kind'] }>(
+      {
+        EntityName: INVITE_ENTITY,
+        ExtraFilter: `TokenHash = '${EscapeSQLString(tokenHash)}'`,
+        Fields: ['ID', 'Kind'],
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      ctxUser,
+    );
+    const row = found.Success ? found.Results?.[0] : undefined;
+    if (!row || row.Kind !== 'anonymous-embed') {
+      return { IsAnonymousEmbed: false, AllowedDomains: [], CspHeader: "frame-ancestors 'none'" };
+    }
+    const allowedDomains = await this.loadAllowedDomainsForInvite(row.ID, ctxUser, md);
+    return {
+      IsAnonymousEmbed: true,
+      AllowedDomains: allowedDomains,
+      CspHeader: BuildEmbedFrameAncestorsCsp(allowedDomains),
+    };
+  }
+
+  /**
    * Redeems a raw token: validates the invite, atomically consumes one use,
    * provisions/links the user with the restricted role + app, and mints a
    * session JWT. Runs in the public (pre-auth) path, so it uses the global
@@ -682,9 +843,36 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
           resourceTypeName = rawRtName.trim();
         }
       }
-      if (invite.Kind === 'resource-share' && (!resourceTypeName || !invite.ResourceID)) {
-        LogError(`[MagicLink] Resource-share invite ${invite.ID} is missing valid ResourceType (${invite.ResourceTypeID}) or ResourceID (${invite.ResourceID}).`);
+      if ((invite.Kind === 'resource-share' || invite.Kind === 'anonymous-embed') && (!resourceTypeName || !invite.ResourceID)) {
+        LogError(`[MagicLink] ${invite.Kind} invite ${invite.ID} is missing valid ResourceType (${invite.ResourceTypeID}) or ResourceID (${invite.ResourceID}).`);
         return done({ success: false, errorCode: 'server_error', error: 'Invite resource metadata is incomplete.' });
+      }
+
+      let allowedFrameDomains: string[] | undefined;
+      if (invite.Kind === 'anonymous-embed') {
+        allowedFrameDomains = await this.loadAllowedDomainsForInvite(invite.ID, contextUser, md);
+        if (allowedFrameDomains.length === 0) {
+          LogError(`[MagicLink] Anonymous-embed invite ${invite.ID} has no MagicLinkInviteAllowedDomain rows; failing closed.`);
+          return done({
+            success: false,
+            errorCode: 'domain_not_allowed',
+            error: 'No allowed framing domains configured for this anonymous-embed invite.',
+            kind: invite.Kind,
+            allowedFrameDomains: [],
+          });
+        }
+        const candidateOrigin = audit?.origin?.trim() ? audit.origin : audit?.referer;
+        const originAllowed = DoesEmbedOriginMatchAllowedDomains(candidateOrigin, allowedFrameDomains);
+        if (!originAllowed) {
+          LogError(`[MagicLink] Anonymous-embed invite ${invite.ID} rejected: origin/referer '${audit?.origin ?? audit?.referer ?? '(none)'}' is not in MagicLinkInviteAllowedDomain.`);
+          return done({
+            success: false,
+            errorCode: 'domain_not_allowed',
+            error: 'Framing origin is not permitted for this anonymous-embed invite.',
+            kind: invite.Kind,
+            allowedFrameDomains,
+          });
+        }
       }
 
       const role = md.Roles.find((r) => UUIDsEqual(r.ID, invite.RoleID));
@@ -741,6 +929,12 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       const token = MagicLinkKeyManager.Instance.Sign(claims);
 
       const app = md.Applications.find((a) => UUIDsEqual(a.ID, invite.ApplicationID));
+      const resolvedRedirectPath = ResolveRedirectPathTemplate(invite.RedirectPathTemplate, {
+        resourceType: resourceTypeName,
+        resourceId: invite.ResourceID ?? undefined,
+        inviteId: invite.ID,
+        appPath: app?.Path || undefined,
+      }) ?? undefined;
 
       return done({
         success: true,
@@ -749,6 +943,11 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         applicationId: invite.ApplicationID,
         applicationName: app?.Name,
         applicationPath: app?.Path || undefined,
+        redirectPath: resolvedRedirectPath,
+        allowedFrameDomains,
+        kind: invite.Kind,
+        resourceType: resourceTypeName,
+        resourceId: invite.ResourceID ?? undefined,
         email: provision.email,
       });
     } catch (e) {
@@ -788,7 +987,11 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         row.InviteID = inviteId;
       }
       row.AttemptedAt = new Date();
-      row.Outcome = result.success ? 'success' : result.errorCode ?? 'server_error';
+      row.Outcome = result.success
+        ? 'success'
+        : result.errorCode === 'domain_not_allowed'
+          ? 'invalid'
+          : (result.errorCode ?? 'server_error');
       row.IPAddress = audit?.ipAddress ?? null;
       row.UserAgent = audit?.userAgent ?? null;
       row.Origin = audit?.origin ?? null;
@@ -836,6 +1039,66 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       }
     } catch (e) {
       LogError(`[MagicLink] Writing invite scope child rows threw: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * Persists normalized framing origins into `MJ: Magic Link Invite Allowed Domains`.
+   * Returns `false` if any row fails to save so `anonymous-embed` issuance fails closed.
+   */
+  private async writeInviteAllowedDomainRows(
+    inviteId: string,
+    allowedDomains: readonly string[],
+    creatingUser: UserInfo,
+    md: IMetadataProvider,
+  ): Promise<boolean> {
+    try {
+      for (const domain of allowedDomains) {
+        const domainRow = await md.GetEntityObject<MJMagicLinkInviteAllowedDomainEntity>(INVITE_ALLOWED_DOMAIN_ENTITY, creatingUser);
+        domainRow.NewRecord();
+        domainRow.InviteID = inviteId;
+        domainRow.Domain = domain;
+        if (!(await domainRow.Save())) {
+          LogError(`[MagicLink] Failed to save allowed domain '${domain}' for invite ${inviteId}: ${domainRow.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+          return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      LogError(`[MagicLink] Saving allowed domains threw: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Loads `MJ: Magic Link Invite Allowed Domains` rows for an invite.
+   */
+  private async loadAllowedDomainsForInvite(
+    inviteId: string,
+    contextUser: UserInfo,
+    md: IMetadataProvider,
+  ): Promise<string[]> {
+    try {
+      const rv = createRunViewForProvider(md);
+      const res = await rv.RunView<{ Domain?: string }>(
+        {
+          EntityName: INVITE_ALLOWED_DOMAIN_ENTITY,
+          ExtraFilter: `InviteID = '${EscapeSQLString(inviteId)}'`,
+          Fields: ['Domain'],
+          ResultType: 'simple',
+        },
+        contextUser,
+      );
+      if (!res.Success) {
+        LogError(`[MagicLink] Failed to load allowed domains for invite ${inviteId}: ${res.ErrorMessage ?? 'unknown error'}`);
+        return [];
+      }
+      return (res.Results ?? [])
+        .map((r) => (typeof r.Domain === 'string' ? r.Domain.trim() : ''))
+        .filter((d) => d.length > 0);
+    } catch (e) {
+      LogError(`[MagicLink] Loading allowed domains threw: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
     }
   }
 
@@ -1220,4 +1483,12 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       return false;
     }
   }
+}
+
+function isRunViewProvider(provider: IMetadataProvider | undefined): provider is IMetadataProvider & IRunViewProvider {
+  return provider != null && 'RunView' in provider && typeof (provider as Partial<IRunViewProvider>).RunView === 'function';
+}
+
+function createRunViewForProvider(provider: IMetadataProvider | undefined): RunView {
+  return isRunViewProvider(provider) ? new RunView(provider) : new RunView();
 }

@@ -3115,16 +3115,35 @@ function mountRealtimeRecordingRoutes(app: Application): boolean {
 // scope-limited guest sessions (e.g. a ballot edge: verify a credential, then mint a short-lived
 // session scoped to one resource). They are the same pieces WidgetSessionService uses; a generic
 // public-widget session mint remains the long-term replacement.
-export { BuildSessionClaims, MagicLinkKeyManager, MagicLinkService, HashToken, GenerateRawToken } from './auth/magicLink/index.js';
+export {
+  BuildSessionClaims,
+  MagicLinkKeyManager,
+  MagicLinkService,
+  MINTABLE_KINDS,
+  HashToken,
+  GenerateRawToken,
+  BuildEmbedFrameAncestorsCsp,
+  DoesEmbedOriginMatchAllowedDomains,
+  NormalizeEmbedAllowedDomain,
+  ValidateAllowedEmbedDomains,
+  ValidateRedirectPathTemplate,
+  ResolveRedirectPathTemplate,
+} from './auth/magicLink/index.js';
 export type {
   MagicLinkJWTClaims,
   CreateMagicLinkInviteParams,
   CreateMagicLinkInviteBaseParams,
   CreateEmailMagicLinkInviteParams,
   CreateAnonymousMagicLinkInviteParams,
+  MintAnonymousResourceInviteParams,
   CreateMagicLinkInviteResult,
+  ManageMagicLinkInviteResult,
   MintableMagicLinkInviteKind,
+  RedeemMagicLinkResult,
+  RedeemAuditContext,
+  RedeemErrorCode,
 } from './auth/magicLink/index.js';
+export * from './publicEdge/index.js';
 export { VerifyHostAssertion } from './realtimeWidget/host-identity.js';
 export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget/host-identity.js';
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';
