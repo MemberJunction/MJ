@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserPageStateSnapshot, ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import { BrowserContextEngine, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { ExtensionSidePanelRootComponent } from '../../sidepanel-app/sidepanel-root.component.js';
@@ -919,6 +919,36 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         } finally {
             vi.unstubAllGlobals();
             panel.ngOnDestroy();
+        }
+    });
+
+    it('discards pending context when support becomes Disabled', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const rules = [...engine.GetContextRules()];
+        try {
+            engine.Configure({ ContextRules: [] });
+            const controller = new ExtensionSidePanelController(WHITE_LABEL_PROFILE);
+            const pending = controller.RefreshPageContext({
+                Url: 'https://example.org/',
+                Hostname: 'example.org',
+                Title: 'Example',
+                ViewportWidth: 800,
+                ViewportHeight: 600,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'private',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            controller.ApplyManagedPolicy({ LockedSupportPermissionCeiling: 'Disabled' });
+            expect(await pending).toBeNull();
+            expect(controller.LatestBraidedContext).toBeNull();
+        } finally {
+            engine.Configure({ ContextRules: rules });
         }
     });
 });
