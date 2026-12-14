@@ -998,6 +998,12 @@ describe('Approved saved queries over declared non-entity relations (#7624)', ()
             expect(resolve([{ SchemaName: '__mj', ObjectName: 'User' }, { SchemaName: 'sys', ObjectName: 'time_zone_info' }])).toEqual(['MJ: Users']);
         });
 
+        it('admits it when the catalog shows a non-entity object, such as a holidays table the function reads', () => {
+            // SQL Server's catalog cannot tell a function from a view and lists direct reads only, so a
+            // declaration that names no protected entity tolerates objects that are not entities.
+            expect(resolve([{ SchemaName: '__mj', ObjectName: 'User' }, { SchemaName: '__mj_BizAppsCommon', ObjectName: 'BusinessHoliday' }])).toEqual(['MJ: Users']);
+        });
+
         it('admits it when the catalog was not read, as before: nothing it declares is protected', () => {
             expect(resolve(undefined)).toEqual(['MJ: Users']);
         });
