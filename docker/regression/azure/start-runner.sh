@@ -167,6 +167,7 @@ launch_runner() {
         fail "runner unit $unit is not active (see $RUNNER_LOG)"
     fi
     step "Runner unit $unit started"
+    find /var/lib/waagent/run-command/download -maxdepth 2 -name 'script.sh' -mmin +5 -delete 2> /dev/null || true
 }
 
 check_ready

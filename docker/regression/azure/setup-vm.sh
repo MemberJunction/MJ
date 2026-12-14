@@ -250,13 +250,13 @@ install_actions_runner() {
     rm -rf "$tmp"
 }
 
-# Lets only root reach the instance metadata service (and so the token of the VM identity).
-# Containers cannot reach it at all. A systemd unit applies the rules at each boot, after Docker.
+# Blocks non-root host processes and bridged Docker container traffic from reaching the instance
+# metadata service. A systemd unit applies the rules at each boot, after Docker.
 block_metadata_service() {
-    step "Blocking the instance metadata service for other users and for containers"
+    step "Blocking the instance metadata service for non-root processes and bridged containers"
     write_if_changed /usr/local/sbin/mj-block-imds <<'EOF' || true
 #!/bin/sh
-# Lets only root reach the instance metadata service; containers cannot reach it.
+# Blocks non-root host processes and bridged Docker traffic from the instance metadata service.
 set -e
 IMDS=169.254.169.254/32
 iptables -w -C OUTPUT -d "$IMDS" -m owner ! --uid-owner 0 -j REJECT 2> /dev/null \
@@ -268,7 +268,7 @@ EOF
     chmod 0755 /usr/local/sbin/mj-block-imds
     write_if_changed /etc/systemd/system/mj-block-imds.service <<'EOF' || true
 [Unit]
-Description=Block the instance metadata service for users other than root and for containers
+Description=Block the instance metadata service for non-root processes and bridged containers
 After=docker.service
 Wants=docker.service
 PartOf=docker.service

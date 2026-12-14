@@ -164,21 +164,13 @@ jobs:
       LANES: ${{ needs.prepare.outputs.lanes }}
     steps:
       - id: checkout
-        name: Move permanent clone to target ref
+        name: Move permanent clone to next
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_NAME" = next ]; then
-            git -C /data/repo fetch --quiet --prune --tags origin
-            git -C /data/repo checkout --quiet --force --detach origin/next
-            echo "source_is_repo=false" >> "$GITHUB_OUTPUT"
-          else
-            git -C /data/repo fetch --quiet --prune --tags origin
-            git -C /data/repo fetch --quiet origin "$GITHUB_SHA"
-            git -C /data/repo checkout --quiet --force --detach FETCH_HEAD
-            echo "source_is_repo=true" >> "$GITHUB_OUTPUT"
-          fi
+          git -C /data/repo fetch --quiet --prune --tags origin
+          git -C /data/repo checkout --quiet --force --detach origin/next
           git -C /data/repo clean -fd -- metadata metadata-optional
-          echo "Checked out $(git -C /data/repo rev-parse HEAD) (source_is_repo=$([ "$GITHUB_REF_NAME" = next ] && echo false || echo true))"
+          echo "Checked out $(git -C /data/repo rev-parse HEAD)"
 
       - name: Place stack settings from Key Vault
         run: |
@@ -190,12 +182,10 @@ jobs:
           chmod 600 /data/repo/docker/regression/.env.test
 
       - name: Run regression targets
-        env:
-          SOURCE_IS_REPO: ${{ steps.checkout.outputs.source_is_repo }}
         run: |
           set -euo pipefail
           mkdir -p "$RESULTS"
-          bash /data/repo/docker/regression/azure/run-suite.sh "$RESULTS" "$TARGETS" "$LANES" "$SOURCE_IS_REPO"
+          bash /data/repo/docker/regression/azure/run-suite.sh "$RESULTS" "$TARGETS" "$LANES" false
 
       - if: always()
         name: Write job summary

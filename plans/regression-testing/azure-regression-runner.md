@@ -29,7 +29,7 @@ flowchart LR
   ENTRA["Azure Managed Identity<br/>OIDC federated credential<br/>custom role on one VM"]
   subgraph AZ["Azure · MJ_Regression_Test_Runner / rg-mj-regression-test"]
     VM["Regression VM (vm-mj-regression-test)<br/>Ubuntu 24.04 · D8as_v7 · 8 vCPU, 32 GB<br/>Job 2 Run, on a one-time runner<br/>Docker: the six-container stack<br/>data disk: images and build cache<br/>deallocated between runs"]
-    KV["Azure Key Vault<br/>stack secrets (VM identity, root only)"]
+    KV["Azure Key Vault<br/>stack secrets (VM identity)"]
     NET["Network<br/>no inbound ports; all traffic goes out"]
     SAFE["Safety net<br/>auto-shutdown each day<br/>budget alert on the group"]
   end
@@ -51,7 +51,7 @@ The hosted runner only starts and stops the VM. The suite runs on the VM under a
 | 2 | Prepare | hosted | Logs in to Azure with OIDC and starts the VM. |
 | 3 | Prepare | hosted | Asks GitHub for a one-time runner config in the runner group `mj-regression-test`, with the label `mj-regression-<run id>-<attempt>`, and runs `start-runner.sh` on the VM with Run Command. The script installs security updates, updates the runner program, writes the stack settings from Key Vault into `/run/mj-regression/env.test`, and starts the runner in a transient systemd unit. |
 | 4 | Prepare | hosted | Waits until the runner is online, for at most 20 minutes. If it does not come online, the job fails and step 8 still stops the VM. |
-| 5 | Run | VM | Moves the permanent clone `/data/repo` to the head of `next` (or the branch commit during pre-merge testing) and moves `/run/mj-regression/env.test` to `/data/repo/docker/regression/.env.test`, readable by the `runner` user only. |
+| 5 | Run | VM | Moves the permanent clone `/data/repo` to the head of `next` and moves `/run/mj-regression/env.test` to `/data/repo/docker/regression/.env.test`, readable by the `runner` user only. |
 | 6 | Run | VM | Runs `run-suite.sh`, which runs `run-target.sh --target <target> --down` for each target in turn, records timings, peak memory, and disk use, and collects results into `/data/results/<run id>`. The image build uses the Docker cache on the data disk. |
 | 7 | Run | VM | Writes the job summary, uploads `/data/results/<run id>` (excluding `server.log`), deletes each settings file, removes the uploaded `/data/results/<run id>` folder, prunes older run and target result folders older than 14 days, and prunes Docker build cache and unused images so `/data` stays under 80%. The one-time runner then removes itself. |
 | 8 | Stop | hosted | Always runs. Deallocates the VM. The disks stay, so the next build is incremental. When the Run job did not finish, it writes "infrastructure failure" in the summary. |
@@ -67,7 +67,7 @@ All resources live in one resource group (`rg-mj-regression-test`) in the dedica
 | VM | `vm-mj-regression-test`, Ubuntu 24.04 LTS, `Standard_D8as_v7` (8 vCPU, 32 GB), availability zone 1 | Confirmed by measurement: peak RAM is 14.1–14.7 GiB of 32 GB, and the deduplicated build + stack start + script lane completes in ~152 minutes. The zone is necessary for the Premium SSD v2 data disk |
 | OS disk | 64 GB Standard SSD | System only |
 | Data disk | 256 GiB Premium SSD v2, mounted at `/data`. 3,000 IOPS and 125 MB/s are included at any size | Docker data root, the images and build cache of each target (`next`, `edge`, `lts`), the permanent clone, the target worktrees and the results |
-| Key Vault | `kv-mjreg-<unique>` (access policies) | Holds all stack secrets (`env=<NAME>` tags). Read by the VM system-assigned identity (root only; IMDS is blocked for `runner` and containers) |
+| Key Vault | `kv-mjreg-<unique>` (access policies) | Dedicated to stack secrets (`env=<NAME>` tags; no other secrets). Read by the VM system-assigned identity; `mj-block-imds.service` blocks non-root host processes and bridged container traffic from IMDS |
 | Managed identity & custom role | User-assigned managed identity (`id-vm-mj-regression-test`) with OIDC federated credential for `repo:MemberJunction/MJ:environment:regression` and a custom role scoped to the VM | Lets GitHub Actions Prepare and Stop jobs read, start, deallocate, and run commands on the VM with no stored Azure secret and no Entra app registration |
 | Network | Virtual network, one subnet, a network security group with no inbound rule | Nothing connects in. Administration uses Run Command |
 | Outbound path | A Standard public IP with no inbound rule | The runner, npm, Docker Hub and the model APIs, without relying on Azure default outbound access |
@@ -85,7 +85,7 @@ One script, `docker/regression/azure/setup-vm.sh`, runs through cloud-init when 
 - Clones `MemberJunction/MJ` to `/data/repo`, owned by `runner`. This permanent clone is the repository of each run, and the target worktrees in `/data/targets` belong to it.
 - Turns off the timers of the automatic updates, so no update runs during the suite.
 - Installs `/usr/local/sbin/mj-write-env` and `/usr/local/bin/start-runner.sh`. Run Command runs `start-runner.sh` with root rights before each run. It installs security updates, replaces the runner program when GitHub has a newer release, writes `.env.test` from Key Vault into `/run/mj-regression/env.test` (tmpfs, mode 600, owned by `runner`), and starts the runner as user `runner` in a transient systemd unit with the one-time config.
-- Blocks the Azure instance metadata service (`169.254.169.254`) for non-root users and containers via iptables (`mj-block-imds.service`), so only root can read Key Vault tokens.
+- Blocks the Azure instance metadata service (`169.254.169.254`) for non-root host processes and bridged container traffic via iptables (`mj-block-imds.service`). The dedicated Key Vault stores only the `env`-tagged stack secrets.
 - Cleanup is the last step of the Run job: deletes `.env.test` files, removes the uploaded `/data/results/<run id>` folder, prunes older `/data/results/<id>` and target result folders older than 14 days, runs `docker builder prune --filter until=168h` and `docker image prune --force`, and performs a tighter prune if `/data` is at or above 80%.
 
 ## 5. Access and secrets
@@ -95,7 +95,7 @@ One script, `docker/regression/azure/setup-vm.sh`, runs through cloud-init when 
 | Workflow → Azure | OIDC. A user-assigned managed identity (`id-vm-mj-regression-test`) in `main.bicep` has a federated credential for the subject `repo:MemberJunction/MJ:environment:regression`. No Azure secret is stored in GitHub. Only the Prepare and Stop jobs can get the token. | A custom role on the VM only: `virtualMachines/read`, `start/action`, `deallocate/action`, `runCommand/action` |
 | Workflow → GitHub runner API | Organization GitHub App "MJ Regression Test Runner", installed on `MemberJunction` for `MemberJunction/MJ` only. The token comes from `actions/create-github-app-token` for each run. | Organization permission Self-hosted runners: read and write. No repository permission. The runner goes into the runner group `mj-regression-test`, restricted to `MemberJunction/MJ` and this workflow |
 | Propose Scripts → GitHub repo | Repository GitHub App (`APP_CLIENT_ID` / `APP_PRIVATE_KEY`), minted only on `ubuntu-latest` when `apply-scripts` changes files under `metadata-optional/regression-test/` | `contents: write` and `pull-requests: write` only. Never merges pull requests (enforced by `check-app-token-no-merge.mjs`) |
-| VM → Stack secrets | Azure Key Vault, read as root by `/usr/local/sbin/mj-write-env` using the VM system-assigned identity | Key Vault access policy (`get`, `list`) for the VM identity; IMDS blocked for user `runner` and containers |
+| VM → Stack secrets | Azure Key Vault, read as root by `/usr/local/sbin/mj-write-env` using the VM system-assigned identity | Key Vault access policy (`get`, `list`) for the VM identity; vault holds only stack secrets, and IMDS is blocked for non-root host processes and bridged container traffic |
 | Stack → Open App repositories | Optional `GITHUB_TOKEN` stored in Key Vault (`env=GITHUB_TOKEN`) | Read only, public Open App repositories (never a personal `gh` token) |
 | Stack → model APIs | `AI_VENDOR_API_KEY__AnthropicLLM`, `AI_VENDOR_API_KEY__GeminiLLM` stored in Key Vault | Keys with a monthly spend limit at the vendor |
 
@@ -166,7 +166,7 @@ Compute cost is measured at about 2.5 to 3 hours per target run on `Standard_D8a
 - The VM has a runner only during a run. The one-time runner has a label that only this run asks for, takes one job and removes itself.
 - The runner is in the organization runner group `mj-regression-test`. Only the repository `MemberJunction/MJ` and only this workflow file can use the group. A job from a pull request or from a different workflow cannot take the runner, even when it asks for the same label.
 - No Azure secret is stored in GitHub. The user-assigned managed identity holds a custom role covering one VM and four actions; Run Command gives root rights on that VM. Only the Prepare and Stop jobs can ask for the OIDC token. The Run job, which builds and runs product code, cannot.
-- All stack and model API secrets live in Azure Key Vault, read as root only (the VM blocks IMDS for user `runner` and containers). `start-runner.sh` stages `.env.test` in `/run/mj-regression/env.test` (tmpfs, mode 600, owned by `runner`), the Run job moves it into `/data/repo/docker/regression/.env.test`, and the cleanup step deletes every copy. `--down` removes each stack and its database volume.
+- All stack and model API secrets live in a dedicated Azure Key Vault (no untagged secrets), read by `/usr/local/sbin/mj-write-env` via the VM identity (with `mj-block-imds.service` blocking non-root host processes and bridged container traffic from IMDS). `start-runner.sh` stages `.env.test` in `/run/mj-regression/env.test` (tmpfs, mode 600, owned by `runner`), the Run job moves it into `/data/repo/docker/regression/.env.test`, and the cleanup step deletes every copy. `--down` removes each stack and its database volume.
 - The Run Command call carries the one-time runner config. That config is good for one runner only, is staged in `/run/mj-regression/jit.config` (tmpfs, mode 600), and is deleted as soon as the runner process reads it.
 - The runner GitHub App has no repository permission. It can only add and remove runners of the organization.
 - Replay script pull requests are created only by the hosted `propose-scripts` job on `next` (never on the VM), strictly restricted to files under `metadata-optional/regression-test/`, and never merged by automation.
