@@ -562,6 +562,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     public async UpdatePageSnapshot(snapshot: BrowserPageStateSnapshot, isNavigation = false): Promise<void> {
         this.lastPageState = snapshot;
         if (isNavigation) {
+            this.lastBraidedContext = null;
             this.EmitChannelEvent('tab_navigated', {
                 url: snapshot.Url,
                 title: snapshot.Title,

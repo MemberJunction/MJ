@@ -1087,4 +1087,107 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('rejects out-of-order GetPageContext reads and clears stale snapshot & channel state on null response via LocalBrowserChannel.ApplyVerb (ADV-6)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+        const channel = Reflect.get(panel, 'browserChannel') as {
+            ApplyVerb: (verb: string, args: Record<string, unknown>, actor: 'user' | 'agent') => Promise<{ Success: boolean; ErrorCode?: string; Result?: Record<string, unknown> }>;
+            GetLastPageState: () => BrowserPageStateSnapshot | null;
+        };
+
+        const tab1Snap: BrowserPageStateSnapshot = {
+            Url: 'https://verb-tab1.example.org/orders',
+            Hostname: 'verb-tab1.example.org',
+            Title: 'Verb Tab 1',
+            ViewportWidth: 1024,
+            ViewportHeight: 768,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Tab 1 secret content',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const tab2Snap: BrowserPageStateSnapshot = {
+            ...tab1Snap,
+            Url: 'https://verb-tab2.example.org/home',
+            Hostname: 'verb-tab2.example.org',
+            Title: 'Verb Tab 2',
+            VisibleTextExcerpt: 'Tab 2 current content',
+        };
+
+        const resolvers = new Map<number, (snap: BrowserPageStateSnapshot | null) => void>();
+        let currentTab = 1;
+        let unavailableMode = false;
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => {
+                    if (unavailableMode) {
+                        return [];
+                    }
+                    return currentTab === 1
+                        ? [{ id: 101, url: tab1Snap.Url }]
+                        : [{ id: 102, url: tab2Snap.Url }];
+                }),
+                sendMessage: vi.fn((tabId: number) => {
+                    if (unavailableMode) {
+                        return Promise.resolve(null);
+                    }
+                    if (tabId === 101) {
+                        return new Promise<BrowserPageStateSnapshot | null>((resolve) => {
+                            resolvers.set(101, resolve);
+                        });
+                    }
+                    return Promise.resolve(tab2Snap);
+                }),
+            },
+        });
+
+        try {
+            // Start two concurrent GetPageContext verbs; tab 2 starts second and resolves first
+            const verb1 = channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            await vi.waitFor(() => expect(resolvers.has(101)).toBe(true));
+            currentTab = 2;
+            const verb2 = channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+
+            const res2 = await verb2;
+            expect(res2.Success).toBe(true);
+            expect(panel.ActiveTabId).toBe(102);
+            expect(panel.PageSnapshot?.Url).toBe(tab2Snap.Url);
+            expect(channel.GetLastPageState()?.Url).toBe(tab2Snap.Url);
+
+            // Now resolve older verb 1 -> MUST NOT overwrite tab 2 state or channel cache
+            resolvers.get(101)!(tab1Snap);
+            const res1 = await verb1;
+            expect(res1.Success).toBe(false);
+            expect(panel.ActiveTabId).toBe(102);
+            expect(panel.PageSnapshot?.Url).toBe(tab2Snap.Url);
+            expect(channel.GetLastPageState()?.Url).toBe(tab2Snap.Url);
+
+            // Subsequent null / unavailable response -> clears ActiveTabId, PageSnapshot, PageDossier, and channel cache
+            unavailableMode = true;
+            const res3 = await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            expect(res3.Success).toBe(false);
+            expect(panel.ActiveTabId).toBeNull();
+            expect(panel.PageSnapshot).toBeNull();
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.ActiveTabUrl).toBe('');
+            expect(channel.GetLastPageState()).toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

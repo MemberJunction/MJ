@@ -2841,11 +2841,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return scanSeq !== this.activeScanSeq || this.isPerceptionSuppressed();
   }
 
-  public async ScanActiveTab(): Promise<void> {
-    const scanSeq = ++this.activeScanSeq;
+  private async readActiveTabPageSnapshot(scanSeq: number): Promise<{
+    Status: 'ok';
+    Snapshot: BrowserPageStateSnapshot;
+    IsNavigation: boolean;
+  } | {
+    Status: 'superseded' | 'suppressed' | 'unavailable';
+  }> {
     const tabTarget = await this.resolveActiveTabTarget();
     if (scanSeq !== this.activeScanSeq) {
-      return;
+      return { Status: 'superseded' };
     }
 
     if (!tabTarget) {
@@ -2853,7 +2858,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.clearPagePerceptionState({ keepDomainHostname: false });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
-      return;
+      return { Status: 'unavailable' };
     }
 
     const nextTabHostname = this.extractHostnameSafe(tabTarget.TabUrl);
@@ -2873,7 +2878,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (hostChanged) {
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       if (scanSeq !== this.activeScanSeq) {
-        return;
+        return { Status: 'superseded' };
       }
     }
 
@@ -2881,7 +2886,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.clearPagePerceptionState({ keepDomainHostname: true });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
-      return;
+      return { Status: 'suppressed' };
     }
 
     const tabResult = await this.sendMessageToTab<BrowserPageStateSnapshot>(
@@ -2890,8 +2895,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       'MJ_CS_GET_PAGE_STATE',
       {}
     );
-    if (this.isScanStaleOrPaused(scanSeq)) {
-      return;
+    if (scanSeq !== this.activeScanSeq) {
+      return { Status: 'superseded' };
+    }
+    if (this.isPerceptionSuppressed()) {
+      return { Status: 'suppressed' };
     }
 
     const snap = tabResult.Response;
@@ -2900,7 +2908,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.clearPagePerceptionState({ keepDomainHostname: false });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
-      return;
+      return { Status: 'unavailable' };
     }
 
     const snapHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
@@ -2912,20 +2920,38 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabUrl = snap.Url;
     this.activeDomainHostname = snapHostname;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
-
     if (snapHostChanged) {
+      this.PageDossier = null;
+      this.MatchedEntityId = null;
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
-      if (this.isScanStaleOrPaused(scanSeq)) {
-        return;
+      if (scanSeq !== this.activeScanSeq) {
+        return { Status: 'superseded' };
+      }
+      if (this.isPerceptionSuppressed()) {
+        return { Status: 'suppressed' };
       }
     }
 
-    await this.browserChannel.UpdatePageSnapshot(snap, isNavBeforeRead || snapHostChanged);
-    if (this.isScanStaleOrPaused(scanSeq)) {
+    const isNavigation = isNavBeforeRead || snapHostChanged;
+    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
+    if (scanSeq !== this.activeScanSeq) {
+      return { Status: 'superseded' };
+    }
+    if (this.isPerceptionSuppressed()) {
+      return { Status: 'suppressed' };
+    }
+
+    return { Status: 'ok', Snapshot: snap, IsNavigation: isNavigation };
+  }
+
+  public async ScanActiveTab(): Promise<void> {
+    const scanSeq = ++this.activeScanSeq;
+    const outcome = await this.readActiveTabPageSnapshot(scanSeq);
+    if (outcome.Status !== 'ok') {
       return;
     }
 
-    const baseDossier = this.extractLivePageSignals(snap);
+    const baseDossier = this.extractLivePageSignals(outcome.Snapshot);
     const resolvedDossier = await this.resolveLiveMjBraiding(baseDossier);
     if (this.isScanStaleOrPaused(scanSeq)) {
       return;
@@ -3233,6 +3259,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
       GetPageState: async () => {
+        const scanSeq = ++this.activeScanSeq;
         if (this.isPerceptionSuppressed()) {
           return {
             Success: false,
@@ -3245,28 +3272,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             EscalatedToDebugger: false,
           };
         }
-        const scanSeq = this.activeScanSeq;
-        const tabResult = await this.sendToActiveTabWithMeta<BrowserPageStateSnapshot>(
-          'MJ_CS_GET_PAGE_STATE',
-          {}
-        );
-        if (this.isScanStaleOrPaused(scanSeq)) {
+        const outcome = await this.readActiveTabPageSnapshot(scanSeq);
+        if (outcome.Status === 'ok') {
+          this.rebuildAgentAppContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: outcome.Snapshot, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        }
+        if (outcome.Status === 'suppressed') {
           return {
             Success: false,
             ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
-            ErrorMessage: 'Browser tab perception was paused or superseded while reading page state.',
+            ErrorMessage: 'Browser tab perception was paused or restricted while reading page state.',
             BackendUsed: activeConcreteBackend(),
             EscalatedToDebugger: false,
           };
         }
-        const snap = tabResult.Response;
-        if (snap && snap.Url) {
-          this.ActiveTabId = tabResult.TabId;
-          this.PageSnapshot = snap;
-          this.ActiveTabUrl = snap.Url;
-          this.activeDomainHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
-          void this.browserChannel.UpdatePageSnapshot(snap);
-          return { Success: true, Data: snap, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        if (outcome.Status === 'superseded') {
+          return {
+            Success: false,
+            ErrorCode: 'stale_page_state_read',
+            ErrorMessage: 'Browser tab perception was superseded by a newer page-state read.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
         }
         return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
