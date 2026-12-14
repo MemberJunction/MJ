@@ -84,9 +84,15 @@ describe('shared cache event routing', () => {
     });
 
     it('dispatches a RunView change and relays it to browsers as an entity invalidation', () => {
-        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1' }), provider(false));
+        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1', Action: 'row_delta' }), provider(false));
         expect(dispatch).toHaveBeenCalledOnce();
         expect(publish).toHaveBeenCalledWith('CACHE_INVALIDATION', expect.objectContaining({ entityName: 'MJ: AI Models', action: 'set', primaryKeyValues: null }));
+
+        dispatch.mockReset();
+        publish.mockReset();
+        RouteSharedCacheEvent(event({ CacheKey: 'MJ: AI Models|_|_|-1|0|_|_|imr:1', Action: 'set' }), provider(false));
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(publish).not.toHaveBeenCalled();
     });
 
     it('dispatches a RunView row_delta to LocalCacheManager while normalizing browser CACHE_INVALIDATION action to set', () => {

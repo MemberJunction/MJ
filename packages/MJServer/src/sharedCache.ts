@@ -225,12 +225,23 @@ export function RouteSharedCacheEvent(event: CacheChangedEvent, metadataProvider
 }
 
 /**
+ * Key segment marking a slot of the provider's own `MJ_Metadata` dataset, which is maintained in
+ * place with a full `set` (`ProviderInternalScaffolding`) rather than `row_delta`.
+ */
+const METADATA_DATASET_SLOT_SEGMENT = '|ds:MJ_Metadata/';
+
+/**
  * Browsers only care about entity data. A RunView slot key starts with the entity name
  * (`Entity|Filter|…`); other categories' keys are not entity names and used to reach browsers as
  * invalidations for "entities" such as `___MJCore_Metadata_AllMetadata`.
  */
 function relayRunViewChangeToBrowsers(event: CacheChangedEvent): void {
     if (event.Category !== CacheCategory.RunViewCache || event.Action === 'category_cleared') {
+        return;
+    }
+    // A `set` is a slot filled from a database read, not a data change, so do not relay it to
+    // browsers; `row_delta` and `removed` still travel, as do `set`s on `MJ_Metadata` scaffolding.
+    if (event.Action === 'set' && !event.CacheKey?.includes(METADATA_DATASET_SLOT_SEGMENT)) {
         return;
     }
     const entityName = event.CacheKey ? event.CacheKey.split('|')[0] : '';
