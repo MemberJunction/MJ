@@ -43,7 +43,7 @@ describe('protected dataset body reuse', () => {
         expect(resolver.encode([item])).toBe(JSON.stringify([item]));
     });
 
-    it('evicts dataset entries on a shared budget rotation and rejects an oversized body', () => {
+    it('returns space to a view and refuses readmission until the body fits again', () => {
         const { rows } = fixture();
         const body = JSON.stringify(rows);
         const bytes = 256 + 2 * body.length + 32; // array entry, UTF-16 data and one mutable Date
@@ -57,9 +57,50 @@ describe('protected dataset body reuse', () => {
         }
         expect(reserve).toHaveBeenCalledTimes(1);
         expect(memo.Reserve(1)).toBe(true);
+        // The view uses one byte, so even the formerly exact fit is now too large.
+        const encode = vi.spyOn(JSON, 'stringify');
         for (let n = 0; n < 3; n++) expect(memo.GetOrEncodeDataset(rows)).toBe(body);
-        expect(reserve).toHaveBeenCalledTimes(3);
+        expect(encode.mock.calls.filter(([value]) => value === rows)).toHaveLength(3);
+        expect(reserve).toHaveBeenCalledTimes(2);
         expect(tooSmall).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('protects the mapped view with datasets arriving first = %s', datasetFirst => {
+        const data = fixture().rows;
+        const view = fixture().rows;
+        const rotate = vi.fn();
+        // Each representation fits independently, but their total exceeds the allowance.
+        const memo = new ColumnarMemo(600, rotate);
+        const encode = vi.fn(() => ({
+            Columns: Object.keys(view[0]),
+            RowsJSON: JSON.stringify(view.map(row => Object.values(row))),
+        }));
+        const read = () => memo.GetOrEncode(view, encode, true);
+        const warm = () => {
+            for (let i = 0; i < 3; i++) memo.GetOrEncodeDataset(data);
+        };
+        if (datasetFirst) warm();
+        expect(memo.Reserve(100, view)).toBe(true);
+        read();
+        read();
+        if (!datasetFirst) warm();
+        read();
+        read();
+        expect(encode).toHaveBeenCalledTimes(2);
+        expect(rotate).not.toHaveBeenCalled();
+    });
+
+    it('does not churn the allowance when the dataset working set is too large', () => {
+        const inputs = Array.from({ length: 4 }, () => fixture().rows);
+        const bytes = 256 + 2 * JSON.stringify(inputs[0]).length + 32;
+        const rotate = vi.fn();
+        const memo = new ColumnarMemo(3 * bytes, rotate);
+        const reserve = vi.spyOn(memo, 'Reserve');
+        for (let pass = 0; pass < 8; pass++) {
+            for (const rows of inputs) expect(memo.GetOrEncodeDataset(rows)).toBe(JSON.stringify(rows));
+        }
+        expect(rotate).not.toHaveBeenCalled();
+        expect(reserve).toHaveBeenCalledTimes(3);
     });
 
     it('does not let serialization of custom arrays or fields bypass the JSON protocol', () => {

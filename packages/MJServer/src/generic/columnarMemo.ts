@@ -31,6 +31,7 @@ export class ColumnarMemo {
     private datasetEntries?: WeakMap<ResultArray, State<{ Json: string }>>;
     private readonly normalizedRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
+    private datasetBytes = 0;
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
 
@@ -38,6 +39,13 @@ export class ColumnarMemo {
      * Charge collected entries until rotation so no list of strong keys is needed. */
     public Reserve(bytes: number, normalized?: ResultArray): boolean {
         if (bytes > this.budgetBytes) return false;
+        // A catalog download may cover many tables once. Yield all dataset
+        // entries before displacing a hot view or its normalized source.
+        if (this.datasetBytes && this.estimatedBytes + bytes > this.budgetBytes) {
+            this.datasetEntries = undefined;
+            this.estimatedBytes -= this.datasetBytes;
+            this.datasetBytes = 0;
+        }
         if (this.estimatedBytes + bytes > this.budgetBytes) {
             this.entries = new WeakMap();
             this.mappedEntries = new WeakMap();
@@ -100,10 +108,8 @@ export class ColumnarMemo {
         // already applied the receiving caller's policy. Only that exact array is eligible.
         const json = JSON.stringify(rows);
         if (state === 'seen') {
-            const snapshot = this.reserveSnapshot(rows, 256 + 2 * json.length, false);
-            // Reserve can rotate the budget and invalidate the local map.
-            this.datasetEntries ??= new WeakMap();
-            this.datasetEntries.set(rows, snapshot ? { ...snapshot, Json: json } : 'bypass');
+            const snapshot = this.reserveSnapshot(rows, 256 + 2 * json.length, 'dataset');
+            entries.set(rows, snapshot ? { ...snapshot, Json: json } : 'bypass');
         }
         return json;
     }
@@ -111,7 +117,7 @@ export class ColumnarMemo {
     private admitRows(rows: ResultArray, body: readonly { Data: string }[]): void {
         // Allow 48 bytes per reference + string header, and UTF-16 space for each character.
         const bytes = body.reduce((sum, row) => sum + 48 + 2 * (row.Data?.length ?? 0), 256);
-        const snapshot = this.reserveSnapshot(rows, bytes, true);
+        const snapshot = this.reserveSnapshot(rows, bytes, 'mapped');
         // Reserve may have rotated the entire allowance, including the row map.
         const entries = this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
         entries.set(rows, snapshot ? { ...snapshot, Data: body.map(row => row.Data) } : 'bypass');
@@ -121,23 +127,27 @@ export class ColumnarMemo {
         // Estimate UTF-16 storage, column references and fixed entry/array overhead.
         // Each Date also needs a reference and a timestamp, with room for array growth.
         const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
-        const snapshot = this.reserveSnapshot(rows, bytes, mapped, body.Columns);
+        const snapshot = this.reserveSnapshot(rows, bytes, mapped ? 'mapped' : 'raw', body.Columns);
         (mapped ? this.mappedEntries : this.entries).set(rows, snapshot
             ? { ...snapshot, Columns: body.Columns.slice(), RowsJSON: body.RowsJSON }
             : 'bypass');
     }
 
-    private reserveSnapshot(rows: ResultArray, bytes: number, mapped: boolean, columns?: string[]): DateSnapshot | undefined {
+    private reserveSnapshot(rows: ResultArray, bytes: number, format: 'raw' | 'mapped' | 'dataset', columns?: string[]): DateSnapshot | undefined {
         // A reference, timestamp and room for array growth per Date.
         const bytesPerDate = 32;
-        if (bytes > this.budgetBytes) return;
-        const dates = this.collectDates(rows, columns, (this.budgetBytes - bytes) / bytesPerDate, mapped);
+        // Dataset bodies may only borrow spare space. Refuse before a descriptor
+        // walk when the JSON alone would overflow the remaining allowance.
+        const available = format === 'dataset' ? this.budgetBytes - this.estimatedBytes : this.budgetBytes;
+        if (bytes > available) return;
+        const dates = this.collectDates(rows, columns, (available - bytes) / bytesPerDate, format === 'mapped');
         if (!dates) return;
         const charge = bytes + dates.length * bytesPerDate;
         // Rotating away the normalized copy would immediately orphan this body.
         // Keep the conversion warm and skip the larger encoding until rotation.
-        if (this.estimatedBytes + charge > this.budgetBytes && this.normalizedRows.has(rows)) return;
+        if (this.estimatedBytes - this.datasetBytes + charge > this.budgetBytes && this.normalizedRows.has(rows)) return;
         if (!this.Reserve(charge)) return;
+        if (format === 'dataset') this.datasetBytes += charge;
         return { Dates: dates, Timestamps: dates.map(date => date.getTime()) };
     }
 
