@@ -1,7 +1,12 @@
+import '@angular/compiler';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
-import type { ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserPageStateSnapshot, ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import { AgentClientService } from '@memberjunction/ng-agent-client';
+import { RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ExtensionSidePanelRootComponent } from '../../sidepanel-app/sidepanel-root.component.js';
 import { ExtensionSidePanelController } from '../sidepanel-bootstrap.js';
 
 const SIDEPANEL_ROOT_PATH = path.resolve(
@@ -122,5 +127,262 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         expect(source).not.toContain('in MJ`');
         expect(source).not.toContain("'MJ Live'");
         expect(source).not.toContain("'MJ User'");
+    });
+
+    it('aborts in-flight ScanActiveTab when ExposureMode pauses to none or OnSignOut runs mid-await', async () => {
+        const injector = Injector.create({
+            providers: [
+                {
+                    provide: ChangeDetectorRef,
+                    useValue: {
+                        markForCheck: vi.fn(),
+                        detectChanges: vi.fn(),
+                        detach: vi.fn(),
+                        checkNoChanges: vi.fn(),
+                        reattach: vi.fn(),
+                    },
+                },
+                {
+                    provide: RealtimeSessionService,
+                    useValue: { UpdateAppContext: vi.fn() },
+                },
+                {
+                    provide: AgentClientService,
+                    useValue: { StopSession: vi.fn() },
+                },
+            ],
+        });
+
+        const globalObj = globalThis as Record<string, unknown>;
+        const prevChrome = globalObj['chrome'];
+        let resolveSendMessage!: (snap: BrowserPageStateSnapshot) => void;
+        const pendingSnap = new Promise<BrowserPageStateSnapshot>((resolve) => {
+            resolveSendMessage = resolve;
+        });
+
+        globalObj['chrome'] = {
+            tabs: {
+                query: vi.fn(async () => [{ id: 10, url: 'https://sensitive.example.com/secret', active: true }]),
+                sendMessage: vi.fn(() => pendingSnap),
+            },
+            storage: {
+                local: {
+                    remove: vi.fn(),
+                },
+            },
+        };
+
+        try {
+            const component = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+            component.ExposureMode = 'state';
+
+            const scanPromise = component.ScanActiveTab();
+
+            // Yield microtasks so sendToActiveTab advances to tabs.sendMessage await
+            await Promise.resolve();
+            await Promise.resolve();
+
+            const select = document.createElement('select');
+            const opt = document.createElement('option');
+            opt.value = 'none';
+            select.appendChild(opt);
+            select.value = 'none';
+            let changeEvent!: Event;
+            select.addEventListener('change', (ev) => {
+                changeEvent = ev;
+            });
+            select.dispatchEvent(new Event('change'));
+
+            // Transition ExposureMode to 'none' while ScanActiveTab is in-flight
+            component.OnExposureChange(changeEvent);
+            expect(component.ExposureMode).toBe('none');
+            expect(component.PageSnapshot).toBeNull();
+
+            resolveSendMessage({
+                Url: 'https://sensitive.example.com/secret',
+                Title: 'Sensitive Secret Page',
+                Hostname: 'sensitive.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Confidential content',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+
+            await scanPromise;
+            expect(component.PageSnapshot).toBeNull();
+            expect(component.PageDossier).toBeNull();
+            expect(component.AgentAppContext.Capabilities?.Tools).toEqual([]);
+        } finally {
+            if (prevChrome === undefined) {
+                delete globalObj['chrome'];
+            } else {
+                globalObj['chrome'] = prevChrome;
+            }
+        }
+    });
+
+    it('aborts in-flight ScanActiveTab when MDM LockedExposureCeiling=none or OnSignOut fires mid-await', async () => {
+        const injector = Injector.create({
+            providers: [
+                {
+                    provide: ChangeDetectorRef,
+                    useValue: {
+                        markForCheck: vi.fn(),
+                        detectChanges: vi.fn(),
+                        detach: vi.fn(),
+                        checkNoChanges: vi.fn(),
+                        reattach: vi.fn(),
+                    },
+                },
+                {
+                    provide: RealtimeSessionService,
+                    useValue: { UpdateAppContext: vi.fn() },
+                },
+                {
+                    provide: AgentClientService,
+                    useValue: { StopSession: vi.fn() },
+                },
+            ],
+        });
+
+        const globalObj = globalThis as Record<string, unknown>;
+        const prevChrome = globalObj['chrome'];
+        let resolveSendMessage!: (snap: BrowserPageStateSnapshot) => void;
+
+        globalObj['chrome'] = {
+            tabs: {
+                query: vi.fn(async () => [{ id: 11, url: 'https://mdm-locked.example.com/app', active: true }]),
+                sendMessage: vi.fn(
+                    () =>
+                        new Promise<BrowserPageStateSnapshot>((resolve) => {
+                            resolveSendMessage = resolve;
+                        })
+                ),
+            },
+            storage: {
+                local: { remove: vi.fn() },
+                managed: {
+                    get: vi.fn((_keys: null, cb: (items: Record<string, unknown>) => void) => {
+                        cb({ LockedExposureCeiling: 'none', LockedSupportPermissionCeiling: 'Disabled' });
+                    }),
+                },
+            },
+        };
+
+        try {
+            const component = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+            component.ExposureMode = 'state';
+
+            // Case A: MDM policy locks exposure to 'none' while ScanActiveTab is awaiting active tab
+            const scanPromise = component.ScanActiveTab();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            component.ManagedPolicy = { LockedExposureCeiling: 'none', LockedSupportPermissionCeiling: 'Disabled' };
+            Reflect.apply(Reflect.get(component, 'applyMdmPolicyPrecedence') as () => void, component, []);
+
+            resolveSendMessage({
+                Url: 'https://mdm-locked.example.com/app',
+                Title: 'MDM Locked Page',
+                Hostname: 'mdm-locked.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Should never be stored after MDM lock',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+
+            await scanPromise;
+            expect(component.ExposureMode).toBe('none');
+            expect(component.PageSnapshot).toBeNull();
+            expect(component.PageDossier).toBeNull();
+
+            // Case B: OnSignOut fires while ScanActiveTab is awaiting active tab -> stale pre-signout snapshot rejected
+            component.ManagedPolicy = null;
+            component.ExposureCeiling = null;
+            component.ExposureMode = 'state';
+            component.IsSignedIn = true;
+
+            let resolvePreSignOut!: (snap: BrowserPageStateSnapshot) => void;
+            let resolvePostSignOut!: (snap: BrowserPageStateSnapshot) => void;
+            let callCount = 0;
+            (globalObj['chrome'] as { tabs: { sendMessage: () => Promise<BrowserPageStateSnapshot> } }).tabs.sendMessage =
+                vi.fn(() => {
+                    callCount += 1;
+                    return new Promise<BrowserPageStateSnapshot>((resolve) => {
+                        if (callCount === 1) {
+                            resolvePreSignOut = resolve;
+                        } else {
+                            resolvePostSignOut = resolve;
+                        }
+                    });
+                });
+
+            const preSignOutScan = component.ScanActiveTab();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            component.OnSignOut();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            resolvePreSignOut({
+                Url: 'https://stale-presignout.example.com/',
+                Title: 'Stale Pre-Signout',
+                Hostname: 'stale-presignout.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Stale pre-signout',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            await preSignOutScan;
+
+            expect(component.PageSnapshot).toBeNull();
+
+            resolvePostSignOut({
+                Url: 'https://fresh-postsignout.example.com/',
+                Title: 'Fresh Post-Signout',
+                Hostname: 'fresh-postsignout.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Fresh post-signout',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+        } finally {
+            if (prevChrome === undefined) {
+                delete globalObj['chrome'];
+            } else {
+                globalObj['chrome'] = prevChrome;
+            }
+        }
     });
 });

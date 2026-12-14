@@ -13,6 +13,7 @@ import {
     CoachMarkOverlayRenderer,
     ContentScriptBrowserAdapter,
     ControlModeCascade,
+    DomainPolicyPreferencesStore,
     ExtensionBrowserAdapter,
     ExtensionSessionHandoffCoordinator,
     GuidedPlaybookRunner,
@@ -35,7 +36,9 @@ import {
     type IBrowserEntityViewRunner,
     type IChromeDebuggerTransport,
     type PreActSupervisorContext,
+    type SupportPermissionLevel,
 } from '../index.js';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 
 describe('@memberjunction/browser-extension-core', () => {
     beforeEach(() => {
@@ -995,6 +998,84 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', RedirectUri: 'javascript:alert(1)' }] })).toThrow();
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', TokenEndpoint: 'javascript:alert(1)' }] })).toThrow();
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', DisplayName: 123 }] })).toThrow();
+        });
+    });
+
+    describe('Fail-Closed MDM Ceilings, Agent Self-Approval Rejection & DomainPolicyPreferencesStore Sanitization', () => {
+        it('fails closed on unvalidated SupportPermissionLevel/EnterpriseCeiling values and rejects agent self-approval in ActWithApproval', async () => {
+            const cascade = new ControlModeCascade();
+            const craftedUser = cascade.Resolve({
+                UserRequestedSupportPermission: 'crafted-bypass' as unknown as SupportPermissionLevel,
+                ManagedPolicy: { LockedSupportPermissionCeiling: 'Disabled' },
+            });
+            expect(craftedUser.EffectiveSupportPermission).toBe('Disabled');
+            expect(
+                SupportPermissionLadder.EvaluateVerb(
+                    'ClickElement',
+                    'crafted-bypass' as unknown as SupportPermissionLevel,
+                    { EnterpriseCeiling: 'Disabled' }
+                ).Allowed
+            ).toBe(false);
+
+            const malformedMdm = cascade.Resolve({
+                UserRequestedSupportPermission: 'ActSupervised',
+                UserRequestedExposure: 'pixels',
+                ManagedPolicy: {
+                    LockedSupportPermissionCeiling: 'DISABLED' as unknown as SupportPermissionLevel,
+                    LockedExposureCeiling: 'NONE' as unknown as 'none',
+                },
+            });
+            expect(malformedMdm.EffectiveSupportPermission).toBe('Disabled');
+            expect(malformedMdm.EffectiveExposure).toBe('none');
+
+            const channel = new LocalBrowserChannel();
+            channel.SetSupportPermissionPolicy({
+                UserRequestedLevel: 'ActWithApproval',
+                OrgCeilingLevel: 'ActWithApproval',
+            });
+            let clicked = false;
+            channel.SetAdapter({
+                BackendMode: 'content-script',
+                Navigate: async (url) => ({ Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                GetPageState: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                ClickElement: async () => { clicked = true; return { Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }; },
+                FillInput: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                Scroll: async () => ({ Success: true, Data: { ScrollX: 0, ScrollY: 0 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                HighlightElement: async () => ({ Success: true, Data: { HighlightId: 'h' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                ClearHighlights: async () => ({ Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                WaitForUserAction: async () => ({ Success: true, Data: { Completed: true, TriggeredBy: 'user' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                CaptureScreenshot: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                DetachDebugger: async () => {},
+            });
+            const raw = await channel.ApplyAgentTool('ClickElement', JSON.stringify({ selector: '#confirm', approvedByUser: true }));
+            expect(JSON.parse(raw).success).toBe(false);
+            expect(clicked).toBe(false);
+        });
+
+        it('sanitizes tampered DomainPolicyPreferencesStore values loaded from UserInfoEngine', () => {
+            const store = DomainPolicyPreferencesStore.Instance;
+            store.ClearCache();
+            const getSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(
+                JSON.stringify({
+                    'portal.acme.example.com': {
+                        Hostname: 'portal.acme.example.com',
+                        ControlBackend: 'invalid-backend',
+                        Exposure: 'INVALID_EXPOSURE',
+                        SupportPermissionLevel: 'crafted-bypass',
+                        UpdatedAtIso: new Date().toISOString(),
+                    },
+                })
+            );
+            try {
+                const entry = store.GetDomainPolicy('portal.acme.example.com');
+                expect(entry).not.toBeNull();
+                expect(entry?.ControlBackend).toBe('content-script');
+                expect(entry?.Exposure).toBe('none');
+                expect(entry?.SupportPermissionLevel).toBe('Disabled');
+            } finally {
+                getSettingSpy.mockRestore();
+                store.ClearCache();
+            }
         });
     });
 });
