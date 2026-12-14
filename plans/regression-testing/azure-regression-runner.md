@@ -113,7 +113,7 @@ The `prepare`, `run`, and `stop` jobs use the GitHub environment `regression`. D
 `.github/workflows/regression-targets.yml` implements four jobs (`prepare`, `run`, `stop`, `propose-scripts`) with every action pinned to a commit SHA:
 
 - **Prepare (`ubuntu-latest`, `id-token: write`):** resolves targets and lanes (including the skip check when `next` has not changed since the last successful scheduled run), signs in to Azure with OIDC, starts `vm-mj-regression-test`, mints an org runner token via `actions/create-github-app-token`, generates a one-time JIT config in runner group `mj-regression-test`, runs `/usr/local/bin/start-runner.sh` via Azure Run Command, and waits up to 20 minutes for the runner to come online.
-- **Run (`group: mj-regression-test`, unique per-run label, no `id-token`):** updates `/data/repo`, moves `/run/mj-regression/env.test` into `/data/repo/docker/regression/.env.test`, runs `docker/regression/azure/run-suite.sh` (which runs `run-target.sh --down`, collects results, records memory/disk/timings, and writes `summary.md`), publishes `$GITHUB_STEP_SUMMARY`, uploads `/data/results` as a 30-day artifact, and runs cleanup.
+- **Run (`group: mj-regression-test`, unique per-run label, no `id-token`):** updates `/data/repo`, moves `/run/mj-regression/env.test` into `/data/repo/docker/regression/.env.test`, runs `docker/regression/azure/run-suite.sh` (which runs `run-target.sh --down`, collects results, records memory/disk/timings, and writes `summary.md`), publishes `$GITHUB_STEP_SUMMARY`, uploads `/data/results/<run_id>` (excluding `server.log`) as a 30-day artifact, and runs cleanup.
 - **Stop (`ubuntu-latest`, `if: always()`, `id-token: write`):** signs in to Azure with OIDC, deallocates the VM, and writes an infrastructure failure notice to `$GITHUB_STEP_SUMMARY` if the Run job did not finish.
 - **Propose Scripts (`ubuntu-latest`, `next` only, no `environment: regression`, no `id-token`):** downloads `regression-<run id>`, runs `node docker/regression/lanes/run-target.mjs apply-scripts` against `next` using the collected `next` target results, verifies only `metadata-optional/regression-test/` changed, mints a repo App token (`contents: write`, `pull-requests: write`), force-pushes the rolling bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next`.
 
@@ -131,7 +131,7 @@ A manual multi-target run (`next edge lts`) fits comfortably inside the 20-hour 
 
 ## 8. Results
 
-- **Artifact** `regression-<run id>`, kept 30 days. It has one folder for each run id: the folder of this run, and the folder of an earlier run that lost its VM before the upload. For each target it holds the run record (`targets/<target>/<stamp>.json`), `script-lane.json`, `llm-lane.json`, `report.md` and `report.html`, `apps-status.json`, the gap report (`gaps.json`, `gaps.md`), and the failure package of each failed test with its screenshots.
+- **Artifact** `regression-<run id>`, kept 30 days. It holds this run's folder (`/data/results/<run id>`, excluding raw `server.log` files so public artifacts never carry raw MJAPI logs). For each target it holds the run record (`targets/<target>/<stamp>.json`), `script-lane.json`, `llm-lane.json`, `report.md` and `report.html`, `apps-status.json`, the gap report (`gaps.json`, `gaps.md`), and the failure package of each failed test with its screenshots and scrubbed diagnostics.
 - **Job summary** on the run page: for each target, the counts of passed, passed on retry, failed two times and not run (by app), and the count of app gaps.
 - **Run job result**: red when a test failed two times (`run-target.sh` exit 1) or a target could not run (exit 2). The summary says which.
 - **Replay script pull request**: when the LLM lane on `next` records new or renewed scripts, removes stale scripts, or updates `not-scriptable.json`, the hosted `propose-scripts` job pushes those files under `metadata-optional/regression-test/` to `chore/regression-scripts-update` and opens or updates a pull request into `next` for human review.
@@ -178,7 +178,7 @@ Compute cost is measured at about 2.5 to 3 hours per target run on `Standard_D8a
 |---|---|
 | The VM does not start (no capacity, quota) | Prepare fails with the Azure error. Stop deallocates. The next scheduled run tries again. |
 | The runner is not online in 20 minutes | Prepare fails, Run is skipped, Stop deallocates. |
-| Spot eviction or a VM crash during Run | Run fails because GitHub loses the runner. Stop deallocates and writes "infrastructure failure" in the summary. The results of the targets that ended are on the data disk, and the next run uploads them. |
+| A VM crash during Run | Run fails because GitHub loses the runner. Stop deallocates and writes "infrastructure failure" in the summary. Results from any finished targets stay on the data disk for 14 days for inspection. |
 | A target cannot run (`run-target.sh` exit 2) | The other targets still run. The summary names the target and the reason. |
 | A test fails two times (exit 1) | Run is red. The summary lists the tests; their failure packages are in the artifact. |
 | The source of a target does not have the lane tools | `run-target.sh` exits with code 2 for that target and names the missing file. The other targets still run. |

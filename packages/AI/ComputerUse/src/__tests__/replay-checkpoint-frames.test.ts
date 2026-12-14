@@ -198,4 +198,22 @@ describe('latchVisualFromVerdict — scoped to the section that was actually jud
 
         expect(CountMetCheckpoints(checkpoints, latches)).toBe(2);
     });
+
+    it('does not fall back to positional matching on a multi-criterion scoped checkpoint when criteria are reordered and reworded', () => {
+        const cp = new RunCheckpoint();
+        cp.Name = 'chart';
+        cp.VisualCriteria = ['chart rendered', 'legend visible'];
+        const latches = new Map<string, CheckpointLatch>();
+        const verdict = doneVerdict();
+        verdict.Done = false;
+        verdict.CriteriaVerdicts = [
+            { criterion: 'legend visible', met: true, evidence: 'legend shown' },
+            { criterion: 'the chart is missing', met: false, evidence: 'blank canvas' },
+        ];
+
+        LatchVisualFromVerdict([cp], latches, verdict, 1, 'chart');
+
+        expect(latches.get('chart')?.visualMet).toBe(false);
+        expect(CountMetCheckpoints([cp], latches)).toBe(0);
+    });
 });

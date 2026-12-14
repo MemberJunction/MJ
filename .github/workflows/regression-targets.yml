@@ -212,7 +212,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: regression-${{ github.run_id }}
-          path: /data/results
+          path: |
+            /data/results/${{ github.run_id }}
+            !**/server.log
           retention-days: 30
           if-no-files-found: warn
 
@@ -227,12 +229,10 @@ jobs:
             "$REGRESSION_TARGETS_DIR"/*/docker/regression/.env.test
 
           if [ "$UPLOAD_OUTCOME" = success ]; then
-            find /data/results -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+' \
-              -exec rm -rf {} + 2>/dev/null || true
-          else
-            find /data/results -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+' \
-              -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+            rm -rf "$RESULTS" 2>/dev/null || true
           fi
+          find /data/results -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+' \
+            -mtime +14 -exec rm -rf {} + 2>/dev/null || true
 
           find "$REGRESSION_TARGETS_DIR"/*/docker/regression/test-results/run-* \
             "$REGRESSION_TARGETS_DIR"/*/docker/regression/test-results/lanes/* \

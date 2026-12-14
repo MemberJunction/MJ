@@ -330,8 +330,8 @@ function criterionKey(text: string): string {
  *
  * The judge returns the criterion text itself, often with small differences, so
  * the texts are compared without case, spacing and punctuation. When the judge
- * call asked about this checkpoint only (`scoped`) and returned one verdict for
- * each criterion, a criterion with no text match takes the verdict at its position.
+ * call asked about a single-criterion checkpoint (`scoped` and `criteria.length === 1`)
+ * and returned one verdict, that verdict matches even if reworded.
  */
 function matchCriteriaVerdicts(
     criteria: string[],
@@ -342,7 +342,7 @@ function matchCriteriaVerdicts(
     for (const cv of verdicts) {
         byKey.set(criterionKey(cv.criterion), cv);
     }
-    const byPosition = scoped && verdicts.length === criteria.length;
+    const byPosition = scoped && criteria.length === 1 && verdicts.length === 1;
     const matched = new Map<string, CriterionVerdict>();
     criteria.forEach((criterion, i) => {
         const found = byKey.get(criterionKey(criterion)) ?? (byPosition ? verdicts[i] : undefined);
