@@ -67,7 +67,7 @@
     "@oclif/core": "^3.27.0",
     "cosmiconfig": "9.0.0",
     "fs-extra": "^11.3.3",
-    "glob": "^13.0.1",
+    "glob": "^14.0.6",
     "mssql": "^12.2.0",
     "@memberjunction/postgresql-dataprovider": "6.3.0-edge.4",
     "pg": "^8.13.3",
