@@ -532,7 +532,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
     /**
      * Resolves a verified email address to a polymorphic `(EntityID, RecordID)` pair using the
-     * deployment-configured target entity (defaults to `Users` keyed by `Email`).
+     * deployment-configured target entity (defaults to `MJ: Users` keyed by `Email`, falling back
+     * to legacy unprefixed `Users` when `MJ: Users` is absent).
      * Supports arbitrary single-column and composite primary keys via `CompositeKey.FromEntityRecord`.
      */
     public async ResolveIdentityByEmail(
@@ -546,13 +547,18 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             if (!trimmed) {
                 return undefined;
             }
-            const entityName = target?.EntityName?.trim() || 'Users';
+            const explicitEntityName = target?.EntityName?.trim();
             const emailField = target?.EmailField?.trim() || 'Email';
-            const entityInfo = provider.EntityByName(entityName);
+            const entityInfo = explicitEntityName
+                ? provider.EntityByName(explicitEntityName)
+                : provider.EntityByName('MJ: Users') ?? provider.EntityByName('Users');
             if (!entityInfo) {
-                LogError(`[CoreVisitorService] identity-resolution entity '${entityName}' not found in metadata.`);
+                LogError(
+                    `[CoreVisitorService] identity-resolution entity '${explicitEntityName ?? 'MJ: Users'}' not found in metadata.`,
+                );
                 return undefined;
             }
+            const entityName = entityInfo.Name || explicitEntityName || 'MJ: Users';
             const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
             const rv = createRunViewForProvider(provider);
             const result = await rv.RunView<Record<string, unknown>>(

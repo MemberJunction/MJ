@@ -669,4 +669,47 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(notes[0].Status).toBe('Archived');
         expect(convos[0].VisitorKey).toBeNull();
     });
+
+    it('resolves default email identity against core MJ: Users entity metadata without requiring explicit EntityName', async () => {
+        const mjUsersEntityId = '30000000-0000-0000-0000-000000000099';
+        const mjUserId = '20000000-0000-0000-0000-000000000099';
+        const tables = new Map<string, MemoryRow[]>([
+            ['MJ: Users', [{ ID: mjUserId, Email: 'grace@example.com', Name: 'Grace Hopper' }]],
+        ]);
+        const mjUsersEntity = new EntityInfo({
+            ID: mjUsersEntityId,
+            Name: 'MJ: Users',
+            EntityFields: [{ ID: 'f-mju', EntityID: mjUsersEntityId, Name: 'ID', IsPrimaryKey: true }],
+        });
+        const v6Provider = {
+            Entities: [mjUsersEntity],
+            EntityByName(name: string): EntityInfo | undefined {
+                return name.trim().toLowerCase() === 'mj: users' ? mjUsersEntity : undefined;
+            },
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const rows = (tables.get(params.EntityName) ?? []).filter((r) =>
+                    matchesSimpleFilter(r, params.ExtraFilter),
+                );
+                return {
+                    Success: true,
+                    Results: rows.map((r) => ({ ...r }) as T),
+                    UserViewRunID: '',
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            },
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const resolved = await CoreVisitorService.Instance.ResolveIdentityByEmail(
+            'grace@example.com',
+            harness.User,
+            v6Provider,
+        );
+        expect(resolved).toEqual({
+            EntityID: mjUsersEntityId,
+            RecordID: mjUserId,
+        });
+    });
 });
