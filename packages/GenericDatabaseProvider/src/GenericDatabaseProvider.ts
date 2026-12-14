@@ -13139,6 +13139,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         }
 
+        // Check before narrowing to a delta. A status entry has no item code,
+        // so even a single requested item can have an ambiguous status.
+        const repeated = GenericDatabaseProvider.RepeatedDatasetEntities(items, item => String(item['EntityID']));
         if (itemCodes && itemCodes.length > 0) {
             const wantedCodes = new Set(itemCodes.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
             const datasetIDForEmpty = String(items[0]['DatasetID'] ?? '');
@@ -13249,12 +13252,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             // The row filter keys the slot, so one user's filtered rows are never served to another.
             const rowFilterKey = scope.RowFilter || undefined;
-            const fingerprint = cacheAvailable
+            const fingerprint = cacheAvailable && !repeated.Has(entityID)
                 ? cache.GenerateRunViewFingerprint(
                     { EntityName: entityName, ExtraFilter: scope.Filter } as RunViewParams,
                     this.InstanceConnectionString,
                     rowFilterKey,
-                    this.datasetCacheSegment(datasetName, code)
+                    this.datasetDefinitionSegment(datasetName, code, item)
                 )
                 : '';
             const cached = cacheAvailable && fingerprint
@@ -13341,17 +13344,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         ?? statusByEntityName.get(entityName.trim().toLowerCase());
                     if (statusEntry) {
                         const rowCountMatches = cached.results.length === statusEntry.RowCount;
-                        const cachedMaxDate = this.parseClientTimestamp(cached.maxUpdatedAt);
-                        const effectiveCachedTime = Math.max(
-                            latestUpdateDate ? new Date(latestUpdateDate).getTime() : 0,
-                            cachedMaxDate ? cachedMaxDate.getTime() : 0
-                        );
+                        // Use the same item maximum we return on the wire. The slot's
+                        // maxUpdatedAt can be a fallback clock or refer to a different
+                        // field. A newer SQL stamp is significant even within one second.
                         const statusTime = statusEntry.UpdateDate ? new Date(statusEntry.UpdateDate).getTime() : 0;
-                        const timestampMatches =
-                            isNaN(statusTime) ||
-                            statusTime <= 0 ||
-                            effectiveCachedTime <= 0 ||
-                            Math.abs(statusTime - effectiveCachedTime) < 1000;
+                        const timestampMatches = !Number.isFinite(statusTime) || statusTime <= 0 ||
+                            statusTime === latestUpdateDate.getTime();
 
                         if (!rowCountMatches || !timestampMatches) {
                             LogStatusEx({
@@ -13670,7 +13668,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const meta = itemMeta[i];
             const statusRows = batchResults[i];
             if (statusRows && statusRows.length > 0) {
-                const updateDate = new Date(GenericDatabaseProvider.datasetTimestamp(statusRows[0][dateAlias]));
+                const rawDate = statusRows[0][dateAlias];
+                const updateDate = new Date(GenericDatabaseProvider.datasetTimestamp(rawDate));
+                if (rawDate instanceof Date && datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+                    GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
+                }
                 updateDates.push({
                     EntityID: meta.entityID,
                     EntityName: meta.entityName,
@@ -13806,6 +13808,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected datasetCacheSegment(datasetName: string, itemCode: string): string {
         return `${datasetName}/${itemCode}`;
+    }
+
+    /** A definition edit changes the rows belonging in a slot. Applying today's
+     * definition timestamp to yesterday's projection would certify stale rows.
+     * Include both dates independently and keep column names out of key delimiters. */
+    protected datasetDefinitionSegment(datasetName: string, code: string, item: Record<string, unknown>): string {
+        const version = JSON.stringify([
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            item['Columns'] ?? null,
+            item['DateFieldToCheck'] ?? '__mj_UpdatedAt',
+        ]);
+        return this.datasetCacheSegment(datasetName, code) + '/' + encodeURIComponent(version);
     }
 
     /** The status SQL floor and the data path must agree even after a Redis round trip. */

@@ -1,5 +1,6 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
+import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
@@ -12,7 +13,7 @@ import type { CacheChangedEvent, QueryDefinitionSignature } from "./localCacheMa
 import { ApplicationInfo } from "../generic/applicationInfo";
 import { AuditLogTypeInfo, AuthorizationInfo, AuthorizationRoleInfo, RoleInfo, RowLevelSecurityFilterInfo, UserInfo } from "./securityInfo";
 import { TransactionGroupBase } from "./transactionGroup";
-import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqual, IndexByUUID, EscapeSQLString, ordinalCompare } from "@memberjunction/global";
+import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqual, UUIDSet, IndexByUUID, EscapeSQLString, ordinalCompare } from "@memberjunction/global";
 import { FieldSecuritySQLContext, FieldSecuritySQLGate, FieldSecurityViolation } from "./fieldSecuritySQLGate";
 import { TelemetryManager } from "./telemetryManager";
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from "./logging";
@@ -7087,7 +7088,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
-     * Verifies that each item in `_latestRemoteMetadataTimestamps` matches the row count actually
+     * Checks the available dates and verifies the row count for each remote metadata item against rows actually
      * received in the loaded `MJ_Metadata` dataset (or `AllMetadata` collections) before advancing
      * `_latestLocalMetadataTimestamps`. If any item has a mismatched row count (e.g., because a
      * server cache slot returned stale rows while the SQL status probe reported newer counts),
@@ -7154,15 +7155,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 }
             }
 
-            if (
-                receivedRowCount !== undefined &&
-                remoteEntry.RowCount !== undefined &&
-                receivedRowCount !== remoteEntry.RowCount
-            ) {
+            const countMismatch = receivedRowCount !== undefined && remoteEntry.RowCount !== undefined &&
+                receivedRowCount !== remoteEntry.RowCount;
+            const older = this.datasetItemIsOlder(receivedUpdateDate, remoteEntry.UpdatedAt);
+            if (countMismatch || older) {
                 hasMismatch = true;
+                const reason = countMismatch
+                    ? `Row count mismatch when adopting server metadata for "${remoteEntry.Type}": received ${receivedRowCount} rows but remote status reported ${remoteEntry.RowCount} rows. `
+                    : `Received older rows for "${remoteEntry.Type}" than reported by metadata status. `;
                 LogWarning(
-                    `[Metadata Cache] Row count mismatch when adopting server metadata for "${remoteEntry.Type}": ` +
-                    `received ${receivedRowCount} rows but remote status reported ${remoteEntry.RowCount} rows. ` +
+                    '[Metadata Cache] ' + reason +
                     `Not advancing local timestamp for "${remoteEntry.Type}" so the next check self-heals.`,
                     'Metadata'
                 );
@@ -7170,7 +7172,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     LocalCacheManager.Instance.InvalidateEntityCaches(remoteEntry.Type).catch(() => {});
                 }
                 const priorEntry = prevLocal.find(m => norm(m.Type) === norm(remoteEntry.Type));
-                if (priorEntry) {
+                if (priorEntry && !older) {
                     reconciled.push({
                         ...priorEntry,
                         RowCount: receivedRowCount
@@ -7340,6 +7342,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 LogStatus(`[Metadata] Scoped reload of ${codes.join(', ')} failed (${d?.Status ?? 'no result'})`);
                 return false;
             }
+            // Scope excludes the items deliberately returned empty by the filter.
+            // An older response must not overwrite a newer graph on a different peer.
+            if (this.metadataItemMismatch(d, keep) === 'older') return false;
             const simple: Record<string, unknown[]> = {};
             for (const code of codes) {
                 const item = d.Results?.find(r => r.Code === code);
@@ -7662,16 +7667,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     protected static _mjMetadataDatasetName: string = 'MJ_Metadata';
     
-    /**
-     * Checks whether any item in a freshly fetched `MJ_Metadata` dataset has a row count that
-     * disagrees with `_latestRemoteMetadataTimestamps` (when remote timestamps are populated).
-     * Used to prevent `GetAllMetadata()` from caching a dataset snapshot into `DatasetCache`
-     * whose row counts are already stale relative to remote status.
-     */
-    private hasDatasetRemoteRowCountMismatch(dataset: DatasetResultType): boolean {
+    /** Older rows and changed counts both invalidate a newly fetched metadata snapshot. */
+    private metadataItemMismatch(dataset: DatasetResultType, scope = this.BuiltMetadataItemCodes): 'older' | 'count' | undefined {
         const remote = this._latestRemoteMetadataTimestamps;
         if (!remote || remote.length === 0 || !Array.isArray(dataset?.Results)) {
-            return false;
+            return undefined;
         }
         const norm = (v: string | null | undefined) => (v ?? '').trim().toLowerCase();
         const rollup = norm(ProviderBase._allMetadataTypeName);
@@ -7683,6 +7683,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 remoteByType.set(norm(r.Type), r);
             }
         }
+        let mismatch: 'count' | undefined;
         for (const item of dataset.Results) {
             if (!Array.isArray(item.Results)) {
                 continue;
@@ -7690,11 +7691,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const remoteEntry = (item.EntityID ? remoteByID.Get(item.EntityID) : undefined)
                 ?? remoteByType.get(norm(item.EntityName))
                 ?? remoteByType.get(norm(item.Code));
-            if (remoteEntry && remoteEntry.RowCount !== undefined && item.Results.length !== remoteEntry.RowCount) {
-                return true;
+            if (!remoteEntry) continue;
+            if (remoteEntry.RowCount !== undefined && item.Results.length !== remoteEntry.RowCount) {
+                // A legitimate deletion can move the maximum backwards. Keep
+                // count reconciliation separate from equal-count older reads.
+                mismatch = 'count';
+            } else if (scope.has(item.Code) && this.datasetItemIsOlder(item.LatestUpdateDate, remoteEntry.UpdatedAt)) {
+                return 'older';
             }
         }
-        return false;
+        return mismatch;
     }
 
     /**
@@ -7718,9 +7724,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             // Get the dataset and cache it for anyone else who wants to use it
             // When forceRefresh is true (from a hard Refresh() call), bypass LocalCacheManager
-            const d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
-                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, metadataLoadUser, providerToUse, forceRefresh)
+            const read = (bypass?: boolean) => RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, metadataLoadUser, providerToUse, bypass)
             );
+            let d = await read(forceRefresh);
+            let mismatch = d?.Success ? this.metadataItemMismatch(d) : undefined;
+            if (mismatch === 'older' && !forceRefresh) {
+                d = await read(true);
+                mismatch = d?.Success ? this.metadataItemMismatch(d) : undefined;
+            }
+            if (mismatch === 'older') {
+                await this.ClearDatasetCache(ProviderBase._mjMetadataDatasetName, itemFilters);
+                this.recordMetadataLoadFailure(new Error('GetAllMetadata() - received older rows than live status, keeping the metadata already loaded'));
+                return;
+            }
             // A dataset with no entities is a failed read, whatever its Success flag says: there
             // is no deployment in which MJ_Metadata legitimately holds zero entities. Returning
             // undefined here keeps the metadata already loaded (Config() treats undefined as
@@ -7745,7 +7762,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 const mutatedDuringLoad =
                     this._metadataReloadQueued ||
                     this._metadataMemberMutationSeq !== mutationSeqAtStart ||
-                    this.hasDatasetRemoteRowCountMismatch(d);
+                    mismatch === 'count';
                 if (!mutatedDuringLoad) {
                     await this.CacheDataset(ProviderBase._mjMetadataDatasetName, itemFilters, d);
                 } else {
@@ -8701,10 +8718,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             cachedDateStr = (typeof rawDate === 'string') ? rawDate : null;
         }
 
+        let status: DatasetStatusResultType | undefined;
+        let ambiguous: UUIDSet | undefined;
         if (cachedDataset && cachedDateStr) {
             // We have a candidate cache entry — confirm freshness with the server.
             const localDate = new Date(cachedDateStr);
-            let status: DatasetStatusResultType;
             try {
                 status = await this.GetDatasetStatusByName(datasetName, itemFilters, contextUser, providerToUse);
             }
@@ -8728,8 +8746,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 );
                 return cachedDataset;
             }
+            if (status?.Success && status.EntityUpdateDates?.length) {
+                ambiguous = ProviderBase.RepeatedDatasetEntities(status.EntityUpdateDates, entry => entry.EntityID);
+            }
             const serverDate = this.validDatasetDate(status?.LatestUpdateDate);
-            if (status?.Success && serverDate && localDate.getTime() >= serverDate.getTime()) {
+            if (!ambiguous?.Size && status?.Success && serverDate && localDate.getTime() >= serverDate.getTime()) {
                 // Timestamps suggest cache is fresh; verify per-entity row counts to
                 // catch deleted rows (timestamp comparison alone misses pure deletes).
                 // Shared with IsDatasetCacheUpToDate so the two cannot drift again.
@@ -8745,6 +8766,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 status?.Success &&
                 Array.isArray(status.EntityUpdateDates) &&
                 status.EntityUpdateDates.length > 1 &&
+                !ambiguous?.Size &&
                 Array.isArray(cachedDataset.Results) &&
                 cachedDataset.Results.length > 0 &&
                 this.supportsNativeDatasetItemDelta()
@@ -8753,10 +8775,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 if (staleCodes.length > 0 && staleCodes.length < status.EntityUpdateDates.length) {
                     try {
                         const delta = await this.GetDatasetItemsByCode(datasetName, staleCodes, itemFilters, contextUser, providerToUse);
-                        if (delta?.Success && Array.isArray(delta.Results)) {
+                        if (this.hasCompleteDatasetDelta(delta, staleCodes)) {
                             const merged = this.mergeDatasetItemDelta(cachedDataset, delta, status);
-                            await this.CacheDataset(datasetName, itemFilters, merged);
-                            return merged;
+                            // A different replica can answer the delta. Never certify older
+                            // or missing rows with the fresher status read from its peer.
+                            if (this.findStaleDatasetItemCodes(merged, status, localDate).length === 0) {
+                                await this.CacheDataset(datasetName, itemFilters, merged);
+                                return merged;
+                            }
                         }
                     } catch {
                         // Fall through to full GetDatasetByName (e.g. older server without GetDatasetItemsByCode)
@@ -8766,7 +8792,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         // Cold path or stale: fetch from server and cache only when the load succeeded.
-        const dataset = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse);
+        let dataset = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, !!ambiguous?.Size);
+        if (dataset?.Success && status?.Success && this.hasOlderDatasetRows(dataset, status, ambiguous)) {
+            // A full read can land on the same stale peer as a rejected delta.
+            // Retry once, bypassing local slots where the provider supports it.
+            dataset = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, true);
+            if (dataset?.Success && this.hasOlderDatasetRows(dataset, status, ambiguous)) {
+                await this.ClearDatasetCache(datasetName, itemFilters);
+                return { ...dataset, Success: false, Status: 'Dataset rows are older than the live status', Results: [] };
+            }
+        }
         if (dataset?.Success) {
             await this.CacheDataset(datasetName, itemFilters, dataset);
         }
@@ -8829,6 +8864,44 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
         return staleCodes;
+    }
+
+    /** Status carries an entity ID but no item code. Two filters on the same
+     * entity cannot safely be matched by the unspecified order of SQL rows. */
+    protected static RepeatedDatasetEntities<T>(items: T[], idOf: (item: T) => string): UUIDSet {
+        const seen = new UUIDSet();
+        const repeated = new UUIDSet();
+        for (const item of items) {
+            const id = idOf(item);
+            if (seen.Has(id)) repeated.Add(id);
+            else seen.Add(id);
+        }
+        return repeated;
+    }
+
+    /** A deletion can reduce a maximum. Reject only dated equal-count regressions. */
+    private hasOlderDatasetRows(data: DatasetResultType, status: DatasetStatusResultType, ambiguous?: UUIDSet): boolean {
+        const rows = IndexByUUID(data.Results ?? [], item => item.EntityID);
+        return status.EntityUpdateDates?.some(entry => {
+            if (ambiguous?.Has(entry.EntityID)) return false;
+            const row = rows.Get(entry.EntityID);
+            return row?.Results?.length === entry.RowCount && this.datasetItemIsOlder(row?.LatestUpdateDate, entry.UpdateDate);
+        }) ?? false;
+    }
+
+    /** Missing or failed items must never inherit a newer dataset timestamp.
+     * Without a per-item date a peer cannot prove that it caught up. */
+    private hasCompleteDatasetDelta(delta: DatasetResultType, requested: string[]): boolean {
+        if (!delta?.Success || !Array.isArray(delta.Results)) return false;
+        const returned = new Set<string>();
+        for (const item of delta.Results) {
+            if (!item?.Code || item.Success === false || !Array.isArray(item.Results) ||
+                !this.validDatasetDate(item.LatestUpdateDate)) return false;
+            const code = item.Code.trim().toLowerCase();
+            if (returned.has(code)) return false;
+            returned.add(code);
+        }
+        return requested.every(code => returned.has(code.trim().toLowerCase()));
     }
 
     private mergeDatasetItemDelta(
@@ -8937,10 +9010,18 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return Number.isNaN(date.getTime()) ? null : date;
     }
 
+    /** A dataset-wide maximum can be held by a different table. Missing item
+     * stamps on older responses retain the existing count-based fallback. */
+    private datasetItemIsOlder(received?: Date, expected?: Date): boolean {
+        const actual = this.validDatasetDate(received);
+        const remote = this.validDatasetDate(expected);
+        return !!actual && !!remote && actual.getTime() < remote.getTime();
+    }
+
     /**
-     * Compares the per-entity row counts of a cached dataset against the server's status.
+     * Compares the per-entity row counts and available timestamps against the server's status.
      *
-     * The timestamp comparison its callers run first catches new and updated rows; it cannot catch a
+     * The dataset-wide timestamp alone can miss an update to an older item. It also cannot catch a
      * pure DELETE, which leaves `LatestUpdateDate` untouched while the count drops. This is the
      * check that catches those, and it is shared by `GetAndCacheDatasetByName` (which already holds
      * the blob) and `IsDatasetCacheUpToDate` (which reads it) so the two cannot drift apart again —
@@ -8960,12 +9041,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      *
      * @param cachedDataset the cached dataset, which may be absent or incomplete
      * @param status the server's status for the same dataset/filters combination
-     * @returns true when every entity the server reports matches the cache's row count for it
+     * @returns true when the counts agree and no dated item is behind the server
      */
     protected DatasetRowCountsMatch(cachedDataset: DatasetResultType | null | undefined, status: DatasetStatusResultType): boolean {
+        const items = cachedDataset?.Results ?? [];
+        const rows = IndexByUUID(items, item => item.EntityID);
+        if (rows.Size !== items.length) return false;
+        const checked = new UUIDSet();
         for (const eu of status.EntityUpdateDates) {
-            const localEntity = cachedDataset?.Results?.find(e => UUIDsEqual(e.EntityID, eu.EntityID));
-            if (!localEntity || localEntity.Results.length !== eu.RowCount) {
+            if (checked.Has(eu.EntityID)) return false;
+            checked.Add(eu.EntityID);
+            const localEntity = rows.Get(eu.EntityID);
+            if (!localEntity || localEntity.Results?.length !== eu.RowCount ||
+                this.datasetItemIsOlder(localEntity.LatestUpdateDate, eu.UpdateDate)) {
                 return false;
             }
         }
@@ -9225,6 +9313,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return { Reached: true, Timestamps: this.mapDatasetStatusToTimestamps(d) };
     }
 
+    /** @internal Preserve compatibility with older database workers sharing snapshots. */
+    protected static MarkNativeStatusDate(date: Date): void {
+        MetadataSnapshotTimes.MarkNative(date);
+    }
+
     /** Shape a dataset-status answer into the timestamp list, or `undefined` if it failed. */
     private mapDatasetStatusToTimestamps(d: DatasetStatusResultType): MetadataInfo[] | undefined {
         if (d && d.Success) {
@@ -9465,7 +9558,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             // — the staleness check then confirms "current" and nothing ever reloads.
             const claimUsable = !!tsRaw && !!raw;
             if (claimUsable) {
-                this._latestLocalMetadataTimestamps = JSON.parse(tsRaw as string);
+                this._latestLocalMetadataTimestamps = MetadataSnapshotTimes.Parse(tsRaw!);
             } else if (!this._localMetadata?.AllEntities?.length) {
                 // Nothing usable stored and nothing held: fall back to asking the database.
                 this._latestLocalMetadataTimestamps = null;
@@ -9873,7 +9966,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
             // Timestamps LAST: they are the freshness claim for everything written above, so they
             // must be the final thing to land.
-            const timestampsRaw = JSON.stringify(this._latestLocalMetadataTimestamps);
+            const timestampsRaw = MetadataSnapshotTimes.Serialize(this._latestLocalMetadataTimestamps);
             await ls.SetItem<string>(this.LocalStoragePrefix + ProviderBase.localStorageTimestampsKey, timestampsRaw);
             this._storedTimestampsRaw = timestampsRaw;
 

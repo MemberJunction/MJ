@@ -65,6 +65,10 @@ class ReconcileTestProvider extends GenericDatabaseProviderTestBase {
     async CommitTransaction(): Promise<void> {}
     async RollbackTransaction(): Promise<void> {}
 
+    public Segment(item: Record<string, unknown>): string {
+        return this.datasetDefinitionSegment('MJ_Metadata', String(item['Code']), item);
+    }
+
     public FullViewReads: RunViewParams[] = [];
     public RowsFromDatabase: TestRow[] = [];
     public ExecutedSQLStatements: string[] = [];
@@ -392,13 +396,13 @@ describe('Zero-Restart Cache Auto-Reconciliation (RunViewsWithCacheCheck & GetDa
                 { EntityName: 'MJ: Entities', ExtraFilter: '' },
                 provider.InstanceConnectionString,
                 undefined,
-                'MJ_Metadata/Entities',
+                provider.Segment(entitiesMetaRow),
             );
             const fieldsFp = LocalCacheManager.Instance.GenerateRunViewFingerprint(
                 { EntityName: 'MJ: Entity Fields', ExtraFilter: '' },
                 provider.InstanceConnectionString,
                 undefined,
-                'MJ_Metadata/EntityFields',
+                provider.Segment(fieldsMetaRow),
             );
 
             const cachedEntities: TestRow[] = [
@@ -502,7 +506,7 @@ describe('Zero-Restart Cache Auto-Reconciliation (RunViewsWithCacheCheck & GetDa
                 { EntityName: 'MJ: Entity Fields', ExtraFilter: '' },
                 provider.InstanceConnectionString,
                 undefined,
-                'MJ_Metadata/EntityFields',
+                provider.Segment(fieldsMetaRow),
             );
 
             const staleCachedFields: TestRow[] = [

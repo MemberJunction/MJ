@@ -125,6 +125,27 @@ describe('Dataset Caching in GetDatasetByName', () => {
         vi.restoreAllMocks();
     });
 
+    it.each(['driver', 'redis'])('evicts an equal-count %s slot after a newer update in the same second', async format => {
+        provider.setTrustLocalCache(true);
+        vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
+        const invalidate = vi.spyOn(LocalCacheManager.Instance, 'InvalidateRunViewResult').mockResolvedValue(undefined);
+        const before = new Date('2026-04-01T00:00:00.432Z');
+        const after = new Date('2026-04-01T00:00:00.857Z');
+        const item = buildDatasetItemRow();
+        cacheGetSpy.mockResolvedValue({
+            results: [{ ID: '1', Name: 'before', __mj_UpdatedAt: format === 'driver' ? before : before.toISOString() }],
+            maxUpdatedAt: before.toISOString(), rowCount: 1,
+        });
+        const fresh = { ID: '1', Name: 'after', __mj_UpdatedAt: after };
+        provider.setExecuteSQLResults([[item], [{ d: after, n: 1 }], [item], [fresh]]);
+        await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        const data = await provider.GetDatasetByName('MJ_Metadata', undefined, mockUser);
+        expect(data.Results[0].LatestUpdateDate).toEqual(after);
+        expect(data.Results[0].Results).toEqual([fresh]);
+        expect(invalidate).toHaveBeenCalledTimes(1);
+        expect(cacheSetSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('falls back to SQL when cache is not available (TrustLocalCacheCompletely = false)', async () => {
         provider.setTrustLocalCache(false);
 
@@ -282,6 +303,21 @@ describe('Dataset Caching in GetDatasetByName', () => {
         expect(cacheSetSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('bypasses ambiguous cache slots even if the request selects one of two codes on an entity', async () => {
+        provider.setTrustLocalCache(true);
+        vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
+        cacheGetSpy.mockResolvedValue({ results: [{ ID: 'stale' }] });
+        const fresh = [{ ID: 'new' }];
+        provider.setExecuteSQLResults([
+            [buildDatasetItemRow({ Code: 'First' }), buildDatasetItemRow({ Code: 'Second', EntityID: 'ENT-001' })],
+            fresh,
+        ]);
+        const result = await provider.GetDatasetItemsByCode('MJ_Metadata', ['Second'], undefined, mockUser);
+        expect(result.Results[0].Results).toEqual(fresh);
+        expect(cacheGetSpy).not.toHaveBeenCalled();
+        expect(cacheSetSpy).not.toHaveBeenCalled();
+    });
+
     it('preserves original item order in results regardless of cache hit/miss order', async () => {
         provider.setTrustLocalCache(true);
         vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
@@ -312,6 +348,53 @@ describe('Dataset Caching in GetDatasetByName', () => {
         expect(result.Results[2].Code).toBe('Gamma');
     });
 
+    it('separates edits to either definition and projection while matching ISO and native dates', async () => {
+        provider.setTrustLocalCache(true);
+        vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
+        cacheGetSpy.mockResolvedValue(null);
+        const first = new Date('2026-04-01T00:00:00.432Z');
+        const later = new Date('2026-04-01T00:00:00.857Z');
+        for (const overrides of [
+            { DatasetItemUpdatedAt: first },
+            { DatasetItemUpdatedAt: first.toISOString() },
+            { DatasetItemUpdatedAt: later },
+            { DatasetItemUpdatedAt: first, DatasetUpdatedAt: later },
+            { DatasetItemUpdatedAt: first, Columns: 'ID,Name' },
+            { DatasetItemUpdatedAt: first, DateFieldToCheck: 'ModifiedOn' },
+        ]) {
+            provider.setExecuteSQLResults([[buildDatasetItemRow(overrides)], [{ ID: '1' }]]);
+            await provider.GetDatasetByName('MJ_Metadata', undefined, mockUser);
+        }
+        const keys = cacheFingerprintSpy.mock.calls.map(call => call[3]);
+        expect(keys).toHaveLength(6);
+        expect(keys[0]).toBe(keys[1]);
+        expect(new Set(keys).size).toBe(5);
+    });
+
+    it('refetches after a same-second projection edit instead of certifying the old columns', async () => {
+        provider.setTrustLocalCache(true);
+        vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
+        cacheFingerprintSpy.mockRestore();
+        const earlier = new Date('2026-04-01T00:00:00.432Z');
+        const later = new Date('2026-04-01T00:00:00.857Z');
+        const old = { ID: '1', __mj_UpdatedAt: earlier };
+        const fresh = { ...old, Name: 'Fresh' };
+        cacheGetSpy.mockResolvedValue(null);
+        provider.setExecuteSQLResults([[buildDatasetItemRow({ DatasetItemUpdatedAt: earlier, Columns: 'ID,__mj_UpdatedAt' })], [old]]);
+        await provider.GetDatasetByName('MJ_Metadata', undefined, mockUser);
+        const firstKey = cacheSetSpy.mock.calls[0][0];
+        cacheGetSpy.mockImplementation(async key => key === firstKey
+            ? { results: [old], maxUpdatedAt: earlier.toISOString(), rowCount: 1 }
+            : null);
+        const changed = buildDatasetItemRow({ DatasetItemUpdatedAt: later, Columns: 'ID,Name,__mj_UpdatedAt' });
+        provider.setExecuteSQLResults([[changed], [{ d: later, n: 1 }], [changed], [fresh]]);
+        await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        const result = await provider.GetDatasetByName('MJ_Metadata', undefined, mockUser);
+        expect(result.Results[0].Results).toEqual([fresh]);
+        expect(result.Results[0].LatestUpdateDate).toEqual(later);
+        expect(cacheSetSpy.mock.calls[1][0]).not.toBe(firstKey);
+    });
+
     it('generates correct fingerprint with WhereClause + ItemFilter combined', async () => {
         provider.setTrustLocalCache(true);
         vi.spyOn(LocalCacheManager.Instance, 'IsInitialized', 'get').mockReturnValue(true);
@@ -340,7 +423,7 @@ describe('Dataset Caching in GetDatasetByName', () => {
             undefined,
             // ...but the dataset namespace segment is, so this item cannot share a cache slot
             // with a plain RunView of the same entity (PR #3425 review, finding M3).
-            'MJ_Metadata/Entities'
+            expect.stringMatching(/^MJ_Metadata\/Entities\//)
         );
     });
 
@@ -364,12 +447,12 @@ describe('Dataset Caching in GetDatasetByName', () => {
             expect.objectContaining({ EntityName: 'MJ: Entities' }),
             undefined,
             undefined,
-            'MJ_Metadata/Entities'
+            expect.stringMatching(/^MJ_Metadata\/Entities\//)
         );
         // And every fingerprint call on this path carries a segment — read and write-through
         // alike, since a mismatch would mean dataset reads never find dataset writes.
         for (const call of cacheFingerprintSpy.mock.calls) {
-            expect(call[3]).toBe('MJ_Metadata/Entities');
+            expect(call[3]).toMatch(/^MJ_Metadata\/Entities\//);
         }
     });
 });
