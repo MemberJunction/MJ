@@ -193,7 +193,8 @@ export type CarryoverTokenResolutionStatus =
   | 'VariantFallback'
   | 'InvalidSignature'
   | 'Expired'
-  | 'IgnoredLifecycle';
+  | 'IgnoredLifecycle'
+  | 'IgnoredSticky';
 
 /** Input contract for {@link SplitTestEngine.Assign}. */
 export interface AssignSubjectInput {

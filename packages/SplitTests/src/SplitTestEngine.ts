@@ -7,6 +7,7 @@ import {
   Metadata,
   RunInEntityTransaction,
   RunView,
+  type RunViewParams,
 } from '@memberjunction/core';
 import {
   MJCommunicationActivityEntity,
@@ -197,6 +198,96 @@ interface LifecycleServingPolicy {
   AllowCarryoverToken: boolean;
   ReleaseHoldoutToEffectiveVariant: boolean;
 }
+
+type AssignBatchRow = MJSplitTestVariantEntity | MJSplitTestAssignmentEntity | MJSplitTestGroupEntity;
+type SnapshotBatchRow =
+  | MJSplitTestVariantEntity
+  | GoalProjection
+  | AssignmentProjection
+  | EngagementEventProjection;
+type ResultsBatchRow = MJSplitTestVariantEntity | GoalProjection | SnapshotProjection;
+
+interface AssignContext {
+  Variants: MJSplitTestVariantEntity[];
+  VariantsById: UUIDMap<MJSplitTestVariantEntity>;
+  ExistingAssignment: MJSplitTestAssignmentEntity | null;
+  Group: MJSplitTestGroupEntity | null;
+  LifecyclePolicy: LifecycleServingPolicy;
+}
+
+interface SnapshotBatchInputs {
+  Variants: MJSplitTestVariantEntity[];
+  Goals: GoalProjection[];
+  Assignments: AssignmentProjection[];
+  HumanEvents: EngagementEventProjection[];
+  ExcludedEngagementMachineCount: number;
+}
+
+interface MetadataPersistOutcome {
+  VariantIDsByKey: Record<string, string>;
+  GoalIDsByName: Record<string, string>;
+  VariantListIDs: Record<string, string>;
+  HoldoutListID: string | null;
+  PartitionCounts: Record<string, number>;
+  PendingAssignments: Array<{ Variant: MJSplitTestVariantEntity; RecordID: string }>;
+}
+
+const ASSIGNMENT_PROJECTION_FIELDS: string[] = [
+  'ID',
+  'SplitTestID',
+  'SplitTestVariantID',
+  'SubjectKind',
+  'EntityID',
+  'RecordID',
+  'VisitorID',
+  'SubjectKey',
+  'PromotedFromVisitorID',
+  'AssignedAt',
+  'FirstExposedAt',
+  'ExposureCount',
+];
+
+const GOAL_PROJECTION_FIELDS: string[] = [
+  'ID',
+  'Name',
+  'GoalRole',
+  'GoalKind',
+  'Configuration',
+  'Direction',
+  'GuardrailKillThreshold',
+];
+
+const SNAPSHOT_PROJECTION_FIELDS: string[] = [
+  'ID',
+  'SplitTestVariantID',
+  'SplitTestGoalID',
+  'AssignedCount',
+  'ExposedCount',
+  'ConversionsCount',
+  'ValueSum',
+  'ConversionRate',
+  'BayesianProbBeatBest',
+  'FrequentistPValue',
+  'CredibleIntervalLow',
+  'CredibleIntervalHigh',
+  'SnapshotAt',
+];
+
+const ENGAGEMENT_EVENT_PROJECTION_FIELDS: string[] = [
+  'ID',
+  'SplitTestID',
+  'SplitTestVariantID',
+  'VisitorID',
+  'PrincipalEntityID',
+  'PrincipalRecordID',
+  'EventType',
+  'Channel',
+  'SourceEntityID',
+  'SourceRecordID',
+  'IsMachineEvent',
+  'OccurredAt',
+  'Properties',
+];
 const MS_PER_HOUR = 60 * 60 * 1000; // Milliseconds per hour for attribution window comparisons
 const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
   'Comms Activity',
@@ -252,109 +343,46 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     this.validateCreateInput(input);
     const md = this.resolveProvider(options);
     const now = options.Now ?? new Date();
+    const requestedStatus: MJSplitTestEntity['Status'] = input.Status ?? 'Running';
 
     // 1. Pre-allocate unsaved entities, invoke external Predictive Studio scorer, and resolve/stratify
     // read-only audience data BEFORE opening any database transaction so locks are never held across external I/O.
-    const requestedStatus: MJSplitTestEntity['Status'] = input.Status ?? 'Running';
     const splitTest = await this.prepareSplitTestEntity(md, input, options, now, requestedStatus);
     const preparedVariants = await this.prepareVariantEntitiesAndScores(md, splitTest, input, options);
     const preparedPartition = input.AudienceSource
       ? await this.prepareAudiencePartition(md, splitTest, preparedVariants, input, options)
       : null;
 
-    // When pre-partitioned assignments will be written in chunks after the metadata+lists transaction,
-    // stage the test in 'Draft' (non-serving) and activate to requestedStatus atomically inside the final chunk.
-    const pendingPartitionCount = preparedPartition
-      ? preparedPartition.Partition.HoldoutRecordIDs.length +
-        Object.values(preparedPartition.Partition.VariantRecordIDs).reduce((sum, ids) => sum + ids.length, 0)
-      : 0;
-    const stageInDraftDuringChunks = pendingPartitionCount > 0 && requestedStatus !== 'Draft';
+    const stageInDraftDuringChunks =
+      this.countPendingPartitionRecords(preparedPartition) > 0 && requestedStatus !== 'Draft';
     if (stageInDraftDuringChunks) {
       splitTest.Status = 'Draft';
       splitTest.StartedAt = null;
     }
 
-    // 2. Persist core test metadata (SplitTest, Variants, Goals) and materialize MJ: Lists atomically.
-    const txProvider = this.asTransactionalProvider(md);
-    const metadataOutcome = await RunInEntityTransaction(txProvider, async () => {
-      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
-      for (const variant of preparedVariants) {
-        await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
-      }
-      const goals = await this.createGoalRecords(md, splitTest.ID, input, options);
-
-      const variantIdsByKey: Record<string, string> = {};
-      for (const v of preparedVariants) {
-        variantIdsByKey[v.VariantKey] = v.ID;
-      }
-      const goalIdsByName: Record<string, string> = {};
-      for (const g of goals) {
-        goalIdsByName[g.Name] = g.ID;
-      }
-
-      const variantListIds: Record<string, string> = {};
-      let holdoutListId: string | null = null;
-      const partitionCounts: Record<string, number> = {};
-      const pendingAssignments: Array<{ Variant: MJSplitTestVariantEntity; RecordID: string }> = [];
-
-      if (preparedPartition) {
-        const materialized = await this.materializePartitionListsInTransaction(
-          splitTest,
-          preparedVariants,
-          preparedPartition,
-          input,
-          options,
-        );
-        Object.assign(variantListIds, materialized.VariantListIDs);
-        holdoutListId = materialized.HoldoutListID;
-        Object.assign(partitionCounts, materialized.PartitionCounts);
-        pendingAssignments.push(...materialized.PendingAssignments);
-      }
-
-      return {
-        VariantIDsByKey: variantIdsByKey,
-        GoalIDsByName: goalIdsByName,
-        VariantListIDs: variantListIds,
-        HoldoutListID: holdoutListId,
-        PartitionCounts: partitionCounts,
-        PendingAssignments: pendingAssignments,
-      };
-    });
+    // 2. Persist core test metadata and materialized MJ: Lists inside one entity transaction.
+    const metadataOutcome = await this.persistMetadataAndListsTransaction(
+      md,
+      splitTest,
+      preparedVariants,
+      preparedPartition,
+      input,
+      options,
+    );
 
     // 3. Persist pre-partitioned sticky assignments in bounded per-chunk transactions,
     // flipping the test from 'Draft' to requestedStatus atomically inside the final chunk.
-    if (preparedPartition && metadataOutcome.PendingAssignments.length > 0) {
-      await this.persistPartitionAssignmentsInChunks(
-        md,
-        splitTest,
-        preparedPartition.EntityInfo.ID,
-        metadataOutcome.PendingAssignments,
-        now,
-        stageInDraftDuringChunks ? requestedStatus : null,
-        options,
-      );
-    } else if (stageInDraftDuringChunks) {
-      splitTest.Status = requestedStatus;
-      if (requestedStatus === 'Running') {
-        splitTest.StartedAt = now;
-      }
-      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
-    }
+    await this.finalizePartitionAssignmentsAndStatus(
+      md,
+      splitTest,
+      preparedPartition,
+      metadataOutcome.PendingAssignments,
+      stageInDraftDuringChunks ? requestedStatus : null,
+      now,
+      options,
+    );
 
-    return {
-      SplitTestID: splitTest.ID,
-      Slug: splitTest.Slug,
-      Status: splitTest.Status,
-      VariantListIDs: metadataOutcome.VariantListIDs,
-      HoldoutListID: metadataOutcome.HoldoutListID,
-      VariantIDsByKey: metadataOutcome.VariantIDsByKey,
-      GoalIDsByName: metadataOutcome.GoalIDsByName,
-      TotalAudienceCount: preparedPartition?.TotalAudienceCount ?? 0,
-      PartitionCounts: metadataOutcome.PartitionCounts,
-      HoldoutCount: preparedPartition?.Partition.HoldoutRecordIDs.length ?? 0,
-      UnassignedCount: preparedPartition?.Partition.UnassignedRecordIDs.length ?? 0,
-      StrataBreakdown: preparedPartition?.Partition.StrataBreakdown ?? {},
-    };
+    return this.buildCreateAndPartitionResult(splitTest, preparedPartition, metadataOutcome);
   }
 
   /**
@@ -369,193 +397,24 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
+    const subjectKey = FormatCanonicalSubjectKey(input.Subject);
 
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    const variants = await this.loadVariants(rv, splitTest.ID, options);
-    if (variants.length === 0) {
-      throw new Error(`Split test '${splitTest.Slug}' has no configured variants.`);
+    const ctx = await this.loadAssignContext(rv, splitTest, subjectKey, options);
+
+    if (ctx.ExistingAssignment) {
+      return this.handleExistingAssignment(splitTest, ctx.ExistingAssignment, ctx, input, options);
+    }
+    if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
+      return this.handleNonRunningNewSubject(splitTest, subjectKey, ctx.LifecyclePolicy.EffectiveVariant, input);
     }
 
-    const variantsById = IndexByUUID(variants, (v) => v.ID);
-    const subjectKey = FormatCanonicalSubjectKey(input.Subject);
-    const group = splitTest.SplitTestGroupID
-      ? await this.loadSplitTestGroup(md, splitTest.SplitTestGroupID, options)
-      : null;
-    const lifecyclePolicy = this.resolveLifecycleServingPolicy(splitTest, variants);
-
-    // 1. Sticky lookup for (SplitTestID, SubjectKey)
-    const existing = await this.findAssignmentBySubjectKey(rv, splitTest.ID, subjectKey, options);
-    if (existing) {
-      const existingVariant = variantsById.Get(existing.SplitTestVariantID);
-      if (!existingVariant) {
-        throw new Error(`Existing assignment '${existing.ID}' references missing variant '${existing.SplitTestVariantID}'.`);
-      }
-      if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
-        // Keep the persisted assignment row intact for post-hoc analysis.
-        // Holdout subjects stay suppressed in holdout for Paused/Killed/Draft/Scheduled/Completed/unknown
-        // statuses and are only released when Status === 'Promoted' has a resolved WinnerVariantID.
-        const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
-        const keepHoldout = existingVariant.IsHoldout && !lifecyclePolicy.ReleaseHoldoutToEffectiveVariant;
-        const effectiveVariant = keepHoldout ? existingVariant : lifecyclePolicy.EffectiveVariant;
-        return this.buildAssignResult(splitTest, existing, effectiveVariant, group, {
-          WasExisting: true,
-          WasPromoted: false,
-          LifecycleOverridden: !keepHoldout,
-          PersistedVariant: existingVariant,
-          AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
-          CarryoverTokenStatus: carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided',
-          Options: options,
-        });
-      }
-      if (input.RecordExposureImmediately) {
-        await this.RecordExposure(
-          {
-            AssignmentID: existing.ID,
-            Channel: input.ExposureChannel,
-            IsMachineEvent: input.IsMachineEvent,
-          },
-          options,
-        );
-      }
-      return this.buildAssignResult(splitTest, existing, existingVariant, group, {
-        WasExisting: true,
-        WasPromoted: false,
-        LifecycleOverridden: false,
-        PersistedVariant: existingVariant,
-        AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
-        CarryoverTokenStatus: 'NotProvided',
-        Options: options,
-      });
+    const promotedResult = await this.tryHandleVisitorPromotion(rv, splitTest, subjectKey, ctx, input, options);
+    if (promotedResult) {
+      return promotedResult;
     }
 
-    // 2. Non-Running lifecycle gating for subjects without an existing assignment:
-    // serve the effective variant (winner for Promoted/Completed, control for Killed/Paused/Draft/Scheduled/unknown)
-    // without persisting new assignments or recording exposures.
-    if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
-      const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
-      const carryoverStatus: CarryoverTokenResolutionStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
-      return this.buildEphemeralLifecycleAssignResult(
-        splitTest,
-        subjectKey,
-        lifecyclePolicy.EffectiveVariant,
-        carryoverStatus,
-      );
-    }
-
-    // 3. Promote anonymous visitor assignment if AnonymousVisitorID or Subject.VisitorID is present
-    const visitorIdToPromote = input.Subject.SubjectKind !== 'Visitor'
-      ? (input.AnonymousVisitorID ?? input.Subject.VisitorID ?? null)
-      : null;
-
-    if (visitorIdToPromote) {
-      const promoted = await this.tryPromoteSingleVisitorAssignment(
-        rv,
-        splitTest.ID,
-        visitorIdToPromote,
-        input.Subject,
-        subjectKey,
-        options,
-      );
-      if (promoted) {
-        const promotedVariant = variantsById.Get(promoted.SplitTestVariantID);
-        if (!promotedVariant) {
-          throw new Error(`Promoted assignment '${promoted.ID}' references missing variant '${promoted.SplitTestVariantID}'.`);
-        }
-        if (input.RecordExposureImmediately) {
-          await this.RecordExposure(
-            {
-              AssignmentID: promoted.ID,
-              Channel: input.ExposureChannel,
-              IsMachineEvent: input.IsMachineEvent,
-            },
-            options,
-          );
-        }
-        return this.buildAssignResult(splitTest, promoted, promotedVariant, group, {
-          WasExisting: false,
-          WasPromoted: true,
-          LifecycleOverridden: false,
-          PersistedVariant: promotedVariant,
-          AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
-          CarryoverTokenStatus: 'NotProvided',
-          Options: options,
-        });
-      }
-    }
-
-    // 4. Cross-channel carryover (HMAC token first, then O(1) SplitTestGroupID DB lookup)
-    let chosenVariant: MJSplitTestVariantEntity;
-    let assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] = 'Hash';
-    const carryover = await this.resolveGroupCarryover(
-      rv,
-      splitTest,
-      group,
-      variants,
-      subjectKey,
-      input,
-      options,
-    );
-    const carryoverStatus = carryover.Status;
-    if (carryover.Variant) {
-      chosenVariant = carryover.Variant;
-      assignmentSource = 'Group Carryover';
-    } else {
-      // 5. Fresh assignment via bandit allocator or deterministic hash
-      const fresh = await this.selectFreshVariant(rv, splitTest, variants, subjectKey, options);
-      chosenVariant = fresh.Variant;
-      assignmentSource = fresh.AssignmentSource;
-    }
-
-    const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
-      'MJ: Split Test Assignments',
-      options.ContextUser,
-    );
-    assignment.NewRecord();
-    assignment.SplitTestID = splitTest.ID;
-    assignment.SplitTestVariantID = chosenVariant.ID;
-    assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
-    assignment.SubjectKind = input.Subject.SubjectKind;
-    assignment.EntityID = input.Subject.EntityID ?? null;
-    assignment.RecordID = input.Subject.RecordID ?? null;
-    assignment.VisitorID = input.Subject.VisitorID ?? null;
-    assignment.SubjectKey = subjectKey;
-    assignment.AssignmentSource = assignmentSource;
-    assignment.PromotedFromVisitorID = null;
-    assignment.AssignedAt = now;
-    assignment.FirstExposedAt = null;
-    assignment.LastExposedAt = null;
-    assignment.ExposureCount = 0;
-
-    if (input.RecordExposureImmediately && !input.IsMachineEvent) {
-      assignment.FirstExposedAt = now;
-      assignment.LastExposedAt = now;
-      assignment.ExposureCount = 1;
-    }
-
-    const persisted = await this.saveAssignmentOrRecoverRace(
-      rv,
-      splitTest,
-      assignment,
-      chosenVariant,
-      variantsById,
-      subjectKey,
-      input,
-      options,
-    );
-
-    if (!persisted.WasExisting && input.RecordExposureImmediately && !input.IsMachineEvent) {
-      await this.emitExposureEngagementEvent(md, persisted.Assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
-    }
-
-    return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, group, {
-      WasExisting: persisted.WasExisting,
-      WasPromoted: false,
-      LifecycleOverridden: false,
-      PersistedVariant: persisted.Variant,
-      AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
-      CarryoverTokenStatus: carryoverStatus,
-      Options: options,
-    });
+    return this.createAndPersistFreshAssignment(md, rv, splitTest, subjectKey, ctx, input, now, options);
   }
 
   /**
@@ -569,31 +428,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
-
     const assignment = await this.resolveAssignmentForExposure(md, rv, input, options);
 
     if (input.IsMachineEvent === true) {
-      if (input.EmitEngagementEvent !== false) {
-        await this.emitExposureEngagementEvent(
-          md,
-          assignment,
-          input.Channel ?? 'Web',
-          now,
-          input.Properties,
-          options,
-          true,
-        );
-      }
-      return {
-        Recorded: false,
-        SkippedAsMachineEvent: true,
-        AssignmentID: assignment.ID,
-        SplitTestID: assignment.SplitTestID,
-        SplitTestVariantID: assignment.SplitTestVariantID,
-        ExposureCount: assignment.ExposureCount ?? 0,
-        FirstExposedAt: assignment.FirstExposedAt ?? null,
-        LastExposedAt: assignment.LastExposedAt ?? null,
-      };
+      return this.recordSkippedMachineExposure(md, assignment, input, now, options);
     }
 
     if (!assignment.FirstExposedAt) {
@@ -637,83 +475,43 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<PromoteVisitorResult> {
     const rv = this.createRunView(options);
-    const visitorSubjectKey = FormatCanonicalSubjectKey({
-      SubjectKind: 'Visitor',
-      VisitorID: input.VisitorID,
-    });
     const targetSubjectKind = input.TargetSubjectKind ?? 'Principal';
+    const visitorSubjectKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: input.VisitorID });
     const principalSubjectKey = FormatCanonicalSubjectKey({
       SubjectKind: targetSubjectKind,
       EntityID: input.PrincipalEntityID,
       RecordID: input.PrincipalRecordID,
     });
 
-    const testClause = input.SplitTestID
-      ? ` AND SplitTestID = '${EscapeSQLString(input.SplitTestID)}'`
-      : '';
-    const visitorAssignmentsRes = await rv.RunView<MJSplitTestAssignmentEntity>(
-      {
-        EntityName: 'MJ: Split Test Assignments',
-        ExtraFilter: `SubjectKey = '${EscapeSQLString(visitorSubjectKey)}'${testClause}`,
-        ResultType: 'entity_object',
-      },
-      options.ContextUser,
-    );
-    if (!visitorAssignmentsRes.Success) {
-      throw new Error(`Failed to load visitor assignments: ${visitorAssignmentsRes.ErrorMessage}`);
-    }
-
+    const visitorAssignments = await this.loadVisitorAssignmentsForPromotion(rv, visitorSubjectKey, input.SplitTestID, options);
     let promotedCount = 0;
     let mergedCount = 0;
     const affectedIds: string[] = [];
 
-    for (const visitorAssignment of visitorAssignmentsRes.Results) {
+    for (const visitorAssignment of visitorAssignments) {
       const existingPrincipal = await this.findAssignmentBySubjectKey(
         rv,
         visitorAssignment.SplitTestID,
         principalSubjectKey,
         options,
       );
-
       if (existingPrincipal) {
-        if (!existingPrincipal.PromotedFromVisitorID) {
-          existingPrincipal.PromotedFromVisitorID = input.VisitorID;
-        }
-        existingPrincipal.ExposureCount =
-          (existingPrincipal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
-        if (
-          visitorAssignment.FirstExposedAt &&
-          (!existingPrincipal.FirstExposedAt || visitorAssignment.FirstExposedAt < existingPrincipal.FirstExposedAt)
-        ) {
-          existingPrincipal.FirstExposedAt = visitorAssignment.FirstExposedAt;
-        }
-        await this.saveEntityOrThrow(existingPrincipal, 'MJ: Split Test Assignments');
-        const deleted = await visitorAssignment.Delete();
-        if (!deleted) {
-          throw new Error(
-            `Failed to delete merged visitor assignment '${visitorAssignment.ID}': ${visitorAssignment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-          );
-        }
+        const mergedId = await this.mergeVisitorIntoPrincipalAssignment(existingPrincipal, visitorAssignment, input.VisitorID);
         mergedCount += 1;
-        affectedIds.push(existingPrincipal.ID);
+        affectedIds.push(mergedId);
       } else {
-        visitorAssignment.SubjectKind = targetSubjectKind;
-        visitorAssignment.EntityID = input.PrincipalEntityID;
-        visitorAssignment.RecordID = input.PrincipalRecordID;
-        visitorAssignment.VisitorID = input.VisitorID;
-        visitorAssignment.SubjectKey = principalSubjectKey;
-        visitorAssignment.PromotedFromVisitorID = input.VisitorID;
-        await this.saveEntityOrThrow(visitorAssignment, 'MJ: Split Test Assignments');
+        const promotedId = await this.promoteVisitorAssignmentInPlace(
+          visitorAssignment,
+          targetSubjectKind,
+          input,
+          principalSubjectKey,
+        );
         promotedCount += 1;
-        affectedIds.push(visitorAssignment.ID);
+        affectedIds.push(promotedId);
       }
     }
 
-    return {
-      PromotedCount: promotedCount,
-      MergedCount: mergedCount,
-      AssignmentIDs: affectedIds,
-    };
+    return { PromotedCount: promotedCount, MergedCount: mergedCount, AssignmentIDs: affectedIds };
   }
 
   /**
@@ -735,155 +533,67 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const now = options.Now ?? new Date();
 
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    const [variants, goals, assignments] = await Promise.all([
-      this.loadVariants(rv, splitTest.ID, options),
-      this.loadGoals(rv, splitTest.ID, options),
-      this.loadAssignments(rv, splitTest.ID, options),
-    ]);
+    const batch = await this.loadSnapshotBatchInputs(rv, splitTest.ID, options);
+    const comms = batch.Goals.some((g) => g.GoalKind === 'Comms Activity')
+      ? await this.loadHumanCommsActivities(md, rv, splitTest, batch.Goals, batch.Assignments, now, options)
+      : { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
 
-    const { humanEvents, excludedMachineCount: engagementMachineExcluded } = await this.loadHumanEngagementEvents(
+    const assignmentsByVariant = GroupByUUID(batch.Assignments, (a) => a.SplitTestVariantID);
+    const goalOutcome = await this.computeAndPersistAllGoalSnapshots(
+      md,
       rv,
-      splitTest.ID,
+      splitTest,
+      batch,
+      assignmentsByVariant,
+      comms.activities,
+      comms.logsById,
+      input.ManualGoalMetrics,
+      now,
       options,
     );
-    const {
-      activities: commsActivities,
-      logsById: commsLogsById,
-      excludedMachineCount: commsMachineExcluded,
-    } = goals.some((g) => g.GoalKind === 'Comms Activity')
-      ? await this.loadHumanCommsActivities(md, rv, splitTest, goals, assignments, now, options)
-      : { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
-    const excludedMachineCount = engagementMachineExcluded + commsMachineExcluded;
-
-    const assignmentsByVariant = GroupByUUID(assignments, (a) => a.SplitTestVariantID);
-    const persistedSnapshots: VariantGoalSnapshotDTO[] = [];
-    const guardrailInputs: GuardrailEvaluationInput[] = [];
-    let primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null = null;
-    let primaryGoalDirection: MJSplitTestGoalEntity['Direction'] = 'Maximize';
-
-    for (const goal of goals) {
-      const metricInputs = await this.buildGoalMetricInputs(
-        md,
-        rv,
-        splitTest,
-        variants,
-        goal,
-        assignmentsByVariant,
-        humanEvents,
-        commsActivities,
-        commsLogsById,
-        options,
-        input.ManualGoalMetrics,
-      );
-
-      const goalSeed = options.Seed ?? HashStringToSeed(`${splitTest.ID}:${goal.ID}`);
-      const statsList = ComputeGoalStatistics(metricInputs, {
-        Direction: goal.Direction,
-        CredibleLevel: splitTest.ConfidenceThreshold || DEFAULT_CONFIDENCE_THRESHOLD,
-        Seed: goalSeed,
-      });
-
-      const goalSnapshots = await this.persistGoalSnapshots(md, splitTest.ID, goal, statsList, now, options);
-      persistedSnapshots.push(...goalSnapshots);
-
-      if (goal.GoalRole === 'Primary' && !primaryGoalStats) {
-        primaryGoalDirection = goal.Direction;
-        primaryGoalStats = new Map(goalSnapshots.map((s) => [s.SplitTestVariantID.toLowerCase(), s]));
-      }
-
-      if (goal.GoalRole === 'Guardrail' && goal.GuardrailKillThreshold != null) {
-        const variantsById = IndexByUUID(variants, (v) => v.ID);
-        const goalConfig = this.parseGoalConfig(goal);
-        const customMinSample = goalConfig?.Custom?.['MinSampleSize'];
-        const guardrailMinSample =
-          typeof customMinSample === 'number' && Number.isFinite(customMinSample) && customMinSample >= 1
-            ? Math.floor(customMinSample)
-            : (splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE);
-        const useCredibleBound = goalConfig?.Custom?.['UseCredibleIntervalBound'] === true;
-
-        guardrailInputs.push({
-          GoalID: goal.ID,
-          GoalName: goal.Name,
-          Direction: goal.Direction,
-          GuardrailKillThreshold: goal.GuardrailKillThreshold,
-          MinSampleSize: guardrailMinSample,
-          UseCredibleIntervalBound: useCredibleBound,
-          Variants: goalSnapshots.map((s) => ({
-            VariantID: s.SplitTestVariantID,
-            VariantKey: s.VariantKey,
-            IsHoldout: variantsById.Get(s.SplitTestVariantID)?.IsHoldout ?? false,
-            ExposedCount: s.ExposedCount,
-            ConversionRate: s.ConversionRate,
-            CredibleIntervalLow: s.CredibleIntervalLow,
-            CredibleIntervalHigh: s.CredibleIntervalHigh,
-          })),
-        });
-      }
-    }
 
     const config = this.parseSplitTestConfig(splitTest);
-    const breachedGuardrails = EvaluateGuardrailBreaches(guardrailInputs);
     const isRunning = splitTest.Status === 'Running';
-    let killed = splitTest.Status === 'Killed';
-    let killReason: string | null = splitTest.KillReason ?? null;
+    const guardrailOutcome = await this.applyRunningGuardrailKillSwitch(
+      splitTest,
+      goalOutcome.GuardrailInputs,
+      config,
+      isRunning,
+      now,
+    );
 
-    if (
-      isRunning &&
-      breachedGuardrails.length > 0 &&
-      config?.AutoKillOnGuardrailBreach !== false
-    ) {
-      killReason = FormatGuardrailKillReason(breachedGuardrails);
-      splitTest.Status = 'Killed';
-      splitTest.KillReason = killReason;
-      splitTest.EndedAt = splitTest.EndedAt ?? now;
-      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
-      killed = true;
-    }
-
-    const activeVariants = variants.filter((v) => !v.IsHoldout);
+    const activeVariants = batch.Variants.filter((v) => !v.IsHoldout);
     const minSample = splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE;
     const exposedByVariant = this.countExposedByVariant(assignmentsByVariant);
     const inBurnIn = activeVariants.some((v) => (exposedByVariant.Get(v.ID) ?? 0) < minSample);
 
-    let banditWeightsUpdated = false;
-    let updatedWeights: BanditWeightUpdateInfo[] = [];
-
-    const canMutateRunningTest = isRunning && !killed;
-    if (
-      canMutateRunningTest &&
-      (splitTest.PartitionStrategy === 'Thompson Sampling' ||
-        splitTest.PartitionStrategy === 'Upper Confidence Bound')
-    ) {
-      const banditResult = await this.updateBanditWeights(
-        splitTest,
-        variants,
-        primaryGoalStats,
-        primaryGoalDirection,
-        exposedByVariant,
-        config,
-        options,
-      );
-      banditWeightsUpdated = banditResult.WeightsShifted;
-      updatedWeights = banditResult.UpdatedWeights;
-    }
-
-    if (canMutateRunningTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
-      await this.tryAutoPromoteWinner(splitTest, activeVariants, primaryGoalStats, now);
-    }
+    const banditOutcome = await this.applyRunningBanditAndAutoPromote(
+      splitTest,
+      batch.Variants,
+      activeVariants,
+      goalOutcome.PrimaryGoalStats,
+      goalOutcome.PrimaryGoalDirection,
+      exposedByVariant,
+      config,
+      isRunning && !guardrailOutcome.Killed,
+      inBurnIn,
+      now,
+      options,
+    );
 
     return {
       SplitTestID: splitTest.ID,
       SnapshotAt: now,
       Status: splitTest.Status,
-      Killed: killed,
-      KillReason: killReason,
-      BreachedGuardrails: breachedGuardrails,
+      Killed: guardrailOutcome.Killed,
+      KillReason: guardrailOutcome.KillReason,
+      BreachedGuardrails: guardrailOutcome.BreachedGuardrails,
       InBurnIn: inBurnIn,
-      BanditWeightsUpdated: banditWeightsUpdated,
-      UpdatedWeights: updatedWeights,
+      BanditWeightsUpdated: banditOutcome.BanditWeightsUpdated,
+      UpdatedWeights: banditOutcome.UpdatedWeights,
       WinnerVariantID: splitTest.WinnerVariantID ?? null,
-      ExcludedMachineEventCount: excludedMachineCount,
-      Snapshots: persistedSnapshots,
+      ExcludedMachineEventCount: batch.ExcludedEngagementMachineCount + comms.excludedMachineCount,
+      Snapshots: goalOutcome.Snapshots,
     };
   }
 
@@ -901,85 +611,25 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     let splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    let [variants, goals, snapshots] = await Promise.all([
-      this.loadVariants(rv, splitTest.ID, options),
-      this.loadGoals(rv, splitTest.ID, options),
-      this.loadSnapshots(rv, splitTest.ID, options),
-    ]);
+    let { Variants: variants, Goals: goals, Snapshots: snapshots } = await this.loadResultsBatchInputs(
+      rv,
+      splitTest.ID,
+      options,
+    );
 
     if (snapshots.length === 0 && input.RecomputeIfMissing) {
       await this.ComputeSnapshots({ SplitTestID: splitTest.ID }, options);
       splitTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options);
-      [variants, snapshots] = await Promise.all([
-        this.loadVariants(rv, splitTest.ID, options),
-        this.loadSnapshots(rv, splitTest.ID, options),
-      ]);
+      const reloaded = await this.loadResultsBatchInputs(rv, splitTest.ID, options);
+      variants = reloaded.Variants;
+      snapshots = reloaded.Snapshots;
     }
 
     const latestByPair = this.indexLatestSnapshots(snapshots);
-    const goalSummaries: GoalResultsSummary[] = [];
-    let primarySummary: GoalResultsSummary | null = null;
-
-    for (const goal of goals) {
-      let latestAt: Date | null = null;
-      const variantSummaries: VariantResultsSummary[] = variants.map((variant) => {
-        const snap = latestByPair.get(this.snapshotPairKey(variant.ID, goal.ID));
-        if (snap) {
-          const snapDate = snap.SnapshotAt instanceof Date ? snap.SnapshotAt : new Date(snap.SnapshotAt);
-          if (!latestAt || snapDate.getTime() > latestAt.getTime()) {
-            latestAt = snapDate;
-          }
-        }
-        return {
-          VariantID: variant.ID,
-          VariantKey: variant.VariantKey,
-          Name: variant.Name,
-          IsControl: variant.IsControl,
-          IsHoldout: variant.IsHoldout,
-          TrafficWeight: variant.TrafficWeight,
-          TargetListID: variant.TargetListID ?? null,
-          PredictedScore: variant.PredictedScore ?? null,
-          AssignedCount: snap?.AssignedCount ?? 0,
-          ExposedCount: snap?.ExposedCount ?? 0,
-          ConversionsCount: snap?.ConversionsCount ?? 0,
-          ValueSum: snap?.ValueSum ?? 0,
-          ConversionRate: snap?.ConversionRate ?? 0,
-          BayesianProbBeatBest: snap?.BayesianProbBeatBest ?? null,
-          FrequentistPValue: snap?.FrequentistPValue ?? null,
-          CredibleIntervalLow: snap?.CredibleIntervalLow ?? null,
-          CredibleIntervalHigh: snap?.CredibleIntervalHigh ?? null,
-        };
-      });
-
-      const summary: GoalResultsSummary = {
-        GoalID: goal.ID,
-        GoalName: goal.Name,
-        GoalRole: goal.GoalRole,
-        GoalKind: goal.GoalKind,
-        Direction: goal.Direction,
-        GuardrailKillThreshold: goal.GuardrailKillThreshold ?? null,
-        LatestSnapshotAt: latestAt,
-        Variants: variantSummaries,
-      };
-      goalSummaries.push(summary);
-      if (goal.GoalRole === 'Primary' && !primarySummary) {
-        primarySummary = summary;
-      }
-    }
-
+    const goalSummaries = goals.map((goal) => this.buildGoalResultsSummary(goal, variants, latestByPair));
+    const primarySummary = goalSummaries.find((g) => g.GoalRole === 'Primary') ?? null;
     const minSample = splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE;
-    const activePrimaryVariants = (primarySummary?.Variants ?? []).filter((v) => !v.IsHoldout);
-    const hasReachedMinSample =
-      activePrimaryVariants.length > 0 && activePrimaryVariants.every((v) => v.ExposedCount >= minSample);
-
-    let recommendedWinnerId: string | null = splitTest.WinnerVariantID ?? null;
-    if (!recommendedWinnerId && hasReachedMinSample && splitTest.Status !== 'Killed') {
-      const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-      const winner = activePrimaryVariants.find(
-        (v) => v.BayesianProbBeatBest != null && v.BayesianProbBeatBest >= threshold,
-      );
-      recommendedWinnerId = winner?.VariantID ?? null;
-    }
+    const winnerEval = this.resolveRecommendedWinner(splitTest, primarySummary, minSample);
 
     return {
       SplitTestID: splitTest.ID,
@@ -992,8 +642,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       HoldoutListID: splitTest.HoldoutListID ?? null,
       WinnerVariantID: splitTest.WinnerVariantID ?? null,
       KillReason: splitTest.KillReason ?? null,
-      HasReachedMinSampleSize: hasReachedMinSample,
-      RecommendedWinnerVariantID: recommendedWinnerId,
+      HasReachedMinSampleSize: winnerEval.HasReachedMinSampleSize,
+      RecommendedWinnerVariantID: winnerEval.RecommendedWinnerVariantID,
       Goals: goalSummaries,
     };
   }
@@ -1703,9 +1353,469 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
   }
 
+  private countPendingPartitionRecords(
+    preparedPartition: {
+      Partition: ReturnType<typeof PartitionAudienceRecords>;
+    } | null,
+  ): number {
+    if (!preparedPartition) {
+      return 0;
+    }
+    const activeTotal = Object.values(preparedPartition.Partition.VariantRecordIDs).reduce(
+      (sum, ids) => sum + ids.length,
+      0,
+    );
+    return preparedPartition.Partition.HoldoutRecordIDs.length + activeTotal;
+  }
+
+  private async persistMetadataAndListsTransaction(
+    md: IMetadataProvider,
+    splitTest: MJSplitTestEntity,
+    preparedVariants: readonly MJSplitTestVariantEntity[],
+    preparedPartition: {
+      EntityInfo: EntityInfo;
+      TotalAudienceCount: number;
+      Partition: ReturnType<typeof PartitionAudienceRecords>;
+    } | null,
+    input: CreateAndPartitionInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<MetadataPersistOutcome> {
+    const txProvider = this.asTransactionalProvider(md);
+    return RunInEntityTransaction(txProvider, async () => {
+      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+      for (const variant of preparedVariants) {
+        await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
+      }
+      const goals = await this.createGoalRecords(md, splitTest.ID, input, options);
+
+      const variantIdsByKey: Record<string, string> = {};
+      for (const v of preparedVariants) {
+        variantIdsByKey[v.VariantKey] = v.ID;
+      }
+      const goalIdsByName: Record<string, string> = {};
+      for (const g of goals) {
+        goalIdsByName[g.Name] = g.ID;
+      }
+
+      if (!preparedPartition) {
+        return {
+          VariantIDsByKey: variantIdsByKey,
+          GoalIDsByName: goalIdsByName,
+          VariantListIDs: {},
+          HoldoutListID: null,
+          PartitionCounts: {},
+          PendingAssignments: [],
+        };
+      }
+
+      const materialized = await this.materializePartitionListsInTransaction(
+        splitTest,
+        preparedVariants,
+        preparedPartition,
+        input,
+        options,
+      );
+      return {
+        VariantIDsByKey: variantIdsByKey,
+        GoalIDsByName: goalIdsByName,
+        VariantListIDs: materialized.VariantListIDs,
+        HoldoutListID: materialized.HoldoutListID,
+        PartitionCounts: materialized.PartitionCounts,
+        PendingAssignments: materialized.PendingAssignments,
+      };
+    });
+  }
+
+  private async finalizePartitionAssignmentsAndStatus(
+    md: IMetadataProvider,
+    splitTest: MJSplitTestEntity,
+    preparedPartition: { EntityInfo: EntityInfo } | null,
+    pendingAssignments: ReadonlyArray<{ Variant: MJSplitTestVariantEntity; RecordID: string }>,
+    activateToStatus: MJSplitTestEntity['Status'] | null,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<void> {
+    if (preparedPartition && pendingAssignments.length > 0) {
+      await this.persistPartitionAssignmentsInChunks(
+        md,
+        splitTest,
+        preparedPartition.EntityInfo.ID,
+        pendingAssignments,
+        now,
+        activateToStatus,
+        options,
+      );
+      return;
+    }
+    if (activateToStatus && activateToStatus !== splitTest.Status) {
+      splitTest.Status = activateToStatus;
+      if (activateToStatus === 'Running') {
+        splitTest.StartedAt = now;
+      }
+      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+    }
+  }
+
+  private buildCreateAndPartitionResult(
+    splitTest: MJSplitTestEntity,
+    preparedPartition: {
+      TotalAudienceCount: number;
+      Partition: ReturnType<typeof PartitionAudienceRecords>;
+    } | null,
+    metadataOutcome: MetadataPersistOutcome,
+  ): CreateAndPartitionResult {
+    return {
+      SplitTestID: splitTest.ID,
+      Slug: splitTest.Slug,
+      Status: splitTest.Status,
+      VariantListIDs: metadataOutcome.VariantListIDs,
+      HoldoutListID: metadataOutcome.HoldoutListID,
+      VariantIDsByKey: metadataOutcome.VariantIDsByKey,
+      GoalIDsByName: metadataOutcome.GoalIDsByName,
+      TotalAudienceCount: preparedPartition?.TotalAudienceCount ?? 0,
+      PartitionCounts: metadataOutcome.PartitionCounts,
+      HoldoutCount: preparedPartition?.Partition.HoldoutRecordIDs.length ?? 0,
+      UnassignedCount: preparedPartition?.Partition.UnassignedRecordIDs.length ?? 0,
+      StrataBreakdown: preparedPartition?.Partition.StrataBreakdown ?? {},
+    };
+  }
+
   // -------------------------------------------------------------------------
   // Private helpers — assignment, promotion, carryover, and exposure
   // -------------------------------------------------------------------------
+
+  private async loadAssignContext(
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<AssignContext> {
+    const escapedTestId = EscapeSQLString(splitTest.ID);
+    const queries: RunViewParams[] = [
+      {
+        EntityName: 'MJ: Split Test Variants',
+        ExtraFilter: `SplitTestID = '${escapedTestId}'`,
+        OrderBy: 'VariantKey ASC',
+        ResultType: 'entity_object',
+      },
+      {
+        EntityName: 'MJ: Split Test Assignments',
+        ExtraFilter: `SplitTestID = '${escapedTestId}' AND SubjectKey = '${EscapeSQLString(subjectKey)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+    ];
+    if (splitTest.SplitTestGroupID) {
+      queries.push({
+        EntityName: 'MJ: Split Test Groups',
+        ExtraFilter: `ID = '${EscapeSQLString(splitTest.SplitTestGroupID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      });
+    }
+
+    const results = await rv.RunViews<AssignBatchRow>(queries, options.ContextUser);
+    const variantsRes = results[0];
+    const existingRes = results[1];
+    const groupRes = splitTest.SplitTestGroupID ? results[2] : undefined;
+
+    if (!variantsRes.Success) {
+      throw new Error(`Failed to load variants for split test '${splitTest.ID}': ${variantsRes.ErrorMessage}`);
+    }
+    if (!existingRes.Success) {
+      throw new Error(`Failed to query assignment for '${subjectKey}': ${existingRes.ErrorMessage}`);
+    }
+    if (groupRes && !groupRes.Success) {
+      throw new Error(`Failed to load split test group '${splitTest.SplitTestGroupID}': ${groupRes.ErrorMessage}`);
+    }
+
+    const variants = variantsRes.Results as MJSplitTestVariantEntity[];
+    if (variants.length === 0) {
+      throw new Error(`Split test '${splitTest.Slug}' has no configured variants.`);
+    }
+    const existingList = existingRes.Results as MJSplitTestAssignmentEntity[];
+    const groupList = groupRes ? (groupRes.Results as MJSplitTestGroupEntity[]) : [];
+
+    return {
+      Variants: variants,
+      VariantsById: IndexByUUID(variants, (v) => v.ID),
+      ExistingAssignment: existingList[0] ?? null,
+      Group: groupList[0] ?? null,
+      LifecyclePolicy: this.resolveLifecycleServingPolicy(splitTest, variants),
+    };
+  }
+
+  private async handleExistingAssignment(
+    splitTest: MJSplitTestEntity,
+    existing: MJSplitTestAssignmentEntity,
+    ctx: AssignContext,
+    input: AssignSubjectInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<AssignSubjectResult> {
+    const existingVariant = ctx.VariantsById.Get(existing.SplitTestVariantID);
+    if (!existingVariant) {
+      throw new Error(`Existing assignment '${existing.ID}' references missing variant '${existing.SplitTestVariantID}'.`);
+    }
+    const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
+    if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
+      const keepHoldout = existingVariant.IsHoldout && !ctx.LifecyclePolicy.ReleaseHoldoutToEffectiveVariant;
+      const effectiveVariant = keepHoldout ? existingVariant : ctx.LifecyclePolicy.EffectiveVariant;
+      return this.buildAssignResult(splitTest, existing, effectiveVariant, ctx.Group, {
+        WasExisting: true,
+        WasPromoted: false,
+        LifecycleOverridden: !keepHoldout,
+        PersistedVariant: existingVariant,
+        AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
+        CarryoverTokenStatus: carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided',
+        Options: options,
+      });
+    }
+    if (input.RecordExposureImmediately) {
+      await this.RecordExposure(
+        { AssignmentID: existing.ID, Channel: input.ExposureChannel, IsMachineEvent: input.IsMachineEvent },
+        options,
+      );
+    }
+    return this.buildAssignResult(splitTest, existing, existingVariant, ctx.Group, {
+      WasExisting: true,
+      WasPromoted: false,
+      LifecycleOverridden: false,
+      PersistedVariant: existingVariant,
+      AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
+      CarryoverTokenStatus: carryoverAttempted ? 'IgnoredSticky' : 'NotProvided',
+      Options: options,
+    });
+  }
+
+  private handleNonRunningNewSubject(
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    effectiveVariant: MJSplitTestVariantEntity,
+    input: AssignSubjectInput,
+  ): AssignSubjectResult {
+    const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
+    const carryoverStatus: CarryoverTokenResolutionStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
+    return this.buildEphemeralLifecycleAssignResult(splitTest, subjectKey, effectiveVariant, carryoverStatus);
+  }
+
+  private async tryHandleVisitorPromotion(
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    ctx: AssignContext,
+    input: AssignSubjectInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<AssignSubjectResult | null> {
+    const visitorIdToPromote = input.Subject.SubjectKind !== 'Visitor'
+      ? (input.AnonymousVisitorID ?? input.Subject.VisitorID ?? null)
+      : null;
+    if (!visitorIdToPromote) {
+      return null;
+    }
+
+    const promoted = await this.tryPromoteSingleVisitorAssignment(
+      rv,
+      splitTest.ID,
+      visitorIdToPromote,
+      input.Subject,
+      subjectKey,
+      options,
+    );
+    if (!promoted) {
+      return null;
+    }
+    const promotedVariant = ctx.VariantsById.Get(promoted.SplitTestVariantID);
+    if (!promotedVariant) {
+      throw new Error(`Promoted assignment '${promoted.ID}' references missing variant '${promoted.SplitTestVariantID}'.`);
+    }
+    if (input.RecordExposureImmediately) {
+      await this.RecordExposure(
+        { AssignmentID: promoted.ID, Channel: input.ExposureChannel, IsMachineEvent: input.IsMachineEvent },
+        options,
+      );
+    }
+    const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
+    return this.buildAssignResult(splitTest, promoted, promotedVariant, ctx.Group, {
+      WasExisting: false,
+      WasPromoted: true,
+      LifecycleOverridden: false,
+      PersistedVariant: promotedVariant,
+      AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
+      CarryoverTokenStatus: carryoverAttempted ? 'IgnoredSticky' : 'NotProvided',
+      Options: options,
+    });
+  }
+
+  private async createAndPersistFreshAssignment(
+    md: IMetadataProvider,
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    ctx: AssignContext,
+    input: AssignSubjectInput,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<AssignSubjectResult> {
+    const carryover = await this.resolveGroupCarryover(rv, splitTest, ctx.Group, ctx.Variants, subjectKey, input, options);
+    const chosen = carryover.Variant
+      ? { Variant: carryover.Variant, AssignmentSource: 'Group Carryover' as const }
+      : await this.selectFreshVariant(rv, splitTest, ctx.Variants, subjectKey, options);
+
+    const assignment = await this.buildNewAssignmentEntity(
+      md,
+      splitTest,
+      chosen.Variant.ID,
+      chosen.AssignmentSource,
+      subjectKey,
+      input,
+      now,
+      options,
+    );
+    const persisted = await this.saveAssignmentOrRecoverRace(
+      rv,
+      splitTest,
+      assignment,
+      chosen.Variant,
+      ctx.VariantsById,
+      subjectKey,
+      input,
+      options,
+    );
+    if (!persisted.WasExisting && input.RecordExposureImmediately && !input.IsMachineEvent) {
+      await this.emitExposureEngagementEvent(md, persisted.Assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
+    }
+
+    return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, ctx.Group, {
+      WasExisting: persisted.WasExisting,
+      WasPromoted: false,
+      LifecycleOverridden: false,
+      PersistedVariant: persisted.Variant,
+      AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
+      CarryoverTokenStatus: carryover.Status,
+      Options: options,
+    });
+  }
+
+  private async buildNewAssignmentEntity(
+    md: IMetadataProvider,
+    splitTest: MJSplitTestEntity,
+    variantId: string,
+    assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'],
+    subjectKey: string,
+    input: AssignSubjectInput,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity> {
+    const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      options.ContextUser,
+    );
+    assignment.NewRecord();
+    assignment.SplitTestID = splitTest.ID;
+    assignment.SplitTestVariantID = variantId;
+    assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
+    assignment.SubjectKind = input.Subject.SubjectKind;
+    assignment.EntityID = input.Subject.EntityID ?? null;
+    assignment.RecordID = input.Subject.RecordID ?? null;
+    assignment.VisitorID = input.Subject.VisitorID ?? null;
+    assignment.SubjectKey = subjectKey;
+    assignment.AssignmentSource = assignmentSource;
+    assignment.PromotedFromVisitorID = null;
+    assignment.AssignedAt = now;
+    assignment.FirstExposedAt = null;
+    assignment.LastExposedAt = null;
+    assignment.ExposureCount = 0;
+    if (input.RecordExposureImmediately && !input.IsMachineEvent) {
+      assignment.FirstExposedAt = now;
+      assignment.LastExposedAt = now;
+      assignment.ExposureCount = 1;
+    }
+    return assignment;
+  }
+
+  private async recordSkippedMachineExposure(
+    md: IMetadataProvider,
+    assignment: MJSplitTestAssignmentEntity,
+    input: RecordExposureInput,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<RecordExposureResult> {
+    if (input.EmitEngagementEvent !== false) {
+      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, true);
+    }
+    return {
+      Recorded: false,
+      SkippedAsMachineEvent: true,
+      AssignmentID: assignment.ID,
+      SplitTestID: assignment.SplitTestID,
+      SplitTestVariantID: assignment.SplitTestVariantID,
+      ExposureCount: assignment.ExposureCount ?? 0,
+      FirstExposedAt: assignment.FirstExposedAt ?? null,
+      LastExposedAt: assignment.LastExposedAt ?? null,
+    };
+  }
+
+  private async loadVisitorAssignmentsForPromotion(
+    rv: RunView,
+    visitorSubjectKey: string,
+    splitTestId: string | undefined,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity[]> {
+    const testClause = splitTestId ? ` AND SplitTestID = '${EscapeSQLString(splitTestId)}'` : '';
+    const res = await rv.RunView<MJSplitTestAssignmentEntity>(
+      {
+        EntityName: 'MJ: Split Test Assignments',
+        ExtraFilter: `SubjectKey = '${EscapeSQLString(visitorSubjectKey)}'${testClause}`,
+        ResultType: 'entity_object',
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to load visitor assignments: ${res.ErrorMessage}`);
+    }
+    return res.Results;
+  }
+
+  private async mergeVisitorIntoPrincipalAssignment(
+    existingPrincipal: MJSplitTestAssignmentEntity,
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    visitorId: string,
+  ): Promise<string> {
+    if (!existingPrincipal.PromotedFromVisitorID) {
+      existingPrincipal.PromotedFromVisitorID = visitorId;
+    }
+    existingPrincipal.ExposureCount = (existingPrincipal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
+    if (
+      visitorAssignment.FirstExposedAt &&
+      (!existingPrincipal.FirstExposedAt || visitorAssignment.FirstExposedAt < existingPrincipal.FirstExposedAt)
+    ) {
+      existingPrincipal.FirstExposedAt = visitorAssignment.FirstExposedAt;
+    }
+    await this.saveEntityOrThrow(existingPrincipal, 'MJ: Split Test Assignments');
+    const deleted = await visitorAssignment.Delete();
+    if (!deleted) {
+      throw new Error(
+        `Failed to delete merged visitor assignment '${visitorAssignment.ID}': ${visitorAssignment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
+    return existingPrincipal.ID;
+  }
+
+  private async promoteVisitorAssignmentInPlace(
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    targetSubjectKind: Exclude<MJSplitTestAssignmentEntity['SubjectKind'], 'Visitor'>,
+    input: PromoteVisitorInput,
+    principalSubjectKey: string,
+  ): Promise<string> {
+    visitorAssignment.SubjectKind = targetSubjectKind;
+    visitorAssignment.EntityID = input.PrincipalEntityID;
+    visitorAssignment.RecordID = input.PrincipalRecordID;
+    visitorAssignment.VisitorID = input.VisitorID;
+    visitorAssignment.SubjectKey = principalSubjectKey;
+    visitorAssignment.PromotedFromVisitorID = input.VisitorID;
+    await this.saveEntityOrThrow(visitorAssignment, 'MJ: Split Test Assignments');
+    return visitorAssignment.ID;
+  }
 
   private async saveAssignmentOrRecoverRace(
     rv: RunView,
@@ -2359,44 +2469,60 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   // Private helpers — snapshots, machine-event exclusion, and bandits
   // -------------------------------------------------------------------------
 
-  private async loadHumanEngagementEvents(
+  private async loadSnapshotBatchInputs(
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
-  ): Promise<{ humanEvents: EngagementEventProjection[]; excludedMachineCount: number }> {
+  ): Promise<SnapshotBatchInputs> {
     const escapedId = EscapeSQLString(splitTestId);
-    const [humanRes, machineCountRes] = await rv.RunViews<EngagementEventProjection>(
-      [
-        {
-          EntityName: 'MJ: Engagement Events',
-          ExtraFilter: `SplitTestID = '${escapedId}' AND IsMachineEvent = 0`,
-          Fields: [
-            'ID',
-            'SplitTestID',
-            'SplitTestVariantID',
-            'VisitorID',
-            'PrincipalEntityID',
-            'PrincipalRecordID',
-            'EventType',
-            'Channel',
-            'SourceEntityID',
-            'SourceRecordID',
-            'IsMachineEvent',
-            'OccurredAt',
-            'Properties',
-          ],
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Engagement Events',
-          ExtraFilter: `SplitTestID = '${escapedId}' AND IsMachineEvent = 1`,
-          ResultType: 'count_only',
-        },
-      ],
-      options.ContextUser,
-    );
-    if (!humanRes.Success) {
-      throw new Error(`Failed to load engagement events for split test '${splitTestId}': ${humanRes.ErrorMessage}`);
+    const [variantsRes, goalsRes, assignmentsRes, humanEventsRes, machineCountRes] =
+      await rv.RunViews<SnapshotBatchRow>(
+        [
+          {
+            EntityName: 'MJ: Split Test Variants',
+            ExtraFilter: `SplitTestID = '${escapedId}'`,
+            OrderBy: 'VariantKey ASC',
+            ResultType: 'entity_object',
+          },
+          {
+            EntityName: 'MJ: Split Test Goals',
+            ExtraFilter: `SplitTestID = '${escapedId}'`,
+            OrderBy: 'Name ASC',
+            Fields: GOAL_PROJECTION_FIELDS,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Split Test Assignments',
+            ExtraFilter: `SplitTestID = '${escapedId}'`,
+            Fields: ASSIGNMENT_PROJECTION_FIELDS,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Engagement Events',
+            ExtraFilter: `SplitTestID = '${escapedId}' AND IsMachineEvent = 0`,
+            Fields: ENGAGEMENT_EVENT_PROJECTION_FIELDS,
+            ResultType: 'simple',
+          },
+          {
+            EntityName: 'MJ: Engagement Events',
+            ExtraFilter: `SplitTestID = '${escapedId}' AND IsMachineEvent = 1`,
+            ResultType: 'count_only',
+          },
+        ],
+        options.ContextUser,
+      );
+
+    if (!variantsRes.Success) {
+      throw new Error(`Failed to load variants for split test '${splitTestId}': ${variantsRes.ErrorMessage}`);
+    }
+    if (!goalsRes.Success) {
+      throw new Error(`Failed to load goals for split test '${splitTestId}': ${goalsRes.ErrorMessage}`);
+    }
+    if (!assignmentsRes.Success) {
+      throw new Error(`Failed to load assignments for split test '${splitTestId}': ${assignmentsRes.ErrorMessage}`);
+    }
+    if (!humanEventsRes.Success) {
+      throw new Error(`Failed to load engagement events for split test '${splitTestId}': ${humanEventsRes.ErrorMessage}`);
     }
     if (!machineCountRes.Success) {
       throw new Error(
@@ -2405,9 +2531,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     // Defense-in-depth: also filter out any IsMachineEvent = true rows in memory in case a custom provider ignores SQL filters.
+    const rawEvents = humanEventsRes.Results as EngagementEventProjection[];
     const humanEvents: EngagementEventProjection[] = [];
     let inMemoryExcluded = 0;
-    for (const event of humanRes.Results) {
+    for (const event of rawEvents) {
       if (event.IsMachineEvent) {
         inMemoryExcluded += 1;
       } else {
@@ -2415,10 +2542,292 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
     }
     const sqlMachineCount = machineCountRes.TotalRowCount ?? 0;
-    // When inMemoryExcluded > 0, the provider ignored the SQL IsMachineEvent predicate so in-memory count is authoritative.
+
     return {
-      humanEvents,
-      excludedMachineCount: inMemoryExcluded > 0 ? inMemoryExcluded : sqlMachineCount,
+      Variants: variantsRes.Results as MJSplitTestVariantEntity[],
+      Goals: goalsRes.Results as GoalProjection[],
+      Assignments: assignmentsRes.Results as AssignmentProjection[],
+      HumanEvents: humanEvents,
+      ExcludedEngagementMachineCount: inMemoryExcluded > 0 ? inMemoryExcluded : sqlMachineCount,
+    };
+  }
+
+  private async computeAndPersistAllGoalSnapshots(
+    md: IMetadataProvider,
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    batch: SnapshotBatchInputs,
+    assignmentsByVariant: UUIDMap<AssignmentProjection[]>,
+    commsActivities: readonly CommsActivityProjection[],
+    commsLogsById: UUIDMap<CommsLogProjection>,
+    manualGoalMetrics: ComputeSnapshotsInput['ManualGoalMetrics'],
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<{
+    Snapshots: VariantGoalSnapshotDTO[];
+    GuardrailInputs: GuardrailEvaluationInput[];
+    PrimaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null;
+    PrimaryGoalDirection: MJSplitTestGoalEntity['Direction'];
+  }> {
+    const variantsById = IndexByUUID(batch.Variants, (v) => v.ID);
+    const persistedSnapshots: VariantGoalSnapshotDTO[] = [];
+    const guardrailInputs: GuardrailEvaluationInput[] = [];
+    let primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null = null;
+    let primaryGoalDirection: MJSplitTestGoalEntity['Direction'] = 'Maximize';
+
+    for (const goal of batch.Goals) {
+      const metricInputs = await this.buildGoalMetricInputs(
+        md,
+        rv,
+        splitTest,
+        batch.Variants,
+        goal,
+        assignmentsByVariant,
+        batch.HumanEvents,
+        commsActivities,
+        commsLogsById,
+        options,
+        manualGoalMetrics,
+      );
+      const statsList = ComputeGoalStatistics(metricInputs, {
+        Direction: goal.Direction,
+        CredibleLevel: splitTest.ConfidenceThreshold || DEFAULT_CONFIDENCE_THRESHOLD,
+        Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${goal.ID}`),
+      });
+      const goalSnapshots = await this.persistGoalSnapshots(md, splitTest.ID, goal, statsList, now, options);
+      persistedSnapshots.push(...goalSnapshots);
+
+      if (goal.GoalRole === 'Primary' && !primaryGoalStats) {
+        primaryGoalDirection = goal.Direction;
+        primaryGoalStats = new Map(goalSnapshots.map((s) => [s.SplitTestVariantID.toLowerCase(), s]));
+      }
+      if (goal.GoalRole === 'Guardrail' && goal.GuardrailKillThreshold != null) {
+        guardrailInputs.push(this.buildGuardrailEvaluationInput(splitTest, goal, goalSnapshots, variantsById));
+      }
+    }
+
+    return {
+      Snapshots: persistedSnapshots,
+      GuardrailInputs: guardrailInputs,
+      PrimaryGoalStats: primaryGoalStats,
+      PrimaryGoalDirection: primaryGoalDirection,
+    };
+  }
+
+  private buildGuardrailEvaluationInput(
+    splitTest: MJSplitTestEntity,
+    goal: GoalProjection,
+    goalSnapshots: readonly VariantGoalSnapshotDTO[],
+    variantsById: UUIDMap<MJSplitTestVariantEntity>,
+  ): GuardrailEvaluationInput {
+    const goalConfig = this.parseGoalConfig(goal);
+    const customMinSample = goalConfig?.Custom?.['MinSampleSize'];
+    const guardrailMinSample =
+      typeof customMinSample === 'number' && Number.isFinite(customMinSample) && customMinSample >= 1
+        ? Math.floor(customMinSample)
+        : (splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE);
+    return {
+      GoalID: goal.ID,
+      GoalName: goal.Name,
+      Direction: goal.Direction,
+      GuardrailKillThreshold: goal.GuardrailKillThreshold ?? 0,
+      MinSampleSize: guardrailMinSample,
+      UseCredibleIntervalBound: goalConfig?.Custom?.['UseCredibleIntervalBound'] === true,
+      Variants: goalSnapshots.map((s) => ({
+        VariantID: s.SplitTestVariantID,
+        VariantKey: s.VariantKey,
+        IsHoldout: variantsById.Get(s.SplitTestVariantID)?.IsHoldout ?? false,
+        ExposedCount: s.ExposedCount,
+        ConversionRate: s.ConversionRate,
+        CredibleIntervalLow: s.CredibleIntervalLow,
+        CredibleIntervalHigh: s.CredibleIntervalHigh,
+      })),
+    };
+  }
+
+  private async applyRunningGuardrailKillSwitch(
+    splitTest: MJSplitTestEntity,
+    guardrailInputs: readonly GuardrailEvaluationInput[],
+    config: MJSplitTestEntity_ISplitTestConfiguration | null,
+    isRunning: boolean,
+    now: Date,
+  ): Promise<{ Killed: boolean; KillReason: string | null; BreachedGuardrails: GuardrailBreachInfo[] }> {
+    const breachedGuardrails = EvaluateGuardrailBreaches(guardrailInputs);
+    let killed = splitTest.Status === 'Killed';
+    let killReason: string | null = splitTest.KillReason ?? null;
+
+    if (isRunning && breachedGuardrails.length > 0 && config?.AutoKillOnGuardrailBreach !== false) {
+      killReason = FormatGuardrailKillReason(breachedGuardrails);
+      splitTest.Status = 'Killed';
+      splitTest.KillReason = killReason;
+      splitTest.EndedAt = splitTest.EndedAt ?? now;
+      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+      killed = true;
+    }
+
+    return { Killed: killed, KillReason: killReason, BreachedGuardrails: breachedGuardrails };
+  }
+
+  private async applyRunningBanditAndAutoPromote(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+    activeVariants: readonly MJSplitTestVariantEntity[],
+    primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null,
+    primaryGoalDirection: MJSplitTestGoalEntity['Direction'],
+    exposedByVariant: UUIDMap<number>,
+    config: MJSplitTestEntity_ISplitTestConfiguration | null,
+    canMutateRunningTest: boolean,
+    inBurnIn: boolean,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ BanditWeightsUpdated: boolean; UpdatedWeights: BanditWeightUpdateInfo[] }> {
+    let banditWeightsUpdated = false;
+    let updatedWeights: BanditWeightUpdateInfo[] = [];
+
+    if (
+      canMutateRunningTest &&
+      (splitTest.PartitionStrategy === 'Thompson Sampling' ||
+        splitTest.PartitionStrategy === 'Upper Confidence Bound')
+    ) {
+      const banditResult = await this.updateBanditWeights(
+        splitTest,
+        variants,
+        primaryGoalStats,
+        primaryGoalDirection,
+        exposedByVariant,
+        config,
+        options,
+      );
+      banditWeightsUpdated = banditResult.WeightsShifted;
+      updatedWeights = banditResult.UpdatedWeights;
+    }
+
+    if (canMutateRunningTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
+      await this.tryAutoPromoteWinner(splitTest, activeVariants, primaryGoalStats, now);
+    }
+
+    return { BanditWeightsUpdated: banditWeightsUpdated, UpdatedWeights: updatedWeights };
+  }
+
+  private async loadResultsBatchInputs(
+    rv: RunView,
+    splitTestId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<{
+    Variants: MJSplitTestVariantEntity[];
+    Goals: GoalProjection[];
+    Snapshots: SnapshotProjection[];
+  }> {
+    const escapedId = EscapeSQLString(splitTestId);
+    const [variantsRes, goalsRes, snapshotsRes] = await rv.RunViews<ResultsBatchRow>(
+      [
+        {
+          EntityName: 'MJ: Split Test Variants',
+          ExtraFilter: `SplitTestID = '${escapedId}'`,
+          OrderBy: 'VariantKey ASC',
+          ResultType: 'entity_object',
+        },
+        {
+          EntityName: 'MJ: Split Test Goals',
+          ExtraFilter: `SplitTestID = '${escapedId}'`,
+          OrderBy: 'Name ASC',
+          Fields: GOAL_PROJECTION_FIELDS,
+          ResultType: 'simple',
+        },
+        {
+          EntityName: 'MJ: Split Test Snapshots',
+          ExtraFilter: `SplitTestID = '${escapedId}'`,
+          OrderBy: 'SnapshotAt DESC',
+          Fields: SNAPSHOT_PROJECTION_FIELDS,
+          ResultType: 'simple',
+        },
+      ],
+      options.ContextUser,
+    );
+    if (!variantsRes.Success) {
+      throw new Error(`Failed to load variants for split test '${splitTestId}': ${variantsRes.ErrorMessage}`);
+    }
+    if (!goalsRes.Success) {
+      throw new Error(`Failed to load goals for split test '${splitTestId}': ${goalsRes.ErrorMessage}`);
+    }
+    if (!snapshotsRes.Success) {
+      throw new Error(`Failed to load snapshots for split test '${splitTestId}': ${snapshotsRes.ErrorMessage}`);
+    }
+    return {
+      Variants: variantsRes.Results as MJSplitTestVariantEntity[],
+      Goals: goalsRes.Results as GoalProjection[],
+      Snapshots: snapshotsRes.Results as SnapshotProjection[],
+    };
+  }
+
+  private buildGoalResultsSummary(
+    goal: GoalProjection,
+    variants: readonly MJSplitTestVariantEntity[],
+    latestByPair: Map<string, SnapshotProjection>,
+  ): GoalResultsSummary {
+    let latestAt: Date | null = null;
+    const variantSummaries: VariantResultsSummary[] = variants.map((variant) => {
+      const snap = latestByPair.get(this.snapshotPairKey(variant.ID, goal.ID));
+      if (snap) {
+        const snapDate = snap.SnapshotAt instanceof Date ? snap.SnapshotAt : new Date(snap.SnapshotAt);
+        if (!latestAt || snapDate.getTime() > latestAt.getTime()) {
+          latestAt = snapDate;
+        }
+      }
+      return {
+        VariantID: variant.ID,
+        VariantKey: variant.VariantKey,
+        Name: variant.Name,
+        IsControl: variant.IsControl,
+        IsHoldout: variant.IsHoldout,
+        TrafficWeight: variant.TrafficWeight,
+        TargetListID: variant.TargetListID ?? null,
+        PredictedScore: variant.PredictedScore ?? null,
+        AssignedCount: snap?.AssignedCount ?? 0,
+        ExposedCount: snap?.ExposedCount ?? 0,
+        ConversionsCount: snap?.ConversionsCount ?? 0,
+        ValueSum: snap?.ValueSum ?? 0,
+        ConversionRate: snap?.ConversionRate ?? 0,
+        BayesianProbBeatBest: snap?.BayesianProbBeatBest ?? null,
+        FrequentistPValue: snap?.FrequentistPValue ?? null,
+        CredibleIntervalLow: snap?.CredibleIntervalLow ?? null,
+        CredibleIntervalHigh: snap?.CredibleIntervalHigh ?? null,
+      };
+    });
+
+    return {
+      GoalID: goal.ID,
+      GoalName: goal.Name,
+      GoalRole: goal.GoalRole,
+      GoalKind: goal.GoalKind,
+      Direction: goal.Direction,
+      GuardrailKillThreshold: goal.GuardrailKillThreshold ?? null,
+      LatestSnapshotAt: latestAt,
+      Variants: variantSummaries,
+    };
+  }
+
+  private resolveRecommendedWinner(
+    splitTest: MJSplitTestEntity,
+    primarySummary: GoalResultsSummary | null,
+    minSample: number,
+  ): { HasReachedMinSampleSize: boolean; RecommendedWinnerVariantID: string | null } {
+    const activePrimaryVariants = (primarySummary?.Variants ?? []).filter((v) => !v.IsHoldout);
+    const hasReachedMinSample =
+      activePrimaryVariants.length > 0 && activePrimaryVariants.every((v) => v.ExposedCount >= minSample);
+
+    let recommendedWinnerId: string | null = splitTest.WinnerVariantID ?? null;
+    if (!recommendedWinnerId && hasReachedMinSample && splitTest.Status !== 'Killed') {
+      const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
+      const winner = activePrimaryVariants.find(
+        (v) => v.BayesianProbBeatBest != null && v.BayesianProbBeatBest >= threshold,
+      );
+      recommendedWinnerId = winner?.VariantID ?? null;
+    }
+
+    return {
+      HasReachedMinSampleSize: hasReachedMinSample,
+      RecommendedWinnerVariantID: recommendedWinnerId,
     };
   }
 
@@ -3315,125 +3724,6 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       throw new Error(`Split test '${splitTestId ?? slug}' not found.`);
     }
     return res.Results[0];
-  }
-
-  private async loadSplitTestGroup(
-    md: IMetadataProvider,
-    groupId: string,
-    options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestGroupEntity | null> {
-    const group = await md.GetEntityObject<MJSplitTestGroupEntity>('MJ: Split Test Groups', options.ContextUser);
-    const loaded = await group.Load(groupId);
-    return loaded ? group : null;
-  }
-
-  private async loadVariants(
-    rv: RunView,
-    splitTestId: string,
-    options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestVariantEntity[]> {
-    const res = await rv.RunView<MJSplitTestVariantEntity>(
-      {
-        EntityName: 'MJ: Split Test Variants',
-        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
-        OrderBy: 'VariantKey ASC',
-        ResultType: 'entity_object',
-      },
-      options.ContextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Failed to load variants for split test '${splitTestId}': ${res.ErrorMessage}`);
-    }
-    return res.Results;
-  }
-
-  private async loadGoals(
-    rv: RunView,
-    splitTestId: string,
-    options: SplitTestExecutionOptions,
-  ): Promise<GoalProjection[]> {
-    const res = await rv.RunView<GoalProjection>(
-      {
-        EntityName: 'MJ: Split Test Goals',
-        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
-        OrderBy: 'Name ASC',
-        Fields: ['ID', 'Name', 'GoalRole', 'GoalKind', 'Configuration', 'Direction', 'GuardrailKillThreshold'],
-        ResultType: 'simple',
-      },
-      options.ContextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Failed to load goals for split test '${splitTestId}': ${res.ErrorMessage}`);
-    }
-    return res.Results;
-  }
-
-  private async loadAssignments(
-    rv: RunView,
-    splitTestId: string,
-    options: SplitTestExecutionOptions,
-  ): Promise<AssignmentProjection[]> {
-    const res = await rv.RunView<AssignmentProjection>(
-      {
-        EntityName: 'MJ: Split Test Assignments',
-        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
-        Fields: [
-          'ID',
-          'SplitTestID',
-          'SplitTestVariantID',
-          'SubjectKind',
-          'EntityID',
-          'RecordID',
-          'VisitorID',
-          'SubjectKey',
-          'PromotedFromVisitorID',
-          'AssignedAt',
-          'FirstExposedAt',
-          'ExposureCount',
-        ],
-        ResultType: 'simple',
-      },
-      options.ContextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Failed to load assignments for split test '${splitTestId}': ${res.ErrorMessage}`);
-    }
-    return res.Results;
-  }
-
-  private async loadSnapshots(
-    rv: RunView,
-    splitTestId: string,
-    options: SplitTestExecutionOptions,
-  ): Promise<SnapshotProjection[]> {
-    const res = await rv.RunView<SnapshotProjection>(
-      {
-        EntityName: 'MJ: Split Test Snapshots',
-        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}'`,
-        OrderBy: 'SnapshotAt DESC',
-        Fields: [
-          'ID',
-          'SplitTestVariantID',
-          'SplitTestGoalID',
-          'AssignedCount',
-          'ExposedCount',
-          'ConversionsCount',
-          'ValueSum',
-          'ConversionRate',
-          'BayesianProbBeatBest',
-          'FrequentistPValue',
-          'CredibleIntervalLow',
-          'CredibleIntervalHigh',
-          'SnapshotAt',
-        ],
-        ResultType: 'simple',
-      },
-      options.ContextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Failed to load snapshots for split test '${splitTestId}': ${res.ErrorMessage}`);
-    }
-    return res.Results;
   }
 
   private async findAssignmentBySubjectKey(

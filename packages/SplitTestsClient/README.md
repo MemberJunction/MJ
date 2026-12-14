@@ -57,7 +57,7 @@ const decorated = AppendCarryoverTokenToURL('https://example.com/checkout', toke
 const extracted = ExtractCarryoverTokenFromURL(decorated);
 ```
 
-> **Canonical Keys & Lifecycle Metadata:** `FormatCanonicalSubjectKey` lowercases UUID-shaped `RecordID` segments for case-sensitive database stickiness while preserving exact case for non-UUID keys. `SplitTestAssignmentSummary` also carries `SplitTestStatus`, `LifecycleOverridden`, and `PersistedVariantKey` so adapters and exposure telemetry can inspect lifecycle overrides when a test is killed, paused, completed, or promoted.
+> **Canonical Keys & Lifecycle Metadata:** `FormatCanonicalSubjectKey` emits always-lowercase, collation-independent keys across both case-insensitive (SQL Server) and case-sensitive (PostgreSQL) databases: UUID-shaped `RecordID` segments are lowercased directly, pure-lowercase non-UUID keys stay readable, and mixed/upper-case (or `~`-containing) non-UUID keys receive a deterministic `~<16-hex>` exact-case suffix so case-differing primary keys never collide under CI unique indexes. `SplitTestAssignmentSummary` also carries `SplitTestStatus`, `LifecycleOverridden`, and `PersistedVariantKey` so adapters and exposure telemetry can inspect lifecycle overrides while preserving holdout suppression on non-`Running` tests.
 >
 > **Security Note:** `ParseCarryoverTokenParts` performs structural parsing only. Always verify HMAC signatures server-side with `VerifyCarryoverToken` from `@memberjunction/split-tests` before honoring a carried-over variant.
 

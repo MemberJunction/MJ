@@ -1211,4 +1211,79 @@ describe('lifecycle override must not expose holdout subjects', () => {
     expect(promotedRes.Assignment.LifecycleOverridden).toBe(true);
     expect(promotedRes.Applied.SuppressSend).toBe(false);
   });
+
+  it('returns CarryoverTokenStatus IgnoredSticky when a supplied carryover token is superseded by an existing or promoted assignment, and batches independent Assign loads through RunViews', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, CarryoverSecret: TEST_SECRET };
+    const groupId = '77777777-0000-0000-0000-000000000088';
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Sticky Carryover Group',
+      CohesionKey: 'sticky-grp',
+      Status: 'Active',
+    });
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Sticky Supersedes Token',
+        Slug: 'sticky-supersedes-token',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 0 },
+        ],
+      },
+      opts,
+    );
+
+    const visitorId = '57000001-0000-0000-0000-000000000001';
+    const altToken = GenerateCarryoverToken('sticky-grp', 'alt', { Secret: TEST_SECRET });
+
+    // Initial assign places visitor in control and batches variants + assignment + group via RunViews
+    const batchesBefore = provider.RecordedRunViewBatches.length;
+    const first = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId } },
+      opts,
+    );
+    expect(first.VariantKey).toBe('control');
+    expect(first.CarryoverTokenStatus).toBe('NotProvided');
+    const assignBatch = provider.RecordedRunViewBatches[batchesBefore];
+    expect(assignBatch.map((q) => q.EntityName)).toEqual([
+      'MJ: Split Test Variants',
+      'MJ: Split Test Assignments',
+      'MJ: Split Test Groups',
+    ]);
+
+    // Subsequent call with a valid token for 'alt' keeps sticky 'control' and reports 'IgnoredSticky'
+    const second = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+        CarryoverToken: altToken,
+      },
+      opts,
+    );
+    expect(second.WasExisting).toBe(true);
+    expect(second.VariantKey).toBe('control');
+    expect(second.CarryoverTokenStatus).toBe('IgnoredSticky');
+
+    // Promoting that anonymous visitor to a Principal while also passing a carryover token keeps 'control' and reports 'IgnoredSticky'
+    const promoted = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-sticky-promo',
+        },
+        AnonymousVisitorID: visitorId,
+        CarryoverToken: altToken,
+      },
+      opts,
+    );
+    expect(promoted.WasPromoted).toBe(true);
+    expect(promoted.VariantKey).toBe('control');
+    expect(promoted.CarryoverTokenStatus).toBe('IgnoredSticky');
+  });
 });

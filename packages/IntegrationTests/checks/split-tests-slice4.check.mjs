@@ -431,7 +431,27 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(prePartitionedAfterKill.LifecycleOverridden, true);
     assert.equal(prePartitionedAfterKill.VariantKey, 'control');
     assert.equal(prePartitionedAfterKill.PersistedVariantKey, 'roi-angle');
-    record('post-kill-lifecycle-gates-carryover-to-control');
+
+    // (c) pre-partitioned holdout subject MUST remain suppressed in holdout after kill (never exposed to control)
+    const holdoutListDetails = provider
+      .GetTableRows('MJ: List Details')
+      .filter((d) => String(d.ListID).toLowerCase() === emailPartition.HoldoutListID.toLowerCase());
+    assert.ok(holdoutListDetails.length > 0);
+    const holdoutEvalAfterKill = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      commsAdapter,
+      {
+        PrincipalEntityID: SPLIT_TESTS_WORLD.entities.People,
+        PrincipalRecordID: String(holdoutListDetails[0].RecordID),
+        OutboundLinks: ['https://meridian.test/upgrade'],
+      },
+      { SplitTestID: emailPartition.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: conversionTime },
+    );
+    assert.equal(holdoutEvalAfterKill.Assignment.VariantKey, 'holdout');
+    assert.equal(holdoutEvalAfterKill.Assignment.IsHoldout, true);
+    assert.equal(holdoutEvalAfterKill.Assignment.LifecycleOverridden, false);
+    assert.equal(holdoutEvalAfterKill.Applied.SuppressSend, true);
+    record('post-kill-lifecycle-gates-carryover-to-control-and-preserves-holdout');
 
     const getResultsAction = MJGlobal.Instance.ClassFactory.CreateInstance(BaseAction, 'Split Tests: Get Results');
     assert.ok(getResultsAction);

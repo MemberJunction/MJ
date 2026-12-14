@@ -1343,12 +1343,21 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
       SnapshotAt: t1,
     });
 
-    // 1. Inspect ComputeSnapshots read-only queries
+    // 1. Inspect ComputeSnapshots read-only queries (batched in a single RunViews call)
     const beforeComputeIdx = provider.RecordedRunViews.length;
+    const beforeComputeBatches = provider.RecordedRunViewBatches.length;
     await SplitTestEngine.Instance.ComputeSnapshots(
       { SplitTestID: created.SplitTestID },
       { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 42 },
     );
+    const computeBatches = provider.RecordedRunViewBatches.slice(beforeComputeBatches);
+    expect(computeBatches[0].map((q) => q.EntityName)).toEqual([
+      'MJ: Split Test Variants',
+      'MJ: Split Test Goals',
+      'MJ: Split Test Assignments',
+      'MJ: Engagement Events',
+      'MJ: Engagement Events',
+    ]);
     const computeQueries = provider.RecordedRunViews.slice(beforeComputeIdx);
     const eventQuery = computeQueries.find(
       (q) => q.EntityName === 'MJ: Engagement Events' && q.ResultType !== 'count_only',
@@ -1384,12 +1393,19 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
       expect(q.Fields?.length).toBeGreaterThan(0);
     }
 
-    // 3. Inspect GetResults snapshot & goal loads
+    // 3. Inspect GetResults snapshot & goal loads (batched in a single RunViews call)
     const beforeResultsIdx = provider.RecordedRunViews.length;
+    const beforeResultsBatches = provider.RecordedRunViewBatches.length;
     await SplitTestEngine.Instance.GetResults(
       { SplitTestID: created.SplitTestID },
       { ContextUser: contextUser, Provider: provider, Now: t1 },
     );
+    const resultsBatches = provider.RecordedRunViewBatches.slice(beforeResultsBatches);
+    expect(resultsBatches[0].map((q) => q.EntityName)).toEqual([
+      'MJ: Split Test Variants',
+      'MJ: Split Test Goals',
+      'MJ: Split Test Snapshots',
+    ]);
     const resultsQueries = provider.RecordedRunViews.slice(beforeResultsIdx);
     const resultsSnapshotQuery = resultsQueries.find((q) => q.EntityName === 'MJ: Split Test Snapshots');
     expect(resultsSnapshotQuery?.ResultType).toBe('simple');

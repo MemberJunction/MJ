@@ -41,6 +41,7 @@ export interface InMemorySplitTestProvider extends IMetadataProvider, IRunViewPr
   Tables: Map<string, RowRecord[]>;
   SupportsEntityTransactions: boolean;
   RecordedRunViews: RunViewParams[];
+  RecordedRunViewBatches: RunViewParams[][];
   BeginEntityTransaction(): Promise<EntityTransactionScope>;
   GetTableRows(entityName: string): RowRecord[];
   InsertRow(entityName: string, row: RowRecord): RowRecord;
@@ -417,6 +418,7 @@ export function CreateInMemorySplitTestProvider(
   }
 
   const recordedRunViews: RunViewParams[] = [];
+  const recordedRunViewBatches: RunViewParams[][] = [];
   let txDepth = 0;
 
   const cloneTablesSnapshot = (): Map<string, RowRecord[]> => {
@@ -515,6 +517,7 @@ export function CreateInMemorySplitTestProvider(
     Tables: tables,
     SupportsEntityTransactions: true,
     RecordedRunViews: recordedRunViews,
+    RecordedRunViewBatches: recordedRunViewBatches,
     async BeginEntityTransaction(): Promise<EntityTransactionScope> {
       const isNested = txDepth > 0;
       txDepth += 1;
@@ -577,6 +580,7 @@ export function CreateInMemorySplitTestProvider(
       return runViewSingle<T>(params);
     },
     async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+      recordedRunViewBatches.push(paramsList.map((p) => ({ ...p })));
       const results: RunViewResult<T>[] = [];
       for (const p of paramsList) {
         results.push(await runViewSingle<T>(p));
