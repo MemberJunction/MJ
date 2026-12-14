@@ -126,3 +126,14 @@ recreates (ACL saved and restored); invariant check 3 flagged INCLUDE columns an
 predicates; check 4 was one-directional; check 5 omitted three columns the sync writes; the 6c diff
 compared row names only; `push.paths` missed the CodeGen PG provider; the generator accepted any flag;
 the Open App AllowsNull heal had the same virtual-entity defect as the old R__.
+
+## 12. Review round 2 (rkihm-BC)
+
+- Changeset `minor` (precedent #6565). `check:changeset` counts only `migrations/`, so it flags it locally.
+- Why the full refresh: measured on a fresh migrate-only `next` in a rolled-back transaction; the
+  numbers are in the R__ header. Every change is a correction toward what `mj codegen` writes.
+- Unique-index loop moved from the versioned migration to R__ section 4, so a skipped index is
+  retried on every migrate (verified: delete the duplicate, plain `mj migrate` rebuilds it).
+- Grant restore matches by OID: verified with schema default privileges, a revoked PUBLIC, a
+  default ACL, and a same-named overload that section 1 does not recreate.
+- Generated-section parity is now a CodeGenLib unit test (required `Run unit tests` check).

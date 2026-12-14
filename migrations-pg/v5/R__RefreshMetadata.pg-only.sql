@@ -17,11 +17,32 @@
 -- added after the PG metadata was seeded never reached the metadata (#5650).
 --
 -- This file now does what SQL Server's does, in the same order:
---   1. installs CodeGen's metadata support objects (generated section below),
+--   1. installs CodeGen's metadata support objects (generated section below), keeping the
+--      grants on them (sections 0 and 1b),
 --   2. warns about stale base views (SQL Server recompiles them; PostgreSQL cannot),
 --   3. syncs Entity descriptions, SchemaInfo, deletes orphaned EntityField rows, syncs
 --      every existing EntityField from the schema (Sequence included), and sets default
---      column widths.
+--      column widths,
+--   4. makes 25 unique indexes treat NULLs as equal, as SQL Server does (#5194).
+--
+-- Why the full refresh, on every migrate, and not only the Sequence renumber. Before #6570 this
+-- file left the entity, field, schema-info and column-width syncs out, on the grounds that the
+-- only thing they would change is Sequence, and that was cosmetic. Neither holds. CodeGen's own
+-- migration SQL parks existing fields at Sequence + 100000 and relies on this file to renumber
+-- them. And measured on a fresh migrate-only install of next at 6.3.0-edge.4 (in a transaction
+-- that was rolled back), the field sync changes far more than Sequence: IsUnique on 329 columns,
+-- each a correction (318 are only in composite unique keys, 5 only in filtered unique indexes and
+-- 2 in no unique index, yet were marked unique; 4 have a plain unique index and were not), Type
+-- on 76 (mostly PostgreSQL names such as UUID and TEXT where MJ stores uniqueidentifier and
+-- nvarchar; 14 are lossy mappings CodeGen also writes, such as char to nchar), DefaultValue 11,
+-- Length 17, Precision 8, Scale 3, IsVirtual 8, and RelatedEntityID on 4 MJ: Identity Claims
+-- foreign keys that the metadata did not have. The other routines change 7 entity descriptions
+-- and 1 SchemaInfo row, and fill 3,488 empty default column widths. All of that is what `mj codegen` writes, because CodeGen runs the same
+-- routines; without them a migrate-only install has different metadata from a CodeGen'd one.
+-- The scope is the one CodeGen and SQL Server's file use: every schema except sys and staging.
+-- A schema with no MJ entity has no rows to change, and an Open App schema already gets these
+-- routines from the Open App refresh.
+--
 -- The Open App refresh (packages/OpenApp/Engine/src/install/open-app-metadata-refresh.ts)
 -- runs the same routines for an app schema. The two lists are kept in step by hand on
 -- purpose: that package does not depend on CodeGenLib, and this file must stay plain SQL.
@@ -32,22 +53,28 @@
 -- ----------------------------------------------------------------------------
 -- 0. Keep the grants on the objects section 1 recreates
 --
--- Section 1 drops and recreates the view and functions, and a recreated object starts with the
--- default ACL. Grants made on them earlier would be lost on every migrate: V202612031300 gives
+-- Section 1 drops and recreates the view and functions, and a recreated object loses the grants
+-- made on it. Without this, every migrate would take them away: V202612031300 gives
 -- mj_rls_bypass SELECT on every __mj table and view, and v5.30-v5.33 installs granted the cdp_*
--- roles SELECT on the view and EXECUTE on the sync routines. So the non-default ACL of every
--- __mj view and function is saved here, and section 1b puts it back on each object section 1
--- reset. A function is matched by name, because its signature can change between versions.
+-- roles SELECT on the view and EXECUTE on the sync routines. So every __mj view and function is
+-- recorded here with its OID and ACL, and section 1b copies the saved grants onto each object
+-- section 1 created (an OID that was not here before).
+--
+-- A new object is not required to have the default ACL: where the migrating role has ALTER
+-- DEFAULT PRIVILEGES in __mj (V202605040300 sets them), a new object comes back with those
+-- grants, and the saved ones are added on top (GRANT is additive). A function takes the grants
+-- of the saved function with the same name and arguments; if its arguments changed, of every
+-- saved function with that name.
 -- ----------------------------------------------------------------------------
 DROP TABLE IF EXISTS pg_temp."_mj_saved_acl";
 CREATE TEMP TABLE "_mj_saved_acl" AS
-SELECT 'view'::text AS kind, c.relname::text AS name, c.relacl AS acl
+SELECT 'view'::text AS kind, c.oid AS obj_oid, c.relname::text AS name, ''::text AS args, c.relacl AS acl
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = '__mj' AND c.relkind = 'v' AND c.relacl IS NOT NULL
+ WHERE n.nspname = '__mj' AND c.relkind = 'v'
 UNION ALL
-SELECT 'function', p.proname::text, p.proacl
+SELECT 'function', p.oid, p.proname::text, pg_get_function_identity_arguments(p.oid), p.proacl
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
- WHERE n.nspname = '__mj' AND p.proacl IS NOT NULL;
+ WHERE n.nspname = '__mj';
 
 -- ----------------------------------------------------------------------------
 -- 1. CodeGen's metadata support objects
@@ -1290,34 +1317,45 @@ $rav$;
 -- ----------------------------------------------------------------------------
 -- 1b. Put the saved grants back (see section 0)
 --
--- Only an object whose ACL is back to the default, and that had a non-default one before, is
--- touched, so an object section 1 did not recreate keeps its ACL as it is. For a function the
--- PUBLIC EXECUTE that a new function gets is revoked first; the saved ACL grants it again if it
--- had it.
+-- Only objects with a new OID are touched, so a view or function section 1 did not recreate
+-- keeps its ACL exactly as it is. For a new function the PUBLIC EXECUTE that PostgreSQL gives
+-- every new function is revoked first; the saved ACL grants it again if the old one had it.
 -- ----------------------------------------------------------------------------
 DO $restore_acl$
 DECLARE
   v_obj RECORD;
   v_entry RECORD;
-  v_on TEXT;
+  v_exact BOOLEAN;
 BEGIN
   FOR v_obj IN
-    SELECT s.kind, s.acl, format('TABLE %I.%I', '__mj', c.relname) AS target, c.relowner AS owner
-      FROM "_mj_saved_acl" s
-      JOIN pg_class c ON c.relname = s.name AND c.relkind = 'v' AND c.relacl IS NULL
-      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = '__mj'
-     WHERE s.kind = 'view'
+    SELECT 'view'::text AS kind, c.oid AS obj_oid, c.relname::text AS name, ''::text AS args,
+           format('TABLE %I.%I', '__mj', c.relname) AS target, c.relowner AS owner
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = '__mj' AND c.relkind = 'v'
     UNION ALL
-    SELECT s.kind, s.acl, 'FUNCTION ' || p.oid::regprocedure::text, p.proowner
-      FROM "_mj_saved_acl" s
-      JOIN pg_proc p ON p.proname = s.name AND p.proacl IS NULL
-      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = '__mj'
-     WHERE s.kind = 'function'
+    SELECT 'function', p.oid, p.proname::text, pg_get_function_identity_arguments(p.oid),
+           'FUNCTION ' || p.oid::regprocedure::text, p.proowner
+      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = '__mj'
   LOOP
+    CONTINUE WHEN EXISTS (SELECT 1 FROM "_mj_saved_acl" s WHERE s.obj_oid = v_obj.obj_oid);
+    -- The source is the saved object with the same name and arguments when there is one, else
+    -- every saved object with the same name. Nothing to do when no source had a non-default ACL.
+    v_exact := EXISTS (SELECT 1 FROM "_mj_saved_acl" s
+                        WHERE s.kind = v_obj.kind AND s.name = v_obj.name AND s.args = v_obj.args);
+    CONTINUE WHEN NOT EXISTS (SELECT 1 FROM "_mj_saved_acl" s
+                               WHERE s.kind = v_obj.kind AND s.name = v_obj.name AND s.acl IS NOT NULL
+                                 AND (NOT v_exact OR s.args = v_obj.args));
     IF v_obj.kind = 'function' THEN
       EXECUTE format('REVOKE EXECUTE ON %s FROM PUBLIC', v_obj.target);
     END IF;
-    FOR v_entry IN SELECT * FROM aclexplode(v_obj.acl) a WHERE a.grantee <> v_obj.owner LOOP
+    FOR v_entry IN
+      SELECT DISTINCT a.grantee, a.privilege_type, a.is_grantable
+        FROM "_mj_saved_acl" s, aclexplode(s.acl) a
+       WHERE s.kind = v_obj.kind AND s.name = v_obj.name AND s.acl IS NOT NULL
+         AND (NOT v_exact OR s.args = v_obj.args)
+         AND a.grantee <> v_obj.owner
+    LOOP
       EXECUTE format('GRANT %s ON %s TO %s%s', v_entry.privilege_type, v_obj.target,
                      CASE WHEN v_entry.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(v_entry.grantee)) END,
                      CASE WHEN v_entry.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
@@ -1366,3 +1404,159 @@ BEGIN
   PERFORM __mj."spUpdateExistingEntityFieldsFromSchema"('sys,staging');
   PERFORM __mj."spSetDefaultColumnWidthWhereNeeded"('sys,staging');
 END $$;
+
+-- ----------------------------------------------------------------------------
+-- 4. Unique indexes: NULLs equal, as on SQL Server
+--
+-- Recreates 25 unique indexes and constraints with NULLS NOT DISTINCT (#5194). SQL Server
+-- treats NULLs as equal in a unique index; PostgreSQL treats them as distinct unless told
+-- otherwise, so each of these accepts duplicates on PostgreSQL that SQL Server refuses — for
+-- example two Active Global form contributions for the same entity and key. Each one has a
+-- nullable key column that its predicate does not exclude; the predicates are the same as on
+-- SQL Server. They were converted before the converter emitted NULLS NOT DISTINCT
+-- (SQLConverter ExpressionHelpers.ts). Names, columns and predicates are kept.
+-- - An index already NULLS NOT DISTINCT is left alone.
+-- - The name is matched case-insensitively: V202602171919 created UQ_OpenApp_Schema unquoted,
+--   so a database installed before the v5.34 baseline has it as uq_openapp_schema. The index
+--   is recreated under the name a fresh install has.
+-- - The table is locked against writes (SHARE ROW EXCLUSIVE, held until this file commits)
+--   before the duplicate check, so a row written during the migration cannot slip in between
+--   the check and the new index.
+-- - If the table already holds rows that the new index would refuse, the index is left as it
+--   is and a WARNING names it and the number of duplicate keys. No row is changed or deleted:
+--   which duplicate to keep is the owner's decision. The next migrate after they are resolved
+--   rebuilds the index.
+-- - If a foreign key depends on the index (a customer or Open App table can reference one of
+--   these columns), the index is left as it is with a WARNING; dropping it would need the
+--   foreign key dropped too, which is the owner's call.
+-- - An index of any other shape than CREATE takes back unchanged (INCLUDE columns,
+--   expressions, DESC or NULLS FIRST/LAST, a non-btree method, a non-default operator class or
+--   collation, a deferrable constraint) is left alone with a WARNING, so nothing a customer
+--   changed is lost.
+-- WARNINGs go to the PostgreSQL server log (log_min_messages defaults to warning); `mj migrate`
+-- does not print server messages. scripts/pg-migrate-only-invariants.sql lists every index
+-- still left NULLS DISTINCT.
+-- NULLS NOT DISTINCT needs PostgreSQL 15 or later, as do the converter's own counterparts
+-- (for example V202612041000).
+--
+-- It lives here rather than in a versioned migration so that an index it has to skip is tried
+-- again on every migrate, and is rebuilt as soon as its duplicates or foreign key are gone. An
+-- index that is already NULLS NOT DISTINCT is skipped before any lock, so once all 25 are done
+-- this section only reads the catalog.
+-- ----------------------------------------------------------------------------
+DO $unique_nulls_not_distinct$
+DECLARE
+  v_name TEXT;
+  v_actual_name TEXT;
+  v_index_oid OID;
+  v_table TEXT;
+  v_cols TEXT;
+  v_predicate TEXT;
+  v_nulls_not_distinct BOOLEAN;
+  v_plain_shape BOOLEAN;
+  v_constraint TEXT;
+  v_duplicate_keys BIGINT;
+BEGIN
+  FOREACH v_name IN ARRAY ARRAY[
+    'IX_AIAgentDataSource_AgentID_Name_Destination',
+    'IX_DashboardUserPreference_App_Default',
+    'IX_DashboardUserPreference_App_User',
+    'UQ_AIAgentPrompt_Agent_Prompt_Config',
+    'UQ_AIPromptModel_Prompt_Model_Vendor_ConfigID',
+    'UQ_APIApplicationScope',
+    'UQ_APIKeyScope',
+    'UQ_APIScope_ParentName',
+    'UQ_ActionContext_ActionID_ContextTypeID',
+    'UQ_Action_Name_CategoryID_ParentID',
+    'UQ_ApplicationSetting_ApplicationID_Name',
+    'UQ_CalendarSyncState_Calendar',
+    'UQ_DashboardCategoryLink_Dashboard_User_Category',
+    'UQ_EntityFormContribution_Key',
+    'UQ_EntityFormContribution_RelatedClaim',
+    'UQ_FeatureValueCache_PromptScoped',
+    'UQ_FeatureValueCache_Scoped',
+    'UQ_FormChromeRule_Contribution',
+    'UQ_FormChromeRule_Relationship',
+    'UQ_MCPServerConnection_CompanyName',
+    'UQ_OpenApp_Schema',
+    'UQ_RubricVersion_Number',
+    'UQ_SchemaInfo_EntityNamePrefixSuffix',
+    'UQ_VideoArchetype_CompanyID_Name',
+    'UX_ComponentLibrary_Name_Version'
+  ] LOOP
+    -- SELECT INTO with no row sets every target to NULL, so nothing carries over between names.
+    SELECT i.indexrelid,
+           c.relname,
+           format('%I.%I', tn.nspname, tc.relname),
+           (SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY k.ord)
+              FROM unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
+              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum),
+           pg_get_expr(i.indpred, i.indrelid),
+           i.indnullsnotdistinct,
+           -- Only a shape that CREATE below rebuilds exactly: plain key columns, ascending btree,
+           -- default operator classes and collations, not deferrable.
+           (i.indnatts = i.indnkeyatts
+            AND i.indexprs IS NULL
+            AND NOT (0 = ANY (i.indkey::int2[]))
+            AND (SELECT am.amname FROM pg_am am WHERE am.oid = c.relam) = 'btree'
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o(opt) WHERE o.opt <> 0)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) oc(opc)
+                              JOIN pg_opclass op ON op.oid = oc.opc WHERE NOT op.opcdefault)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indcollation::oid[], i.indkey::int2[]) x(coll, attnum)
+                              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = x.attnum
+                             WHERE x.coll <> 0 AND x.coll <> a.attcollation)
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid AND con.condeferrable))
+      INTO v_index_oid, v_actual_name, v_table, v_cols, v_predicate, v_nulls_not_distinct, v_plain_shape
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_class tc ON tc.oid = i.indrelid
+      JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+     WHERE n.nspname = '__mj' AND lower(c.relname) = lower(v_name) AND i.indisunique
+     ORDER BY (c.relname = v_name) DESC
+     LIMIT 1;
+
+    IF v_index_oid IS NULL THEN
+      RAISE NOTICE 'Unique index % not found; skipped.', v_name;
+      CONTINUE;
+    END IF;
+    IF v_nulls_not_distinct THEN
+      CONTINUE;
+    END IF;
+    IF NOT v_plain_shape THEN
+      RAISE WARNING 'Unique index % has a shape this migration does not rebuild (INCLUDE columns, expressions, sort options, a non-default operator class or collation, or a deferrable constraint); left NULLS DISTINCT. Recreate it by hand with NULLS NOT DISTINCT.', v_actual_name;
+      CONTINUE;
+    END IF;
+
+    EXECUTE format('LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE', v_table);
+    -- GROUP BY puts NULLs in one group, which is exactly what NULLS NOT DISTINCT will enforce.
+    EXECUTE format('SELECT count(*) FROM (SELECT 1 FROM %s%s GROUP BY %s HAVING count(*) > 1) d',
+                   v_table, CASE WHEN v_predicate IS NULL THEN '' ELSE ' WHERE ' || v_predicate END, v_cols)
+       INTO v_duplicate_keys;
+    IF v_duplicate_keys > 0 THEN
+      RAISE WARNING 'Unique index % on % left NULLS DISTINCT: % key(s) of (%) already have more than one row. Resolve them, then recreate the index with NULLS NOT DISTINCT.',
+                    v_actual_name, v_table, v_duplicate_keys, v_cols;
+      CONTINUE;
+    END IF;
+
+    SELECT con.conname INTO v_constraint
+      FROM pg_constraint con WHERE con.conindid = v_index_oid AND con.contype = 'u';
+    BEGIN
+      IF v_constraint IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', v_table, v_constraint);
+        EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I UNIQUE NULLS NOT DISTINCT (%s)', v_table, v_name, v_cols);
+      ELSE
+        EXECUTE format('DROP INDEX %I.%I', '__mj', v_actual_name);
+        EXECUTE format('CREATE UNIQUE INDEX %I ON %s (%s) NULLS NOT DISTINCT%s',
+                       v_name, v_table, v_cols, CASE WHEN v_predicate IS NULL THEN '' ELSE ' WHERE ' || v_predicate END);
+      END IF;
+    EXCEPTION WHEN dependent_objects_still_exist THEN
+      -- The drop is rolled back with this block, so the original index stays in place.
+      RAISE WARNING 'Unique index % on % left NULLS DISTINCT: a foreign key depends on it (%). Recreate it with NULLS NOT DISTINCT together with that foreign key.',
+                    v_actual_name, v_table, SQLERRM;
+      CONTINUE;
+    END;
+    RAISE NOTICE 'Unique index % on % now treats NULLs as equal.', v_name, v_table;
+  END LOOP;
+END
+$unique_nulls_not_distinct$;
