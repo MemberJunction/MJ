@@ -408,10 +408,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         OrgCeilingLevel?: SupportPermissionLevel | null;
     }): void {
         if (policy.UserRequestedLevel !== undefined) {
-            this.userRequestedSupportPermission = policy.UserRequestedLevel;
+            this.userRequestedSupportPermission = SupportPermissionLadder.NormalizeLevel(
+                policy.UserRequestedLevel,
+                'Disabled'
+            );
         }
         if (policy.OrgCeilingLevel !== undefined) {
-            this.orgSupportPermissionCeiling = policy.OrgCeilingLevel;
+            this.orgSupportPermissionCeiling =
+                policy.OrgCeilingLevel === null
+                    ? null
+                    : SupportPermissionLadder.NormalizeLevel(policy.OrgCeilingLevel, 'Disabled');
         }
     }
 
@@ -425,7 +431,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             User: settings.User,
             Reasons: settings.Reasons ? [...settings.Reasons] : undefined,
         };
-        const ceiling = this.managedPolicy?.LockedExposureCeiling;
+        const rawCeiling = this.managedPolicy?.LockedExposureCeiling;
+        const ceiling =
+            rawCeiling !== undefined && rawCeiling !== null
+                ? ControlModeCascade.NormalizeExposure(rawCeiling, 'none')
+                : undefined;
         const clampedPolicy =
             settings.Policy !== undefined
                 ? ControlModeCascade.ClampExposureToCeiling(settings.Policy, ceiling)
@@ -448,15 +458,35 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * `SetManagedPolicy(null)` cleanly restores non-MDM permission ceilings.
      */
     public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
-        this.managedPolicy = policy;
+        if (policy) {
+            const sanitized: EnterpriseManagedPolicy = { ...policy };
+            if (policy.LockedSupportPermissionCeiling !== undefined && policy.LockedSupportPermissionCeiling !== null) {
+                sanitized.LockedSupportPermissionCeiling = SupportPermissionLadder.NormalizeLevel(
+                    policy.LockedSupportPermissionCeiling,
+                    'Disabled'
+                );
+            }
+            if (policy.LockedExposureCeiling !== undefined && policy.LockedExposureCeiling !== null) {
+                sanitized.LockedExposureCeiling = ControlModeCascade.NormalizeExposure(
+                    policy.LockedExposureCeiling,
+                    'none'
+                );
+            }
+            this.managedPolicy = sanitized;
+        } else {
+            this.managedPolicy = null;
+        }
         if (this.lastExposureSettings !== null) {
             this.ApplyExposure(this.lastExposureSettings);
-        } else if (policy?.LockedExposureCeiling) {
+        } else if (
+            this.managedPolicy?.LockedExposureCeiling !== undefined &&
+            this.managedPolicy.LockedExposureCeiling !== null
+        ) {
             super.ApplyExposure({
-                Policy: policy.LockedExposureCeiling,
+                Policy: this.managedPolicy.LockedExposureCeiling,
                 User: ControlModeCascade.ClampExposureToCeiling(
                     this.Exposure,
-                    policy.LockedExposureCeiling
+                    this.managedPolicy.LockedExposureCeiling
                 ),
             });
         } else {
@@ -472,8 +502,15 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     }
 
     private getEffectiveEnterpriseSupportCeiling(): SupportPermissionLevel | null {
-        const orgCeiling = this.orgSupportPermissionCeiling;
-        const mdmCeiling = this.managedPolicy?.LockedSupportPermissionCeiling ?? null;
+        const orgCeiling =
+            this.orgSupportPermissionCeiling !== null
+                ? SupportPermissionLadder.NormalizeLevel(this.orgSupportPermissionCeiling, 'Disabled')
+                : null;
+        const rawMdmCeiling = this.managedPolicy?.LockedSupportPermissionCeiling;
+        const mdmCeiling =
+            rawMdmCeiling !== undefined && rawMdmCeiling !== null
+                ? SupportPermissionLadder.NormalizeLevel(rawMdmCeiling, 'Disabled')
+                : null;
         if (orgCeiling && mdmCeiling) {
             return SupportPermissionLadder.ClampToCeiling(orgCeiling, mdmCeiling);
         }

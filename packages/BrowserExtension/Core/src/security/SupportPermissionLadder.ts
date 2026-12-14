@@ -123,6 +123,24 @@ const KNOWN_MUTATING_VERBS: ReadonlySet<string> = new Set([
  */
 export class SupportPermissionLadder {
     /**
+     * Type guard checking whether a runtime value is a valid {@link SupportPermissionLevel}.
+     */
+    public static IsValidLevel(level: unknown): level is SupportPermissionLevel {
+        return typeof level === 'string' && SUPPORT_PERMISSION_ORDER.includes(level as SupportPermissionLevel);
+    }
+
+    /**
+     * Normalizes an untrusted or persisted {@link SupportPermissionLevel}, failing closed to
+     * `fallback` (default `'Disabled'`) for unrecognized values.
+     */
+    public static NormalizeLevel(
+        level: unknown,
+        fallback: SupportPermissionLevel = 'Disabled'
+    ): SupportPermissionLevel {
+        return this.IsValidLevel(level) ? level : fallback;
+    }
+
+    /**
      * Returns the ordinal rank index of a {@link SupportPermissionLevel} (`0` = `Disabled` .. `4` = `ActSupervised`).
      */
     public static RankOf(level: SupportPermissionLevel): number {
@@ -131,18 +149,20 @@ export class SupportPermissionLadder {
     }
 
     /**
-     * Clamps `requestedLevel` to never exceed `ceilingLevel`.
+     * Clamps `requestedLevel` to never exceed `ceilingLevel`. Unrecognized values fail closed to `'Disabled'`.
      */
     public static ClampToCeiling(
         requestedLevel: SupportPermissionLevel,
         ceilingLevel?: SupportPermissionLevel | null
     ): SupportPermissionLevel {
-        if (!ceilingLevel) {
-            return requestedLevel;
+        const safeRequested = this.NormalizeLevel(requestedLevel, 'Disabled');
+        if (ceilingLevel === undefined || ceilingLevel === null) {
+            return safeRequested;
         }
-        return this.RankOf(requestedLevel) <= this.RankOf(ceilingLevel)
-            ? requestedLevel
-            : ceilingLevel;
+        const safeCeiling = this.NormalizeLevel(ceilingLevel, 'Disabled');
+        return this.RankOf(safeRequested) <= this.RankOf(safeCeiling)
+            ? safeRequested
+            : safeCeiling;
     }
 
     /**
@@ -175,9 +195,17 @@ export class SupportPermissionLadder {
      * preference, and any non-overridable organization/MDM ceiling.
      */
     public static Resolve(input: SupportPermissionCascadeInput): SupportPermissionResolution {
-        const requested: SupportPermissionLevel =
-            input.UserRequestedLevel ?? input.BrandDefaultLevel ?? 'ActSupervised';
-        const ceiling: SupportPermissionLevel | null = input.EnterpriseCeiling ?? null;
+        const hasUserLevel = input.UserRequestedLevel !== undefined && input.UserRequestedLevel !== null;
+        const hasBrandLevel = input.BrandDefaultLevel !== undefined && input.BrandDefaultLevel !== null;
+        const requested: SupportPermissionLevel = hasUserLevel
+            ? this.NormalizeLevel(input.UserRequestedLevel, 'Disabled')
+            : hasBrandLevel
+              ? this.NormalizeLevel(input.BrandDefaultLevel, 'Disabled')
+              : 'ActSupervised';
+        const hasCeiling = input.EnterpriseCeiling !== undefined && input.EnterpriseCeiling !== null;
+        const ceiling: SupportPermissionLevel | null = hasCeiling
+            ? this.NormalizeLevel(input.EnterpriseCeiling, 'Disabled')
+            : null;
         const effective = this.ClampToCeiling(requested, ceiling);
         const clamped = ceiling !== null && this.RankOf(effective) < this.RankOf(requested);
         const rank = this.RankOf(effective);
@@ -209,7 +237,12 @@ export class SupportPermissionLadder {
             ApprovedByUser?: boolean;
         }
     ): SupportPermissionVerbDecision {
-        const enforcedLevel = this.ClampToCeiling(effectiveLevel, options?.EnterpriseCeiling);
+        const safeLevel = this.NormalizeLevel(effectiveLevel, 'Disabled');
+        const safeCeiling =
+            options?.EnterpriseCeiling !== undefined && options.EnterpriseCeiling !== null
+                ? this.NormalizeLevel(options.EnterpriseCeiling, 'Disabled')
+                : null;
+        const enforcedLevel = this.ClampToCeiling(safeLevel, safeCeiling);
         const category = this.GetVerbCategory(verbName);
 
         if (enforcedLevel === 'Disabled') {
@@ -251,20 +284,37 @@ export class SupportPermissionLadder {
             };
         }
 
-        if (enforcedLevel === 'ActWithApproval' && category === 'mutating' && !options?.ApprovedByUser) {
+        if (enforcedLevel === 'ActWithApproval') {
+            if (category === 'mutating' && !options?.ApprovedByUser) {
+                return {
+                    Allowed: false,
+                    Category: category,
+                    EffectiveLevel: enforcedLevel,
+                    ErrorCode: 'approval_required',
+                    Reason: `Verb "${verbName}" requires explicit user approval in ActWithApproval mode.`,
+                };
+            }
             return {
-                Allowed: false,
+                Allowed: true,
                 Category: category,
                 EffectiveLevel: enforcedLevel,
-                ErrorCode: 'approval_required',
-                Reason: `Verb "${verbName}" requires explicit user approval in ActWithApproval mode.`,
+            };
+        }
+
+        if (enforcedLevel === 'ActSupervised') {
+            return {
+                Allowed: true,
+                Category: category,
+                EffectiveLevel: enforcedLevel,
             };
         }
 
         return {
-            Allowed: true,
+            Allowed: false,
             Category: category,
-            EffectiveLevel: enforcedLevel,
+            EffectiveLevel: 'Disabled',
+            ErrorCode: 'support_permission_disabled',
+            Reason: `Verb "${verbName}" refused: unrecognized support permission level.`,
         };
     }
 }

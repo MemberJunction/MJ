@@ -97,16 +97,62 @@ export class ControlModeCascade {
     }
 
     /**
+     * Type guard checking whether a runtime value is a valid {@link RealtimeChannelExposure}.
+     */
+    public static IsValidExposure(value: unknown): value is RealtimeChannelExposure {
+        return value === 'none' || value === 'state' || value === 'pixels';
+    }
+
+    /**
+     * Normalizes an untrusted or persisted {@link RealtimeChannelExposure}, failing closed to
+     * `fallback` (default `'none'`) for unrecognized values.
+     */
+    public static NormalizeExposure(
+        value: unknown,
+        fallback: RealtimeChannelExposure = 'none'
+    ): RealtimeChannelExposure {
+        return this.IsValidExposure(value) ? value : fallback;
+    }
+
+    /**
+     * Type guard checking whether a runtime value is a valid {@link BrowserControlBackendMode}.
+     */
+    public static IsValidBackendMode(value: unknown): value is BrowserControlBackendMode {
+        return value === 'content-script' || value === 'debugger-cdp' || value === 'auto';
+    }
+
+    /**
+     * Normalizes an untrusted or persisted {@link BrowserControlBackendMode}, failing closed to
+     * `fallback` (default `'content-script'`) for unrecognized values.
+     */
+    public static NormalizeBackendMode(
+        value: unknown,
+        fallback: BrowserControlBackendMode = 'content-script'
+    ): BrowserControlBackendMode {
+        return this.IsValidBackendMode(value) ? value : fallback;
+    }
+
+    /**
+     * Type guard checking whether a runtime value is a valid {@link ExtensionBrowserControlMode}.
+     */
+    public static IsValidControlMode(value: unknown): value is ExtensionBrowserControlMode {
+        return value === 'ObserveOnly' || value === 'GuideOnly' || value === 'Collaborative';
+    }
+
+    /**
      * Clamps a requested {@link RealtimeChannelExposure} to an MDM or enterprise exposure ceiling.
+     * Unrecognized exposure or ceiling values fail closed to `'none'`.
      */
     public static ClampExposureToCeiling(
         requested: RealtimeChannelExposure,
         ceiling?: RealtimeChannelExposure | null
     ): RealtimeChannelExposure {
-        if (!ceiling) {
-            return requested;
+        const safeRequested = this.NormalizeExposure(requested, 'none');
+        if (ceiling === undefined || ceiling === null) {
+            return safeRequested;
         }
-        return EXPOSURE_RANK[requested] <= EXPOSURE_RANK[ceiling] ? requested : ceiling;
+        const safeCeiling = this.NormalizeExposure(ceiling, 'none');
+        return EXPOSURE_RANK[safeRequested] <= EXPOSURE_RANK[safeCeiling] ? safeRequested : safeCeiling;
     }
 
     /**
@@ -169,9 +215,20 @@ export class ControlModeCascade {
         const managed = input.ManagedPolicy ?? null;
         const tenantOrgId = managed?.TenantOrganizationID?.trim() || null;
 
-        const requestedExposure: RealtimeChannelExposure =
-            input.UserRequestedExposure ?? input.BrandDefaultExposure ?? 'pixels';
-        const exposureCeiling = managed?.LockedExposureCeiling ?? null;
+        const hasUserExposure =
+            input.UserRequestedExposure !== undefined && input.UserRequestedExposure !== null;
+        const hasBrandExposure =
+            input.BrandDefaultExposure !== undefined && input.BrandDefaultExposure !== null;
+        const requestedExposure: RealtimeChannelExposure = hasUserExposure
+            ? ControlModeCascade.NormalizeExposure(input.UserRequestedExposure, 'none')
+            : hasBrandExposure
+              ? ControlModeCascade.NormalizeExposure(input.BrandDefaultExposure, 'none')
+              : 'pixels';
+        const hasExposureCeiling =
+            managed?.LockedExposureCeiling !== undefined && managed.LockedExposureCeiling !== null;
+        const exposureCeiling: RealtimeChannelExposure | null = hasExposureCeiling
+            ? ControlModeCascade.NormalizeExposure(managed!.LockedExposureCeiling, 'none')
+            : null;
         const effectiveExposure = ControlModeCascade.ClampExposureToCeiling(
             requestedExposure,
             exposureCeiling
@@ -182,12 +239,18 @@ export class ControlModeCascade {
                 exposureCeiling === 'none' ||
                 exposureCeiling === 'state');
 
+        const hasSupportCeiling =
+            managed?.LockedSupportPermissionCeiling !== undefined &&
+            managed.LockedSupportPermissionCeiling !== null;
+        const supportCeiling: SupportPermissionLevel | null = hasSupportCeiling
+            ? SupportPermissionLadder.NormalizeLevel(managed!.LockedSupportPermissionCeiling, 'Disabled')
+            : null;
         const supportResolution = SupportPermissionLadder.Resolve({
             BrandDefaultLevel: input.BrandDefaultSupportPermission,
             UserRequestedLevel: input.UserRequestedSupportPermission,
-            EnterpriseCeiling: managed?.LockedSupportPermissionCeiling ?? null,
+            EnterpriseCeiling: supportCeiling,
         });
-        const supportLocked = Boolean(managed?.LockedSupportPermissionCeiling);
+        const supportLocked = hasSupportCeiling;
 
         const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
             input.RequestedServerUrl,
@@ -199,8 +262,8 @@ export class ControlModeCascade {
             managed &&
                 (managed.LockedServerUrl ||
                     (managed.AllowedServerUrls && managed.AllowedServerUrls.length > 0) ||
-                    managed.LockedSupportPermissionCeiling ||
-                    managed.LockedExposureCeiling ||
+                    hasSupportCeiling ||
+                    hasExposureCeiling ||
                     tenantOrgId)
         );
 
@@ -239,29 +302,29 @@ export class ControlModeCascade {
         let reason = 'Defaulted to Mode 1 (content-script) browser control.';
 
         // Layer 2a: Brand Default
-        if (input.BrandDefaultBackend) {
-            configuredMode = input.BrandDefaultBackend;
+        if (input.BrandDefaultBackend !== undefined && input.BrandDefaultBackend !== null) {
+            configuredMode = ControlModeCascade.NormalizeBackendMode(input.BrandDefaultBackend, 'content-script');
             winningLayer = 'brand-default';
             reason = `Resolved from Brand default (${configuredMode}).`;
         }
 
         // Layer 2b: Agent / Application Default
-        if (input.AgentDefaultBackend) {
-            configuredMode = input.AgentDefaultBackend;
+        if (input.AgentDefaultBackend !== undefined && input.AgentDefaultBackend !== null) {
+            configuredMode = ControlModeCascade.NormalizeBackendMode(input.AgentDefaultBackend, 'content-script');
             winningLayer = 'agent-default';
             reason = `Resolved from Application/Agent default (${configuredMode}).`;
         }
 
         // Layer 3: Domain or Playbook Rule
-        if (input.DomainRuleBackend) {
-            configuredMode = input.DomainRuleBackend;
+        if (input.DomainRuleBackend !== undefined && input.DomainRuleBackend !== null) {
+            configuredMode = ControlModeCascade.NormalizeBackendMode(input.DomainRuleBackend, 'content-script');
             winningLayer = 'domain-or-playbook-rule';
             reason = `Resolved from Domain or Playbook rule (${configuredMode}).`;
         }
 
         // Layer 4: User Runtime Override in Trust Bar
-        if (input.UserRuntimeOverride) {
-            configuredMode = input.UserRuntimeOverride;
+        if (input.UserRuntimeOverride !== undefined && input.UserRuntimeOverride !== null) {
+            configuredMode = ControlModeCascade.NormalizeBackendMode(input.UserRuntimeOverride, 'content-script');
             winningLayer = 'user-runtime-override';
             reason = `Resolved from User runtime override (${configuredMode}).`;
         }
@@ -363,7 +426,7 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
         const key = this.normalizeHostname(hostname);
         this.hydrateFromUserInfoEngine();
         const existing = this.inMemoryCache.get(key);
-        const merged: BrowserExtensionDomainPolicyEntry = {
+        const merged: BrowserExtensionDomainPolicyEntry = this.sanitizeEntry(key, {
             Hostname: key,
             ControlBackend: update.ControlBackend ?? existing?.ControlBackend,
             ControlMode: update.ControlMode ?? existing?.ControlMode,
@@ -371,7 +434,7 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
             SupportPermissionLevel:
                 update.SupportPermissionLevel ?? existing?.SupportPermissionLevel,
             UpdatedAtIso: new Date().toISOString(),
-        };
+        });
         this.inMemoryCache.set(key, merged);
         this.persistToUserInfoEngine();
         return merged;
@@ -384,17 +447,57 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
         this.inMemoryCache.clear();
     }
 
+    private sanitizeEntry(
+        hostname: string,
+        raw: Record<string, unknown>
+    ): BrowserExtensionDomainPolicyEntry {
+        const entry: BrowserExtensionDomainPolicyEntry = {
+            Hostname: hostname,
+            UpdatedAtIso:
+                typeof raw['UpdatedAtIso'] === 'string' && raw['UpdatedAtIso']
+                    ? raw['UpdatedAtIso']
+                    : new Date().toISOString(),
+        };
+        if (raw['ControlBackend'] !== undefined && raw['ControlBackend'] !== null) {
+            entry.ControlBackend = ControlModeCascade.NormalizeBackendMode(
+                raw['ControlBackend'],
+                'content-script'
+            );
+        }
+        if (raw['ControlMode'] !== undefined && raw['ControlMode'] !== null) {
+            entry.ControlMode = ControlModeCascade.IsValidControlMode(raw['ControlMode'])
+                ? raw['ControlMode']
+                : 'ObserveOnly';
+        }
+        if (raw['Exposure'] !== undefined && raw['Exposure'] !== null) {
+            entry.Exposure = ControlModeCascade.NormalizeExposure(raw['Exposure'], 'none');
+        }
+        if (raw['SupportPermissionLevel'] !== undefined && raw['SupportPermissionLevel'] !== null) {
+            entry.SupportPermissionLevel = SupportPermissionLadder.NormalizeLevel(
+                raw['SupportPermissionLevel'],
+                'Disabled'
+            );
+        }
+        return entry;
+    }
+
     private hydrateFromUserInfoEngine(): void {
         try {
             const raw = UserInfoEngine.Instance.GetSetting(BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY);
             if (!raw) {
                 return;
             }
-            const parsed = JSON.parse(raw) as Record<string, BrowserExtensionDomainPolicyEntry>;
-            if (parsed && typeof parsed === 'object') {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 for (const [k, v] of Object.entries(parsed)) {
-                    if (v && typeof v === 'object') {
-                        this.inMemoryCache.set(k.toLowerCase(), v);
+                    if (v && typeof v === 'object' && !Array.isArray(v)) {
+                        const normalizedHost = this.normalizeHostname(k);
+                        if (normalizedHost) {
+                            this.inMemoryCache.set(
+                                normalizedHost,
+                                this.sanitizeEntry(normalizedHost, v as Record<string, unknown>)
+                            );
+                        }
                     }
                 }
             }

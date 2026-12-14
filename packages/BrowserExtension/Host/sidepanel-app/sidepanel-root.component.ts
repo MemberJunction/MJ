@@ -2034,7 +2034,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!this.SupportPermissionCeiling) {
       return false;
     }
-    return SupportPermissionLadder.RankOf(level) > SupportPermissionLadder.RankOf(this.SupportPermissionCeiling);
+    if (!SupportPermissionLadder.IsValidLevel(level)) {
+      return true;
+    }
+    return (
+      SupportPermissionLadder.RankOf(level) >
+      SupportPermissionLadder.RankOf(
+        SupportPermissionLadder.NormalizeLevel(this.SupportPermissionCeiling, 'Disabled')
+      )
+    );
   }
 
   public OnHeaderLogoError(): void {
@@ -3082,7 +3090,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             resolve(null);
             return;
           }
-          resolve(items as EnterpriseManagedPolicy);
+          const rawPolicy = items as EnterpriseManagedPolicy;
+          const sanitized: EnterpriseManagedPolicy = { ...rawPolicy };
+          if (
+            rawPolicy.LockedSupportPermissionCeiling !== undefined &&
+            rawPolicy.LockedSupportPermissionCeiling !== null
+          ) {
+            sanitized.LockedSupportPermissionCeiling = SupportPermissionLadder.NormalizeLevel(
+              rawPolicy.LockedSupportPermissionCeiling,
+              'Disabled'
+            );
+          }
+          if (rawPolicy.LockedExposureCeiling !== undefined && rawPolicy.LockedExposureCeiling !== null) {
+            sanitized.LockedExposureCeiling = ControlModeCascade.NormalizeExposure(
+              rawPolicy.LockedExposureCeiling,
+              'none'
+            );
+          }
+          resolve(sanitized);
         });
       });
       this.ManagedPolicy = policy;
@@ -3112,8 +3137,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.ManagedPolicyActive = resolution.ManagedPolicyActive;
     this.IsServerUrlLocked = resolution.ServerUrlLockedByManagedPolicy;
-    this.SupportPermissionCeiling = this.ManagedPolicy?.LockedSupportPermissionCeiling ?? null;
-    this.ExposureCeiling = this.ManagedPolicy?.LockedExposureCeiling ?? null;
+    this.SupportPermissionCeiling =
+      this.ManagedPolicy?.LockedSupportPermissionCeiling !== undefined &&
+      this.ManagedPolicy.LockedSupportPermissionCeiling !== null
+        ? SupportPermissionLadder.NormalizeLevel(this.ManagedPolicy.LockedSupportPermissionCeiling, 'Disabled')
+        : null;
+    this.ExposureCeiling =
+      this.ManagedPolicy?.LockedExposureCeiling !== undefined &&
+      this.ManagedPolicy.LockedExposureCeiling !== null
+        ? ControlModeCascade.NormalizeExposure(this.ManagedPolicy.LockedExposureCeiling, 'none')
+        : null;
     this.AllowDebuggerCDP = resolution.DebuggerPermitted;
     this.ControlBackendMode = resolution.EffectiveMode;
     this.ExposureMode = resolution.EffectiveExposure;

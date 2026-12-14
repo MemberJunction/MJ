@@ -443,7 +443,15 @@ export class MJExtensionTrustBarComponent extends BaseAngularComponent {
         if (!this.SupportPermissionCeiling) {
             return false;
         }
-        return SupportPermissionLadder.RankOf(level) > SupportPermissionLadder.RankOf(this.SupportPermissionCeiling);
+        if (!SupportPermissionLadder.IsValidLevel(level)) {
+            return true;
+        }
+        return (
+            SupportPermissionLadder.RankOf(level) >
+            SupportPermissionLadder.RankOf(
+                SupportPermissionLadder.NormalizeLevel(this.SupportPermissionCeiling, 'Disabled')
+            )
+        );
     }
 
     /**

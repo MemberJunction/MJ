@@ -95,13 +95,34 @@ export class ExtensionSidePanelController {
      * `TenantOrganizationID` over user and brand defaults.
      */
     public ApplyManagedPolicy(policy: EnterpriseManagedPolicy | null): BrowserControlCascadeResolution {
-        this.managedPolicy = policy;
-        this.Channel.SetManagedPolicy(policy);
+        const sanitizedPolicy: EnterpriseManagedPolicy | null = policy ? { ...policy } : null;
+        if (sanitizedPolicy) {
+            if (
+                sanitizedPolicy.LockedSupportPermissionCeiling !== undefined &&
+                sanitizedPolicy.LockedSupportPermissionCeiling !== null
+            ) {
+                sanitizedPolicy.LockedSupportPermissionCeiling = SupportPermissionLadder.NormalizeLevel(
+                    sanitizedPolicy.LockedSupportPermissionCeiling,
+                    'Disabled'
+                );
+            }
+            if (
+                sanitizedPolicy.LockedExposureCeiling !== undefined &&
+                sanitizedPolicy.LockedExposureCeiling !== null
+            ) {
+                sanitizedPolicy.LockedExposureCeiling = ControlModeCascade.NormalizeExposure(
+                    sanitizedPolicy.LockedExposureCeiling,
+                    'none'
+                );
+            }
+        }
+        this.managedPolicy = sanitizedPolicy;
+        this.Channel.SetManagedPolicy(sanitizedPolicy);
         const resolution = this.cascade.Resolve({
             BrandDefaultBackend: this.activeBrand.DefaultControlBackend,
             UserRuntimeOverride: this.controlMode,
             AgentAllowDebuggerCDP: this.activeBrand.IncludeDebuggerPermission,
-            ManagedPolicy: policy,
+            ManagedPolicy: sanitizedPolicy,
             UserRequestedExposure: this.Channel.Exposure,
             UserRequestedSupportPermission: this.supportPermissionLevel,
             BrandDefaultServerUrl: this.activeBrand.DefaultServerUrl,
@@ -111,7 +132,7 @@ export class ExtensionSidePanelController {
         this.Channel.ApplyExposure({ User: resolution.EffectiveExposure });
         this.Channel.SetSupportPermissionPolicy({
             UserRequestedLevel: this.supportPermissionLevel,
-            OrgCeilingLevel: policy?.LockedSupportPermissionCeiling ?? null,
+            OrgCeilingLevel: sanitizedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
         return resolution;
     }
