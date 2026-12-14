@@ -272,7 +272,7 @@ the data flow, entities and worked examples for every extension point, is in the
 
 | File | Exports |
 |------|---------|
-| `src/BaseCommunicationConsentBridge.ts` | Generic `BaseCommunicationConsentBridge` abstract base class, `ExternalConsentEvalContext`, `ExternalConsentDecision`, `ExternalConsentState`, `ConsentChangeEvent`, and `ConsentBridgeDecisionAudit` for ClassFactory-discovered external consent bridges. |
+| `src/BaseCommunicationConsentBridge.ts` | Generic `BaseCommunicationConsentBridge` abstract base class, `ExternalConsentEvalContext`, `ExternalConsentDecision`, `ExternalConsentState`, `ConsentChangeEvent`, and `ExternalConsentBridgeDecision` for ClassFactory-discovered external consent bridges. |
 | `src/DispatchTypes.ts` | The dispatch & compliance DTOs, including `StructuredAgentPayload`, `MessagePayload.AgentPayload`, `RecipientSendTarget.CorrelationData`, `ComplianceEvalContext.OwnerPrincipal` / `OwnerPrincipalPreference`, and `ComplianceAuditSnapshot.ExternalBridgeDecisions`. Every export and field has TSDoc; read it there rather than here. |
 | `src/DispatchDrivers.ts` | The driver base classes and `PrincipalMessageContext`. |
 | `src/BaseProvider.ts` | `Message.CorrelationLogID`, `Message.CorrelationData`, `Message.DisableProviderTracking`, `MessageRecipient.CorrelationData`, `MessageResult.ProviderMessageID`; `NormalizedNotification.Kind = 'activity'` with `ActivityEvents`; `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` on `BaseCommunicationProvider` and the matching `ProviderOperation` values. |

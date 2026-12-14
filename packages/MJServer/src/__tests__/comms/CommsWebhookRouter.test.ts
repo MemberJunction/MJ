@@ -186,4 +186,96 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             },
         );
     });
+
+    it('enforces fail-closed SignatureValid and supports handshake + activity publishing for dynamic BaseCommunicationProvider webhooks', async () => {
+        const fakeProvider = {
+            ParseNotification: async (req: { RawBody: string; Headers: Record<string, string> }) => {
+                if (req.Headers['x-handshake'] === 'true') {
+                    return {
+                        Success: true,
+                        SignatureValid: true,
+                        Handshake: {
+                            ResponseStatus: 200,
+                            ResponseBody: 'challenge-ok',
+                            ResponseContentType: 'text/plain',
+                        },
+                    };
+                }
+                if (req.Headers['x-sig'] !== 'valid-hmac') {
+                    return {
+                        Success: true,
+                        SignatureValid: false,
+                        ErrorMessage: 'Invalid HMAC signature',
+                    };
+                }
+                return {
+                    Success: true,
+                    SignatureValid: true,
+                    Notifications: [
+                        {
+                            Kind: 'activity' as const,
+                            ActivityEvents: [
+                                {
+                                    CommunicationProviderID: '',
+                                    NormalizedAddress: 'user@example.test',
+                                    EventType: 'Unsubscribed' as const,
+                                    OccurredAt: new Date('2026-12-01T00:00:00Z'),
+                                    IsMachineEvent: false,
+                                },
+                            ],
+                        },
+                    ],
+                };
+            },
+        };
+
+        await withMountedApp(
+            (app) => {
+                MountCommsWebhookRouter(app, {
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    ResolveDynamicProvider: async (key) =>
+                        key === 'twilio'
+                            ? {
+                                  CommunicationProviderID: 'prov-twilio-1',
+                                  ProviderInstance: fakeProvider as never,
+                              }
+                            : null,
+                });
+            },
+            async (baseUrl) => {
+                const handshake = await fetch(`${baseUrl}/comms/webhooks/twilio`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-handshake': 'true' },
+                    body: JSON.stringify({ challenge: 'abc' }),
+                });
+                expect(handshake.status).toBe(200);
+                expect(await handshake.text()).toBe('challenge-ok');
+
+                const badSig = await fetch(`${baseUrl}/comms/webhooks/twilio`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-sig': 'tampered' },
+                    body: JSON.stringify({ event: 'unsub' }),
+                });
+                expect(badSig.status).toBe(401);
+                expect(published).toHaveLength(0);
+
+                const valid = await fetch(`${baseUrl}/comms/webhooks/twilio/cred-tw-1`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-sig': 'valid-hmac' },
+                    body: JSON.stringify({ event: 'unsub' }),
+                });
+                expect(valid.status).toBe(202);
+                expect(published).toHaveLength(1);
+                expect(published[0]).toMatchObject({
+                    Source: 'provider-webhook',
+                    ProviderKey: 'twilio',
+                    CredentialID: 'cred-tw-1',
+                    SignatureVerifiedAtIngress: true,
+                });
+                const events = JSON.parse(String(published[0].RawBody)) as Array<{ CommunicationProviderID: string; EventType: string }>;
+                expect(events[0].CommunicationProviderID).toBe('prov-twilio-1');
+                expect(events[0].EventType).toBe('Unsubscribed');
+            },
+        );
+    });
 });

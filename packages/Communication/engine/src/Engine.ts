@@ -262,6 +262,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
         }
         return SendToAudienceImpl({
             ...params,
+            Provider: params.Provider ?? this.base.ProviderToUse,
             ContextUser: user,
         });
     }
