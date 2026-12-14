@@ -123,6 +123,8 @@ export class TransactionResolver extends ResolverBase {
             const tg = await md.CreateTransactionGroup();
             const entityObjects: BaseEntity[] = [];
             const objectValues: any[] = [];
+            // an Update or Delete item whose record the read hooks remove: the group is not submitted
+            let refused = false;
 
             // instantiate an entity object for every item first, so the group's variables are known
             // BEFORE any Save()/Delete() runs below: a 'Use' variable sets its field at Submit(), after
@@ -149,7 +151,11 @@ export class TransactionResolver extends ResolverBase {
                     case "Update":
                     case "Create":
                         if (item.OperationType === "Update") {
-                            await entity.InnerLoad(pkey);
+                            if (await this.LoadRecordForWrite(entity, pkey, context.userPayload.userRecord, 'update') === 'refused') {
+                                objectValues.push(itemValues);
+                                refused = true;
+                                break;
+                            }
                         }
                         objectValues.push(itemValues);
                         entity.SetMany(itemValues, true);
@@ -157,12 +163,22 @@ export class TransactionResolver extends ResolverBase {
                         await entity.Save();
                         break;
                     case "Delete":
-                        await entity.InnerLoad(pkey);
+                        if (await this.LoadRecordForWrite(entity, pkey, context.userPayload.userRecord, 'delete') === 'refused') {
+                            // the entity was reset to a new record and holds no stored value
+                            objectValues.push(await entity.GetDataObject());
+                            refused = true;
+                            break;
+                        }
                         objectValues.push(entity.GetDataObject());
                         entity.TransactionGroup = tg;
                         await entity.Delete();
                         break;
                 }
+            }
+
+            // Nothing is written before Submit(), so returning here leaves the database unchanged.
+            if (refused) {
+                return await this.PrepareReturnValue(false, entityObjects, objectValues, group);
             }
 
             // after all that, we are ready to roll, so let's run the TG
