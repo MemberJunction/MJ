@@ -35,7 +35,8 @@ import {
   MJAIPromptRunEntityExtended,
   AIPromptParams,
   AIModelSelectionInfo,
-  ResolvePromptRunUserID
+  ResolvePromptRunUserID,
+  GetPromptRunLogEntityObject
 } from '@memberjunction/ai-core-plus';
 import {
   BaseResult,
@@ -1537,7 +1538,9 @@ export abstract class BaseModelRunner {
     applyRequestFields?: (promptRun: MJAIPromptRunEntityExtended) => void
   ): Promise<MJAIPromptRunEntityExtended> {
     const provider: IMetadataProvider = params.provider ?? Metadata.Provider;
-    const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', params.contextUser);
+    // Written as the system user so the INSERT can read its row back under RLS (MJ#7634);
+    // UserID below still records who ran the prompt.
+    const promptRun = await GetPromptRunLogEntityObject(provider, params.contextUser);
     try {
       promptRun.NewRecord();
 

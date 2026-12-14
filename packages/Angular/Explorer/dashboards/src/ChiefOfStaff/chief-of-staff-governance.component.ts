@@ -355,6 +355,10 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
         }
+        const tab = params['tab'] as AgentDetailSubTab | undefined;
+        if (tab && (tab === 'activity' || tab === 'persona' || tab === 'governance' || tab === 'connected-accounts' || tab === 'sharing')) {
+            this.ActiveSubTab = tab;
+        }
     }
 
     protected override OnQueryParamsChanged(
@@ -364,8 +368,15 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         super.OnQueryParamsChanged(params, source);
         if (params['agent'] || params['agentId']) {
             this.MobileShowingDetail = true;
-            this.cdr.markForCheck();
         }
+        const tab = params['tab'] as AgentDetailSubTab | undefined;
+        if (tab && (tab === 'activity' || tab === 'persona' || tab === 'governance' || tab === 'connected-accounts' || tab === 'sharing')) {
+            this.ActiveSubTab = tab;
+            if (tab === 'sharing') {
+                void this.LoadAgentPermissions();
+            }
+        }
+        this.cdr.markForCheck();
     }
 
     public SelectRosterAgent(agent: SelectableGovernanceAgent): void {
@@ -397,6 +408,7 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         }
         this.ActiveSubTab = tab;
         this.persistDashboardPreferences({ activeAgentSubTab: tab });
+        this.UpdateQueryParams({ tab });
         if (tab === 'sharing') {
             void this.LoadAgentPermissions();
         }

@@ -87,9 +87,9 @@ import { UserInfo } from '@memberjunction/core';
       color: white;
     }
     .nav-tab.active {
-      color: white;
+      color: var(--mj-brand-on-primary);
       background: rgba(255,255,255,0.1);
-      border-bottom-color: #AAE7FD;
+      border-bottom-color: var(--mj-brand-on-primary);
     }
     .nav-right { display: flex; gap: 8px; }
     .nav-btn {

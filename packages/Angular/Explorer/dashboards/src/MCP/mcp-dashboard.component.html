@@ -336,7 +336,7 @@
                                             <div style="font-weight:500;font-size:0.875rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ tool.ToolTitle || tool.ToolName }}</div>
                                             <div style="font-size:0.75rem;color:var(--mj-text-muted,#888);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ tool.ServerName }} · {{ tool.ToolName }}</div>
                                         </div>
-                                        <button type="button" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" style="background:transparent;border:none;cursor:pointer;padding:4px;font-size:1rem" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning, #f59e0b)' : 'var(--mj-text-muted, #bbb)'">
+                                        <button type="button" mjButton variant="icon" size="sm" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning)' : 'var(--mj-text-muted)'">
                                             <i [class]="isFavorited(tool.ID) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
                                         </button>
                                         <span class="status-badge small" [ngClass]="getStatusClass(tool.Status)">{{ tool.Status }}</span>
@@ -399,7 +399,7 @@
                                                                     <p class="tool-description">{{ tool.ToolDescription }}</p>
                                                                 }
                                                                 <div class="tool-card-actions">
-                                                                    <button type="button" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" style="background:transparent;border:none;cursor:pointer;padding:4px;font-size:1rem" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning, #f59e0b)' : 'var(--mj-text-muted, #bbb)'">
+                                                                    <button type="button" mjButton variant="icon" size="sm" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning)' : 'var(--mj-text-muted)'">
                                                                         <i [class]="isFavorited(tool.ID) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
                                                                     </button>
                                                                     <button mjButton variant="flat" size="sm" (click)="openTestToolDialog(tool)" title="Test this tool">
@@ -480,7 +480,7 @@
                                                                         </td>
                                                                         <td>{{ formatDate(tool.LastSeenAt) }}</td>
                                                                         <td class="actions-cell">
-                                                                            <button type="button" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" style="background:transparent;border:none;cursor:pointer;padding:4px;font-size:0.95rem;margin-right:4px" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning, #f59e0b)' : 'var(--mj-text-muted, #bbb)'">
+                                                                            <button type="button" mjButton variant="icon" size="sm" (click)="toggleFavorite(tool.ID, $event)" [title]="isFavorited(tool.ID) ? 'Unfavorite' : 'Favorite'" [style.color]="isFavorited(tool.ID) ? 'var(--mj-status-warning)' : 'var(--mj-text-muted)'">
                                                                                 <i [class]="isFavorited(tool.ID) ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
                                                                             </button>
                                                                             <button mjButton variant="flat" size="sm" (click)="openTestToolDialog(tool)" title="Test">
@@ -626,7 +626,7 @@
             <!-- Title bar -->
             <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--mj-border-default,#e0e0e0);flex-shrink:0">
                 <h2 style="margin:0;font-size:1.125rem;font-weight:600;color:var(--mj-text-primary,#333)">{{ EditingServer ? 'Edit MCP Server' : 'Add MCP Server' }}</h2>
-                <button style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:none;background:none;cursor:pointer;color:var(--mj-text-muted,#888);border-radius:4px" (click)="cancelServerForm()">
+                <button type="button" mjButton variant="icon" size="sm" (click)="cancelServerForm()" title="Close" aria-label="Close">
                     <i class="fa-solid fa-times"></i>
                 </button>
             </div>
@@ -704,7 +704,7 @@
         <div style="display:flex;flex-direction:column;background:var(--mj-bg-surface,#fff);border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,0.3);overflow:hidden;width:560px;max-width:90vw;max-height:90vh" (click)="$event.stopPropagation()">
             <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--mj-border-default,#e0e0e0);flex-shrink:0">
                 <h2 style="margin:0;font-size:1.125rem;font-weight:600;color:var(--mj-text-primary,#333)">Add Connection</h2>
-                <button style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:none;background:none;cursor:pointer;color:var(--mj-text-muted,#888);border-radius:4px" (click)="cancelConnectionForm()">
+                <button type="button" mjButton variant="icon" size="sm" (click)="cancelConnectionForm()" title="Close" aria-label="Close">
                     <i class="fa-solid fa-times"></i>
                 </button>
             </div>
@@ -761,7 +761,7 @@
                         <span style="font-size:0.875rem;font-weight:400;color:var(--mj-text-muted,#888);margin-left:8px">— {{ TestSelectedTool?.ToolTitle || TestSelectedTool?.ToolName }}</span>
                     }
                 </h2>
-                <button style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:none;background:none;cursor:pointer;color:var(--mj-text-muted,#888);border-radius:4px" (click)="testCloseDialog()">
+                <button type="button" mjButton variant="icon" size="sm" (click)="testCloseDialog()" title="Close" aria-label="Close">
                     <i class="fa-solid fa-times"></i>
                 </button>
             </div>

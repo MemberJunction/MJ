@@ -73,8 +73,31 @@ export async function initializeProvider(config: MJConfig): Promise<DatabaseProv
   return InitializeProvider(config);
 }
 
-async function initializeSqlServerProvider(config: MJConfig): Promise<DatabaseProviderBase> {
-  const poolConfig: sql.config = {
+/**
+ * Returns true when a database hostname targets Azure SQL (`database.windows.net` or a subdomain),
+ * rejecting untrusted substring matches like `evil.database.windows.net.attacker.com`.
+ */
+export function IsAzureSqlHostName(host: string | undefined): boolean {
+  if (!host) {
+    return false;
+  }
+  const trimmed = host.trim().toLowerCase().replace(/^\[/, '');
+  const withoutPort = trimmed.replace(/\]?(?::\d+)?$/, '').replace(/\.$/, '');
+  return withoutPort === 'database.windows.net' || withoutPort.endsWith('.database.windows.net');
+}
+
+/**
+ * Builds the `mssql.config` connection configuration used by MetadataSync (`InitializeProvider`).
+ * Shared with preflight security guards so TLS (`encrypt`, `trustServerCertificate`) and
+ * named-instance (`instanceName`) defaults match MetadataSync identically.
+ */
+export function BuildMetadataSyncSqlServerPoolConfig(
+  config: Pick<
+    MJConfig,
+    'dbHost' | 'dbPort' | 'dbDatabase' | 'dbUsername' | 'dbPassword' | 'dbRequestTimeout' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'dbInstanceName'
+  >
+): sql.config {
+  return {
     server: config.dbHost,
     port: config.dbPort ? Number(config.dbPort) : 1433,
     database: config.dbDatabase,
@@ -85,13 +108,19 @@ async function initializeSqlServerProvider(config: MJConfig): Promise<DatabasePr
     // `mj app remove` dropping a large schema.
     ...(config.dbRequestTimeout ? { requestTimeout: Number(config.dbRequestTimeout) } : {}),
     options: {
-      encrypt: config.dbEncrypt === 'Y' || config.dbEncrypt === 'true' ||
-               config.dbHost?.includes('.database.windows.net'),
-      trustServerCertificate: config.dbTrustServerCertificate === 'Y',
+      encrypt:
+        config.dbEncrypt === 'Y' ||
+        config.dbEncrypt === 'true' ||
+        IsAzureSqlHostName(config.dbHost),
+      trustServerCertificate: config.dbTrustServerCertificate === 'Y' || config.dbTrustServerCertificate === 'true',
       instanceName: config.dbInstanceName,
-      enableArithAbort: true
-    }
+      enableArithAbort: true,
+    },
   };
+}
+
+async function initializeSqlServerProvider(config: MJConfig): Promise<DatabaseProviderBase> {
+  const poolConfig = BuildMetadataSyncSqlServerPoolConfig(config);
 
   const pool = new sql.ConnectionPool(poolConfig);
   await pool.connect();

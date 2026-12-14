@@ -70,7 +70,7 @@ export interface ActionsSummaryItem {
  * recent execution success rate, and quick-open action rows across Home, Dashboard,
  * and Desktop Widget surfaces.
  */
-@RegisterClass(BaseDashboardPart, ACTIONS_SUMMARY_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'ActionsSummaryWidget')
 @Component({
   standalone: true,
   selector: 'mj-actions-summary-widget',

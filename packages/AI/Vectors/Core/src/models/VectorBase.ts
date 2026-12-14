@@ -94,6 +94,7 @@ export class VectorBase {
             EntityName: entity.Name,
             ResultType: params.ResultType,
             MaxRows: params.PageSize,
+            SkipTotalRowCount: params.ResultType !== 'count_only',
             // Vectorization sweeps the entire entity one page at a time; each page is read
             // exactly once. Caching these bulk pages is pure downside — it pollutes the local
             // cache with single-use results and pulls in the dedup/linger layer (which keyed

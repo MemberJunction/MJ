@@ -437,3 +437,35 @@ describe('DiffFieldDefaults / FieldDefaultUpdatesSQL', () => {
     expect(FieldDefaultUpdatesSQL([], 'core')).toBe('');
   });
 });
+
+describe('IncrementalBaker.assemble — schema sentinel safety nets (issue #7618)', () => {
+  it('replaces leaked __mj_flyway_default_schema__ and __mj_flyway_mjschema__ sentinels with schema and coreSchema', async () => {
+    const db = new FakeDB(() => ({
+      sql: [
+        'CREATE OR REPLACE VIEW __mj_flyway_default_schema__."vwSocialPostPublishAttempts" AS',
+        'SELECT a."ID", u."Name" FROM __mj_flyway_default_schema__."SocialPostPublishAttempt" a',
+        'LEFT JOIN __mj_flyway_mjschema__."User" u ON u."ID" = a."ResolvedByUserID";',
+      ].join('\n'),
+      permissionsSQL: '',
+    }));
+    const baker = new IncrementalBaker({
+      transpiler: echoTranspiler,
+      db,
+      schema: '__mj_bizappsmarketing',
+      coreSchema: '__mj',
+    });
+    const sql = ssMigration(
+      'ALTER TABLE [${flyway:defaultSchema}].[SocialPostPublishAttempt] ADD [Notes] NVARCHAR(200) NULL;',
+      ['Social Post Publish Attempts'],
+    );
+
+    const r = await baker.BakeMigration(sql, 'V1__Sentinels.sql');
+
+    expect(r.mode).toBe('baked');
+    expect(r.pgSQL).not.toContain('__mj_flyway_default_schema__');
+    expect(r.pgSQL).not.toContain('__mj_flyway_mjschema__');
+    expect(r.pgSQL).toContain('CREATE OR REPLACE VIEW __mj_bizappsmarketing."vwSocialPostPublishAttempts"');
+    expect(r.pgSQL).toContain('FROM __mj_bizappsmarketing."SocialPostPublishAttempt" a');
+    expect(r.pgSQL).toContain('LEFT JOIN __mj."User" u');
+  });
+});

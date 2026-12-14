@@ -2993,9 +2993,9 @@ export class ManageMyEmailInboxAction extends BaseUserScopedCommunicationAction 
                     };
                 }
                 const channelID = draftMessage.MessageType?.CommunicationBaseMessageTypeID;
-                if (channelID && process.env.MJ_COMMS_V1_COMPLIANCE_GATE === 'true') {
+                if (channelID && process.env.MJ_COMMS_COMPLIANCE_GATE === 'true') {
                     const recipientsToGate = [to, ...(cc ?? [])].filter(Boolean);
-                    const complianceCheck = await CommunicationEngine.Instance.CheckV1ComplianceGateBatch(
+                    const complianceCheck = await CommunicationEngine.Instance.CheckComplianceGateBatch(
                         channelID,
                         recipientsToGate,
                         'Transactional',

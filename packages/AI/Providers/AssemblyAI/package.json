@@ -24,7 +24,7 @@
     "@memberjunction/ai-openai": "6.3.0-edge.4",
     "@memberjunction/global": "6.3.0-edge.4",
     "openai": "6.18.0",
-    "ws": "^8.19.0"
+    "ws": "^8.23.0"
   },
   "repository": {
     "type": "git",

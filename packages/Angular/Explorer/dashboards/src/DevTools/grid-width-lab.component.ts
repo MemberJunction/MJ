@@ -2,7 +2,8 @@ import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { RegisterClass } from '@memberjunction/global';
 import { RunViewParams } from '@memberjunction/core';
-import { GridColumnConfig, computeFieldsList } from '@memberjunction/ng-entity-viewer';
+import { GridColumnConfig } from '@memberjunction/ng-entity-viewer';
+import { computeFieldsList } from '@memberjunction/viewing-core';
 
 /**
  * Grid Width Lab — a live fixture for `<mj-entity-data-grid>`'s width + column contract.
@@ -32,11 +33,11 @@ import { GridColumnConfig, computeFieldsList } from '@memberjunction/ng-entity-v
 })
 export class GridWidthLabComponent extends BaseResourceComponent implements OnInit {
     /**
-     * `Entities` — the one entity guaranteed to be populated in every MJ instance, and it happens to
+     * `MJ: Entities` — the one entity guaranteed to be populated in every MJ instance, and it happens to
      * carry exactly the field shapes this fixture needs: short codes, and a Description long enough
      * that an uncapped auto-width column visibly misbehaves.
      */
-    public readonly EntityName = 'Entities';
+    public readonly EntityName = 'MJ: Entities';
 
     public FillWidth = true;
     public ShowHiddenColumn = false;

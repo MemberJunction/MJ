@@ -14,9 +14,13 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Metadata } from '@memberjunction/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+const MCP_OAUTH_RETURN_PATH_SETTING = 'mj.mcp.oauthReturnPath.v1';
+const DEFAULT_MCP_RETURN_PATH = '/app/ai/MCP';
 /**
  * Response from the OAuth exchange endpoint
  */
@@ -220,7 +224,7 @@ export class OAuthCallbackComponent extends BaseAngularComponent implements OnIn
             const result = await this.exchangeCode(code, state);
 
             if (result.success) {
-                this.handleSuccess(result.connectionId);
+                await this.handleSuccess(result.connectionId);
             } else {
                 this.showError(
                     result.errorCode || 'exchange_failed',
@@ -279,30 +283,21 @@ export class OAuthCallbackComponent extends BaseAngularComponent implements OnIn
     /**
      * Handle successful OAuth completion
      */
-    private handleSuccess(connectionId?: string): void {
+    private async handleSuccess(connectionId?: string): Promise<void> {
         this.IsLoading = false;
         this.StatusMessage = 'Authorization successful! Redirecting...';
         this.cdr.detectChanges();
 
-        // Get the stored return URL - try both localStorage and sessionStorage
-        const storedUrl = localStorage.getItem('oauth_return_url');
-        const storedPath = localStorage.getItem('oauth_return_path');
-        const sessionUrl = sessionStorage.getItem('oauth_return_url');
-        const sessionPath = sessionStorage.getItem('oauth_return_path');
+        const storedPath = await this.readStoredReturnPath();
+        await this.clearStoredReturnUrls();
 
-        let returnUrl = storedUrl || sessionUrl || storedPath || sessionPath;
-
-        // Clean up all possible storage locations
-        this.clearStoredReturnUrls();
-
-        // Default to MCP dashboard if no return URL found
-        const defaultPath = '/app/admin/MCP';
+        let returnUrl = storedPath;
         if (!returnUrl || returnUrl.trim() === '' || returnUrl === '/') {
-            returnUrl = defaultPath;
+            returnUrl = DEFAULT_MCP_RETURN_PATH;
         }
 
         // Build the final navigation path
-        const finalPath = this.buildFinalPath(returnUrl, connectionId, defaultPath);
+        const finalPath = this.buildFinalPath(returnUrl, connectionId, DEFAULT_MCP_RETURN_PATH);
 
         // Use window.location for reliable navigation after OAuth
         setTimeout(() => {
@@ -345,13 +340,28 @@ export class OAuthCallbackComponent extends BaseAngularComponent implements OnIn
     }
 
     /**
-     * Clears all stored return URLs from storage
+     * Reads the OAuth return path persisted via UserInfoEngine before redirecting out to the provider.
      */
-    private clearStoredReturnUrls(): void {
-        localStorage.removeItem('oauth_return_url');
-        localStorage.removeItem('oauth_return_path');
-        sessionStorage.removeItem('oauth_return_url');
-        sessionStorage.removeItem('oauth_return_path');
+    private async readStoredReturnPath(): Promise<string | null> {
+        try {
+            await UserInfoEngine.Instance.Config(false, this.ProviderToUse?.CurrentUser, this.ProviderToUse);
+            const stored = UserInfoEngine.Instance.GetSetting(MCP_OAUTH_RETURN_PATH_SETTING);
+            return stored && stored.trim().length > 0 ? stored.trim() : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Clears the stored OAuth return path from UserInfoEngine.
+     */
+    private async clearStoredReturnUrls(): Promise<void> {
+        try {
+            await UserInfoEngine.Instance.Config(false, this.ProviderToUse?.CurrentUser, this.ProviderToUse);
+            await UserInfoEngine.Instance.SetSetting(MCP_OAUTH_RETURN_PATH_SETTING, '');
+        } catch {
+            // Non-fatal if user settings cannot be updated during callback cleanup
+        }
     }
 
     /**
@@ -369,28 +379,27 @@ export class OAuthCallbackComponent extends BaseAngularComponent implements OnIn
     /**
      * Handle retry button click
      */
-    public OnRetry(): void {
-        // Get the stored return URL and redirect there to start fresh
-        const returnUrl = localStorage.getItem('oauth_return_url') || '/app/admin/MCP';
-        this.clearStoredReturnUrls();
-        this.router.navigateByUrl(returnUrl);
+    public async OnRetry(): Promise<void> {
+        const returnUrl = (await this.readStoredReturnPath()) || DEFAULT_MCP_RETURN_PATH;
+        await this.clearStoredReturnUrls();
+        await this.router.navigateByUrl(returnUrl);
     }
 
     /** @deprecated Use {@link OnRetry}. */
-    public onRetry(): void {
+    public async onRetry(): Promise<void> {
       return this.OnRetry();
     }
 
     /**
      * Handle close button click (return to MCP dashboard)
      */
-    public OnClose(): void {
-        this.clearStoredReturnUrls();
-        this.router.navigate(['/app/admin/MCP']);
+    public async OnClose(): Promise<void> {
+        await this.clearStoredReturnUrls();
+        await this.router.navigate([DEFAULT_MCP_RETURN_PATH]);
     }
 
     /** @deprecated Use {@link OnClose}. */
-    public onClose(): void {
+    public async onClose(): Promise<void> {
       return this.OnClose();
     }
 }

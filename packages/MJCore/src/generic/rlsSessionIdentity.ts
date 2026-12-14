@@ -4,9 +4,9 @@ import { WellKnownUserSource } from './wellKnownUserSource';
 
 /**
  * Rollout mode for native database Row-Level Security enforcement.
- * - `'off'` (default): no session identity stamping or native enforcement active.
- * - `'sensitive'`: enabled for sensitive entity families (Conversations, Comments, AI Runs, etc.).
+ * - `'sensitive'` (default): enabled for sensitive entity families (Conversations, Comments, AI Runs, Artifacts, etc.).
  * - `'all'`: enabled framework-wide once parity verification passes for every filter.
+ * - `'off'`: explicit opt-out — no session identity stamping or native enforcement active.
  */
 export type RLSEnforcementMode = 'off' | 'sensitive' | 'all';
 
@@ -107,7 +107,7 @@ export const RLS_PROTECTED_BOOTSTRAP_ENTITIES: ReadonlySet<string> = new Set([
  * Rollout configuration governing which entities receive database-level RLS enforcement.
  */
 export interface RLSEnforcementRolloutConfig {
-    /** Rollout mode (`'off'` by default). */
+    /** Rollout mode (`'sensitive'` by default at server startup; supports `'all'` and explicit `'off'` opt-out). */
     readonly Mode: RLSEnforcementMode;
     /** Optional per-entity overrides (`'on'` or `'off'`) keyed by entity name (e.g. `'MJ: Conversations'`). */
     readonly EntityOverrides?: Readonly<Record<string, 'on' | 'off'>>;
@@ -236,10 +236,10 @@ export function ComputeRLSSessionStampKey(stamp: RLSSessionStamp): string {
  * Carried via a private symbol rather than a public property on `ExecuteSQLOptions` so
  * untrusted/external callers cannot pass a JSON skip flag.
  *
- * - `'clear-only'`: wipes all 8 `mj.*` keys to fail-closed empty without firing missed-path telemetry.
+ * - `'clear-only'`: wipes all 11 `mj.*` keys to fail-closed empty without firing missed-path telemetry.
  * - `'ddl-or-non-tx'`: skips stamping strictly for SQL Server batch-first DDL or PostgreSQL
  *   non-transactional DDL (`VACUUM`, `CREATE INDEX CONCURRENTLY`, etc.); on SQL Server any
- *   non-DDL statement marked with this mode STILL wipes all 8 `SESSION_CONTEXT` keys!
+ *   non-DDL statement marked with this mode STILL wipes all 11 `SESSION_CONTEXT` keys!
  * - `'tx-control'`: skips stamping strictly for savepoint/transaction control statements
  *   (`SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, `SAVE TRANSACTION`, `ROLLBACK TRANSACTION`).
  */
@@ -339,6 +339,91 @@ function nonEmptyTrimmed(value: string | null | undefined): string | null {
 }
 
 /**
+ * Resolves the canonical `ScopeResourceID` shared by both native database RLS session stamping
+ * (`mj.scope_resource_id`) and application-layer `{{ScopeResourceID}}` row-filter evaluation:
+ * uses `MagicLinkScope.ResourceID` first, and falls back to `AnonymousVisitorID` ONLY when
+ * `IsMagicLinkAnonymous === true` (so regular users' visitor tracking tokens never leak into scopes).
+ */
+export function ResolveRLSScopeResourceID(user: UserInfo | null | undefined): string | null {
+    if (!user) {
+        return null;
+    }
+    return (
+        nonEmptyTrimmed(user.MagicLinkScope?.ResourceID) ??
+        (user.IsMagicLinkAnonymous ? nonEmptyTrimmed(user.AnonymousVisitorID) : null)
+    );
+}
+
+/**
+ * Returns `true` when `user` is an anonymous magic-link principal (`IsMagicLinkAnonymous === true`)
+ * carrying neither a `MagicLinkScope.ResourceID` nor an `AnonymousVisitorID`. Both native RLS
+ * (`EMPTY_RLS_SESSION_STAMP`) and application-layer filters must fail closed for such callers so
+ * they can never access rows owned by the shared anonymous account ID.
+ */
+export function IsUnscopedAnonymousMagicLinkUser(user: UserInfo | null | undefined): boolean {
+    return Boolean(user?.IsMagicLinkAnonymous && !ResolveRLSScopeResourceID(user));
+}
+
+/**
+ * Computes a deterministic caller/RLS-scope key for server/shared `RunQuery` cache partitioning.
+ * Captures every field from {@link BuildRLSSessionStamp} (with role IDs canonically sorted so role
+ * order never splits or merges cache entries), plus widget guest, tenant context, acting company
+ * scope, and API-key row filters. Fails closed to `'unstamped'` when no active caller or an
+ * unscoped anonymous magic-link caller is present without narrowing scopes.
+ */
+export function ComputeRunQueryRLSScopeKey(user: UserInfo | null | undefined): string {
+    const stamp = BuildRLSSessionStamp(user);
+    const widgetGuest = user?.WidgetGuestContext?.WidgetID
+        ? nonEmptyTrimmed(user.WidgetGuestContext.WidgetID)
+        : null;
+    const tenantId = nonEmptyTrimmed(user?.TenantContext?.TenantID);
+    const actingCompanyIds = user?.APIKeyActingContext?.ActingCompanyIDs?.length
+        ? [...user.APIKeyActingContext.ActingCompanyIDs]
+              .map(c => c.trim())
+              .filter(c => c.length > 0)
+              .sort()
+        : null;
+    const apiKeyRowFilters = user?.APIKeyRowFilters?.length
+        ? [...user.APIKeyRowFilters]
+              .map(f => {
+                  const entityId = IsValidUUID(f.EntityID) ? NormalizeUUID(f.EntityID) : f.EntityID.trim().toLowerCase();
+                  const filterId = IsValidUUID(f.FilterID) ? NormalizeUUID(f.FilterID) : f.FilterID.trim().toLowerCase();
+                  return `${entityId}:${f.PermissionType}:${filterId}`;
+              })
+              .sort()
+        : null;
+
+    if (
+        stamp.UserID === null &&
+        !widgetGuest &&
+        !tenantId &&
+        (!actingCompanyIds || actingCompanyIds.length === 0) &&
+        (!apiKeyRowFilters || apiKeyRowFilters.length === 0)
+    ) {
+        return 'unstamped';
+    }
+
+    const sortedRoles = [...stamp.RoleIDs].sort();
+    return JSON.stringify([
+        stamp.UserID,
+        sortedRoles,
+        stamp.UserEmail,
+        stamp.ScopeResourceID,
+        stamp.ScopeResourceType,
+        stamp.ActingOrganizationID,
+        stamp.ActingPersonID,
+        stamp.ActingScopeID,
+        stamp.SupportScopeUserID,
+        stamp.SupportScopeConversationID,
+        stamp.IsAnonymous,
+        widgetGuest,
+        tenantId,
+        actingCompanyIds,
+        apiKeyRowFilters,
+    ]);
+}
+
+/**
  * Constructs a deterministic {@link RLSSessionStamp} from a {@link UserInfo}.
  *
  * When `user` is nullish or lacks a valid `ID`, returns an empty fail-closed stamp
@@ -355,9 +440,7 @@ export function BuildRLSSessionStamp(
     const rawId = user.ID.trim();
     const userId = IsValidUUID(rawId) ? NormalizeUUID(rawId) : rawId;
 
-    const scopeResourceId =
-        nonEmptyTrimmed(user.MagicLinkScope?.ResourceID) ??
-        (user.IsMagicLinkAnonymous ? nonEmptyTrimmed(user.AnonymousVisitorID) : null);
+    const scopeResourceId = ResolveRLSScopeResourceID(user);
     const scopeResourceType = nonEmptyTrimmed(user.MagicLinkScope?.ResourceType);
 
     // Fail closed for unscoped anonymous magic-link principals: a shared anonymous user ID with
@@ -460,6 +543,16 @@ export interface ResolveRLSStampOptions {
 }
 
 /**
+ * Canonical caller identity resolved from explicit `contextUser` and optional ambient request state.
+ * Shared across SQL session stamping (`ResolveStampForExecution`) and `RunQuery` cache keying so both
+ * always agree on whether the execution is attributed to a user or fails closed as `'unstamped'`.
+ */
+export interface ResolvedRLSExecutionUser {
+    readonly User: UserInfo;
+    readonly Source: Extract<RLSSessionStampSource, 'explicit' | 'ambient-request'>;
+}
+
+/**
  * Process-global coordinator for request-scoped RLS identity fallback and per-statement
  * session-stamp resolution.
  *
@@ -507,6 +600,28 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
     }
 
     /**
+     * Resolves the effective caller identity using the exact rule enforced at SQL execution time:
+     * 1. `explicitUser` when present with a non-blank `ID` (`Source: 'explicit'`)
+     * 2. Ambient `AsyncLocalStorage` request user when enabled and carrying a non-blank `ID` (`Source: 'ambient-request'`)
+     * 3. `null` (unstamped — never falls back to a provider's privileged `CurrentUser`)
+     */
+    public ResolveExecutionUser(
+        explicitUser: UserInfo | null | undefined,
+        allowAmbientFallback = true
+    ): ResolvedRLSExecutionUser | null {
+        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
+            return { User: explicitUser, Source: 'explicit' };
+        }
+        if (allowAmbientFallback) {
+            const ambient = this._tracker.GetAmbientUser();
+            if (ambient && nonEmptyTrimmed(ambient.ID)) {
+                return { User: ambient, Source: 'ambient-request' };
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves the {@link RLSSessionStamp} to apply to a SQL statement.
      * Never silently escalates to a system user — callers running background/system work
      * must bind or pass the system user explicitly.
@@ -515,14 +630,9 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         explicitUser: UserInfo | null | undefined,
         options?: ResolveRLSStampOptions
     ): RLSSessionStamp {
-        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
-            return BuildRLSSessionStamp(explicitUser, 'explicit');
-        }
-        if (options?.allowAmbientFallback !== false) {
-            const ambient = this._tracker.GetAmbientUser();
-            if (ambient && nonEmptyTrimmed(ambient.ID)) {
-                return BuildRLSSessionStamp(ambient, 'ambient-request');
-            }
+        const resolved = this.ResolveExecutionUser(explicitUser, options?.allowAmbientFallback ?? true);
+        if (resolved) {
+            return BuildRLSSessionStamp(resolved.User, resolved.Source);
         }
         const label = options?.callerLabel?.trim() || 'unnamed-sql-statement';
         options?.onUnstamped?.(label);

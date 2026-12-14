@@ -1,4 +1,4 @@
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
 import { BaseEntity } from '../generic/baseEntity';
@@ -311,6 +311,7 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'ReadOnlyColumnarResult',
 ];
 
 /** A copy of client-supplied run params without the {@link SERVER_ONLY_RUN_VIEW_PARAMS} fields. */
@@ -738,6 +739,10 @@ export class RunViewParams {
      */
     PreserveRestrictedApiCiphertext?: boolean;
 
+    /** Server transport only. The columnar encoder accepts immutable results,
+     * including Date-normalized copies. Does not bypass projection or read hooks. */
+    ReadOnlyColumnarResult?: boolean;
+
     /**
      * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.
      * After this time, cached results will be considered stale and fresh data will be fetched.
@@ -1079,10 +1084,13 @@ export class RunView  {
             //      cause. It now throws a descriptive error at the point of knowledge. (This is
             //      not a semantic change: the undefined already produced a throw downstream —
             //      just an unreadable one.)
+            if (params.ViewID && !IsValidUUID(params.ViewID)) {
+                throw new Error('RunView: ViewID must be a UUID');
+            }
             const rv = RunView.FromMetadataProvider(p);
             const result = await rv.RunView({
                 EntityName: "MJ: User Views",
-                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${params.ViewName}'`,
+                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${EscapeSQLString(params.ViewName)}'`,
                 ResultType: 'entity_object'
             }, contextUser);
             if (result && result.Success && result.Results.length > 0) {
