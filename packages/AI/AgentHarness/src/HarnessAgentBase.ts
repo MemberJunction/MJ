@@ -9,6 +9,7 @@ import {
     BaseAgentNextStep,
     ChildPromptParam,
     ExecuteAgentParams,
+    GetPromptRunLogEntityObject,
     MJAIPromptRunEntityExtended,
     ResolvePromptRunUserID,
 } from '@memberjunction/ai-core-plus';
@@ -1220,8 +1221,8 @@ export class HarnessAgentBase extends BaseAgent {
                 return undefined;
             }
 
-            const md = this.ProviderToUse;
-            const run = await md.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', promptParams.contextUser);
+            // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
+            const run = await GetPromptRunLogEntityObject(this.ProviderToUse, promptParams.contextUser);
             run.NewRecord();
             run.PromptID = ids.PromptID;
             const reportedId = await this.resolveReportedModelId(turn.ReportedModel, promptParams);
