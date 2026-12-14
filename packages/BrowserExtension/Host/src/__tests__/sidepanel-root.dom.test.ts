@@ -4376,7 +4376,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         }
     });
 
-    it('filters unusable OAuth providers and normalizes identifiers consistently before rendering', () => {
+    it('filters unusable OAuth providers and normalizes identifiers consistently before rendering', async () => {
+        const { ValidateBrandProfileSchema } = await import('@memberjunction/browser-extension-core');
         const injector = Injector.create({
             providers: [
                 { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
@@ -4386,6 +4387,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
         try {
+            // 1. Direct BrandProfile assignment with whitespace-only ID, endpoint-less auth0, and padded valid okta
             panel.BrandProfile = {
                 ...WHITE_LABEL_PROFILE,
                 OAuthProviders: [
@@ -4399,12 +4401,52 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     },
                 ],
             };
+            panel.DiscoveredProviders = [
+                { Name: 'Blank Discovered', Type: 'msal', ClientId: '   ' },
+                { Name: 'No Domain Auth0', Type: 'auth0', ClientId: 'disc-auth0-no-domain' },
+                {
+                    Name: 'Valid Discovered Cognito',
+                    Type: 'cognito',
+                    ClientId: '  cog-client-456  ',
+                    Domain: 'pool.auth.us-east-1.amazoncognito.com',
+                },
+            ];
 
             const effective = panel.EffectiveOAuthProviders;
             expect(effective).toHaveLength(1);
             expect(effective[0].ClientId).toBe('okta-client-123');
             expect(effective[0].DisplayName).toBe('Valid Trimmed Okta');
             expect(effective[0].Domain).toBe('tenant.okta.com');
+            expect(panel.AdditionalDiscoveredProviders.map((d) => d.Name)).toEqual([
+                'Valid Discovered Cognito',
+            ]);
+
+            // 2. Core ValidateBrandProfileSchema rejects whitespace-only ClientId and feeds normalized profile into panel
+            expect(() =>
+                ValidateBrandProfileSchema({
+                    ...WHITE_LABEL_PROFILE,
+                    OAuthProviders: [{ Type: 'msal', ClientId: '   ' }],
+                })
+            ).toThrow();
+            const validated = ValidateBrandProfileSchema({
+                ...WHITE_LABEL_PROFILE,
+                OAuthProviders: [
+                    {
+                        Type: 'okta',
+                        DisplayName: '  Normalized Core Okta  ',
+                        ClientId: '  norm-okta-cid  ',
+                        Domain: '  core.okta.com  ',
+                    },
+                ],
+            });
+            panel.BrandProfile = validated;
+            expect(panel.EffectiveOAuthProviders).toHaveLength(1);
+            expect(panel.EffectiveOAuthProviders[0]).toMatchObject({
+                Type: 'okta',
+                DisplayName: 'Normalized Core Okta',
+                ClientId: 'norm-okta-cid',
+                Domain: 'core.okta.com',
+            });
         } finally {
             panel.ngOnDestroy();
         }

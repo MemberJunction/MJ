@@ -300,7 +300,7 @@ function assertOptionalUrlString(
     } catch {
         throw new Error(`${contextPrefix}.${key} must be a valid http:// or https:// URL.`);
     }
-    return val;
+    return val.trim();
 }
 
 function assertOptionalStringField(
@@ -337,6 +337,16 @@ function assertOptionalStringArray(record: Record<string, unknown>, key: string,
     return [...val];
 }
 
+function validateOAuthScopes(raw: unknown, contextPrefix: string): string[] | undefined {
+    if (raw === undefined) {
+        return undefined;
+    }
+    if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string' || item.trim().length === 0)) {
+        throw new Error(`${contextPrefix}.Scopes must be an array of non-empty strings.`);
+    }
+    return raw.map((item) => item.trim());
+}
+
 function validateOAuthProviders(raw: unknown): ExtensionOAuthProviderConfig[] | undefined {
     if (raw === undefined) {
         return undefined;
@@ -353,15 +363,18 @@ function validateOAuthProviders(raw: unknown): ExtensionOAuthProviderConfig[] | 
         if (typeof providerType !== 'string' || !VALID_OAUTH_PROVIDER_KINDS.has(providerType as ExtensionOAuthProviderKind)) {
             throw new Error(`${prefix}.Type is invalid.`);
         }
-        const clientId = assertNonEmptyString(entry, 'ClientId', 1);
-        const displayName = assertOptionalStringField(entry, 'DisplayName', prefix, 64);
-        const authority = assertOptionalStringField(entry, 'Authority', prefix);
-        const domain = assertOptionalStringField(entry, 'Domain', prefix);
-        const issuer = assertOptionalStringField(entry, 'Issuer', prefix);
+        const clientId = assertNonEmptyString(entry, 'ClientId', 1).trim();
+        const displayName = assertOptionalStringField(entry, 'DisplayName', prefix)?.trim();
+        if (displayName !== undefined && displayName.length > 64) {
+            throw new Error(`${prefix}.DisplayName exceeds maximum length 64.`);
+        }
+        const authority = assertOptionalStringField(entry, 'Authority', prefix)?.trim();
+        const domain = assertOptionalStringField(entry, 'Domain', prefix)?.trim();
+        const issuer = assertOptionalStringField(entry, 'Issuer', prefix)?.trim();
         const authorizationEndpoint = assertOptionalUrlString(entry, 'AuthorizationEndpoint', prefix);
         const tokenEndpoint = assertOptionalUrlString(entry, 'TokenEndpoint', prefix);
         const redirectUri = assertOptionalUrlString(entry, 'RedirectUri', prefix);
-        const scopes = assertOptionalStringArray(entry, 'Scopes');
+        const scopes = validateOAuthScopes(entry['Scopes'], prefix);
         return {
             Type: providerType as ExtensionOAuthProviderKind,
             DisplayName: displayName,

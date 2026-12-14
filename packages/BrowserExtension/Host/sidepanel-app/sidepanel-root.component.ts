@@ -2079,19 +2079,63 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return raw;
   }
 
+  private normalizeOAuthProviderKind(rawType: string | undefined): ExtensionOAuthProviderKind {
+    const lowerType = (rawType || '').trim().toLowerCase();
+    if (
+      lowerType === 'msal' ||
+      lowerType === 'auth0' ||
+      lowerType === 'okta' ||
+      lowerType === 'cognito' ||
+      lowerType === 'custom-oidc'
+    ) {
+      return lowerType;
+    }
+    return 'custom-oidc';
+  }
+
   public get EffectiveOAuthProviders(): ExtensionOAuthProviderConfig[] {
-    return (this.BrandProfile.OAuthProviders ?? []).filter(
-      (p) => Boolean(p && p.ClientId)
-    );
+    const validProviders: ExtensionOAuthProviderConfig[] = [];
+    for (const p of this.BrandProfile.OAuthProviders ?? []) {
+      if (!p) {
+        continue;
+      }
+      const clientId = typeof p.ClientId === 'string' ? p.ClientId.trim() : '';
+      if (!clientId) {
+        continue;
+      }
+      const normalized: ExtensionOAuthProviderConfig = {
+        ...p,
+        ClientId: clientId,
+        DisplayName: p.DisplayName?.trim() || undefined,
+        Authority: p.Authority?.trim() || undefined,
+        Domain: p.Domain?.trim() || undefined,
+        Issuer: p.Issuer?.trim() || undefined,
+        AuthorizationEndpoint: p.AuthorizationEndpoint?.trim() || undefined,
+        TokenEndpoint: p.TokenEndpoint?.trim() || undefined,
+        RedirectUri: p.RedirectUri?.trim() || undefined,
+        Scopes: p.Scopes?.map((s) => s.trim()).filter((s) => s.length > 0),
+      };
+      const resolved = this.resolveOAuthProviderEndpoints(normalized.Type, null, normalized);
+      if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+        continue;
+      }
+      validProviders.push(normalized);
+    }
+    return validProviders;
   }
 
   public get AdditionalDiscoveredProviders(): DiscoveredAuthProviderCatalogEntry[] {
     const configuredKeys = new Set(
-      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId.trim()}`)
+      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId}`)
     );
     return this.DiscoveredProviders.filter((d) => {
       const clientId = d?.ClientId?.trim() || '';
-      return Boolean(d?.Type && clientId) && !configuredKeys.has(`${d.Type}:${clientId}`);
+      if (!d?.Type || !clientId || configuredKeys.has(`${d.Type}:${clientId}`)) {
+        return false;
+      }
+      const kind = this.normalizeOAuthProviderKind(d.Type);
+      const resolved = this.resolveOAuthProviderEndpoints(kind, d, null);
+      return !resolved.ErrorMessage && Boolean(resolved.AuthorizationEndpoint) && Boolean(resolved.TokenEndpoint);
     });
   }
 
@@ -2712,15 +2756,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public OnLaunchCatalogProvider(entry: DiscoveredAuthProviderCatalogEntry): void {
-    const lowerType = (entry.Type || '').toLowerCase();
-    const kind: ExtensionOAuthProviderKind =
-      lowerType === 'auth0' ||
-      lowerType === 'okta' ||
-      lowerType === 'cognito' ||
-      lowerType === 'msal' ||
-      lowerType === 'custom-oidc'
-        ? lowerType
-        : 'custom-oidc';
+    const kind = this.normalizeOAuthProviderKind(entry.Type);
     void this.OnLaunchOAuthPopup(kind, entry);
   }
 

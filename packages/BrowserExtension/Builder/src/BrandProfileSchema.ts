@@ -7,10 +7,14 @@ import type { ExtensionBrandProfile } from '@memberjunction/browser-extension-co
 
 const HexColorRegex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SemverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const HttpUrlSchema = z.string().url().refine(
-    (u) => u.startsWith('https://') || u.startsWith('http://'),
-    'URL must use https:// or http:// protocol'
-);
+const HttpUrlSchema = z
+    .string()
+    .trim()
+    .url()
+    .refine(
+        (u) => u.startsWith('https://') || u.startsWith('http://'),
+        'URL must use https:// or http:// protocol'
+    );
 
 /**
  * Zod schema validating an OAuth 2.0 / OIDC PKCE provider entry on {@link ExtensionBrandProfileSchema}.
@@ -19,21 +23,21 @@ export const ExtensionOAuthProviderSchema = z.object({
     /** Provider discriminator (`'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc'`). */
     Type: z.enum(['msal', 'auth0', 'okta', 'cognito', 'custom-oidc']),
     /** Human-readable sign-in button label. */
-    DisplayName: z.string().min(1).max(64).optional(),
-    /** Public OAuth 2.0 / OIDC client ID. */
-    ClientId: z.string().min(1),
+    DisplayName: z.string().trim().min(1).max(64).optional(),
+    /** Public OAuth 2.0 / OIDC client ID (whitespace-only strings rejected; trimmed consistently with Core). */
+    ClientId: z.string().trim().min(1, 'OAuth ClientId must be a non-empty string'),
     /** OIDC authority URL. */
-    Authority: z.string().min(1).optional(),
+    Authority: z.string().trim().min(1).optional(),
     /** OAuth tenant domain. */
-    Domain: z.string().min(1).optional(),
+    Domain: z.string().trim().min(1).optional(),
     /** OIDC issuer URL. */
-    Issuer: z.string().min(1).optional(),
+    Issuer: z.string().trim().min(1).optional(),
     /** Explicit authorization endpoint URL for custom OIDC providers. */
     AuthorizationEndpoint: HttpUrlSchema.optional(),
     /** Explicit token endpoint URL for custom OIDC providers. */
     TokenEndpoint: HttpUrlSchema.optional(),
     /** Requested OAuth scopes. */
-    Scopes: z.array(z.string().min(1)).optional(),
+    Scopes: z.array(z.string().trim().min(1)).optional(),
     /** Explicit redirect URI when `UseChromeIdentityRedirect` is `false`. */
     RedirectUri: HttpUrlSchema.optional(),
 });
