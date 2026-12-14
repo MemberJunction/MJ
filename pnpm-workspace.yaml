@@ -60,6 +60,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: figlet@1.11.3
+  - figlet@1.11.3
 
 packages:
   - 'packages/*'
