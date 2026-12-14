@@ -386,13 +386,20 @@ export class FakeCommsDb {
   private readonly deleteFailures: Array<FailureRule<FakeRow>> = [];
   private readonly beforeSaveHooks: Array<{ EntityName: string; Hook: (row: FakeRow) => void }> = [];
 
+  /** Simulated DBMS platform key for dialect-aware SQL tests (`'sqlserver'` or `'postgresql'`). */
+  public PlatformKey: 'sqlserver' | 'postgresql' = 'sqlserver';
+
   /** The object the engine sees as `CommunicationEngineBase.Instance.ProviderToUse`. */
   public get Provider(): IMetadataProvider {
+    const db = this;
     const runViewSide: Pick<IRunViewProvider, 'RunView' | 'RunViews'> = {
       RunView: <T>(params: RunViewParams) => Promise.resolve(this.runView<T>(params)),
       RunViews: <T>(params: RunViewParams[]) => Promise.resolve(params.map((p) => this.runView<T>(p))),
     };
     const metadataSide: Pick<IMetadataProvider, 'GetEntityObject'> = Object.assign(runViewSide, {
+      get PlatformKey(): 'sqlserver' | 'postgresql' {
+        return db.PlatformKey;
+      },
       GetEntityObject: <T extends BaseEntity>(entityName: string) => Promise.resolve(this.materialize<T>(entityName, {}, true)),
       ExecuteSQL: <T>(sql: string, parameters?: FakeFieldValue[], options?: { description?: string }) =>
         Promise.resolve(this.executeSQL(sql, parameters ?? [], options?.description) as T[]),
@@ -403,6 +410,9 @@ export class FakeCommsDb {
   /** Every raw `ExecuteSQL` issued, by its `description`. */
   public readonly ExecuteSQLCalls: string[] = [];
 
+  /** Full trace of every raw `ExecuteSQL` statement and bound parameters. */
+  public readonly ExecuteSQLTrace: Array<{ sql: string; params: FakeFieldValue[]; description?: string }> = [];
+
   /**
    * Emulates the two conditional UPDATE … OUTPUT claims the send path issues (matched by their
    * `description`, not by parsing SQL). Like the real statement it is one atomic step, and an
@@ -410,6 +420,7 @@ export class FakeCommsDb {
    */
   private executeSQL(sql: string, parameters: FakeFieldValue[], description: string | undefined): Array<{ ID: string }> {
     this.ExecuteSQLCalls.push(description ?? sql);
+    this.ExecuteSQLTrace.push({ sql, params: [...parameters], description });
     const logs = this.table('MJ: Communication Logs');
     const claimable = (row: FakeRow): boolean => {
       const failure = this.takeFailure(this.saveFailures, 'MJ: Communication Logs', row);

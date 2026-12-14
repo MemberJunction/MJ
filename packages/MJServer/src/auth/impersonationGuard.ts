@@ -151,6 +151,8 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Artifact Guest Share Links',
     'MJ: Public Links',
     'MJ: List Invitations',
+    // Page Domain DNS ownership verification tokens
+    'MJ: Page Domains',
 ]);
 
 /**

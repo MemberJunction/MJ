@@ -10,7 +10,6 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { UUIDsEqual } from '@memberjunction/global';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import {
   ENTITY,
@@ -159,22 +158,11 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
     it('never emits GETUTCDATE() in deferral sweep SQL and passes a portable UTC timestamp parameter on SQL Server and PostgreSQL', async () => {
       for (const platformKey of ['sqlserver', 'postgresql'] as const) {
         const db = new FakeCommsDb();
+        db.PlatformKey = platformKey;
         const provider = new FakeSendProvider();
         const service = new CommunicationSendService();
         const users = InstallCommsEngine(db);
         SeedSender(db);
-
-        const capturedSql: Array<{ sql: string; params: unknown[]; description?: string }> = [];
-        const baseProvider = CommunicationEngineBase.Instance.ProviderToUse as unknown as {
-          PlatformKey: string;
-          ExecuteSQL: (sql: string, params?: unknown[], opts?: { description?: string }) => Promise<unknown>;
-        };
-        const origExecuteSQL = baseProvider.ExecuteSQL.bind(baseProvider);
-        baseProvider.PlatformKey = platformKey;
-        baseProvider.ExecuteSQL = async (sql: string, params: unknown[] = [], opts?: { description?: string }) => {
-          capturedSql.push({ sql, params, description: opts?.description });
-          return origExecuteSQL(sql, params, opts);
-        };
 
         const past = new Date(Date.now() - 60_000);
         const run = SeedRun(db);
@@ -207,7 +195,7 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         expect(sweep.Processed).toBe(1);
         expect(sweep.Sent).toBe(1);
 
-        const claimCall = capturedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
+        const claimCall = db.ExecuteSQLTrace.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
         expect(claimCall, `Expected claimDueDeferredLogs call for ${platformKey}`).toBeDefined();
         expect(claimCall!.sql.toUpperCase()).not.toContain('GETUTCDATE');
         expect(claimCall!.sql.toUpperCase()).not.toContain('NOW()');
@@ -238,32 +226,11 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
     });
 
     it('creates a Pending Double opt-in PrincipalPreference with a UUIDv4 ConfirmationToken and appends CommunicationConsentAuditLog', async () => {
-      const engine = CommunicationEngine.Instance as unknown as {
-        InitiateDoubleOptIn?: (
-          params: {
-            Principal: { EntityID: string; RecordID: string };
-            PreferenceID: string;
-            SenderID?: string | null;
-            ConsentSource?: 'Signup Form' | 'Preference Center' | 'API';
-            ConsentText?: string;
-            IPAddress?: string;
-            UserAgent?: string;
-            ConfirmationBaseURL?: string;
-          },
-          contextUser: unknown,
-        ) => Promise<{
-          Success: boolean;
-          PrincipalPreferenceID?: string;
-          ConfirmationToken?: string;
-          ConfirmationURL?: string;
-          State?: string;
-          AuditLogID?: string;
-        }>;
-      };
+      const engine = CommunicationEngine.Instance;
 
       expect(typeof engine.InitiateDoubleOptIn).toBe('function');
 
-      const res = await engine.InitiateDoubleOptIn!(
+      const res = await engine.InitiateDoubleOptIn(
         {
           Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-doi-1' },
           PreferenceID: IDS.Preference,
