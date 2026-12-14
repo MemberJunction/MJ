@@ -584,3 +584,52 @@ Selection used to find the row once per metric, making 10,010,000 row comparison
 For a 61-field entity, the monthly predicate went from 10,000 field-type lookups to one per filter call. It took **7.4 → 0.60 ms** for dates and **7.05 → 0.40 ms** for timestamps. An earlier condition that admitted 10% of rows changed **1.95 → 0.40 ms**. Rejecting every row before the date changed **1.20 → 0.30 ms**, with no field-type lookups. All four improved in 39/39 pairs, with matching record IDs. The plain non-date case was small and inconsistent at 0.35 → 0.30 ms, 24/39. Date resolution remains lazy within each call, preserving short-circuit behavior and avoiding stale state when a provider or bucket changes.
 
 The archive contains `pivot40/verify.cjs`, independent source pilots and all six compiled browser runs. These loops exclude Angular change detection, DOM layout and paint. They don't predict the complete time until a view is interactive on a phone.
+
+## Two reply formats on one allowance · `9e26f6aedc`
+
+I modeled changing the owner of one reply slot across 19 traces. Keeping the first entry misses every request after a permanent switch. Always replacing it hit just once in 1,024 alternating requests. Switching after two misses hit twice when requests arrived in pairs. A backoff improved these cases but still required thresholds, and volatile metadata can make a predicted winner ineligible. No ownership algorithm ships.
+
+The source already has a private, ordered copy of the field names. We can compare each selected name with that copy in the same pass that excludes getters and sparse arrays. An omitted list remains absent. A selected matching list retains the position of its key in the signature. A different value, type, casing or order cannot reuse the prior reply. This removes two redundant lists from the budget without relaxing the two-byte string charge or increasing the allowance.
+
+| Alternating request fixture | Previously admitted → now | Thread CPU per call · direct first | Batch first |
+| --- | ---: | ---: | ---: |
+| 100 × 2, prior allowance fits both | 2 → 2 | 0.735 → 0.747 µs | 0.687 → 0.682 µs |
+| 1,000 × 81, both fit | 2 → 2 | 3.81 → 2.99 µs | 3.94 → 3.06 µs |
+| 1,000 × 81, 1,696 bytes short | 1 → 2 | **318.7 → 2.89 µs** | **316.6 → 2.87 µs** |
+| 1,000 × 81, 8,192 bytes short | 1 → 1 | 313.6 → 311.2 µs | 313.7 → 314.3 µs |
+| 1,000 × 160, both fit | 2 → 2 | 6.91 → 5.20 µs | 7.01 → 5.01 µs |
+
+These are compiled component checks. The synthetic wide fixture starts with a different absolute byte estimate than the server. Subtracting the same shortfall reproduces the budget decision. Storing both entries on 81 fields costs **5,483,272 → 5,477,504 bytes** by the memo's estimate. In the shortfall case the process actually admits more text, going from about 3.55 MB to 5.48 MB within the 5,481,576-byte allowance. Trading that spare memory for fewer serializations won 13/13 pairs in both orders. Small and still-constrained controls show no reliable gain. No prediction of end-to-end throughput follows from these numbers alone. See `columns42` in the kit.
+
+## Formatting and map selection in Explorer · `88bac5c14b`
+
+### Reuse the formatter at the same scope as the column
+
+A currency cell can construct two formatters, one to validate its code and one to display it. A single shared slot is inexpensive when every cell uses the same currency. It churns as soon as a row includes alternating metrics. Instead use a weak entry for each live metric or custom grid format. Compare the active settings, including in-place edits, before reuse. No cell values enter the cache. Invalid pivot codes retain the USD fallback, display failures fall back to the localized number, and invalid custom grid formats retain their existing errors. We left dates unchanged to preserve live time zone behavior.
+
+| Chrome operation | Previous | One slot | Per setting | Pairs faster |
+| --- | ---: | ---: | ---: | ---: |
+| EUR · 10,201 values | 124.1 ms | 1.8 ms | **1.9 ms** | 21/21 |
+| Two currencies, compact and decimal · 10,200 | 100.8 ms | 101.3 ms | **2.1 ms** | 21/21 |
+| Decimal · 1,600 | 9.8 ms | 0.3 ms | **0.3 ms** | 39/39 |
+| Compact · 1,600 | 13.6 ms | 0.3 ms | **0.3 ms** | 39/39 |
+| Custom grid · 1,200 | 9.4 ms | 9.4 ms | **0.3 ms** | 39/39 |
+| Custom grid · 60 | 0.5 ms | 0.5 ms | **0.1 ms** | 39/39 |
+| New grid format each time · 180 | 1.4 ms | 1.4 ms | **1.4 ms** | 16/39 |
+
+For 60 calls, JS constructor counts fell from 120 to two for EUR and 60 to three on three alternating grid columns. Missing and invalid currency controls each measured 14.9 → 0.3 ms for 1,600 values. The unchanged integer branch measured 1.1 ms on both. The percentage control measured 0.4 → 0.5 ms, one timer tick slower. We claim no benefit there. Each timed round includes first use. Three new Chrome processes, alternating arm order, matched text on special values and edits, and output-length checks on the full loops. No Angular rendering or paint in these comparisons.
+
+### Resolve coordinates once per synchronous map scan
+
+On a synthetic 61-field entity with the two virtual coordinates last, reading the field list twice per row caused 20,000 lookups for 10,000 records. The renderer now resolves both names for one scan. It reads the field list twice, never for an empty input, and checks the current overrides and entity on the next call. This applies to health, rectangular selection, lasso and the unmapped drilldown.
+
+| Scan | Matched rows | Before | After |
+| --- | ---: | ---: | ---: |
+| Geocoded status | 6,667 | 9.98 ms | 0.053 ms |
+| Bounds | 2,320 | 9.95 ms | 0.100 ms |
+| Polygon | 1,654 | 9.85 ms | 0.134 ms |
+| Unmapped | 3,333 | 9.73 ms | 0.091 ms |
+| Explicit fields · health | 10,000 | 0.275 ms | 0.088 ms |
+| Native fields first · bounds | 6,042 | 0.425 ms | 0.138 ms |
+
+All six improved on 39/39 pairs. For the virtual fields, 100 records took 0.10 → 0.0025 ms on the health check. Empty input was below the timer resolution. Outputs matched by count, health and ordered IDs when a list was returned. The timings include record conversion and spatial predicates but exclude tile access, marker creation, layout and paint. See `client43` for both studies.
