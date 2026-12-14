@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { createHash } from 'crypto';
 import { EventEmitter } from 'events';
 import {
     RedisLocalStorageProvider,
@@ -15,7 +16,11 @@ interface StreamEntry {
     fields: string[];
 }
 
+type SlotCallback = (error?: Error | null, value?: Awaited<ReturnType<RedisLocalStorageProvider['Client']['eval']>>) => void;
+
 interface MockRedisState {
+    digests: string[];
+    digestFailures: Map<string, Error>;
     store: Map<string, string>;
     hashes: Map<string, Map<string, string>>;
     sets: Map<string, Set<string>>;
@@ -28,6 +33,8 @@ let mockState: MockRedisState;
 
 function createFreshMockState(): MockRedisState {
     return {
+        digests: [],
+        digestFailures: new Map(),
         store: new Map(),
         hashes: new Map(),
         sets: new Map(),
@@ -311,6 +318,7 @@ vi.mock('ioredis', () => {
 
             public pipeline = vi.fn(() => {
                 const ops: Array<() => unknown> = [];
+                let source = '';
                 const pipe = {
                     pttl: vi.fn((key: string) => {
                         ops.push(() => mockState.ttls.has(key) ? mockState.ttls.get(key)! * 1000 : -1);
@@ -351,8 +359,28 @@ vi.mock('ioredis', () => {
                         ops.push(() => { mockState.ttls.set(key, ttl); });
                         return pipe;
                     }),
-                    eval: vi.fn((script: string, count: number, ...args: (string | number)[]) => {
-                        ops.push(() => this.eval(script, count, ...args));
+                    eval: vi.fn((script: string, count: number, ...args: (string | number | SlotCallback)[]) => {
+                        source = script;
+                        const callback = args.find(arg => typeof arg === 'function');
+                        ops.push(async () => {
+                            const value = await this.eval(script, count, ...args.filter(arg => typeof arg !== 'function'));
+                            callback?.(null, value);
+                            return value;
+                        });
+                        return pipe;
+                    }),
+                    evalsha: vi.fn((digest: string, count: number, key: string, callback: SlotCallback) => {
+                        mockState.digests.push(digest);
+                        ops.push(async () => {
+                            const failure = mockState.digestFailures.get(key);
+                            if (failure) {
+                                callback(failure);
+                                throw failure;
+                            }
+                            const value = await this.eval(source, count, key);
+                            callback(null, value);
+                            return value;
+                        });
                         return pipe;
                     }),
                     exec: vi.fn(() => Promise.all(ops.map(async op => {
@@ -1232,6 +1260,100 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             expect(exec.mock.calls.every(([, count]) => count === 1)).toBe(true);
             expect(await peer.GetItem('hash', 'RunViewCache')).toBe(result.get('hash'));
             expect(exec).toHaveBeenCalledTimes(5);
+            peer.Dispose();
+        });
+
+        it.each([
+            ['NOSCRIPT script cache was flushed', 4],
+            ['NOPERM evalsha', 2],
+            ['ERR unknown command evalsha', 2],
+        ] as const)('retries only the affected key and honors the original TTL after %s', async (message, expectedDigests) => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', enableLogging: false });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            const keys = ['first', 'second', 'last'];
+            const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+            for (const key of keys) await redis.SetItem(key, key, category, 1);
+            mockState.digestFailures.set('test:RunQueryCache:second', new Error(message));
+            const exec = vi.spyOn(redis.Client, 'eval');
+            const pending = peer.GetItems(keys, category);
+            now.mockReturnValue(10_400);
+            const expected = new Map(keys.map(key => [key, key]));
+            expect(await pending).toEqual(expected);
+            expect(exec.mock.calls.map(call => call[2])).toEqual([
+                'test:RunQueryCache:first', 'test:RunQueryCache:last', 'test:RunQueryCache:second',
+            ]);
+            const digest = createHash('sha1').update(exec.mock.calls[0][0]).digest('hex');
+            expect(mockState.digests).toEqual([digest, digest]);
+            expect(peer.L1EntryCount).toBe(3);
+            now.mockReturnValue(11_000);
+            expect(peer.HasL1Key('second', category)).toBe(false);
+            mockState.digestFailures.clear();
+            expect(await peer.GetItems(keys, category)).toEqual(expected);
+            expect(mockState.digests).toHaveLength(expectedDigests);
+            peer.Dispose();
+        });
+
+        it.each([1, 2])('checks expiry at delivery when freezing slot %i crosses a lease', async pivot => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+            await redis.SetItem('first', { row: 1 }, category, 1);
+            await redis.SetItem('second', { row: 2 }, category, 3);
+            const freeze = LocalCacheManager.FreezeSharedCachePayload;
+            let count = 0;
+            const spy = vi.spyOn(LocalCacheManager, 'FreezeSharedCachePayload').mockImplementation(value => {
+                if (++count === pivot) now.mockReturnValue(11_000);
+                return freeze(value);
+            });
+            try {
+                const values = pivot === 1
+                    ? [await peer.GetItem('first', category)]
+                    : [...(await peer.GetItems(['first', 'second'], category)).values()];
+                expect(values).toEqual(pivot === 1 ? [null] : [null, { row: 2 }]);
+                expect(peer.HasL1Key('first', category)).toBe(false);
+            } finally {
+                spy.mockRestore();
+                now.mockRestore();
+                peer.Dispose();
+            }
+        });
+
+        it('does not publish a partial batch or retry a script miss after timeout', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', readTimeoutMs: 75, enableLogging: false });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            mockState.digestFailures.set('test:RunQueryCache:missing', new Error('NOSCRIPT'));
+            vi.useFakeTimers();
+            try {
+                const exec = vi.spyOn(redis.Client, 'eval')
+                    .mockResolvedValueOnce(['s', '"early"', -1])
+                    .mockImplementationOnce(() => new Promise(resolve =>
+                        setTimeout(() => resolve(['s', '"late"', -1]), 100)));
+                const pending = peer.GetItems(['early', 'late', 'missing'], category);
+                await vi.advanceTimersByTimeAsync(75);
+                expect(await pending).toEqual(new Map([['early', null], ['late', null], ['missing', null]]));
+                await vi.advanceTimersByTimeAsync(25);
+                expect(exec).toHaveBeenCalledTimes(2);
+                expect(peer.L1EntryCount).toBe(0);
+            } finally {
+                vi.useRealTimers();
+                peer.Dispose();
+            }
+        });
+
+        it('isolates unrelated script errors and never retries them', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', enableLogging: false });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            for (const key of ['first', 'second', 'last']) await redis.SetItem(key, key, category);
+            mockState.digestFailures.set('test:RunQueryCache:second', new Error('transient error'));
+            const exec = vi.spyOn(redis.Client, 'eval');
+            const values = await peer.GetItems(['first', 'second', 'last'], category);
+            expect([...values.values()]).toEqual(['first', null, 'last']);
+            expect(exec).toHaveBeenCalledTimes(2);
+            expect(peer.L1EntryCount).toBe(2);
             peer.Dispose();
         });
 

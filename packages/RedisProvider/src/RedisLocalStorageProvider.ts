@@ -17,7 +17,7 @@
 import Redis from 'ioredis';
 import type { ChainableCommander, RedisOptions } from 'ioredis';
 import { EventEmitter } from 'events';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { ILocalStorageProvider, LogStatus, LogError } from '@memberjunction/core';
 import type { CacheChangedEvent, CacheRowDeltaPayload, CachedRunViewData, LocalStorageWriteOptions } from '@memberjunction/core';
 import { MJGlobal, NormalizeUUID } from '@memberjunction/global';
@@ -429,6 +429,13 @@ else
 end
 `;
 
+// Redis names cached scripts by the SHA-1 of their exact source.
+const READ_SLOT_SHA = createHash('sha1').update(READ_SLOT_SCRIPT).digest('hex');
+interface DecodedSlot<T> {
+    Value: T | null;
+    Deadline?: number | null;
+}
+
 type SlotReply = Awaited<ReturnType<Redis['eval']>>;
 /** Local clock deadline in milliseconds. Null means persistent. An absent key must not enter L1. */
 type SlotDeadlines = Map<string, number | null>;
@@ -581,6 +588,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private _categoryTTLSeconds: Readonly<Record<string, number>>;
     /** A restricted Redis deployment can still serve ordinary reads without populating L1. */
     private _slotScriptsUnavailable = false;
+    private _slotDigestUnavailable = false;
     private _enableLogging: boolean;
     /** Tokens of the leases this provider holds, so it releases only its own. */
     private readonly _leaseTokens = new Map<string, string>();
@@ -2243,43 +2251,91 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         // Start the clock BEFORE the round trip. Network and decoding delays must
         // consume the remaining lease, never extend it.
         const started = Date.now();
-        const replies = await this.withReadTimeout('slot read', this.fetchSlotReplies(redisKeys, hash));
+        const slots: DecodedSlot<T>[] = [];
+        let active = true;
+        const decode = (index: number, reply: SlotReply) => {
+            if (active) slots[index] = this.decodeSlot<T>(reply, hash, started);
+        };
         const result = new Map<string, T | null>();
-        for (const [index, key] of keys.entries()) {
-            const reply = replies[index];
-            if (!Array.isArray(reply)) {
-                result.set(key, null);
-                continue;
+        try {
+            const replies = await this.withReadTimeout('slot read',
+                this.fetchSlotReplies(redisKeys, hash, decode, () => active));
+            for (const [index, key] of keys.entries()) {
+                const slot = slots[index] ?? this.decodeSlot<T>(replies[index], hash, started);
+                if (slot.Deadline !== undefined) deadlines?.set(key, slot.Deadline);
+                result.set(key, slot.Value);
             }
-            const [kind, data, pttl] = reply;
-            try {
-                const value = kind === 's' && typeof data === 'string' ? JSON.parse(data) as T :
-                    kind === 'h' && hash ? this.reconstructRunViewFromHash<T>(data) : null;
-                if (pttl === -1) deadlines?.set(key, null);
-                else if (Number.isSafeInteger(pttl) && pttl > 0) deadlines?.set(key, started + pttl);
-                result.set(key, pttl === -2 || pttl === 0 ? null : value);
-            } catch {
-                result.set(key, null);
-            }
+            return result;
+        } finally {
+            // Neither retry nor decode late replies after a timeout.
+            active = false;
+            slots.length = 0;
         }
-        return result;
     }
 
-    private async fetchSlotReplies(redisKeys: string[], hash: boolean): Promise<SlotReply[]> {
+    private decodeSlot<T>(reply: SlotReply, hash: boolean, started: number): DecodedSlot<T> {
+        if (!Array.isArray(reply)) return { Value: null };
+        const [kind, data, pttl] = reply;
+        if (pttl === -2 || pttl === 0) return { Value: null };
+        try {
+            const value = kind === 's' && typeof data === 'string' ? JSON.parse(data) as T :
+                kind === 'h' && hash ? this.reconstructRunViewFromHash<T>(data) : null;
+            const deadline = pttl === -1 ? null : Number.isSafeInteger(pttl) && pttl > 0 ? started + pttl : undefined;
+            return { Value: value, Deadline: deadline };
+        } catch {
+            return { Value: null };
+        }
+    }
+
+    private evalSlot(key: string): Promise<SlotReply> {
+        return this._client.eval(READ_SLOT_SCRIPT, 1, key).catch(error => this.slotReadFailed(error));
+    }
+
+    private async fetchSlotReplies(
+        redisKeys: string[], hash: boolean, decode: (index: number, reply: SlotReply) => void, active: () => boolean
+    ): Promise<SlotReply[]> {
         if (this._slotScriptsUnavailable) {
             return Promise.all(redisKeys.map(key => this.readWithoutPromotion(key, hash)));
         }
-        // A cluster pipeline cannot span masters. Dispatch independent single-key
-        // commands together so there is no cross-slot dependency or serial RTT.
+        // A cluster pipeline cannot span masters. Dispatch independent single-key commands.
         if (redisKeys.length === 1 || this._client.isCluster) {
-            return Promise.all(redisKeys.map(key =>
-                this._client.eval(READ_SLOT_SCRIPT, 1, key).catch(error => this.slotReadFailed(error))
-            ));
+            return Promise.all(redisKeys.map(key => this.evalSlot(key)));
         }
+
+        // Load once per pipeline. A fresh socket, failover or script flush between
+        // batches then costs no additional trip. Each key still has an atomic PTTL.
         const pipeline = this._client.pipeline();
-        for (const key of redisKeys) pipeline.eval(READ_SLOT_SCRIPT, 1, key);
+        const useDigest = !this._slotDigestUnavailable && typeof pipeline.evalsha === 'function';
+        for (const [index, key] of redisKeys.entries()) {
+            // Overlap parsing earlier replies with receiving the tail of a large batch.
+            const onReply = (error: Error | null | undefined, reply?: SlotReply) => {
+                if (!error) decode(index, reply);
+            };
+            if (index && useDigest) pipeline.evalsha(READ_SLOT_SHA, 1, key, onReply);
+            else pipeline.eval(READ_SLOT_SCRIPT, 1, key, onReply);
+        }
         const replies = await pipeline.exec();
-        return replies?.map(([error, reply]) => error ? this.slotReadFailed(error) : reply) ?? [];
+        if (!replies || !active()) return [];
+        const values: SlotReply[] = [];
+        const retries: Promise<void>[] = [];
+        for (const [index, [error, reply]] of replies.entries()) {
+            if (!error) {
+                values[index] = reply;
+            } else if (index && useDigest && this.retrySlotBySource(error) && !this.shouldFailFast && !this._slotScriptsUnavailable) {
+                retries.push(this.evalSlot(redisKeys[index]).then(value => { values[index] = value; }));
+            } else {
+                values[index] = this.slotReadFailed(error);
+            }
+        }
+        if (retries.length) await Promise.all(retries);
+        return values;
+    }
+
+    private retrySlotBySource(error: Error): boolean {
+        if (/^NOSCRIPT/i.test(error.message)) return true;
+        if (!/NOPERM|no permissions|unknown command/i.test(error.message)) return false;
+        this._slotDigestUnavailable = true;
+        return true;
     }
 
     /** A command denied by configuration stays unavailable for this provider's lifetime. */

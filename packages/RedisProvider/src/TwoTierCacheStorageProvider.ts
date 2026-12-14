@@ -348,7 +348,8 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             // Keep a frozen snapshot through ordinary eviction, never through a mutation.
             for (const key of unique) {
                 const read = pending.get(key);
-                if (read && !following.length) continue; // just handled synchronously above
+                // Freezing another owned slot can outlast an earlier lease, even
+                // when the entire batch was ours and there were no other waits.
                 if (read && this.needsOwnRead(read)) {
                     const deadline = deadlines.get(key);
                     if (deadline != null && Date.now() >= deadline) result.set(key, null);
@@ -633,7 +634,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         // Oversized entries and reads without an atomic lifetime never entered
         // L1. Other callers must fetch their own copy, guarded by this generation.
         pending.needsOwnRead = this._pendingPromotions.get(pending.l1Key) === pending;
-        return value;
+        return expiresAt != null && Date.now() >= expiresAt ? null : value;
     }
 
     private setL1Entry(
@@ -657,6 +658,9 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         const frozen = LocalCacheManager.FreezeSharedCachePayload(value);
         const sizeBytes = category === 'DatasetCache' ? estimateDatasetBytes(frozen) : estimateSizeBytes(frozen);
 
+        // Freezing and sizing large values may consume the last part of a lease.
+        // Never displace a live entry with an already expired promotion.
+        if (source === 'promotion' && expiresAt !== null && Date.now() >= expiresAt) return;
         if (sizeBytes > this._maxL1Bytes) {
             // An oversized write still supersedes the prior value. An oversized read
             // leaves L1 empty and must not turn other concurrent reads into misses.
