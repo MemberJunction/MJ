@@ -198,11 +198,10 @@ export * from './generated/generated.js';
 export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
-import { RegisterDataHook } from '@memberjunction/core';
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import { BaseServerMiddleware } from './middleware/BaseServerMiddleware.js';
+import { BaseServerMiddleware, RegisterMiddlewareDataHooks } from './middleware/BaseServerMiddleware.js';
 import { StorageAccessEvaluator } from '@memberjunction/storage';
 
 export type MJServerOptions = {
@@ -786,9 +785,7 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
 
       // Extract hook methods and register in the global hook store
       // (ProviderBase/BaseEntity will read these via GetDataHooks())
-      RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
-      RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
-      RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+      RegisterMiddlewareDataHooks(mw);
   }
 
   // ─── Resolve middleware-contributed resolver paths and merge into resolvers ───

@@ -7,7 +7,9 @@ import {
     RegisterDataHook,
     type PostRunViewHook,
 } from '../generic/dataHooks';
-import { ParseStoredRecordKey, RecordPassesReadHooks, UserReadsEveryRecord } from '../generic/recordReadability';
+import { ParseStoredRecordKey, ReadableRecordKeyTexts, RecordPassesReadHooks, UserReadsEveryRecord } from '../generic/recordReadability';
+import { CompositeKey } from '../generic/compositeKey';
+import type { RunViewParams } from '../views/runView';
 import { Metadata } from '../generic/metadata';
 
 function makeEntity(
@@ -223,5 +225,36 @@ describe('ParseStoredRecordKey', () => {
         expect(ParseStoredRecordKey(composite, 'TenantID|t-1')).toBeNull();
         expect(ParseStoredRecordKey(composite, 'TenantID|t-1||TenantID|t-2')).toBeNull();
         expect(ParseStoredRecordKey(single, '')).toBeNull();
+    });
+
+    it('returns null when a segment of a prefixed key has no value', () => {
+        const composite = makeEntity('e-two', 'Composite Key Records', { primaryKeys: ['TenantID', 'ItemID'] });
+
+        expect(ParseStoredRecordKey(composite, 'TenantID|t-1||ItemID')).toBeNull();
+    });
+
+    it('keeps the whole value when a key value contains the value delimiter', () => {
+        const composite = makeEntity('e-two', 'Composite Key Records', { primaryKeys: ['TenantID', 'ItemID'] });
+
+        const key = ParseStoredRecordKey(composite, 'TenantID|t|1||ItemID|item-1');
+        expect(key?.GetValueByFieldName('TenantID')).toBe('t|1');
+        expect(key?.GetValueByFieldName('ItemID')).toBe('item-1');
+    });
+});
+
+describe('ReadableRecordKeyTexts', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('doubles embedded single quotes in the read filter', async () => {
+        const entity = makeEntity('e-names', 'Named Records', { primaryKeys: ['Name'] });
+        const provider = { RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }) } as unknown as IMetadataProvider;
+        const seen: RunViewParams[] = [];
+
+        await ReadableRecordKeyTexts(provider, makeUser(), entity, [CompositeKey.FromKeyValuePair('Name', "O'Brien")], (p) => seen.push(p));
+
+        expect(seen).toHaveLength(1);
+        expect(seen[0].ExtraFilter).toBe("(Name='O''Brien')");
     });
 });

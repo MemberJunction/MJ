@@ -53,20 +53,38 @@ export function ParseStoredRecordKey(entity: EntityInfo | null | undefined, reco
         // a bare value names no field, so it fits only a single-column key
         return entity.PrimaryKeys.length === 1 ? CompositeKey.FromKeyValuePair(entity.PrimaryKeys[0].Name, recordID) : null;
     }
-    const parsed = new CompositeKey();
-    parsed.LoadFromConcatenatedString(recordID);
-    const names = parsed.KeyValuePairs.map((kv) => String(kv.FieldName ?? '').trim().toLowerCase());
+    const parsed = parseStoredPairs(recordID);
+    if (!parsed) {
+        return null;
+    }
+    const names = parsed.map((kv) => String(kv.FieldName ?? '').trim().toLowerCase());
     if (names.length !== entity.PrimaryKeys.length || new Set(names).size !== names.length) {
         return null;
     }
     const pairs = entity.PrimaryKeys.map((pk) => {
         const index = names.indexOf(pk.Name.trim().toLowerCase());
-        return index < 0 ? null : new KeyValuePair(pk.Name, parsed.KeyValuePairs[index].Value);
+        return index < 0 ? null : new KeyValuePair(pk.Name, parsed[index].Value);
     });
     if (pairs.some((p) => p === null)) {
         return null;
     }
     return CompositeKey.FromKeyValuePairs(pairs as KeyValuePair[]);
+}
+
+/**
+ * Splits a stored `Field|Value||Field|Value` key into pairs. Each segment splits at its first value
+ * delimiter, so a value may itself contain one. Returns null when a segment has no value delimiter.
+ */
+function parseStoredPairs(recordID: string): KeyValuePair[] | null {
+    const pairs: KeyValuePair[] = [];
+    for (const part of recordID.split(CompositeKey.DefaultFieldDelimiter)) {
+        const at = part.indexOf(CompositeKey.DefaultValueDelimiter);
+        if (at < 0) {
+            return null;
+        }
+        pairs.push(new KeyValuePair(part.slice(0, at), part.slice(at + CompositeKey.DefaultValueDelimiter.length)));
+    }
+    return pairs;
 }
 
 /** The primary key of `entity` read from a data row keyed by field name. */
