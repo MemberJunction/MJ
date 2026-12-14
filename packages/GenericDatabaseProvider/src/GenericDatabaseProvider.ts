@@ -13569,8 +13569,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
 
-        // Fetch dataset items metadata (lightweight — just the dataset definition, not entity data)
-        const sSQL = `SELECT di.*, ` +
+        // Only status needs this projection. Keep the item and dataset timestamps as
+        // separate change floors, and read both the definition and aggregates live.
+        const statusFields = ['DatasetID', 'EntityID', 'Entity', 'Code', 'WhereClause', 'DateFieldToCheck']
+            .map(field => 'di.' + provider.QuoteIdentifier(field)).join(', ');
+        const sSQL = `SELECT ${statusFields}, ` +
             `e.${provider.QuoteIdentifier('BaseView')} AS ${provider.QuoteIdentifier('EntityBaseView')}, ` +
             `e.${provider.QuoteIdentifier('SchemaName')} AS ${provider.QuoteIdentifier('EntitySchemaName')}, ` +
             `d.${provider.QuoteIdentifier('__mj_UpdatedAt')} AS ${provider.QuoteIdentifier('DatasetUpdatedAt')}, ` +

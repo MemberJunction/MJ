@@ -7,6 +7,7 @@ import {
     ExtendedWriteOptions,
 } from '../index.js';
 import type { CacheChangedEvent, CacheRowDeltaPayload, CachedRunViewData } from '@memberjunction/core';
+import { LocalCacheManager } from '@memberjunction/core';
 
 // In-memory mock storage shared across clients
 interface StreamEntry {
@@ -571,6 +572,93 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
     });
 
     describe('TwoTierCacheStorageProvider', () => {
+        it.each([
+            { category: 'RunViewCache', hash: true, batch: false },
+            { category: 'RunViewCache', hash: false, batch: true },
+            { category: 'RunQueryCache', hash: false, batch: false },
+        ])('proves a fresh $category promotion (hash=$hash, batch=$batch) once per array', async ({ category, hash, batch }) => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: hash });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const slot = {
+                results: [{ ID: 'u1', Settings: { Theme: 'light' } }],
+                maxUpdatedAt: '2026-11-10T10:00:00Z',
+            };
+            await redis.SetItem('view', slot, category);
+            const read = () => peer.GetItem<typeof slot>('view', category);
+            const promoted = batch ? (await peer.GetItems<typeof slot>(['view'], category)).get('view') : await read();
+            expect(promoted!.results).toEqual(slot.results);
+            expect(promoted!.results).not.toBe(slot.results);
+            expect((await read())!.results).toBe(promoted!.results);
+            expect(Object.isFrozen(promoted!.results[0].Settings)).toBe(true);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(slot.results)).toBe(false);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(promoted!.results)).toBe(true);
+
+            peer.ClearL1();
+            const reloaded = await read();
+            expect(reloaded!.results).not.toBe(promoted!.results);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(reloaded!.results)).toBe(true);
+            peer.Dispose();
+        });
+
+        it.each(['removed', 'set', 'category_cleared', 'row_delta'] as const)(
+            'does not reinstall stale single or batched reads after a peer %s', async action => {
+                const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+                const onChange = vi.spyOn(redis, 'OnCacheChanged');
+                const peer = new TwoTierCacheStorageProvider(redis);
+                const slot = { results: [{ ID: 1 }], maxUpdatedAt: '2026-01-01T00:00:00Z' };
+                await redis.SetItem('view', slot, 'RunViewCache');
+                await redis.SetItem('other', slot, 'RunViewCache');
+
+                // Mock Redis captures the GET and MGET snapshots synchronously, then resolves asynchronously.
+                const one = peer.GetItem('view', 'RunViewCache');
+                const many = peer.GetItems(['view', 'other'], 'RunViewCache');
+                onChange.mock.calls[0][0]({
+                    Category: 'RunViewCache', CacheKey: 'view', Action: action, Timestamp: Date.now(),
+                    SourceServerId: 'peer', Data: action === 'row_delta' ? '{}' : undefined,
+                });
+                expect(await one).toBeNull();
+                expect((await many).get('view')).toBeNull();
+                expect(peer.HasL1Key('view', 'RunViewCache')).toBe(false);
+                expect(peer.HasL1Key('other', 'RunViewCache')).toBe(action !== 'category_cleared');
+                peer.Dispose();
+            }
+        );
+
+        it('concurrent readers share the first promoted value and can all read an oversized value', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '2026-01-01T00:00:00Z' };
+            await redis.SetItem('view', slot, 'RunViewCache');
+            for (const peer of [new TwoTierCacheStorageProvider(redis), new TwoTierCacheStorageProvider(redis, { MaxL1Bytes: 1 })]) {
+                const [one, many] = await Promise.all([
+                    peer.GetItem('view', 'RunViewCache'),
+                    peer.GetItems(['view'], 'RunViewCache'),
+                ]);
+                expect(one).toEqual(slot);
+                expect(many.get('view')).toEqual(slot);
+                if (peer.L1EntryCount) expect(many.get('view')).toBe(one);
+                peer.Dispose();
+            }
+        });
+
+        it('a local overwrite or reconciliation wins over pending promotion', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '2026-01-01T00:00:00Z' };
+            await redis.SetItem('view', slot, 'RunViewCache');
+            const pending = peer.GetItem('view', 'RunViewCache');
+            const newer = { ...slot, results: [{ ID: 2 }] };
+            await peer.SetItem('view', newer, 'RunViewCache');
+            expect(await pending).toBe(newer);
+            expect(await peer.GetItem('view', 'RunViewCache')).toBe(newer);
+
+            peer.ClearL1();
+            const batch = peer.GetItems(['view'], 'RunViewCache');
+            peer.ClearL1();
+            expect((await batch).get('view')).toBeNull();
+            expect(peer.L1EntryCount).toBe(0);
+            peer.Dispose();
+        });
+
         it('serves warm L1 hits with frozen references in 0 Redis reads', async () => {
             const redis = new RedisLocalStorageProvider({
                 keyPrefix: 'test',
@@ -717,6 +805,10 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             // Read from L1: should have Alice-Updated and Charlie, and Bob removed
             const updated = await twoTier.GetItem<{ results: Array<{ ID: string; Name: string }> }>('view-sync', 'RunViewCache');
             expect(updated).not.toBeNull();
+            expect(updated!.results).not.toBe(initial.results);
+            expect(initial.results[0].Name).toBe('Alice');
+            expect(LocalCacheManager.IsFullyFrozenResultArray(updated!.results)).toBe(true);
+            expect(updated!.results.every(Object.isFrozen)).toBe(true);
             expect(updated!.results.length).toBe(2);
             expect(updated!.results.find(r => r.ID === '1')?.Name).toBe('Alice-Updated');
             expect(updated!.results.find(r => r.ID === '3')?.Name).toBe('Charlie');

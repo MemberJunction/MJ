@@ -4,11 +4,17 @@ import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { Metadata, RunView } from '@memberjunction/core';
+import { RunView, RunViewParams } from '@memberjunction/core';
 import { MJAIAgentTypeEntity, MJAIAgentPromptEntity, MJAIAgentActionEntity, MJActionEntity } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+
+const pickerFields = ['ID', 'Name', 'Description'] as const;
+type PickerMode = 'entity_object' | 'simple';
+type PickerRow = Readonly<Pick<MJAIPromptEntityExtended | MJActionEntity, typeof pickerFields[number]>>;
+type PromptChoice<Mode extends PickerMode> = { entity_object: MJAIPromptEntityExtended; simple: PickerRow }[Mode];
+type ActionChoice<Mode extends PickerMode> = { entity_object: MJActionEntity; simple: PickerRow }[Mode];
 
 /**
  * Configuration for the CreateAgentPanel component.
@@ -86,10 +92,17 @@ export interface CreateAgentResult {
         ])
     ]
 })
-export class CreateAgentPanelComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
+export class CreateAgentPanelComponent<Mode extends PickerMode = 'entity_object'> extends BaseAngularComponent implements OnInit, OnDestroy {
     // =========================================================================
     // Inputs & Outputs
     // =========================================================================
+
+    /**
+     * Shape of Available*, Filtered* and Linked* items at initialization. Direct users
+     * retain full entities by default. The dialog and slide-in only need display rows.
+     * Created always emits a new agent and full, unsaved link entities.
+     */
+    @Input() PickerResultType?: Mode;
 
     private _config: CreateAgentConfig = {};
 
@@ -116,8 +129,8 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     public IsLoading = true;
     public IsSubmitting = false;
     public AgentTypes: MJAIAgentTypeEntity[] = [];
-    public LinkedPrompts: MJAIPromptEntityExtended[] = [];
-    public LinkedActions: MJActionEntity[] = [];
+    public LinkedPrompts: PromptChoice<Mode>[] = [];
+    public LinkedActions: ActionChoice<Mode>[] = [];
     public ShowAdvancedConfig = false;
     public ErrorMessage: string | null = null;
 
@@ -129,14 +142,15 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     private agentEntity: MJAIAgentEntityExtended | null = null;
     private agentPromptLinks: MJAIAgentPromptEntity[] = [];
     private agentActionLinks: MJAIAgentActionEntity[] = [];
-    private availablePrompts: MJAIPromptEntityExtended[] = [];
-    private availableActions: MJActionEntity[] = [];
+    private availablePrompts: PromptChoice<Mode>[] = [];
+    private availableActions: ActionChoice<Mode>[] = [];
 
     constructor(
         private fb: FormBuilder,
         private cdr: ChangeDetectorRef
     ) {
-    super();}
+        super();
+    }
 
     // =========================================================================
     // Lifecycle
@@ -200,36 +214,20 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
 
         try {
-            // Load agent types from AIEngineBase
-            const engine = AIEngineBase.Instance;
-            await engine.Config(false);
-            this.AgentTypes = engine.AgentTypes as MJAIAgentTypeEntity[];
+            const provider = this.ProviderToUse;
+            const engine = AIEngineBase.GetProviderInstance(provider, AIEngineBase) as AIEngineBase;
+            await engine.Config(false, provider.CurrentUser, provider);
+            this.AgentTypes = engine.AgentTypes;
 
-            // Load available prompts and actions in parallel
-            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [promptsResult, actionsResult] = await rv.RunViews([
-                {
-                    EntityName: 'MJ: AI Prompts',
-                    ExtraFilter: `Status = 'Active'`,
-                    OrderBy: 'Name ASC',
-                    MaxRows: 1000,
-                    ResultType: 'entity_object'
-                },
-                {
-                    EntityName: 'MJ: Actions',
-                    ExtraFilter: `Status = 'Active'`,
-                    OrderBy: 'Name ASC',
-                    MaxRows: 1000,
-                    ResultType: 'entity_object'
-                }
+            const rv = RunView.FromMetadataProvider(provider);
+            const [prompts, actions] = await rv.RunViews<PromptChoice<Mode> | ActionChoice<Mode>>([
+                this.pickerQuery('MJ: AI Prompts'),
+                this.pickerQuery('MJ: Actions')
             ]);
 
-            if (promptsResult.Success && promptsResult.Results) {
-                this.availablePrompts = promptsResult.Results as MJAIPromptEntityExtended[];
-            }
-            if (actionsResult.Success && actionsResult.Results) {
-                this.availableActions = actionsResult.Results as MJActionEntity[];
-            }
+            // RunViews has one row type for the batch. Narrow each result by its request position.
+            this.availablePrompts = prompts.Success && prompts.Results ? prompts.Results as PromptChoice<Mode>[] : [];
+            this.availableActions = actions.Success && actions.Results ? actions.Results as ActionChoice<Mode>[] : [];
 
             // Set default type if not specified and types are available
             if (!this._config.InitialTypeId && this.AgentTypes.length > 0) {
@@ -248,9 +246,20 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         }
     }
 
+    private pickerQuery(entityName: string): RunViewParams {
+        return {
+            EntityName: entityName,
+            ExtraFilter: `Status = 'Active'`,
+            OrderBy: 'Name ASC',
+            MaxRows: 1000,
+            ResultType: this.PickerResultType ?? 'entity_object',
+            ...(this.PickerResultType === 'simple' && { Fields: [...pickerFields] })
+        };
+    }
+
     private async createAgentEntity(): Promise<void> {
         const md = this.ProviderToUse;
-        this.agentEntity = await md.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents');
+        this.agentEntity = await md.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', md.CurrentUser);
         this.agentEntity.NewRecord();
 
         // Set defaults
@@ -314,11 +323,11 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         return this.LinkedActions.length;
     }
 
-    public get AvailablePrompts(): MJAIPromptEntityExtended[] {
+    public get AvailablePrompts(): PromptChoice<Mode>[] {
         return this.availablePrompts;
     }
 
-    public get AvailableActions(): MJActionEntity[] {
+    public get AvailableActions(): ActionChoice<Mode>[] {
         return this.availableActions;
     }
 
@@ -337,7 +346,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
 
     public ShowPromptSelector = false;
     public PromptSearchQuery = '';
-    public FilteredPrompts: MJAIPromptEntityExtended[] = [];
+    public FilteredPrompts: PromptChoice<Mode>[] = [];
 
     public OnOpenPromptSelector(): void {
         this.ShowPromptSelector = true;
@@ -357,26 +366,26 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
     }
 
-    private updateFilteredPrompts(): void {
-        const query = this.PromptSearchQuery.toLowerCase().trim();
-        const linkedIds = new Set(this.LinkedPrompts.map(p => p.ID));
-
-        // Filter out already linked prompts
-        let available = this.availablePrompts.filter(p => !linkedIds.has(p.ID));
-
-        // Apply search filter
-        if (query) {
-            available = available.filter(p =>
-                p.Name.toLowerCase().includes(query) ||
-                (p.Description && p.Description.toLowerCase().includes(query))
-            );
+    private filterChoices<T extends PickerRow>(choices: T[], linked: T[], search: string): T[] {
+        const query = search.toLowerCase().trim();
+        const linkedIds = new UUIDSet(linked.map(item => item.ID));
+        const matches: T[] = [];
+        for (const item of choices) {
+            if (linkedIds.Size && linkedIds.Has(item.ID)) continue;
+            if (query && !item.Name?.toLowerCase().includes(query) && !item.Description?.toLowerCase().includes(query)) {
+                continue;
+            }
+            matches.push(item);
+            if (matches.length === 20) break; // Only the first 20 matches are displayed.
         }
-
-        // Limit results
-        this.FilteredPrompts = available.slice(0, 20);
+        return matches;
     }
 
-    public async OnSelectPrompt(prompt: MJAIPromptEntityExtended): Promise<void> {
+    private updateFilteredPrompts(): void {
+        this.FilteredPrompts = this.filterChoices(this.availablePrompts, this.LinkedPrompts, this.PromptSearchQuery);
+    }
+
+    public async OnSelectPrompt(prompt: PromptChoice<Mode>): Promise<void> {
         if (!this.agentEntity) return;
 
         // Add to linked prompts
@@ -384,7 +393,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
 
         // Create link entity
         const md = this.ProviderToUse;
-        const agentPrompt = await md.GetEntityObject<MJAIAgentPromptEntity>('MJ: AI Agent Prompts');
+        const agentPrompt = await md.GetEntityObject<MJAIAgentPromptEntity>('MJ: AI Agent Prompts', md.CurrentUser);
         agentPrompt.NewRecord();
         agentPrompt.AgentID = this.agentEntity.ID;
         agentPrompt.PromptID = prompt.ID;
@@ -395,7 +404,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         this.OnClosePromptSelector();
     }
 
-    public RemovePrompt(prompt: MJAIPromptEntityExtended): void {
+    public RemovePrompt(prompt: PromptChoice<Mode>): void {
         const index = this.LinkedPrompts.findIndex(p => UUIDsEqual(p.ID, prompt.ID));
         if (index >= 0) {
             this.LinkedPrompts.splice(index, 1);
@@ -415,7 +424,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
 
     public ShowActionSelector = false;
     public ActionSearchQuery = '';
-    public FilteredActions: MJActionEntity[] = [];
+    public FilteredActions: ActionChoice<Mode>[] = [];
 
     public OnOpenActionSelector(): void {
         this.ShowActionSelector = true;
@@ -436,25 +445,10 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     }
 
     private updateFilteredActions(): void {
-        const query = this.ActionSearchQuery.toLowerCase().trim();
-        const linkedIds = new Set(this.LinkedActions.map(a => a.ID));
-
-        // Filter out already linked actions
-        let available = this.availableActions.filter(a => !linkedIds.has(a.ID));
-
-        // Apply search filter
-        if (query) {
-            available = available.filter(a =>
-                a.Name.toLowerCase().includes(query) ||
-                (a.Description && a.Description.toLowerCase().includes(query))
-            );
-        }
-
-        // Limit results
-        this.FilteredActions = available.slice(0, 20);
+        this.FilteredActions = this.filterChoices(this.availableActions, this.LinkedActions, this.ActionSearchQuery);
     }
 
-    public async OnSelectAction(action: MJActionEntity): Promise<void> {
+    public async OnSelectAction(action: ActionChoice<Mode>): Promise<void> {
         if (!this.agentEntity) return;
 
         // Add to linked actions
@@ -462,7 +456,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
 
         // Create link entity
         const md = this.ProviderToUse;
-        const agentAction = await md.GetEntityObject<MJAIAgentActionEntity>('MJ: AI Agent Actions');
+        const agentAction = await md.GetEntityObject<MJAIAgentActionEntity>('MJ: AI Agent Actions', md.CurrentUser);
         agentAction.NewRecord();
         agentAction.AgentID = this.agentEntity.ID;
         agentAction.ActionID = action.ID;
@@ -472,7 +466,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         this.OnCloseActionSelector();
     }
 
-    public RemoveAction(action: MJActionEntity): void {
+    public RemoveAction(action: ActionChoice<Mode>): void {
         const index = this.LinkedActions.findIndex(a => UUIDsEqual(a.ID, action.ID));
         if (index >= 0) {
             this.LinkedActions.splice(index, 1);

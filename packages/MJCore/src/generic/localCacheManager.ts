@@ -118,10 +118,11 @@ function deepFreezeCacheValue<T>(value: T): T {
  */
 const fullyFrozenResultArrays = new WeakSet<object>();
 
-/** Adds `payload.results` to {@link fullyFrozenResultArrays} when it is an array. */
+/** Only the array reached by the walk can be trusted. A getter could return a different array on each read. */
 function markResultsFullyFrozen(payload: object): void {
-    if ('results' in payload && Array.isArray(payload.results)) {
-        fullyFrozenResultArrays.add(payload.results);
+    const results = Object.getOwnPropertyDescriptor(payload, 'results')?.value;
+    if (Array.isArray(results) && deeplyFrozenCacheObjects.has(results)) {
+        fullyFrozenResultArrays.add(results);
     }
 }
 
@@ -3402,6 +3403,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this.activeProviderSharesReferences()) {
             return payload;
         }
+        return LocalCacheManager.FreezeSharedCachePayload(payload);
+    }
+
+    /**
+     * Freeze a payload in place before sharing its references, including when a storage
+     * provider promotes deserialized rows to a local cache. Only a completed walk here
+     * can establish the proof consumed by {@link IsFullyFrozenResultArray}. Wire flags
+     * and a shallow Object.freeze are insufficient. Previously walked subtrees are reused.
+     */
+    public static FreezeSharedCachePayload<T>(payload: T): T {
         try {
             deepFreezeCacheValue(payload);
             if (payload !== null && typeof payload === 'object') {
