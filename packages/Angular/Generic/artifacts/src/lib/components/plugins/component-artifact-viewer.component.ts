@@ -1,5 +1,6 @@
 import { Component, ViewChild, AfterViewInit, OnInit, OnChanges, SimpleChanges, Output, EventEmitter, ChangeDetectorRef } from '@angular/core';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { ArtifactVersionAuthorName, IsArtifactVersionWrittenByUser } from '../../utils/component-run-consent.util';
 import { BaseArtifactViewerPluginComponent, ArtifactViewerTab } from '../base-artifact-viewer.component';
 import { MJReactComponent, AngularAdapterService } from '@memberjunction/ng-react';
 import { BuildComponentCompleteCode, ComponentSpec } from '@memberjunction/interactive-component-types';
@@ -108,9 +109,33 @@ export class ComponentArtifactViewerComponent extends BaseArtifactViewerPluginCo
     super();
   }
 
+  /** True after the viewer agreed to run code that a different user wrote. Resets for each version. */
+  public RunApproved = false;
+
+  /**
+   * True when a spec is loaded and the current user did not write this version. A spec can run
+   * code through its dependencies or the registry even with no top-level code, so every spec counts.
+   * A version with no known author, or a viewer with no known user, also needs consent.
+   */
+  public get IsRunConsentRequired(): boolean {
+    if (this.RunApproved || !this.component) return false;
+    return !IsArtifactVersionWrittenByUser(this.artifactVersion, this.ProviderToUse?.CurrentUser);
+  }
+
+  /** Display name of the user who wrote this version, for the run prompt. */
+  public get CodeAuthorName(): string {
+    return ArtifactVersionAuthorName(this.artifactVersion);
+  }
+
+  /** Runs the component after the viewer agrees in the run prompt. */
+  public ApproveRun(): void {
+    this.RunApproved = true;
+  }
+
   async ngOnChanges(changes: SimpleChanges): Promise<void> {
     // When artifactVersion input changes, reload the component spec
     if (changes['artifactVersion']) {
+      this.RunApproved = false;
       this.loadComponentSpec();
       // Notify parent that tabs may have changed (on subsequent changes)
       if (!changes['artifactVersion'].firstChange) {
