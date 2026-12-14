@@ -7,7 +7,7 @@
 
 import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IRunViewProvider, ProviderConfigDataBase, RunViewResult,
          EntityInfo, type EntityField, EntityFieldInfo, EntityFieldTSType, TenantContext,
-         RunViewParams, ProviderBase, ProviderType, UserInfo, UserRoleInfo, RecordChange,
+         RunViewParams, IsMaterializedDataSource, ProviderBase, ProviderType, UserInfo, UserRoleInfo, RecordChange,
          ILocalStorageProvider, EntitySaveOptions, EntityMergeOptions, LogError, LogStatus, LogStatusEx,
          TransactionGroupBase, TransactionItem, DatasetItemFilterType, DatasetResultType, DatasetStatusResultType, EntityRecordNameInput, EntityRecordNameCache,
          EntityRecordNameResult, RecordDependency, GetRecordDependenciesOptions, RecordMergeRequest, RecordMergeResult,
@@ -242,6 +242,38 @@ interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
     callers: QueuedEntityRecordNameRequest[];
 }
 
+// These fixed documents have no comments or string literals. Compact them
+// once. Never normalize caller-supplied GraphQL or filter text this way.
+function runViewsDocument(includeAggregates: boolean): string {
+    const aggregates = includeAggregates ? 'AggregateResults { alias expression value error } AggregateExecutionTime' : '';
+    return gql`
+        query RunViewsQuery ($input: [RunViewGenericInput!]!) {
+            RunViews(input: $input) {
+                Columns PrimaryKeyColumnIndices RowsJSON EntityID UserViewRunID
+                RowCount TotalRowCount ExecutionTime Success ErrorMessage ${aggregates}
+            }
+        }
+    `.trim().replace(/\s+/g, ' ');
+}
+
+const RUN_VIEWS_QUERY = runViewsDocument(false);
+const RUN_VIEWS_WITH_AGGREGATES_QUERY = runViewsDocument(true);
+// Checked results are reconstructed solely from columns and tuples. Unlike the
+// ordinary RunViews envelope, neither result level exposes entity IDs or key indices.
+const RUN_VIEWS_CACHE_CHECK_QUERY = gql`
+    query RunViewsWithCacheCheckQuery($input: [RunViewWithCacheCheckInput!]!) {
+        RunViewsWithCacheCheck(input: $input) {
+            success errorMessage
+            results {
+                viewIndex status maxUpdatedAt rowCount
+                aggregateResults { expression alias value error }
+                errorMessage Columns RowsJSON
+                differentialData { Columns RowsJSON deletedRecordIDs }
+            }
+        }
+    }
+`.trim().replace(/\s+/g, ' ');
+
 /** RunView and RunViews carry columnar tuples or legacy rows alongside the result metadata. */
 type RunViewWireResult = Omit<RunViewResult, 'Results'> & {
     EntityID?: string;
@@ -253,6 +285,12 @@ type RunViewWireResult = Omit<RunViewResult, 'Results'> & {
 
 /** Dense batches cross the worker boundary as tuples only. Other replies already contain Results. */
 type DenseKernelView = Omit<RunViewWireResult, 'Results' | 'RowsJSON'> & { RowsJSON: string };
+
+/** A stale checked view carries only one row representation between tabs. */
+type DenseCheckedView<T> = Omit<RunViewWithCacheCheckResult<T>, 'results'> & {
+    Columns?: string[];
+    RowsJSON: string;
+};
 
 /** The RunQueriesWithCacheCheck response as it arrives over GraphQL. */
 interface RunQueriesCacheCheckGQLResponse {
@@ -1448,8 +1486,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     private canUseKernelForRunViewItem(params: RunViewParams): boolean {
+        // A worker hit would bypass Core's opt-out and source freshness checks.
         return !(
             params.BypassCache ||
+            params.CacheLocal === false ||
+            IsMaterializedDataSource(params.DataSource) ||
+            this.isMaterializedWrapperEntity(params) ||
+            this.isAlternateBaseViewCacheBypassed(params) ||
+            GraphQLDataProvider.requiresRuntimeFilterCompilationForParams(params) ||
             params.SaveViewResults ||
             params.ForceAuditLog ||
             params.AfterKey ||
@@ -1767,7 +1811,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return null;
                 };
 
-                const kernel = this.canUseKernelForRunViewItem(params)
+                const kernel = this._sharedTabKernel && this.canUseKernelForRunViewItem(params)
                     ? await this.getReadySharedTabKernel()
                     : null;
                 if (kernel) {
@@ -1925,32 +1969,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
             // Check if any view in the batch has aggregates
             const hasAnyAggregates = params.some(p => p.Aggregates && p.Aggregates.length > 0);
-            const aggregateResponseFields = hasAnyAggregates
-                ? `
-                    AggregateResults {
-                        alias
-                        expression
-                        value
-                        error
-                    }
-                    AggregateExecutionTime`
-                : '';
-
-            const query = gql`
-                query RunViewsQuery ($input: [RunViewGenericInput!]!) {
-                RunViews(input: $input) {
-                    Columns
-                    PrimaryKeyColumnIndices
-                    RowsJSON
-                    EntityID
-                    UserViewRunID
-                    RowCount
-                    TotalRowCount
-                    ExecutionTime
-                    Success
-                    ErrorMessage${aggregateResponseFields}
-                }
-            }`;
+            const query = hasAnyAggregates ? RUN_VIEWS_WITH_AGGREGATES_QUERY : RUN_VIEWS_QUERY;
 
             const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewWireResult[] | null> => {
                 const viewData: { RunViews?: RunViewWireResult[] } = await this.ExecuteGQL(query, {input: subsetInnerParams});
@@ -2069,38 +2088,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 } : null,
             });
 
-            const query = gql`
-                query RunViewsWithCacheCheckQuery($input: [RunViewWithCacheCheckInput!]!) {
-                    RunViewsWithCacheCheck(input: $input) {
-                        success
-                        errorMessage
-                        results {
-                            viewIndex
-                            status
-                            maxUpdatedAt
-                            rowCount
-                            aggregateResults {
-                                expression
-                                alias
-                                value
-                                error
-                            }
-                            errorMessage
-                            Columns
-                            PrimaryKeyColumnIndices
-                            RowsJSON
-                            EntityID
-                            differentialData {
-                                Columns
-                                PrimaryKeyColumnIndices
-                                RowsJSON
-                                EntityID
-                                deletedRecordIDs
-                            }
-                        }
-                    }
-                }
-            `;
+            const query = RUN_VIEWS_CACHE_CHECK_QUERY;
 
             type RawCacheCheckResponse = {
                 success: boolean;
@@ -2112,16 +2100,12 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     rowCount?: number;
                     errorMessage?: string;
                     Columns?: string[];
-                    PrimaryKeyColumnIndices?: number[];
                     RowsJSON?: string;
-                    EntityID?: string;
                     Results?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                     aggregateResults?: Array<{ expression: string; alias: string; value?: string; error?: string }>;
                     differentialData?: {
                         Columns?: string[];
-                        PrimaryKeyColumnIndices?: number[];
                         RowsJSON?: string;
-                        EntityID?: string;
                         updatedRows?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                         deletedRecordIDs: string[];
                     };
@@ -2202,7 +2186,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 });
             };
 
-            const executeSubset = async (subsetItems: RunViewWithCacheCheckParams[]): Promise<RunViewsWithCacheCheckResponse<T>> => {
+            const executeSubset = async (subsetItems: RunViewWithCacheCheckParams[]): Promise<RawCacheCheckResponse> => {
                 const subsetBuildInput = (includeFieldSecurityKey: boolean) =>
                     subsetItems.map(item => buildSingleInput(item, includeFieldSecurityKey));
                 const responseData = await this.executeRunViewsCacheCheckGQL(query, subsetBuildInput);
@@ -2216,22 +2200,20 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     };
                 }
 
-                return {
-                    success: response.success,
-                    results: transformCacheCheckResults(response.results),
-                    errorMessage: response.errorMessage,
-                };
+                return response;
             };
 
             const kernel = params.length > 0 ? await this.getReadySharedTabKernel() : null;
             if (kernel && params.some((item) => this.canUseKernelForRunViewItem(item.params))) {
                 const kernelItems = params.map((item) => ({
                     Eligible: this.canUseKernelForRunViewItem(item.params),
-                    CacheKey: CanonicalizeKernelRequestKey('rvcc', buildSingleInput(item, true)),
+                    // Older clients expect decoded rows and may still use this worker.
+                    CacheKey: CanonicalizeKernelRequestKey('rvcc2', buildSingleInput(item, true)),
                     EntityNames: this.collectEntityNamesForKernel(item.params.EntityName ?? ''),
                 }));
                 let subsetErrorMessage: string | undefined;
-                const coalesced = await this.executeBatchWithKernelCoalescing<RunViewWithCacheCheckResult<T>>(
+                const owned = new WeakMap<DenseCheckedView<T>, RunViewWithCacheCheckResult<T>>();
+                const coalesced = await this.executeBatchWithKernelCoalescing<RunViewWithCacheCheckResult<T> | DenseCheckedView<T>>(
                     kernel,
                     kernelItems,
                     async (indices) => {
@@ -2241,23 +2223,38 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             subsetErrorMessage = res.errorMessage || 'RunViewsWithCacheCheck failed';
                             throw new Error(subsetErrorMessage);
                         }
-                        return res.results;
+                        // A checked result belongs to its server-subset index. Do not publish
+                        // an incomplete reply or attach another view's rows to this key.
+                        const ordered = new Array<RawCacheCheckResponse['results'][number]>(indices.length);
+                        if (res.results.length !== indices.length) throw new Error('Incomplete RunViewsWithCacheCheck result');
+                        for (const result of res.results) {
+                            const index = result?.viewIndex;
+                            if (!Number.isInteger(index) || index < 0 || index >= ordered.length || ordered[index]) {
+                                throw new Error('Invalid RunViewsWithCacheCheck view index');
+                            }
+                            ordered[index] = result;
+                        }
+                        // Decode all rows and aggregates before publishing anything to waiters.
+                        return transformCacheCheckResults(ordered).map((item, offset) =>
+                            this.prepareCheckedView(item, ordered[offset], kernelItems[indices[offset]]?.Eligible === true, owned));
                     },
                     (result) => result.status !== 'error'
                 );
-                for (let i = 0; i < coalesced.length; i++) {
-                    if (coalesced[i]) {
-                        coalesced[i].viewIndex = i;
-                    }
-                }
-                return {
-                    success: true,
-                    results: coalesced,
-                    errorMessage: subsetErrorMessage,
-                };
+                const results = coalesced.map((item, index) => {
+                    if (!item) return item;
+                    const decoded = 'RowsJSON' in item ? owned.get(item) ?? this.expandCheckedView(item) : item;
+                    decoded.viewIndex = index;
+                    return decoded;
+                });
+                return { success: true, results, errorMessage: subsetErrorMessage };
             }
 
-            return await executeSubset(params);
+            const response = await executeSubset(params);
+            return {
+                success: response.success,
+                results: transformCacheCheckResults(response.results),
+                errorMessage: response.errorMessage,
+            };
         } catch (e) {
             LogError(e);
             return {
@@ -3688,15 +3685,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         wire: RunViewWireResult, eligible: boolean, owned: WeakMap<DenseKernelView, RunViewResult<T>>
     ): RunViewResult<T> | DenseKernelView {
         const decoded = this.decodeRunViewResult<T>(wire);
-        if (!eligible || !wire.Success || !wire.RowsJSON || wire.RowsJSON.includes(COLUMNAR_OMITTED_SENTINEL)) {
-            return decoded;
-        }
-        // One non-Latin-1 character can widen an entire tuple string, and
-        // quoted or control-heavy text expands under JSON escaping. If the
-        // payload outweighs the repeated property names we save, keep the
-        // decoded rows for those cases. This estimates transfer size without
-        // serializing the objects a second time.
-        if (GraphQLDataProvider.mayExpandKernelText(wire.RowsJSON, wire.Columns, decoded.Results.length)) {
+        if (!eligible || !wire.Success || !GraphQLDataProvider.canSendTuples(wire.RowsJSON, wire.Columns, decoded.Results.length)) {
             return decoded;
         }
         const { Results, ...metadata } = decoded;
@@ -3705,6 +3694,31 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         return compact;
     }
 
+    private prepareCheckedView<T>(
+        decoded: RunViewWithCacheCheckResult<T>, wire: { RowsJSON?: string; Columns?: string[] },
+        eligible: boolean, owned: WeakMap<DenseCheckedView<T>, RunViewWithCacheCheckResult<T>>
+    ): RunViewWithCacheCheckResult<T> | DenseCheckedView<T> {
+        if (!eligible || decoded.status !== 'stale' || !decoded.results ||
+            !GraphQLDataProvider.canSendTuples(wire.RowsJSON, wire.Columns, decoded.results.length)) return decoded;
+        const { results, ...metadata } = decoded;
+        const compact = { ...metadata, Columns: wire.Columns, RowsJSON: wire.RowsJSON };
+        owned.set(compact, decoded);
+        return compact;
+    }
+
+    private expandCheckedView<T>({ RowsJSON, Columns, ...metadata }: DenseCheckedView<T>): RunViewWithCacheCheckResult<T> {
+        const results = DeserializeColumnarRows<T>(Columns, RowsJSON, col => SharedFieldMapper.ReverseMapFieldName(col));
+        return { ...metadata, results };
+    }
+
+    private static canSendTuples(
+        rows: string | null | undefined, columns: string[] | null | undefined, count: number
+    ): rows is string {
+        return !!rows && !rows.includes(COLUMNAR_OMITTED_SENTINEL) &&
+            !GraphQLDataProvider.mayExpandKernelText(rows, columns, count);
+    }
+
+    // Mixed-width or escaped text may cost more than the repeated field names we remove.
     private static mayExpandKernelText(rows: string, columns: string[] | null | undefined, count: number): boolean {
         // A field name in object JSON includes its two quotes and colon.
         const nameCost = columns?.reduce((cost, name) => cost + name.length + '"":'.length, 0) ?? 0;

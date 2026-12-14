@@ -614,7 +614,10 @@ describe('GraphQLDataProvider RunView wire behavior', () => {
                 { params: { EntityName: 'Customers' } },
             ]);
 
-            expect(GraphQLWire.LastRequest.document).toContain('RunViewsWithCacheCheck(input: $input)');
+            const document = GraphQLWire.LastRequest.document;
+            expect(document).toContain('RunViewsWithCacheCheck(input: $input)');
+            expect(document).not.toMatch(/PrimaryKeyColumnIndices|EntityID|\n/);
+            expect(document).toContain('differentialData { Columns RowsJSON deletedRecordIDs }');
             expect(GraphQLWire.LastInput).toEqual([
                 {
                     params: {

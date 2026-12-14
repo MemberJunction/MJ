@@ -1213,6 +1213,139 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(batch.results[0].results![0].Name).toBe('Ada');
     });
 
+    it.each([
+        { CacheLocal: false },
+        { DataSource: 'Materialized' as const },
+        { AlternateBaseView: 'NoSuchAlternate' },
+    ])('skips kernel reads and publication for excluded views ($CacheLocal, $DataSource, $AlternateBaseView)', async options => {
+        const { tabs: [tab] } = await createRunViewTabs(1);
+        const params: RunViewParams = { EntityName: 'Users', ...options };
+        const spy = vi.spyOn(tab.SharedTabKernel!, 'AcquireRunViewSlot');
+        for (const value of ['old', 'new']) {
+            const wire = { Columns: ['Name'], RowsJSON: JSON.stringify([[value]]) };
+            GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: { success: true, results: [
+                { status: 'stale', viewIndex: 0, ...wire },
+            ] } });
+            const result = await tab.RunViewsWithCacheCheck([{ params }]);
+            expect(result.results[0]?.results).toEqual([{ Name: value }]);
+            GraphQLWire.EnqueueResponse({ RunViews: [{ Success: true, RowCount: 1, ...wire }] });
+            const [view] = await tab.CallInternalRunViews([params]);
+            expect(view.Results).toEqual([{ Name: value }]);
+        }
+        expect(spy).not.toHaveBeenCalled();
+        expect(GraphQLWire.Requests).toHaveLength(4);
+        spy.mockRestore();
+    });
+
+    it('stores one checked tuple representation and keeps view positions, scopes and aggregates private', async () => {
+        const { tabs: [owner, waiter, reader] } = await createRunViewTabs(3);
+        const aggregate = { alias: 'total', expression: 'COUNT(*)' };
+        const params = { params: { EntityName: 'Users', Aggregates: [aggregate] },
+            cacheStatus: { maxUpdatedAt: '2026-01-01', rowCount: 1, fieldSecurityKey: 'a' } };
+        const profile = { Names: ['Ada'] };
+        const Columns = ['ID', 'Profile'];
+        const RowsJSON = JSON.stringify([['u-1', profile]]);
+        GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: {
+            success: true, results: [{
+                viewIndex: 0, status: 'stale', Columns, RowsJSON,
+                aggregateResults: [{ ...aggregate, value: '7' }], rowCount: 1, maxUpdatedAt: '2026-01-02',
+            }],
+        } });
+        const acquire = vi.spyOn(reader.SharedTabKernel!, 'AcquireRunViewSlot');
+        type Row = { ID: string; Profile: typeof profile };
+        const [first, other] = await Promise.all([
+            owner.RunViewsWithCacheCheck<Row>([params, params]),
+            waiter.RunViewsWithCacheCheck<Row>([params]),
+        ]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        first.results[0].results![0].Profile.Names.push('first');
+        first.results[0].aggregateResults![0].value = 8;
+        expect(first.results[1].viewIndex).toBe(1);
+        expect(first.results[1].results![0].Profile).toEqual(profile);
+        expect(first.results[1].aggregateResults![0].value).toBe(7);
+        expect(other.results[0].results![0].Profile).toEqual(profile);
+        other.results[0].results!.pop();
+        const warm = await reader.RunViewsWithCacheCheck<Row>([params]);
+        const hit = acquire.mock.settledResults[0];
+        expect(acquire.mock.calls[0][0]).toMatch(/^rvcc2:/);
+        expect(hit.type).toBe('fulfilled');
+        if (hit.type === 'fulfilled') {
+            expect(hit.value.Outcome).toBe('l1_hit');
+            expect(hit.value.Data).toMatchObject({ Columns, RowsJSON });
+            expect(hit.value.Data).not.toHaveProperty('results');
+        }
+        expect(warm.results[0]).not.toHaveProperty('RowsJSON');
+        expect(warm.results[0]).not.toHaveProperty('Columns');
+        expect(warm.results[0].results).toEqual([{ ID: 'u-1', Profile: profile }]);
+        expect(warm.results[0].aggregateResults![0].value).toBe(7);
+        GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: { success: true,
+            results: [{ viewIndex: 0, status: 'stale', Columns: ['ID'], RowsJSON: '[["u-1"]]' }],
+        } });
+        const limited = await reader.RunViewsWithCacheCheck([{ ...params, cacheStatus: { ...params.cacheStatus, fieldSecurityKey: 'b' } }]);
+        expect(limited.results[0].results).toEqual([{ ID: 'u-1' }]);
+        expect(GraphQLWire.Requests).toHaveLength(2);
+        acquire.mockRestore();
+    });
+
+    it('restores caller indices across shared current, differential, stale, and bypassed checks', async () => {
+        const { tabs: [first, second] } = await createRunViewTabs(2);
+        const inputs = ['Users', 'Roles', 'Entities'].map(EntityName => ({ params: { EntityName } }));
+        const bypass = { params: { EntityName: 'Users', BypassCache: true } };
+        GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: { success: true, results: [
+            { status: 'current', viewIndex: 0 },
+            { status: 'differential', viewIndex: 1, differentialData: { Columns: ['ID'], RowsJSON: '[["r1"]]', deletedRecordIDs: ['old'] } },
+            { status: 'stale', viewIndex: 2, Columns: ['ID'], RowsJSON: '[["e1"]]' },
+            { status: 'stale', viewIndex: 3, Columns: ['ID'], RowsJSON: '[["before"]]' },
+        ] } });
+        await first.RunViewsWithCacheCheck([...inputs, bypass]);
+        GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: { success: true, results: [
+            { status: 'stale', viewIndex: 0, Columns: ['ID'], RowsJSON: '[["after"]]' },
+        ] } });
+        const next = await second.RunViewsWithCacheCheck([bypass, inputs[2], inputs[0], inputs[1], inputs[2]]);
+        expect(GraphQLWire.LastInput).toHaveLength(1);
+        expect(next.results.map(r => [r.viewIndex, r.status])).toEqual([
+            [0, 'stale'], [1, 'stale'], [2, 'current'], [3, 'differential'], [4, 'stale'],
+        ]);
+        expect(next.results[0].results).toEqual([{ ID: 'after' }]);
+        expect(next.results[1].results).toEqual([{ ID: 'e1' }]);
+        expect(next.results[3].differentialData).toEqual({ updatedRows: [{ ID: 'r1' }], deletedRecordIDs: ['old'] });
+        expect(next.results[4].results).toEqual([{ ID: 'e1' }]);
+    });
+
+    it.each([
+        { indices: [0] }, { indices: [1, 1] }, { indices: [0, 2] }, { indices: [-1, 0] }, { indices: [0, 0.5] },
+    ])('rejects invalid checked positions ($indices) and caches a reordered retry correctly', async ({ indices }) => {
+        const { tabs: [owner, waiter] } = await createRunViewTabs(2);
+        const inputs = ['Users', 'Roles'].map(EntityName => ({ params: { EntityName } }));
+        const response = (positions: number[]) => ({ RunViewsWithCacheCheck: { success: true, results: positions.map(viewIndex => ({
+            viewIndex, status: 'stale', Columns: ['Name'], RowsJSON: JSON.stringify([[viewIndex === 0 ? 'Ada' : 'Admin']]),
+        })) } });
+        GraphQLWire.EnqueueResponse(response(indices));
+        const invalid = await Promise.all([owner, waiter].map(tab => tab.RunViewsWithCacheCheck(inputs)));
+        expect(invalid.every(result => !result.success)).toBe(true);
+        GraphQLWire.EnqueueResponse(response([1, 0]));
+        const retry = await owner.RunViewsWithCacheCheck(inputs);
+        expect(retry.results.map(x => x.results)).toEqual([[{ Name: 'Ada' }], [{ Name: 'Admin' }]]);
+        const warm = await waiter.RunViewsWithCacheCheck([...inputs].reverse());
+        expect(warm.results.map(x => x.results)).toEqual([[{ Name: 'Admin' }], [{ Name: 'Ada' }]]);
+        expect(GraphQLWire.Requests).toHaveLength(2);
+    });
+
+    it('rejects malformed checked tuples before fan-out and permits a retry', async () => {
+        const { tabs: [owner, waiter] } = await createRunViewTabs(2);
+        const item = { params: { EntityName: 'Users' } };
+        const response = (RowsJSON: string) => ({ RunViewsWithCacheCheck: { success: true,
+            results: [{ viewIndex: 0, status: 'stale', Columns: ['Name'], RowsJSON }],
+        } });
+        GraphQLWire.EnqueueResponse(response('['));
+        const bad = await Promise.all([owner, waiter].map(tab => tab.RunViewsWithCacheCheck([item])));
+        expect(bad.every(batch => !batch.success)).toBe(true);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        GraphQLWire.EnqueueResponse(response('[["Ada"]]'));
+        expect((await waiter.RunViewsWithCacheCheck([item])).results[0].results).toEqual([{ Name: 'Ada' }]);
+        expect(GraphQLWire.Requests).toHaveLength(2);
+    });
+
     it('propagates a cold duplicate decode failure to every tab and lets the next batch retry', async () => {
         const { tabs: [owner, waiter] } = await createRunViewTabs(2);
         const users = { EntityName: 'Users' };
