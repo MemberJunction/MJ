@@ -3099,6 +3099,21 @@
           "primaryKey": {
             "ID": "93461BDD-9318-40BE-9A43-295D5D7E6EE8"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT238 - Lists and User Views Full Stack (GraphQL)",
+            "Sequence": 88,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "96EA17C1-F7A7-41D3-81B1-8DA7F899E002"
+          },
+          "sync": {
+            "lastModified": "2026-12-11T13:07:30.472Z",
+            "checksum": "c6b01bace2af7496db73e6c592994ded2602901232cbdc52691a0a7ea3d05cb5"
+          }
         }
       ]
     },

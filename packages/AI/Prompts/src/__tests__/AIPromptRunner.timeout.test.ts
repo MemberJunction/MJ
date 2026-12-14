@@ -89,7 +89,7 @@ import { AIPromptRunner, type ExecutionBound } from '../AIPromptRunner';
 import { AIPromptTimeoutError } from '../AIPromptTimeoutError';
 import { ParallelExecutionCoordinator } from '../ParallelExecutionCoordinator';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { TestLLM } from '@memberjunction/unit-testing';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE, type AICatalog } from './__fixtures__/ai-metadata.fixtures';
 
@@ -154,7 +154,7 @@ beforeEach(() => {
   testLLM.SetDefaultOutcome({ kind: 'succeed', content: 'done' });
   loadCatalog(buildRealisticCatalog());
   vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-  vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+  StubLLMCreation(testLLM);
   runner = new AIPromptRunner();
 });
 

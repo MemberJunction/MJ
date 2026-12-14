@@ -982,5 +982,30 @@ describe('ListSharing', () => {
         PermissionLevel: 'View',
       });
     });
+
+    it('GetListsSharedWithUser matches list names across mixed-case UUIDs', async () => {
+      const listIdUpper = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+      const perm1 = makeMockPermission({
+        ID: 'p-case',
+        ResourceRecordID: listIdUpper.toLowerCase(),
+        Type: 'User',
+        UserID: CTX_USER.ID,
+        PermissionLevel: 'Edit',
+        Status: 'Approved',
+      });
+      mockRunViewImpl.mockImplementation(async (params: { EntityName?: string }) => {
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          return { Success: true, Results: [perm1] };
+        }
+        if (params.EntityName === 'MJ: Lists') {
+          return { Success: true, Results: [{ ID: listIdUpper, Name: 'Case Matched List' }] };
+        }
+        return { Success: true, Results: [] };
+      });
+      const sharing = new ListSharing(CTX_USER as never);
+      const summaries = await sharing.GetListsSharedWithUser();
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0].ListName).toBe('Case Matched List');
+    });
   });
 });

@@ -708,7 +708,7 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (8 classes)
+// @memberjunction/ng-entity-viewer (9 classes)
 import {
     CalendarViewType,
     CardsViewType,
@@ -717,6 +717,7 @@ import {
     KanbanViewType,
     MapViewType,
     PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
@@ -785,11 +786,12 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-settings (6 classes)
+// @memberjunction/ng-explorer-settings (7 classes)
 import {
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -898,7 +900,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (139 classes)
+// @memberjunction/ng-dashboards (140 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -975,6 +977,7 @@ import {
     LazyModuleStatusComponent,
     ListsBrowseResource,
     ListsCategoriesResource,
+    ListsHubResource,
     ListsMyListsResource,
     ListsOperationsResource,
     ListsRefreshesResource,
@@ -1007,7 +1010,6 @@ import {
     SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
-    SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
@@ -1026,6 +1028,7 @@ import {
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     UserRoutinesResourceComponent,
+    UserViewsLibraryResourceComponent,
     VectorManagementResourceComponent,
     VersionHistoryDiffResourceComponent,
     VersionHistoryGraphResourceComponent,
@@ -1734,6 +1737,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     KanbanViewType,
     MapViewType,
     PivotViewType,
+    TagCloudViewType,
     TimelineViewType,
     FieldSuggestionCardComponent,
     RichRecordInspectorDrawerComponent,
@@ -1783,6 +1787,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -1876,12 +1881,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserHeaderPanel,
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
-    TagEngineBase,
-    AIAgentActivityWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TagEngineBase,
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
@@ -1956,6 +1961,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LazyModuleStatusComponent,
     ListsBrowseResource,
     ListsCategoriesResource,
+    ListsHubResource,
     ListsMyListsResource,
     ListsOperationsResource,
     ListsRefreshesResource,
@@ -1988,7 +1994,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
-    SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
@@ -2007,6 +2012,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ThemeStudioDashboardComponent,
     ThemeStudioResourceComponent,
     UserRoutinesResourceComponent,
+    UserViewsLibraryResourceComponent,
     VectorManagementResourceComponent,
     VersionHistoryDiffResourceComponent,
     VersionHistoryGraphResourceComponent,
@@ -2047,7 +2053,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 950;
+export const CLASS_REGISTRATIONS_COUNT = 953;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

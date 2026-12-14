@@ -78,9 +78,12 @@ export class RunContext {
     private screenshotBuffer: string[] = [];
     private readonly maxScreenshots: number;
 
-    constructor(params: RunComputerUseParams) {
+    /**
+     * @param screenshotDepth Size of the screenshot history. Defaults to the depth set on the params.
+     */
+    constructor(params: RunComputerUseParams, screenshotDepth?: number) {
         this.Params = params;
-        this.maxScreenshots = params.ScreenshotHistoryDepth;
+        this.maxScreenshots = screenshotDepth ?? params.ScreenshotHistoryDepth;
         this.StartTime = performance.now();
     }
 
@@ -95,6 +98,13 @@ export class RunContext {
             this.screenshotBuffer.shift();
         }
         this.screenshotBuffer.push(screenshot);
+    }
+
+    /** Replaces the whole screenshot history (oldest first) and returns the history it held before. */
+    public ReplaceScreenshots(screenshots: string[]): string[] {
+        const previous = this.screenshotBuffer;
+        this.screenshotBuffer = [...screenshots];
+        return previous;
     }
 
     /**

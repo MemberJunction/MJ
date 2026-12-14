@@ -100729,6 +100729,9 @@ export class MJViewType_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Optional JSON configuration (ViewTypeConfiguration) declaring property sheet mode (unified or custom), ordered property sheet tabs (standard keys or pluggable DriverClass tabs), default tab, type-settings label/icon, and capability flags (RequiresVisibleColumns, SupportsSorting, SupportsAggregates, SupportsDrillDown)."}) 
+    Configuration?: string;
+        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -100769,6 +100772,9 @@ export class CreateMJViewTypeInput {
     @Field(() => Boolean, { nullable: true })
     SupportsConfiguration?: boolean;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -100808,6 +100814,9 @@ export class UpdateMJViewTypeInput {
 
     @Field(() => Boolean, { nullable: true })
     SupportsConfiguration?: boolean;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

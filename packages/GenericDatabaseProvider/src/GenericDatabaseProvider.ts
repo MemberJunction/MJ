@@ -119,6 +119,9 @@ import {
     CompositeFilter,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    RegisterDeclaredQueryRelation,
+    GetDeclaredQueryRelations,
+    type DeclaredQueryRelation,
     ListFilterError,
     ParseRuntimeCompiledUserViewFilter,
     RequiresRuntimeFilterCompilation,
@@ -134,12 +137,13 @@ import {
     type RLSStampSQLParts,
     type RLSStatementClassification,
     type RLSTransactionLocalClient,
+    ComputeRunQueryRLSScopeKey,
     RLSSessionContext,
     RLSSessionStamp,
     MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
-import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BytesToBase64, EscapeSQLString, GetGlobalObjectStore, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { createHash, type Hash } from 'node:crypto';
@@ -194,7 +198,7 @@ import { ActionResult, BuildEntityChangeContext, DurableEntityActionRegistry } f
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
-import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -240,6 +244,11 @@ import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 export interface RLSLiveIntrospectionOptions {
     /** When true, also loads existing index key-column signatures (`schema.table:col1,col2`). */
     readonly IncludeIndexSignatures?: boolean;
+    /**
+     * Optional schema names hosting enforced RLS entities so SQL Server catalog introspection
+     * can verify `VIEW DEFINITION` visibility on custom schemas beyond the core schema.
+     */
+    readonly TargetSchemas?: ReadonlyArray<string>;
 }
 
 /** Minimal SQL query runner callback used by static provider RLS catalog introspection helpers. */
@@ -270,6 +279,17 @@ export interface RLSLiveEnforcementState {
     readonly GrantBypassHint?: string;
     /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
     readonly CatalogWarning?: string;
+    /** Lowercased schema names where the connected login lacks catalog visibility (`VIEW DEFINITION`). */
+    readonly UnreadableSchemas?: ReadonlyArray<string>;
+    /**
+     * True when the database connection holds elevated DDL / ownership privileges outside
+     * `mj_rls_bypass` (e.g., SQL Server `IS_MEMBER('db_owner') = 1` or `IS_SRVROLEMEMBER('sysadmin') = 1`,
+     * or PostgreSQL `SUPERUSER`), which implicitly bypasses or can disable native RLS policies.
+     * Kept distinct from `LoginExempt` so CLI `mj_rls_bypass` checks are never fooled.
+     */
+    readonly HasElevatedDDLPrivilege?: boolean;
+    /** Human-readable explanation of which elevated DDL/owner role triggered {@link HasElevatedDDLPrivilege}. */
+    readonly ElevatedDDLPrivilegeReason?: string;
 }
 
 /**
@@ -314,6 +334,118 @@ export interface RLSEnforcementHealthReport {
     readonly Errors: readonly string[];
     readonly Warnings: readonly string[];
     readonly FixHint?: string;
+    readonly HasElevatedDDLPrivilege?: boolean;
+    readonly ElevatedDDLPrivilegeReason?: string;
+    readonly CatalogWarning?: string;
+}
+
+/**
+ * Configuration inputs evaluated at MJAPI startup against {@link RLSEnforcementHealthReport}.
+ */
+export interface RLSStartupPolicyCheckConfig {
+    readonly Mode: RLSEnforcementMode;
+    readonly EnableRLSSessionStamping: boolean;
+    /**
+     * The configured `rlsEnforcement.strictStartupCheck`. Omitted means "not configured": strict
+     * when session stamping is on, and lenient otherwise except for an unreadable catalog with
+     * stamping off (see {@link AssertRLSEnforcementStartupHealth}).
+     */
+    readonly StrictStartupCheck?: boolean;
+    readonly BypassRoleName: string;
+}
+
+/**
+ * Evaluates live database RLS health at server startup and enforces fail-closed invariants:
+ *
+ * 1. **Policies present while stamping is off (ALWAYS FATAL regardless of `StrictStartupCheck`):**
+ *    Refuses startup whenever live MJ RLS policies exist (`ActivePolicyCount > 0` or
+ *    `UnexpectedPolicyTables.length > 0`) while `EnableRLSSessionStamping === false`,
+ *    because ordinary queries would silently return 0 rows across all protected tables.
+ * 2. **Elevated DDL / database ownership on the service login (`db_owner`, `dbo`, `sysadmin`, `SUPERUSER`):**
+ *    When RLS is active (`Mode !== 'off'` or `EnableRLSSessionStamping === true`), refuses startup when
+ *    `StrictStartupCheck === true` and logs a loud error warning when `StrictStartupCheck === false`
+ *    (explicit dev opt-out).
+ * 3. **Unreadable policy catalog (`report.CatalogWarning`):** refuses startup under strict checks.
+ *    With stamping off it also refuses when `StrictStartupCheck` is omitted: the login cannot see
+ *    whether policies exist, so invariant 1 cannot be proven. Only an explicit `false` downgrades
+ *    that case to a warning.
+ * 4. **General RLS misconfiguration under strict startup:**
+ *    Refuses startup when `report.Status === 'misconfigured'` under strict checks.
+ *
+ * When `StrictStartupCheck` is omitted, strict checks apply whenever session stamping is on.
+ */
+export function AssertRLSEnforcementStartupHealth(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    logError: (message: string) => void = LogError
+): void {
+    const stampingOff = !config.EnableRLSSessionStamping;
+    const strict = config.StrictStartupCheck ?? config.EnableRLSSessionStamping;
+    const activeCount = Math.max(report.ActivePolicyCount, report.UnexpectedPolicyTables.length);
+    if (stampingOff && activeCount > 0) {
+        const tableDetail =
+            report.UnexpectedPolicyTables.length > 0 ? ` (${report.UnexpectedPolicyTables.join(', ')})` : '';
+        throw new Error(
+            `MJAPI startup refused (FATAL regardless of strictStartupCheck): database currently has ` +
+                `${activeCount} active MJ RLS polic(ies)${tableDetail} while rlsEnforcement.mode='${config.Mode}' ` +
+                `has session identity stamping disabled. Ordinary MJAPI queries would silently return 0 rows. ` +
+                `Fix: run \`mj rls reconcile --mode off\` (with a '${config.BypassRoleName}' login) to drop database RLS policies, ` +
+                `OR enable \`rlsEnforcement: { mode: 'sensitive' }\` in mj.config.cjs and restart MJAPI.`
+        );
+    }
+
+    const rlsActive = config.EnableRLSSessionStamping || config.Mode !== 'off';
+    if (rlsActive && report.HasElevatedDDLPrivilege) {
+        const reason = report.ElevatedDDLPrivilegeReason ?? 'elevated database ownership / DDL privilege (db_owner / sysadmin / SUPERUSER)';
+        const msg =
+            `MJAPI database login '${report.LoginName}' holds ${reason} while Native RLS is active ` +
+            `(rlsEnforcement.mode='${config.Mode}'). On SQL Server / PostgreSQL this implicitly bypasses ` +
+            `or can disable security policies. Configure MJAPI to connect with a dedicated non-exempt, ` +
+            `non-owner service login (never db_owner, sysadmin, or SUPERUSER), or set ` +
+            `\`rlsEnforcement.strictStartupCheck: false\` explicitly in dev-only environments.`;
+        if (strict) {
+            throw new Error(`MJAPI startup refused: ${msg}`);
+        }
+        logError(`[RLS Startup Check CRITICAL WARNING] ${msg}`);
+    }
+
+    if (report.CatalogWarning) {
+        assertReadableRLSCatalog(report, config, strict, logError);
+    }
+
+    if (report.Status === 'misconfigured' && strict) {
+        throw new Error(
+            `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
+                (report.FixHint ? ` Fix: ${report.FixHint}` : '')
+        );
+    }
+}
+
+/**
+ * Handles a policy catalog the login cannot read. With stamping off, an unreadable catalog
+ * reports zero policies whether or not any exist, so it refuses unless the operator explicitly
+ * set `strictStartupCheck: false`.
+ */
+function assertReadableRLSCatalog(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    strict: boolean,
+    logError: (message: string) => void
+): void {
+    const fix = report.FixHint ? ` Fix: ${report.FixHint}` : '';
+    if (strict) {
+        throw new Error(`MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}${fix}`);
+    }
+    const blindWithStampingOff = !config.EnableRLSSessionStamping && config.StrictStartupCheck !== false;
+    if (blindWithStampingOff) {
+        throw new Error(
+            `MJAPI startup refused: session identity stamping is off (rlsEnforcement.mode='${config.Mode}') and the login ` +
+                `cannot read the policy catalog, so MJAPI cannot confirm that no MJ RLS policies are active. ` +
+                `If any are, ordinary queries would silently return 0 rows. ${report.CatalogWarning}${fix} ` +
+                `If you are sure the database has no MJ RLS policies, set \`rlsEnforcement.strictStartupCheck: false\` explicitly.`
+        );
+    }
+    logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
 }
 
 /**
@@ -1184,6 +1316,45 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(entityInfo, user, 'Read', isMaterializedTarget);
     }
 
+    private entityHasNativeRLSPolicy(entity: EntityInfo, op: RLSOperationType = 'Read'): boolean {
+        if (!this.EnableRLSSessionStamping) {
+            return false;
+        }
+        if (!EvaluateRLSEntityRollout(entity, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
+            return false;
+        }
+        if (this._verifiedNativeOpsByEntityRef === this.Entities) {
+            return Boolean(this._verifiedNativeOpsByEntity.get(entity.Name)?.has(op));
+        }
+        const perms = entity.Permissions ?? [];
+        const hasAnyFilter = perms.some(
+            (p) =>
+                p.Type !== 'Deny' &&
+                ((p.CanRead && Boolean(p.ReadRLSFilterID)) ||
+                    (p.CanCreate && Boolean(p.CreateRLSFilterID)) ||
+                    (p.CanUpdate && Boolean(p.UpdateRLSFilterID)) ||
+                    (p.CanDelete && Boolean(p.DeleteRLSFilterID)))
+        );
+        const isSensitiveStrictDenyOnly =
+            SENSITIVE_RLS_ENTITY_NAMES.has(entity.Name) &&
+            perms.some((p) => p.Type !== 'Deny' && (p.CanRead || p.CanCreate || p.CanUpdate || p.CanDelete));
+        return hasAnyFilter || isSensitiveStrictDenyOnly;
+    }
+
+    protected override ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string {
+        const user = contextUser ?? this.CurrentUser;
+        if (!user || !params.EntityName) {
+            return '';
+        }
+        const entity = this.EntityByName(params.EntityName);
+        if (!entity) {
+            return '';
+        }
+        return entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
+            HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+        });
+    }
+
     /**
      * Positive, fail-closed per-operation gate confirming whether database native RLS (`FILTER`
      * or `BLOCK` predicate on `BaseTable`) is positively verified active for `(entityInfo, op)`
@@ -1416,6 +1587,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Schemas whose policy catalog the startup check must be able to read. With stamping on, those
+     * hosting entities RLS is expected to enforce. With stamping off, startup must confirm that no
+     * MJ policy remains anywhere, and a leftover policy can sit in any entity schema (for example
+     * one created by an earlier `entityOverrides` entry), so the schema of every entity stored in
+     * this database is inspected. Virtual and external-data-source entities have no table here.
+     */
+    private rlsCatalogTargetSchemas(expectedEnforcedEntities: readonly EntityInfo[], entities: readonly EntityInfo[]): string[] {
+        const source = this.EnableRLSSessionStamping
+            ? expectedEnforcedEntities
+            : entities.filter((e) => !e.VirtualEntity && !e.ExternalDataSourceID);
+        return [...new Set(source.map((e) => e.SchemaName?.trim()).filter((s): s is string => Boolean(s)))];
+    }
+
+    /**
      * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
      * settings at startup (W1, W2, W5):
      * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
@@ -1432,36 +1617,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const errors: string[] = [];
         const warnings: string[] = [];
         const missingEntities: string[] = [];
+        const unreadableSchemaEntities: Array<{ EntityName: string; SchemaName: string }> = [];
         const unexpectedPolicyTables: string[] = [];
         const driftedEntities = new Set<string>(this.GetRLSEntitiesNeedingReconciliation());
 
-        let policyHashes = new Map<string, string | null>();
-        let viewHashes = new Map<string, string | null>();
-        let integrityViolations = new Map<string, string[]>();
-        let loginName = 'unknown';
-        let loginExempt = false;
-        let catalogInspectionLimited = false;
-
-        // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
-        try {
-            const liveState = await this.IntrospectLiveRLSEnforcementState(bypassRoleName);
-            loginName = liveState.LoginName;
-            loginExempt = liveState.LoginExempt;
-            policyHashes = liveState.PolicyHashes;
-            viewHashes = liveState.ViewHashes;
-            integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
-            if (liveState.CatalogWarning) {
-                catalogInspectionLimited = true;
-                warnings.push(liveState.CatalogWarning);
-            }
-        } catch (err) {
-            catalogInspectionLimited = true;
-            warnings.push(
-                `RLS startup catalog inspection could not complete: ${err instanceof Error ? err.message : String(err)}`
-            );
-        }
-
-        // 2. Compare configured entities against live DB policies + rule hashes (W1 & W5).
+        // Compute expected RLS entity plans from loaded metadata first so introspection can
+        // verify VIEW DEFINITION visibility on every non-core schema carrying enforced entities.
         const entities = this.Entities ?? [];
         const filters = this.RowLevelSecurityFilters ?? [];
         const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
@@ -1469,10 +1630,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             filtersById.set(NormalizeUUID(f.ID), f);
         }
         const catalog = BuildRLSFilterCatalogFromMetadata(entities);
+        const expectedEntitySpecs: Array<{
+            Entity: EntityInfo;
+            Rules: ReturnType<typeof CompileRLSEntityEnforcementRules>;
+            NeedsNative: boolean;
+            NeedsView: boolean;
+            TableKey: string;
+            ViewKey: string;
+        }> = [];
         const expectedTableKeys = new Set<string>();
         const expectedEnforcedEntities: EntityInfo[] = [];
-        const verifiedNativeReadEntities = new Set<string>();
-        const verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
 
         for (const entity of entities) {
             const decision = EvaluateRLSEntityRollout(entity, cfg, SENSITIVE_RLS_ENTITY_NAMES);
@@ -1509,6 +1676,70 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const tableKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseTable.toLowerCase()}`;
             const viewKey = `${entity.SchemaName.toLowerCase()}.${entity.BaseView.toLowerCase()}`;
             expectedTableKeys.add(tableKey);
+            expectedEntitySpecs.push({
+                Entity: entity,
+                Rules: rules,
+                NeedsNative: needsNative,
+                NeedsView: needsView,
+                TableKey: tableKey,
+                ViewKey: viewKey,
+            });
+        }
+
+        const targetSchemas = this.rlsCatalogTargetSchemas(expectedEnforcedEntities, entities);
+
+        let policyHashes = new Map<string, string | null>();
+        let viewHashes = new Map<string, string | null>();
+        let integrityViolations = new Map<string, string[]>();
+        let loginName = 'unknown';
+        let loginExempt = false;
+        let liveActivePolicyCount = 0;
+        let hasElevatedDDLPrivilege = false;
+        let elevatedDDLPrivilegeReason: string | undefined;
+        let catalogInspectionLimited = false;
+        let catalogWarning: string | undefined;
+        let unreadableSchemaSet = new Set<string>();
+
+        // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
+        try {
+            const liveState = await this.IntrospectLiveRLSEnforcementState(
+                bypassRoleName,
+                targetSchemas.length > 0 ? { TargetSchemas: targetSchemas } : undefined
+            );
+            loginName = liveState.LoginName;
+            loginExempt = liveState.LoginExempt;
+            liveActivePolicyCount = liveState.ActivePolicyCount;
+            hasElevatedDDLPrivilege = liveState.HasElevatedDDLPrivilege === true;
+            elevatedDDLPrivilegeReason = liveState.ElevatedDDLPrivilegeReason;
+            policyHashes = liveState.PolicyHashes;
+            viewHashes = liveState.ViewHashes;
+            integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
+            if (liveState.UnreadableSchemas && liveState.UnreadableSchemas.length > 0) {
+                unreadableSchemaSet = new Set(liveState.UnreadableSchemas.map((s) => s.trim().toLowerCase()));
+            }
+            if (liveState.CatalogWarning) {
+                catalogWarning = liveState.CatalogWarning;
+                warnings.push(liveState.CatalogWarning);
+                // When the dialect did not scope unreadable visibility per schema, treat global
+                // catalog inspection as limited so individual tables aren't misreported as missing.
+                if (unreadableSchemaSet.size === 0) {
+                    catalogInspectionLimited = true;
+                }
+            }
+        } catch (err) {
+            catalogInspectionLimited = true;
+            catalogWarning = `RLS startup catalog inspection could not complete: ${err instanceof Error ? err.message : String(err)}`;
+            warnings.push(catalogWarning);
+        }
+
+        // 2. Compare configured entities against live DB policies + rule hashes (W1 & W5).
+        const verifiedNativeReadEntities = new Set<string>();
+        const verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+
+        for (const spec of expectedEntitySpecs) {
+            const { Entity: entity, Rules: rules, NeedsNative: needsNative, NeedsView: needsView, TableKey: tableKey, ViewKey: viewKey } = spec;
+            const entitySchemaLower = (entity.SchemaName ?? '').trim().toLowerCase();
+            const entitySchemaUnreadable = unreadableSchemaSet.has(entitySchemaLower);
 
             if (!catalogInspectionLimited) {
                 const expectedHash = ComputeRLSEntityRuleHash(rules, bypassRoleName);
@@ -1516,7 +1747,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const hasView = viewHashes.has(viewKey);
 
                 if ((needsNative && !hasNative) || (needsView && !hasView)) {
-                    missingEntities.push(entity.Name);
+                    if (entitySchemaUnreadable) {
+                        unreadableSchemaEntities.push({
+                            EntityName: entity.Name,
+                            SchemaName: entity.SchemaName,
+                        });
+                    } else {
+                        missingEntities.push(entity.Name);
+                    }
                 } else {
                     const liveNativeHash = policyHashes.get(tableKey) ?? null;
                     const liveViewHash = viewHashes.get(viewKey) ?? null;
@@ -1571,10 +1809,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
+        const effectiveActivePolicyCount = Math.max(liveActivePolicyCount, policyHashes.size);
         const fixHints: string[] = [];
         if (unexpectedPolicyTables.length > 0 && !this.EnableRLSSessionStamping) {
             errors.push(
                 `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) (${unexpectedPolicyTables.join(', ')}) ` +
+                `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
+            );
+            fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
+        } else if (effectiveActivePolicyCount > 0 && !this.EnableRLSSessionStamping) {
+            errors.push(
+                `Database has ${effectiveActivePolicyCount} active MJ RLS polic(ies) ` +
                 `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
             );
             fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
@@ -1583,6 +1828,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) outside current config (${unexpectedPolicyTables.join(', ')}).`
             );
             fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to reconcile DB policies with config.`);
+        }
+
+        if (hasElevatedDDLPrivilege && (expectedEnforcedEntities.length > 0 || effectiveActivePolicyCount > 0 || this.EnableRLSSessionStamping)) {
+            const privReason = elevatedDDLPrivilegeReason ?? 'elevated database owner / superuser privilege';
+            warnings.push(
+                `MJAPI database login '${loginName}' holds ${privReason}, which implicitly bypasses or can alter/disable native Row-Level Security policies.`
+            );
+            fixHints.push(
+                `Configure MJAPI to connect with a dedicated non-exempt, non-owner service login (never db_owner, sysadmin, or SUPERUSER).`
+            );
+        }
+
+        if (unreadableSchemaEntities.length > 0) {
+            const uniqueSchemas = [...new Set(unreadableSchemaEntities.map((u) => u.SchemaName))];
+            const entityNames = unreadableSchemaEntities.map((u) => u.EntityName);
+            const grants = uniqueSchemas
+                .map((schemaName) => `GRANT VIEW DEFINITION ON SCHEMA::[${schemaName}] TO [${loginName}];`)
+                .join(' ');
+            errors.push(
+                `Database login '${loginName}' cannot inspect RLS policies on schema(s) ${uniqueSchemas.map((s) => `[${s}]`).join(', ')} ` +
+                    `(affecting: ${entityNames.join(', ')}) because it lacks VIEW DEFINITION permission on those schema(s).`
+            );
+            fixHints.push(`Run \`${grants}\` using an owner/admin login so MJAPI can verify policies on those schema(s).`);
         }
 
         if (missingEntities.length > 0) {
@@ -1712,7 +1980,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const report: RLSEnforcementHealthReport = {
             Status: status,
             Mode: cfg.Mode,
-            ActivePolicyCount: policyHashes.size,
+            ActivePolicyCount: effectiveActivePolicyCount,
             MissingEntities: missingEntities,
             UnexpectedPolicyTables: unexpectedPolicyTables,
             DriftedEntities: [...driftedEntities].sort(),
@@ -1723,6 +1991,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             UnstampedProbeStatus: unstampedProbeStatus,
             Errors: errors,
             Warnings: warnings,
+            ...(hasElevatedDDLPrivilege ? { HasElevatedDDLPrivilege: true, ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
+            ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
             ...(fixHints.length > 0 ? { FixHint: fixHints.join(' ') } : {}),
         };
         this._lastRLSEnforcementHealthReport = report;
@@ -1834,7 +2104,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Builds the dialect-specific SQL payload that stamps all 8 `mj.*` session keys for `stamp`.
+     * Builds the dialect-specific SQL payload that stamps all 11 `mj.*` session keys for `stamp`.
      * Concrete providers MUST override this method before enabling `EnableRLSSessionStamping`;
      * the default fails closed by throwing so a provider that forgets to override can never
      * silently execute unstamped SQL while the switch is on (B5).
@@ -1907,7 +2177,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * Resolves the normalized {@link RLSSessionStamp} for an upcoming database execution,
      * falling back from explicit `contextUser` to the ambient request-scoped `AsyncLocalStorage`
-     * identity and otherwise returning a fail-closed empty stamp (clearing all 8 `mj.*` keys).
+     * identity and otherwise returning a fail-closed empty stamp (clearing all 11 `mj.*` keys).
      */
     protected resolveRLSSessionStamp(
         contextUser: UserInfo | null | undefined,
@@ -1946,10 +2216,141 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const configured = await super.Config(data, providerToUse);
         if (configured && !providerToUse) {
+            GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
+            await this.RefreshDeclaredQueryRelationReferences();
             this.validateRLSEnforcementRolloutIfChanged();
             this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
+    }
+
+    /**
+     * Declares the non-entity objects MJ's own Approved saved queries read, so the saved-query
+     * relation gate resolves them to the entities they read instead of refusing them for every
+     * non-Owner user (#7624). Each list was read off the object's definition in both
+     * `migrations/` and `migrations-pg/`; when a migration changes what one of them reads, change
+     * its list here in the same PR.
+     *
+     * - `vwAIUsageFacts` — the AI usage fact view behind the `MJ/AI/AIUsage*` queries and
+     *   `CalculateRunCost` (AI > Analytics). RLS rollout's default `sensitive` mode protects all
+     *   three entities, so the gate admits the view only because it reads their base views, which
+     *   apply that security; {@link RefreshDeclaredQueryRelationReferences} confirms that from
+     *   the database catalog at startup.
+     * - `flyway_schema_history` — Flyway's own table, read by `Server Installed Version History` and
+     *   `Predictive Studio: Schema Column Fingerprint`; holds no entity data.
+     * - `sys.columns` — the SQL Server catalog the fingerprint query checksums; holds no entity data.
+     *   The PostgreSQL variant reads `pg_attribute` unqualified, which no declaration can match
+     *   (see `ClientClauseScreen`), and that query is SQL Server only (D-057).
+     *
+     * Called from {@link Config} once the core schema is known; repeat calls change nothing.
+     */
+    public static RegisterMJDeclaredQueryRelations(coreSchemaName: string): void {
+        RegisterDeclaredQueryRelation({
+            SchemaName: coreSchemaName,
+            ObjectName: 'vwAIUsageFacts',
+            ReadsEntities: ['MJ: AI Prompt Runs', 'MJ: AI Agent Run Steps', 'MJ: AI Agent Runs'],
+        });
+        RegisterDeclaredQueryRelation({ SchemaName: coreSchemaName, ObjectName: 'flyway_schema_history', ReadsEntities: [] });
+        RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    }
+
+    /** Global-object-store key for {@link GetDeclaredQueryRelationReferences}: one map per process, shared by every provider instance. */
+    private static readonly DECLARED_RELATION_REFERENCES_KEY = '___MJ_DeclaredQueryRelationReferences';
+
+    private static declaredRelationReferenceKey(schemaName: string, objectName: string): string {
+        return `${schemaName.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+    }
+
+    private static declaredRelationReferenceStore(): Map<string, readonly DeclaredRelationReference[]> {
+        const gos = GetGlobalObjectStore();
+        const existing = gos?.[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] as Map<string, readonly DeclaredRelationReference[]> | undefined;
+        if (existing) {
+            return existing;
+        }
+        const created = new Map<string, readonly DeclaredRelationReference[]>();
+        if (gos) {
+            gos[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] = created;
+        }
+        return created;
+    }
+
+    /**
+     * The objects the database catalog says the declared relation `schemaName.objectName` reads
+     * directly, as of the last {@link RefreshDeclaredQueryRelationReferences}; `undefined` when the
+     * catalog was not read for it. The saved-query relation gate needs this to admit a declared
+     * relation over a row-level-security-protected entity (#7624).
+     */
+    public static GetDeclaredQueryRelationReferences(schemaName: string, objectName: string): readonly DeclaredRelationReference[] | undefined {
+        return GenericDatabaseProvider.declaredRelationReferenceStore().get(GenericDatabaseProvider.declaredRelationReferenceKey(schemaName, objectName));
+    }
+
+    /**
+     * How a saved query's relations are resolved: views and table functions declared with
+     * `RegisterDeclaredQueryRelation` are allowed, and one over a row-level-security-protected entity
+     * is checked against the catalog reading ({@link GetDeclaredQueryRelationReferences}). The
+     * saved-query relation gate and the agent data-policy guard both use this, so they cannot
+     * disagree on what a saved query may read (#7624).
+     */
+    public static get SavedQueryRelationOptions(): ResolveStatementEntitiesOptions {
+        return {
+            AllowDeclaredRelations: true,
+            DeclaredRelationReferences: (schemaName, objectName) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schemaName, objectName),
+        };
+    }
+
+    /** Forgets every catalog reading taken by {@link RefreshDeclaredQueryRelationReferences}. For testing only. */
+    public static ClearDeclaredQueryRelationReferences(): void {
+        GenericDatabaseProvider.declaredRelationReferenceStore().clear();
+    }
+
+    /**
+     * Reads, from the database catalog, what each declared query relation that reads entity data
+     * reads directly, and keeps it for the saved-query relation gate
+     * ({@link GetDeclaredQueryRelationReferences}). {@link Config} calls it once declarations are
+     * registered; a relation declared later stays unread, so the gate keeps refusing it over a
+     * protected entity until this runs again.
+     *
+     * Never throws: a failed read is logged and leaves those relations unread (any earlier reading
+     * of them is forgotten), which fails closed.
+     */
+    public async RefreshDeclaredQueryRelationReferences(): Promise<void> {
+        const relations = GetDeclaredQueryRelations().filter((r) => r.ReadsEntities.length > 0);
+        if (relations.length === 0) {
+            return;
+        }
+        const store = GenericDatabaseProvider.declaredRelationReferenceStore();
+        try {
+            const loaded = await this.LoadDeclaredRelationReferences(relations);
+            for (const relation of relations) {
+                const key = GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName);
+                const references = loaded.get(key);
+                if (references) {
+                    store.set(key, references);
+                } else {
+                    store.delete(key);
+                }
+            }
+        } catch (e) {
+            // An earlier reading may no longer describe the objects, so forget it: unread fails closed.
+            for (const relation of relations) {
+                store.delete(GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName));
+            }
+            const names = relations.map((r) => `${r.SchemaName}.${r.ObjectName}`).join(', ');
+            LogError(
+                `Could not read what the declared query relations ${names} read from the database catalog: ` +
+                `${e instanceof Error ? e.message : String(e)}. Saved queries over them that read row-level-security-protected entities stay refused.`,
+            );
+        }
+    }
+
+    /**
+     * Platform hook for {@link RefreshDeclaredQueryRelationReferences}: the objects each of
+     * `relations` reads directly, per the database catalog, keyed `schema.object` lowercased. Leave a
+     * relation out when the catalog does not record what it reads. The base returns nothing, so a
+     * platform that does not override it admits no declared relation over a protected entity.
+     */
+    protected async LoadDeclaredRelationReferences(_relations: readonly DeclaredQueryRelation[]): Promise<Map<string, DeclaredRelationReference[]>> {
+        return new Map();
     }
 
     /**
@@ -5378,7 +5779,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ? [...params.Fields].map(f => f.trim().toLowerCase()).sort().join(',')
                 : '*';
             const rlsClause = entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
-                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')
+                ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
+                      HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                  })
                 : `user:${user.ID ?? ''}`;
             if (rlsClauseOut && entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
                 rlsClauseOut.value = rlsClause;
@@ -5903,7 +6306,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         '',
                         rlsBinder ?? undefined,
                         undefined,
-                        skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+                        {
+                            ...(skipAppLayerRoleRLS ? { SkipRoleClause: true } : {}),
+                            HasNativePolicy: !isMaterializedRead && this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                        }
                     );
             const rlsWhereClause = rawRlsWhereClause
                 ? this.RewriteRLSClauseForTargetRelation(
@@ -8353,6 +8759,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                 return await this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
             }
+
+            // A client cannot reconstruct a page boundary or an aggregate from a row delta,
+            // even if a defensive MaxRows happens to exceed the current count. Once we know
+            // the client is stale, take the full-refresh path before fetching changed rows
+            // and deleted IDs. Keep the earlier status check so current clients stay cheap.
+            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
+                || (params.StartRow != null && params.StartRow > 0);
+            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
+            if (isSubsetShape || hasAggregateShape) {
+                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
+                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+            }
+
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);
             if (!clientMaxUpdatedDate) {
                 // Unparseable client timestamp — can't trust the differential math; fall
@@ -8396,31 +8815,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const projectedRows = callerFields
                 ? ProjectRowsToFields(updatedRows as Record<string, unknown>[], callerFields) as T[]
                 : updatedRows;
-
-            // Never OFFER a differential the client is structurally unable to merge.
-            //
-            // The client refuses a delta merge for MaxRows/StartRow (subset) and aggregate-bearing
-            // slots — the row window and the aggregate are not derivable from a row delta in JS.
-            // But its decline path THROWS, inside a Promise.all over the whole batch, with no
-            // refetch available (a differential reply carries only a delta). So one such slot
-            // fails the caller's entire RunViews call.
-            //
-            // Verified reachable, not theoretical: a CacheLocal slot with `Aggregates`, and one
-            // with a merely DEFENSIVE `MaxRows: 50` over 3 rows (a cap that does not even
-            // truncate), both threw after a single external change. A returning browser with a
-            // persistent IndexedDB slot is the ordinary path in.
-            //
-            // Deciding it HERE is the right seam: the server is the only party that can still
-            // produce full data at this point, and runFullQueryAndCacheResult is the same
-            // fallback the implied-deletes validation above already uses. The client then takes
-            // its 'stale' branch, which carries a complete result set.
-            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
-                || (params.StartRow != null && params.StartRow > 0);
-            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
-            if (isSubsetShape || hasAggregateShape) {
-                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
-                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
-            }
 
             return {
                 viewIndex,
@@ -8530,7 +8924,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
     ): Promise<RunQueriesWithCacheCheckResponse<T>> {
         try {
-            const user = contextUser || this.CurrentUser;
+            const user = this.resolveQueryExecutionUser(contextUser);
             if (!user) {
                 return { success: false, results: [], errorMessage: 'No user context available' };
             }
@@ -8587,7 +8981,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             const cacheStatusResults = await this.getBatchedQueryCacheStatus(
-                [...itemsNeedingCacheCheck, ...firstFetchWithValidation], contextUser);
+                [...itemsNeedingCacheCheck, ...firstFetchWithValidation], user);
 
             const staleItems: Array<{ index: number; params: RunQueryParams; query: MJQueryEntityExtended }> = [];
             const currentResults: RunQueryWithCacheCheckResult<T>[] = [];
@@ -8608,19 +9002,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             const fullQueryPromises: Promise<RunQueryWithCacheCheckResult<T>>[] = [
                 ...itemsWithoutCacheCheck.map(({ index, item }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', contextUser),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', user),
                 ),
                 ...itemsWithoutValidationSQL.map(({ index, item, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'no_validation', contextUser, query.ID),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'no_validation', user, query.ID),
                 ),
                 // First fetches for validated queries — fresh rows stamped with the
                 // validation SQL's status so the slot can validate 'current' later
                 ...firstFetchWithValidation.map(({ index, item, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', contextUser, query.ID, cacheStatusResults.get(index)),
+                    this.runFullQueryAndReturnForQuery<T>(item.params, index, 'stale', user, query.ID, cacheStatusResults.get(index)),
                 ),
                 // Stale items — same stamping rationale; the status was already computed
                 ...staleItems.map(({ index, params: queryParams, query }) =>
-                    this.runFullQueryAndReturnForQuery<T>(queryParams, index, 'stale', contextUser, query.ID, cacheStatusResults.get(index)),
+                    this.runFullQueryAndReturnForQuery<T>(queryParams, index, 'stale', user, query.ID, cacheStatusResults.get(index)),
                 ),
             ];
 
@@ -8894,6 +9288,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS;
     }
 
+    private resolveQueryExecutionUser(contextUser?: UserInfo): UserInfo | undefined {
+        return RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+    }
+
     private enforceRecordChangesRowCeiling(
         rows: readonly Record<string, unknown>[],
         maxRows: number,
@@ -8902,7 +9300,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
     ): void {
         if (rows.length > maxRows) {
-            const user = contextUser || this.CurrentUser;
+            const user = this.resolveQueryExecutionUser(contextUser);
             if (user) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
             }
@@ -8957,6 +9355,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.Dialect,
                 `query '${query.Name}'`,
                 this.GetProtectedRLSBaseTables(),
+                GenericDatabaseProvider.SavedQueryRelationOptions,
             );
             return null;
         } catch (e) {
@@ -8970,7 +9369,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         renderedSQL: string,
         contextUser?: UserInfo,
     ): boolean {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
             return false;
         }
@@ -9191,7 +9590,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         requestedLabel: string,
         contextUser?: UserInfo,
     ): Promise<Record<string, unknown>[]> {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
             return rows;
         }
@@ -9231,7 +9630,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (user) {
             if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
@@ -9365,7 +9764,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         contextUser?: UserInfo,
         requestedLabel: string = query.ID,
     ): { NeedsColumnFiltering: boolean } {
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser);
         if (!user) {
             return { NeedsColumnFiltering: false };
         }
@@ -10259,6 +10658,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         // Route ad-hoc SQL queries to dedicated handler
         if (params.SQL) {
             if (params.RequireApproved) {
@@ -10273,48 +10673,50 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ErrorMessage: 'Ad-hoc SQL has no approved query definition and cannot run when RequireApproved is set.',
                 };
             }
-            return this.ExecuteAdhocQuery(params, contextUser);
+            return this.ExecuteAdhocQuery(params, effectiveContextUser);
         }
 
         let finalSQL: string | undefined;
         try {
             // Find and validate query
-            const query = this.findAndValidateQuery(params, contextUser);
+            const query = this.findAndValidateQuery(params, effectiveContextUser);
             const requestedLabel = GenericDatabaseProvider.RequestedQueryLabel(params);
 
             // Process parameters (composition + Nunjucks templates). A query on an external data source
             // renders its values with that source's dialect, so its literals read as the remote database reads them.
-            const dialectKey = query.ExternalDataSourceID ? await this.externalQueryDialectKey(query, contextUser) : undefined;
-            const resolved = this.processQueryParameters(query, params.Parameters, contextUser, params, dialectKey);
+            const dialectKey = query.ExternalDataSourceID ? await this.externalQueryDialectKey(query, effectiveContextUser) : undefined;
+            const resolved = this.processQueryParameters(query, params.Parameters, effectiveContextUser, params, dialectKey);
             finalSQL = resolved.finalSQL;
             const appliedParameters = resolved.appliedParameters;
 
             // Opt-in: the approval must be current for the definition about to run
             if (params.RequireApproved) {
-                await this.ValidateQueryApprovalAsync(query, resolved.renderResult, contextUser);
+                await this.ValidateQueryApprovalAsync(query, resolved.renderResult, effectiveContextUser);
             }
             // Authorize what will actually run, before any cache, materialized or external read.
-            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, contextUser, requestedLabel);
+            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, effectiveContextUser, requestedLabel);
             // A projection star over an entity the user is denied a field on: the run drops the denied
             // columns, chosen by the database's description of the statement. An external source's
             // statement cannot be described here, so such a run is refused.
             if (authorization.NeedsColumnFiltering && query.ExternalDataSourceID) {
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
-            const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, contextUser) : null;
-            const cacheSlot = this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, contextUser);
+            const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, effectiveContextUser) : null;
+            const cacheSlot = this.isQueryResultCacheEnabled
+                ? this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, effectiveContextUser)
+                : null;
             // Finding 471: whenever a saved query touches MJ: Record Changes for a non-exempt caller,
             // NEVER use SQL-level paging (whose raw COUNT(*) leaks dropped rows on other pages even
             // when 0 rows were dropped on the current page); always filter the full set in memory so
             // TotalRowCount reflects the exact visible row count across all pages.
-            const isFilteredRecordChangesQuery = this.isNonExemptRecordChangesQuery(query, finalSQL, contextUser);
+            const isFilteredRecordChangesQuery = this.isNonExemptRecordChangesQuery(query, finalSQL, effectiveContextUser);
 
             // ── Phase 2: materialized read redirect (plan §5) ──
             // If the caller opted into DataSource:'Materialized' and this query has a fresh, Active
             // RowFilterBroad materialization, serve from the materialized table with the row-filter params
             // injected as BOUND predicates. On ANY uncertainty tryBuildMaterializedQueryPlan returns null and
             // we fall through to the live execution below — a materialized read can never diverge from live.
-            const matPlan = await this.tryBuildMaterializedQueryPlan(query, params, contextUser, resolved.renderResult.ContextValues, finalSQL);
+            const matPlan = await this.tryBuildMaterializedQueryPlan(query, params, effectiveContextUser, resolved.renderResult.ContextValues, finalSQL);
             if (matPlan) {
                 // Use a LOCAL for the materialized SQL — never overwrite `finalSQL` (which stays the
                 // live-rendered SQL), so a fallback below runs the live path unchanged.
@@ -10341,8 +10743,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         const paging = QueryPagingEngine.WrapWithPaging(materializedSQL, matStartRow, params.MaxRows!, this.PlatformKey as DatabasePlatform);
                         const start = Date.now();
                         const [dataResult, countResult] = await Promise.all([
-                            this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, matPlan.parameters, undefined, contextUser),
-                            this.ExecuteSQL<{ TotalRowCount: number }>(paging.CountSQL, matPlan.parameters, undefined, contextUser),
+                            this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, matPlan.parameters, undefined, effectiveContextUser),
+                            this.ExecuteSQL<{ TotalRowCount: number }>(paging.CountSQL, matPlan.parameters, undefined, effectiveContextUser),
                         ]);
                         matExecutionTime = Date.now() - start;
                         rows = dataResult ?? [];
@@ -10361,26 +10763,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                       this.PlatformKey as DatabasePlatform,
                                   )
                                 : materializedSQL;
-                        const timing = await this.executeQueryWithTiming(matExecSQL, contextUser, matPlan.parameters);
+                        const timing = await this.executeQueryWithTiming(matExecSQL, effectiveContextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
                         if (rcMaxRows != null) {
-                            this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, contextUser);
+                            this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, effectiveContextUser);
                         }
                         const filteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
                             query,
                             finalSQL,
                             this.filterQueryRows(timing.result, columnFilter),
                             requestedLabel,
-                            contextUser,
+                            effectiveContextUser,
                         );
                         const paginated = this.applyQueryPagination(filteredFull, params);
                         rows = paginated.paginatedResult;
                         matTotalRowCount = paginated.totalRowCount;
                     }
                     if (params.Enrichment?.EnricherKey) {
-                        rows = await this.enrichQueryResults(rows, params, query, contextUser);
+                        rows = await this.enrichQueryResults(rows, params, query, effectiveContextUser);
                     }
-                    this.auditQueryExecution(query, params, materializedSQL, rows.length, matTotalRowCount, matExecutionTime, contextUser);
+                    this.auditQueryExecution(query, params, materializedSQL, rows.length, matTotalRowCount, matExecutionTime, effectiveContextUser);
                     return {
                         Success: true,
                         QueryID: query.ID,
@@ -10422,7 +10824,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // credential should be least-privilege). Do not assume EDS RLS covers the Query path.
             if (query.ExternalDataSourceID) {
                 const externalRouter = this.resolveExternalReadRouterOrThrow(`Query '${query.Name}'`);
-                return await this.runExternalQueryWithCache(query, finalSQL, params, externalRouter, contextUser, resolved.renderResult.ContextValues);
+                return await this.runExternalQueryWithCache(query, finalSQL, params, externalRouter, effectiveContextUser, resolved.renderResult.ContextValues);
             }
 
             // Execute query — use SQL-level paging when requested (except Record Changes queries
@@ -10441,7 +10843,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     throw new Error(this.queryRunRefusalMessage(requestedLabel));
                 }
                 // Check paged cache before executing SQL
-                const pagedCacheHit = await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params));
+                const pagedCacheHit = cacheSlot
+                    ? await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params))
+                    : null;
                 if (pagedCacheHit) {
                     const columnFilteredCached = this.filterQueryRows(pagedCacheHit.Results, columnFilter);
                     return {
@@ -10461,8 +10865,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Execute data + count queries in parallel
                 const start = Date.now();
                 const [dataResult, countResult] = await Promise.all([
-                    this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, undefined, undefined, contextUser),
-                    this.ExecuteSQL<Record<string, unknown>>(paging.CountSQL, undefined, undefined, contextUser),
+                    this.ExecuteSQL<Record<string, unknown>>(paging.DataSQL, undefined, undefined, effectiveContextUser),
+                    this.ExecuteSQL<Record<string, unknown>>(paging.CountSQL, undefined, undefined, effectiveContextUser),
                 ]);
                 executionTime = Date.now() - start;
                 if (!dataResult) throw new Error('Error executing paged query SQL');
@@ -10477,17 +10881,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
                     : null;
                 // Check full-result cache before executing
-                const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
+                const cachedResult = cacheSlot
+                    ? await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key)
+                    : null;
                 if (cachedResult) {
                     if (rcMaxRows != null) {
-                        this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, contextUser);
+                        this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, effectiveContextUser);
                     }
                     const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
                         query,
                         finalSQL,
                         this.filterQueryRows(cachedResult.Results, columnFilter),
                         requestedLabel,
-                        contextUser,
+                        effectiveContextUser,
                     );
                     const paginatedCached = this.applyQueryPagination(filteredCached, params);
                     return {
@@ -10514,11 +10920,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                               this.PlatformKey as DatabasePlatform,
                           )
                         : finalSQL;
-                const timing = await this.executeQueryWithTiming(fullExecSQL, contextUser);
+                const timing = await this.executeQueryWithTiming(fullExecSQL, effectiveContextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
                 if (rcMaxRows != null) {
-                    this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, contextUser);
+                    this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, effectiveContextUser);
                 }
 
                 const rowFilteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
@@ -10526,14 +10932,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     finalSQL,
                     this.filterQueryRows(fullResult, columnFilter),
                     requestedLabel,
-                    contextUser,
+                    effectiveContextUser,
                 );
                 const paginated = this.applyQueryPagination(rowFilteredFull, params);
                 paginatedResult = paginated.paginatedResult;
                 totalRowCount = paginated.totalRowCount;
 
                 // Cache full (unpaginated) results if enabled (fire-and-forget)
-                void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);
+                if (cacheSlot) {
+                    void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);
+                }
             }
 
             // Optional, additive post-query enrichment (e.g. append an ML prediction
@@ -10543,11 +10951,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // and on ANY failure logs and leaves the rows untouched so a scoring problem
             // never breaks the query. Runs after paging so only the returned page is scored.
             if (params.Enrichment?.EnricherKey) {
-                paginatedResult = await this.enrichQueryResults(paginatedResult, params, query, contextUser);
+                paginatedResult = await this.enrichQueryResults(paginatedResult, params, query, effectiveContextUser);
             }
 
             // Handle audit logging (fire-and-forget)
-            this.auditQueryExecution(query, params, finalSQL, paginatedResult.length, totalRowCount, executionTime, contextUser);
+            this.auditQueryExecution(query, params, finalSQL, paginatedResult.length, totalRowCount, executionTime, effectiveContextUser);
 
             return {
                 Success: true,
@@ -10614,7 +11022,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *   description no column can be shown to be safe, so the run is refused.
      */
     private async queryColumnFilter(query: MJQueryEntityExtended, renderedSQL: string, requestedLabel: string, contextUser?: UserInfo): Promise<QueryColumnFilter> {
-        const user = contextUser || this.CurrentUser!;
+        const user = this.resolveQueryExecutionUser(contextUser);
+        if (!user) {
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
         const key = StatementMemo.KeyOf(renderedSQL, this.Dialect.Key);
         let columns = GenericDatabaseProvider.describedStatementMemo.Get(key);
         if (!columns) {
@@ -10626,7 +11037,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const readEntities = [...(FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey) ?? []), ...this.declaredQueryEntities(query)];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
 
@@ -10859,6 +11271,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         serverSet?: Pick<RunQueryParams, 'ServerParameters' | 'TimeZone'>,
         dialectKey?: string,
     ): { finalSQL: string; appliedParameters: Record<string, string>; renderResult: RenderResult } {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         const result = RenderPipeline.Run(
             query.GetPlatformSQL(this.PlatformKey),
             {
@@ -10866,7 +11279,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 DialectKey: dialectKey,
                 QueryID: query.ID,
                 QueryName: query.Name,
-                ContextUser: contextUser ?? this.CurrentUser,
+                ContextUser: effectiveContextUser,
                 Parameters: parameters,
                 ServerParameters: serverSet?.ServerParameters,
                 TimeZone: serverSet?.TimeZone,
@@ -10947,7 +11360,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // What the server set shapes the result too, so one user's slot never answers another's.
                 ...this.serverSetFingerprintSegment(params, contextValues),
             };
-            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(query.ID, query.Name, fingerprintParams, this.InstanceConnectionString, query.CategoryPath);
+            const callerUser = RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+            const callerScope = this.queryResultNeedsRLSScopeSegment(query, finalSQL, callerUser)
+                ? ComputeRunQueryRLSScopeKey(callerUser)
+                : undefined;
+            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+                query.ID,
+                query.Name,
+                fingerprintParams,
+                this.InstanceConnectionString,
+                query.CategoryPath,
+                callerScope,
+            );
             definition = this.QueryDefinitionSignatureFor(query);
             // TTL-enforced, and a miss when the slot was written under another definition of the query.
             const cached = await LocalCacheManager.Instance.GetRunQueryResult(fingerprint, definition);
@@ -11047,16 +11471,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         spec: QueryExecutionSpec,
         contextUser?: UserInfo,
     ): Promise<RunQueryResult> {
+        const effectiveContextUser = this.resolveQueryExecutionUser(contextUser);
         let finalSQL: string | undefined;
         try {
-            const resolved = this.resolveSpecParameters(spec, contextUser);
+            const resolved = this.resolveSpecParameters(spec, effectiveContextUser);
             finalSQL = resolved.finalSQL;
             // Checked on this rendering, the one that runs: a check a caller made on its own
             // rendering of the same input is not proof of what this one reads.
-            this.AssertAdhocReadAllowed(resolved.renderResult.Trace.AfterTemplates, contextUser);
+            this.AssertAdhocReadAllowed(resolved.renderResult.Trace.AfterTemplates, effectiveContextUser);
 
             // Execute
-            const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, contextUser, undefined, CALLER_SQL_OPTIONS);
+            const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, effectiveContextUser, undefined, CALLER_SQL_OPTIONS);
 
             return {
                 Success: true,
@@ -11128,22 +11553,91 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     // wrapWithMaxRows is now handled by RenderPipeline.applyMaxRows
 
+    private get isQueryResultCacheEnabled(): boolean {
+        return (
+            this.checkQueryCache !== GenericDatabaseProvider.prototype.checkQueryCache ||
+            this.checkPagedQueryCache !== GenericDatabaseProvider.prototype.checkPagedQueryCache ||
+            this.cacheQueryResults !== GenericDatabaseProvider.prototype.cacheQueryResults
+        );
+    }
+
     /**
      * Where a server-side result cache keeps this run's rows: one slot per rendered statement and
      * dialect, and, when the caller is denied a field the statement's projection star reads, per
      * field-security profile ({@link FieldSecuritySQLGate.CatalogDenialProfileKey}). Callers whose
      * runs drop the same columns share a slot; a restricted caller and an unrestricted one never do.
      * The rendered statement carries every parameter value, server-set ones included, so they need
-     * no separate part of the key.
+     * no separate part of the key. Computed lazily on first `Key` / `PageKey()` read so inactive
+     * cache paths pay zero SQL-parsing or catalog work.
      */
     private queryResultCacheSlot(query: MJQueryEntityExtended, renderedSQL: string, needsColumnFiltering: boolean, contextUser?: UserInfo): QueryResultCacheSlot {
-        const user = contextUser || this.CurrentUser;
-        const profile = needsColumnFiltering && user ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : '';
-        const key = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}`;
-        return {
-            Key: key,
-            PageKey: (params: RunQueryParams) => `${key}|page:${QueryPagingEngine.ResolveStartRow(params.StartRow)}:${params.MaxRows ?? ''}`,
+        let computedKey: string | undefined;
+        const computeKey = (): string => {
+            if (computedKey === undefined) {
+                const user = RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined;
+                const profile = needsColumnFiltering && user ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : '';
+                const rlsSegment = this.queryResultNeedsRLSScopeSegment(query, renderedSQL, user)
+                    ? `|rls:${LocalCacheManager.Instance.HashSecuritySegment(ComputeRunQueryRLSScopeKey(user))}`
+                    : '';
+                computedKey = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}${rlsSegment}`;
+            }
+            return computedKey;
         };
+        return {
+            get Key(): string {
+                return computeKey();
+            },
+            PageKey: (params: RunQueryParams) =>
+                `${computeKey()}|page:${QueryPagingEngine.ResolveStartRow(params.StartRow)}:${params.MaxRows ?? ''}`,
+        };
+    }
+
+    protected override entityHasRowLevelSecurity(entity: EntityInfo | undefined): boolean {
+        if (!entity) {
+            return false;
+        }
+        if (super.entityHasRowLevelSecurity(entity)) {
+            return true;
+        }
+        return EvaluateRLSEntityRollout(entity, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled;
+    }
+
+    /**
+     * Single canonical decision across `ProviderBase.RunQuery` (`CacheLocal`), external query TTL
+     * caching (`runExternalQueryWithCache`), and server-side query result caching (`queryResultCacheSlot`):
+     * returns `true` when the cache slot MUST partition by the caller's RLS/identity scope.
+     *
+     * External data sources execute remotely outside MJ DB native RLS, so ordinary callers share slots
+     * unless narrowed. Queries against the MJ database ALWAYS split by caller identity whenever native
+     * RLS session stamping is enabled (`EnableRLSSessionStamping === true`) because an unprotected base
+     * view or stored view (such as `vwAPIKeyScopes`) can join an RLS-protected table invisibly to
+     * entity/SQL relation inspection.
+     */
+    private queryResultNeedsRLSScopeSegment(
+        query: MJQueryEntityExtended | undefined,
+        _renderedSQL: string | undefined,
+        user?: UserInfo,
+    ): boolean {
+        if (this.isCallerNarrowedForRLSCache(user)) {
+            return true;
+        }
+        if (!query) {
+            return true;
+        }
+        if (query.ExternalDataSourceID) {
+            return false;
+        }
+        return this.EnableRLSSessionStamping;
+    }
+
+    protected override QueryRequiresCallerRLSCacheScope(
+        params: RunQueryParams,
+        auth: QueryCacheAuthorization,
+        callerUser: UserInfo | undefined,
+        _hasExplicitContextUser: boolean
+    ): boolean {
+        const query = auth.resolvable ? this.resolveQuery(params) : undefined;
+        return this.queryResultNeedsRLSScopeSegment(query, undefined, callerUser);
     }
 
     /**
@@ -11301,7 +11795,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return;
         }
 
-        const user = contextUser || this.CurrentUser;
+        const user = this.resolveQueryExecutionUser(contextUser) ?? this.CurrentUser;
         if (!user) return;
 
         const queriesEntityId = this.EntityByName('MJ: Queries')?.ID ?? '';
@@ -11639,7 +12133,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 '',
                 rlsBinder ?? undefined,
                 undefined,
-                skipRoleClause ? { SkipRoleClause: true } : undefined
+                {
+                    ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                    HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+                }
             );
             if (rawRlsWhereClause && rawRlsWhereClause.length > 0) {
                 rlsWhereClause = this.RewriteRLSClauseForTargetRelation(
@@ -11903,7 +12400,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             '',
             rlsBinder ?? undefined,
             undefined,
-            skipRoleClause ? { SkipRoleClause: true } : undefined
+            {
+                ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, type === EntityPermissionType.Read ? 'Read' : type === EntityPermissionType.Update ? 'Update' : type === EntityPermissionType.Create ? 'Create' : 'Delete'),
+            }
         );
         if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
@@ -11946,7 +12446,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Create, '', rlsBinder ?? undefined);
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Create,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            { HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Create') }
+        );
         if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }
@@ -12006,7 +12513,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             '',
             rlsBinder ?? undefined,
             undefined,
-            skipRoleClause ? { SkipRoleClause: true } : undefined
+            {
+                ...(skipRoleClause ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Update'),
+            }
         );
         if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;

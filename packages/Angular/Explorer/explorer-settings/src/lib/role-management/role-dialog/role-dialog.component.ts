@@ -75,7 +75,8 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
     this.RoleForm = this.fb.group({
       name: ['', [Validators.required, Validators.maxLength(50)]],
       description: [''],
-      directoryId: ['']
+      directoryId: ['', [Validators.maxLength(250)]],
+      sqlName: ['', [Validators.maxLength(250)]]
     });
   }
 
@@ -102,8 +103,11 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
     this.RoleForm.reset({
       name: '',
       description: '',
-      directoryId: ''
+      directoryId: '',
+      sqlName: ''
     });
+    // The form is reused: a system role edited earlier left Name disabled.
+    this.RoleForm.get('name')?.enable();
     this.error = null;
   }
 
@@ -150,13 +154,14 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
     this.RoleForm.patchValue({
       name: role.Name,
       description: role.Description,
-      directoryId: role.DirectoryID
+      directoryId: role.DirectoryID,
+      sqlName: role.SQLName
     });
 
-    // Disable name editing for system roles
-    if (this.IsSystemRole) {
-      this.RoleForm.get('name')?.disable();
-    }
+    // Name is read-only for system roles; the form is reused, so set it both ways.
+    const nameControl = this.RoleForm.get('name');
+    if (this.IsSystemRole) nameControl?.disable();
+    else nameControl?.enable();
   }
 
   public async OnSubmit(): Promise<void> {
@@ -181,7 +186,7 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
       }
 
       // Update role properties
-      const formValue = this.RoleForm.value;
+      const formValue = this.RoleForm.getRawValue();
       
       // Only update name if not a system role
       if (!this.IsSystemRole) {
@@ -190,6 +195,7 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
       
       role.Description = formValue.description;
       role.DirectoryID = formValue.directoryId || null;
+      role.SQLName = formValue.sqlName || null;
 
       // Save role
       const saveResult = await role.Save();
@@ -201,6 +207,8 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
 
     } catch (error: unknown) {
       console.error('Error saving role:', error);
+      // Edit writes onto the list's own entity; undo what did not save so the list stays truthful.
+      if (this.IsEditMode) this.Data?.role?.Revert();
       this.ngZone.run(() => {
         this.error = error instanceof Error ? error.message : 'An unexpected error occurred';
         this.cdr.markForCheck();

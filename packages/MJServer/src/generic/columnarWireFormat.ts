@@ -1,5 +1,13 @@
+import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
 import { EntityInfo } from '@memberjunction/core';
 import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
+
+let columnarMemo: ColumnarMemo | undefined;
+
+/** Called at server startup. Standalone serializers have no cache or configuration dependency. */
+export function ConfigureColumnarMemo(budgetMiB = 0): void {
+    columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024) : undefined;
+}
 
 /**
  * Sentinel value placed in a columnar row tuple when a key is genuinely absent (`!(col in row)`)
@@ -42,8 +50,39 @@ export function SerializeRowsColumnar(
     }
 
     const hasBinaryFields = entityInfo?.Fields ? entityInfo.Fields.some((f) => f.IsBinaryFieldType) : false;
+    const body = columnarMemo && !hasBinaryFields && Object.isFrozen(rawData)
+        ? columnarMemo.GetOrEncode(rawData, () => encodeRows(rawData, false))
+        : encodeRows(rawData, hasBinaryFields);
+
+    // Metadata can change independently of the rows, including key order and casing.
+    const columns = body.Columns;
+    const pkFields = entityInfo?.PrimaryKeys ?? [];
+    const primaryKeyColumnIndices: number[] = [];
+    for (const pk of pkFields) {
+        const idx = columns.indexOf(pk.Name);
+        if (idx >= 0) {
+            primaryKeyColumnIndices.push(idx);
+        } else {
+            // Case-insensitive fallback if column casing differs (e.g. mapped code name)
+            const lowerPk = pk.Name.toLowerCase();
+            const foundIdx = columns.findIndex((c) => c.toLowerCase() === lowerPk);
+            if (foundIdx >= 0) {
+                primaryKeyColumnIndices.push(foundIdx);
+            }
+        }
+    }
+
+    return {
+        Columns: columns,
+        PrimaryKeyColumnIndices: primaryKeyColumnIndices,
+        RowsJSON: body.RowsJSON,
+        EntityID: resolvedEntityId,
+    };
+}
+
+function encodeRows(rawData: Parameters<typeof SerializeRowsColumnar>[0], hasBinaryFields: boolean): EncodedRows {
     const columns: string[] = [];
-    const columnIndexMap = new Map<string, number>();
+    const seen = new Set<string>();
 
     // Collect union of column keys in deterministic first-seen order
     for (let i = 0; i < rawData.length; i++) {
@@ -54,25 +93,9 @@ export function SerializeRowsColumnar(
         const keys = Object.keys(row);
         for (let k = 0; k < keys.length; k++) {
             const key = keys[k];
-            if (!columnIndexMap.has(key)) {
-                columnIndexMap.set(key, columns.length);
+            if (!seen.has(key)) {
+                seen.add(key);
                 columns.push(key);
-            }
-        }
-    }
-
-    const pkFields = entityInfo?.PrimaryKeys ?? [];
-    const primaryKeyColumnIndices: number[] = [];
-    for (const pk of pkFields) {
-        const idx = columnIndexMap.get(pk.Name);
-        if (idx !== undefined) {
-            primaryKeyColumnIndices.push(idx);
-        } else {
-            // Case-insensitive fallback if column casing differs (e.g. mapped code name)
-            const lowerPk = pk.Name.toLowerCase();
-            const foundIdx = columns.findIndex((c) => c.toLowerCase() === lowerPk);
-            if (foundIdx >= 0) {
-                primaryKeyColumnIndices.push(foundIdx);
             }
         }
     }
@@ -85,19 +108,13 @@ export function SerializeRowsColumnar(
         const tuple = new Array<unknown>(colCount);
         for (let c = 0; c < colCount; c++) {
             const col = columns[c];
-            if (!rowForJson || !(col in rowForJson) || rowForJson[col] === undefined) {
-                tuple[c] = COLUMNAR_OMITTED_SENTINEL;
-            } else {
-                tuple[c] = rowForJson[col];
-            }
+            // Read each present cell once. A missing or undefined field is omitted,
+            // while null, false, zero and the empty string are real values.
+            const value = rowForJson && col in rowForJson ? rowForJson[col] : undefined;
+            tuple[c] = value === undefined ? COLUMNAR_OMITTED_SENTINEL : value;
         }
         tuples[i] = tuple;
     }
 
-    return {
-        Columns: columns,
-        PrimaryKeyColumnIndices: primaryKeyColumnIndices,
-        RowsJSON: JSON.stringify(tuples),
-        EntityID: resolvedEntityId,
-    };
+    return { Columns: columns, RowsJSON: JSON.stringify(tuples) };
 }
