@@ -22,6 +22,8 @@ import {
   SeedSender,
   type InstalledEngine,
 } from './helpers/CommsDispatchHarness';
+import { CommunicationEngineBase, Message } from '@memberjunction/communication-types';
+import { ProcessedMessageServer } from '../BaseProvider';
 import { CommunicationSendService } from '../CommunicationSendService';
 import { CommunicationEngine } from '../Engine';
 
@@ -150,6 +152,32 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
       expect(JSON.parse(String(logs[0].CorrelationData))).toEqual({
         BatchID: 'batch-99',
         RecipientToken: 'tok-deferred-1',
+      });
+    });
+
+    it('persists CorrelationData during StartLog on the classic SendSingleMessage/SendMessages path', async () => {
+      const base = CommunicationEngineBase.Instance;
+      const run = await base.StartRun(users.CallerUser);
+      const msg = new Message();
+      msg.From = 'sender@example.test';
+      msg.To = 'classic@example.test';
+      msg.Subject = 'Classic';
+      msg.Body = 'Body';
+      msg.MessageType = {
+        ID: IDS.ProviderMessageType,
+        CommunicationProviderID: IDS.Provider,
+      } as never;
+      msg.CorrelationData = { CampaignID: 'classic-camp-1', Arm: 'A' };
+      const processed = new ProcessedMessageServer(msg);
+      processed.ProcessedSubject = 'Classic';
+      processed.ProcessedBody = 'Body';
+      processed.ProcessedHTMLBody = '';
+
+      const log = await base.StartLog(processed, run, users.CallerUser);
+      expect(log).toBeTruthy();
+      expect(JSON.parse(String(log.CorrelationData))).toEqual({
+        CampaignID: 'classic-camp-1',
+        Arm: 'A',
       });
     });
   });

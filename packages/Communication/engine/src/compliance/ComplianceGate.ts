@@ -111,7 +111,12 @@ export class ComplianceGate {
       principalsToEvaluate.push(ctx.Principal);
     }
     const owner = resolveAgentOwnerPrincipal(ctx);
-    if (owner) {
+    if (
+      owner &&
+      (!ctx.Principal ||
+        !UUIDsEqual(owner.EntityID, ctx.Principal.EntityID) ||
+        owner.RecordID !== ctx.Principal.RecordID)
+    ) {
       principalsToEvaluate.push(owner);
     }
 

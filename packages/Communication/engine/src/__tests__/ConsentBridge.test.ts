@@ -239,6 +239,33 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     );
     expect(directRes.Decision).toBe('Blocked');
     expect(directRes.Reason).toBe('ExternalOptOut');
+
+    // When an Agent endpoint's OwnerPrincipal matches ctx.Principal, EvaluateWithBridges deduplicates bridge evaluations
+    const samePrincipalAgentEp = SeedEndpoint(db, 'same-owner-agent@example.test', {
+      EndpointKind: 'Agent',
+      AgentProtocol: 'Email',
+      OwnerPrincipalEntityID: IDS.ContactsEntity,
+      OwnerPrincipalRecordID: 'rec-ext-blocked',
+    });
+    const dedupRes = await gate.EvaluateWithBridges(
+      {
+        Sender: senderRow as never,
+        SenderAncestors: [],
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-ext-blocked' },
+        Endpoint: samePrincipalAgentEp as never,
+        Preference: prefRow as never,
+        MessageClass: 'Marketing',
+        ChannelID: IDS.ChannelEmail,
+        Now: new Date('2026-11-12T00:00:00Z'),
+      },
+      { Suppressions: [] },
+      users.CallerUser,
+    );
+    expect(dedupRes.Decision).toBe('Blocked');
+    const bridgeADecisions = (dedupRes.AuditSnapshot.ExternalBridgeDecisions ?? []).filter(
+      (d) => d.BridgeKey === 'mock-external-bridge-a',
+    );
+    expect(bridgeADecisions).toHaveLength(1);
   });
 
   it('prevents infinite echo loops via OriginBridgeKey in SyncExternalConsent while still notifying peer bridges and enforcing recency', async () => {

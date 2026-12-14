@@ -282,6 +282,9 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
       log.CommunicationProviderMessageTypeID = processedMessage.MessageType.ID;
       log.MessageDate = new Date();
       log.Direction = 'Sending';
+      if (processedMessage.CorrelationData && Object.keys(processedMessage.CorrelationData).length > 0) {
+         log.CorrelationData = JSON.stringify(processedMessage.CorrelationData);
+      }
       // A message that carries a secret is logged without its body.
       const omitBody = processedMessage.ContainsSecrets === true;
       log.MessageContent = JSON.stringify({
