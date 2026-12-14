@@ -1145,4 +1145,57 @@ describe('@memberjunction/browser-extension-builder', () => {
             Scopes: ['openid', 'profile'],
         });
     });
+
+    it('does not replay a removed handoff after a rejected write', async () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        const source = builder['generateServiceWorkerBundle'](profile).replace(
+            "import './brand-config.js';",
+            ''
+        );
+        type Listener = (m: object, sender: object, reply: (r: object) => void) => void;
+        let receive!: Listener;
+        const sendMessage = vi.fn(async () => {});
+        let stored: object = {};
+        let fail = false;
+        const local = {
+            get: async () => stored,
+            set: async (v: object) => {
+                if (fail) throw new Error('quota');
+                stored = v;
+            },
+            remove: async () => {
+                stored = {};
+            },
+        };
+        const runtime = {
+            onMessage: {
+                addListener: (fn: Listener) => {
+                    receive = fn;
+                },
+            },
+            sendMessage,
+        };
+        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+        const send = (id: string) =>
+            new Promise<object>((resolve) =>
+                receive(
+                    {
+                        Type: 'MJ_EXT_HOST_SYNC',
+                        Payload: { ConversationID: id, RunPrivacyMode: 'Standard' },
+                    },
+                    {},
+                    resolve
+                )
+            );
+        await send('old');
+        await local.remove();
+        sendMessage.mockClear();
+        fail = true;
+        expect(await send('new')).toMatchObject({ Accepted: false });
+        expect(sendMessage).not.toHaveBeenCalled();
+    });
 });

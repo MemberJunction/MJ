@@ -4451,4 +4451,83 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             panel.ngOnDestroy();
         }
     });
+
+    it('does not redirect an agent click to a new tab during supervision', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const sendMessage = vi.fn(async () => ({ Success: false }));
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [{ id: 2, url: 'https://example.org/' }], sendMessage },
+        });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            panel['wireInProcessBrowserToolBridge']();
+            panel.ActiveTabId = 1;
+            panel.ActiveTabUrl = 'https://example.org/';
+            panel.SetPreActSupervisorHook(async () => {
+                panel.ActiveTabId = 2;
+                panel['tabActivatedEpoch']++;
+                return { Allow: true };
+            });
+            const done = new Promise<void>((resolve) =>
+                document.addEventListener('mj-ext-response', () => resolve(), { once: true })
+            );
+            document.dispatchEvent(
+                new CustomEvent('mj-ext-command', {
+                    detail: {
+                        RequestId: 'r',
+                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                        Payload: { CommandType: 'MJ_CS_CLICK_ELEMENT', CommandPayload: { Index: 1 } },
+                    },
+                })
+            );
+            await done;
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels reinjection retry during tabs.get', async () => {
+        const panel: ExtensionSidePanelRootComponent = Object.create(
+            ExtensionSidePanelRootComponent.prototype
+        );
+        const url = 'https://example.org/';
+        panel.ActiveTabId = 1;
+        panel.ActiveTabUrl = url;
+        let cancelled = false;
+        const sendMessage = vi
+            .fn()
+            .mockRejectedValueOnce(new Error('missing receiver'))
+            .mockResolvedValue({ Success: true });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                sendMessage,
+                get: async () => {
+                    cancelled = true;
+                    return { id: 1, url, active: true };
+                },
+            },
+            scripting: { executeScript: async () => [] },
+        });
+        try {
+            await panel['sendMessageToTab'](
+                1,
+                url,
+                'MJ_CS_CLICK_ELEMENT',
+                {},
+                { ExpectedTabId: 1, ExpectedUrl: url, IsCancelled: () => cancelled }
+            );
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
 });

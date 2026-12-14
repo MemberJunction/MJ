@@ -1762,5 +1762,62 @@ describe('@memberjunction/browser-extension-core', () => {
                 'keyUp',
             ]);
         });
+
+        it('cancels CDP mutation when MDM downgrades during mouse movement', async () => {
+            const channel = new LocalBrowserChannel();
+            const events: string[] = [];
+            const transport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(
+                    _id: number,
+                    _method: string,
+                    params?: Record<string, unknown>
+                ): Promise<T> => {
+                    const type = String(params?.['type']);
+                    events.push(type);
+                    if (type === 'mouseMoved') {
+                        channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                    }
+                    return {} as T;
+                },
+            };
+            channel.SetAdapter(
+                new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: transport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                })
+            );
+            const result = await channel.ApplyVerb('ClickElement', { x: 10, y: 10 }, 'user');
+            expect(events).toEqual(['mouseMoved']);
+            expect(result.Success).toBe(false);
+        });
+
+        it('rejects CDP navigation when the originating page has changed', async () => {
+            const methods: string[] = [];
+            const transport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(_id: number, method: string): Promise<T> => {
+                    methods.push(method);
+                    return {} as T;
+                },
+            };
+            const adapter = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: transport,
+                GetActiveTabId: async () => 1,
+                GetActiveTabMetadata: async () => ({ Url: 'https://example.org/two', Title: 'Two' }),
+                DebuggerIdleDetachMs: 0,
+            });
+            const result = await adapter.Navigate('https://example.org/destination', {
+                ExpectedTabId: 1,
+                ExpectedUrl: 'https://example.org/one',
+            });
+            expect(methods).not.toContain('Page.navigate');
+            expect(result.ErrorCode).toBe('operation_superseded');
+        });
     });
 });
