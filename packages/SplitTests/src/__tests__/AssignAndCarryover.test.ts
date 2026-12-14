@@ -1404,7 +1404,33 @@ describe('visitor stickiness after promotion', () => {
     expect(returning.WasExisting).toBe(true);
     expect(returning.AssignmentID).toBe(promoted.AssignmentID);
     expect(returning.VariantKey).toBe('challenger');
+    expect(returning.SubjectKey).toBe(`v:${visitorId.toLowerCase()}`);
+    expect(returning.SubjectKey).not.toContain('contact-sticky-promo-2');
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+
+    // EvaluateWithSurfaceAdapter must pass the masked visitor SubjectKey in SplitTestAssignmentSummary
+    const pagesAdapter = new PagesSurfaceAdapter();
+    let capturedSummarySubjectKey: string | undefined;
+    const observingAdapter: typeof pagesAdapter = {
+      SurfaceKind: pagesAdapter.SurfaceKind,
+      AdapterName: pagesAdapter.AdapterName,
+      ResolveSubject: (c) => pagesAdapter.ResolveSubject(c),
+      ExtractCarryoverToken: (c) => pagesAdapter.ExtractCarryoverToken(c),
+      ApplyVariant: (c, summary) => {
+        capturedSummarySubjectKey = summary.SubjectKey;
+        return pagesAdapter.ApplyVariant(c, summary);
+      },
+      BuildExposureMetadata: (c, summary) => pagesAdapter.BuildExposureMetadata(c, summary),
+    };
+    const adapterEval = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      observingAdapter,
+      { PageID: 'page-promo-privacy', VisitorID: visitorId },
+      { SplitTestID: created.SplitTestID },
+      opts,
+    );
+    expect(adapterEval.Assignment.SubjectKey).toBe(`v:${visitorId.toLowerCase()}`);
+    expect(capturedSummarySubjectKey).toBe(`v:${visitorId.toLowerCase()}`);
+    expect(JSON.stringify(adapterEval.ExposureMetadata)).not.toContain('contact-sticky-promo-2');
 
     // A conversion event bearing only VisitorID must attribute to exactly one variant (challenger = 1, control = 0)
     provider.InsertRow('MJ: Engagement Events', {
@@ -1443,6 +1469,8 @@ describe('visitor stickiness after promotion', () => {
     expect(afterKill.LifecycleOverridden).toBe(true);
     expect(afterKill.VariantKey).toBe('control');
     expect(afterKill.PersistedVariantKey).toBe('challenger');
+    expect(afterKill.SubjectKey).toBe(`v:${visitorId.toLowerCase()}`);
+    expect(afterKill.SubjectKey).not.toContain('contact-sticky-promo-2');
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
   });
 });

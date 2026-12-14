@@ -416,7 +416,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const ctx = await this.loadAssignContext(rv, splitTest, normalizedSubject, subjectKey, options);
 
     if (ctx.ExistingAssignment) {
-      return this.handleExistingAssignment(splitTest, ctx.ExistingAssignment, ctx, normalizedInput, options);
+      return this.handleExistingAssignment(
+        splitTest,
+        ctx.ExistingAssignment,
+        ctx,
+        normalizedInput,
+        subjectKey,
+        options,
+      );
     }
     if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
       return this.handleNonRunningNewSubject(
@@ -1731,12 +1738,18 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     existing: MJSplitTestAssignmentEntity,
     ctx: AssignContext,
     input: AssignSubjectInput,
+    requestedSubjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<AssignSubjectResult> {
     const existingVariant = ctx.VariantsById.Get(existing.SplitTestVariantID);
     if (!existingVariant) {
       throw new Error(`Existing assignment '${existing.ID}' references missing variant '${existing.SplitTestVariantID}'.`);
     }
+    // Never leak a promoted principal's EntityID/RecordID back to an anonymous Visitor caller.
+    const responseSubjectKey =
+      input.Subject.SubjectKind === 'Visitor' && existing.SubjectKind !== 'Visitor'
+        ? requestedSubjectKey
+        : existing.SubjectKey;
     const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
     if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
       const keepHoldout = existingVariant.IsHoldout && !ctx.LifecyclePolicy.ReleaseHoldoutToEffectiveVariant;
@@ -1748,6 +1761,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         PersistedVariant: existingVariant,
         AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
         CarryoverTokenStatus: carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided',
+        SubjectKeyOverride: responseSubjectKey,
         Options: options,
       });
     }
@@ -1764,6 +1778,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       PersistedVariant: existingVariant,
       AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
       CarryoverTokenStatus: carryoverAttempted ? 'IgnoredSticky' : 'NotProvided',
+      SubjectKeyOverride: responseSubjectKey,
       Options: options,
     });
   }
@@ -2602,6 +2617,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       PersistedVariant: MJSplitTestVariantEntity;
       AllowCarryoverToken: boolean;
       CarryoverTokenStatus: CarryoverTokenResolutionStatus;
+      SubjectKeyOverride?: string;
       Options: SplitTestExecutionOptions;
     },
   ): AssignSubjectResult {
@@ -2639,7 +2655,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       VariantName: variant.Name,
       IsControl: variant.IsControl,
       IsHoldout: variant.IsHoldout,
-      SubjectKey: assignment.SubjectKey,
+      SubjectKey: meta.SubjectKeyOverride ?? assignment.SubjectKey,
       AssignmentSource: assignment.AssignmentSource,
       PromotedFromVisitorID: assignment.PromotedFromVisitorID ?? null,
       WasExisting: meta.WasExisting,

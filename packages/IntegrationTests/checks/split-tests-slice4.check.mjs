@@ -300,6 +300,7 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(returningAfterPromotion.WasExisting, true);
     assert.equal(returningAfterPromotion.AssignmentID, promoted.AssignmentID);
     assert.equal(returningAfterPromotion.VariantID, anonAssign.VariantID);
+    assert.equal(returningAfterPromotion.SubjectKey, `v:${anonVisitorId.toLowerCase()}`);
     record('visitor-promotion-preserves-variant-and-promoted-from-id');
 
     // 4. Record human exposures, inject IsMachineEvent = 1 bot conversions, and trigger guardrail kill-switch
