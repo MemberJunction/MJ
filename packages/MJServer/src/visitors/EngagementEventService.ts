@@ -15,6 +15,7 @@
  * @module @memberjunction/server/visitors
  */
 
+import crypto from 'node:crypto';
 import {
     LogError,
     RunView,
@@ -398,6 +399,34 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
         provider !== null &&
         'RunView' in provider &&
         typeof provider.RunView === 'function'
+    );
+}
+
+interface DirectSqlInsertProvider {
+    ConfigData?: { MJCoreSchemaName?: string };
+    QuoteSchemaAndView(schemaName: string, objectName: string): string;
+    QuoteIdentifier(name: string): string;
+    BuildParameterPlaceholder(index: number): string;
+    ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        parameters?: unknown[],
+        options?: { isMutation?: boolean },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
+}
+
+function hasDirectSqlInsertProvider(provider: IMetadataProvider): provider is IMetadataProvider & DirectSqlInsertProvider {
+    return (
+        typeof provider === 'object' &&
+        provider !== null &&
+        'ExecuteSQL' in provider &&
+        typeof provider.ExecuteSQL === 'function' &&
+        'QuoteSchemaAndView' in provider &&
+        typeof provider.QuoteSchemaAndView === 'function' &&
+        'QuoteIdentifier' in provider &&
+        typeof provider.QuoteIdentifier === 'function' &&
+        'BuildParameterPlaceholder' in provider &&
+        typeof provider.BuildParameterPlaceholder === 'function'
     );
 }
 
@@ -1054,6 +1083,21 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         entity.Properties = event.Properties;
         entity.OccurredAt = new Date(event.OccurredAt);
 
+        // MJ: Engagement Events intentionally disables AllowCreateAPI (and TrackRecordChanges)
+        // to block direct client GraphQL mutations while allowing high-throughput server-side
+        // WorkQueue ingestion via dialect-neutral parameterized ExecuteSQL after BaseEntity validation.
+        if (entity.EntityInfo?.AllowCreateAPI === false && hasDirectSqlInsertProvider(provider)) {
+            if (typeof entity.Validate === 'function') {
+                const validation = entity.Validate();
+                if (!validation.Success) {
+                    const details = validation.Errors.map((e) => e.Message).join('; ') || 'validation failed';
+                    LogError(`[EngagementEventService] Validation failed for EngagementEvent '${event.EventType}': ${details}`);
+                    return null;
+                }
+            }
+            return this.insertEngagementEventDirect(entity, provider, contextUser);
+        }
+
         const saved = await entity.Save();
         if (!saved) {
             LogError(
@@ -1064,6 +1108,50 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             return null;
         }
         return entity.ID;
+    }
+
+    private async insertEngagementEventDirect(
+        entity: MJEngagementEventEntity,
+        provider: IMetadataProvider & DirectSqlInsertProvider,
+        contextUser: UserInfo,
+    ): Promise<string | null> {
+        const recordId = entity.ID?.trim() || crypto.randomUUID();
+        const schema = entity.EntityInfo?.SchemaName || provider.ConfigData?.MJCoreSchemaName || '__mj';
+        const baseTable = entity.EntityInfo?.BaseTable || 'EngagementEvent';
+        const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
+        const columns: ReadonlyArray<[string, string | boolean | Date | null]> = [
+            ['ID', recordId],
+            ['VisitorID', entity.VisitorID ?? null],
+            ['PrincipalEntityID', entity.PrincipalEntityID ?? null],
+            ['PrincipalRecordID', entity.PrincipalRecordID ?? null],
+            ['EventType', entity.EventType],
+            ['Channel', entity.Channel],
+            ['SourceEntityID', entity.SourceEntityID ?? null],
+            ['SourceRecordID', entity.SourceRecordID ?? null],
+            ['SplitTestID', entity.SplitTestID ?? null],
+            ['SplitTestVariantID', entity.SplitTestVariantID ?? null],
+            ['CampaignCode', entity.CampaignCode ?? null],
+            ['UTMSource', entity.UTMSource ?? null],
+            ['UTMMedium', entity.UTMMedium ?? null],
+            ['UTMCampaign', entity.UTMCampaign ?? null],
+            ['UTMTerm', entity.UTMTerm ?? null],
+            ['UTMContent', entity.UTMContent ?? null],
+            ['ClickID', entity.ClickID ?? null],
+            ['ReferrerHost', entity.ReferrerHost ?? null],
+            ['PageURL', entity.PageURL ?? null],
+            ['SessionID', entity.SessionID ?? null],
+            ['IsMachineEvent', Boolean(entity.IsMachineEvent)],
+            ['Properties', entity.Properties ?? null],
+            ['OccurredAt', entity.OccurredAt instanceof Date ? entity.OccurredAt : new Date(entity.OccurredAt)],
+        ];
+
+        const colSql = columns.map(([name]) => provider.QuoteIdentifier(name)).join(', ');
+        const placeholders = columns.map((_, idx) => provider.BuildParameterPlaceholder(idx)).join(', ');
+        const params = columns.map(([, value]) => value);
+        const sql = `INSERT INTO ${tableRef} (${colSql}) VALUES (${placeholders})`;
+
+        await provider.ExecuteSQL(sql, params, { isMutation: true }, contextUser);
+        return recordId;
     }
 
     private async loadJurisdictionCodesForVisitors(

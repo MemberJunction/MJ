@@ -580,4 +580,178 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(batchResult.PersistedCount).toBe(0);
         expect(batchResult.SkippedConsentOrErasedCount).toBe(1);
     });
+
+    it('persists MJ: Engagement Events via dialect-neutral ExecuteSQL when AllowCreateAPI is false (production metadata configuration)', async () => {
+        const persistedRows: MemoryRow[] = [];
+        const eventsEntityInfo = new EntityInfo({
+            ID: '30000000-0000-0000-0000-000000000002',
+            Name: 'MJ: Engagement Events',
+            SchemaName: '__mj',
+            BaseTable: 'EngagementEvent',
+            AllowCreateAPI: false,
+            EntityFields: [],
+        });
+        const tables = new Map<string, MemoryRow[]>([
+            ['MJ: Visitors', []],
+            ['MJ: Engagement Events', persistedRows],
+            ['MJ: Jurisdictions', []],
+        ]);
+        const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
+        const executeSQL = vi.fn(async (sql: string, params?: unknown[]) => {
+            expect(sql).toContain('INSERT INTO [__mj].[EngagementEvent]');
+            expect(sql).toContain('@p0');
+            expect(params).toBeDefined();
+            const id = String(params?.[0] ?? crypto.randomUUID());
+            persistedRows.push({
+                ID: id,
+                EventType: String(params?.[4] ?? 'Page View'),
+                Channel: String(params?.[5] ?? 'Web'),
+                PageURL: params?.[18] ?? null,
+                IsMachineEvent: Boolean(params?.[20]),
+            });
+            return [];
+        });
+
+        const serverProvider = {
+            Entities: [eventsEntityInfo],
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            QuoteSchemaAndView: (schema: string, table: string) => `[${schema}].[${table}]`,
+            QuoteIdentifier: (col: string) => `[${col}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            ExecuteSQL: executeSQL,
+            EntityByName(name: string): EntityInfo | undefined {
+                return name.trim().toLowerCase() === 'mj: engagement events' ? eventsEntityInfo : undefined;
+            },
+            async GetEntityObject<T>(entityName: string): Promise<T> {
+                const state: MemoryRow = { ID: '' };
+                const host: Record<string, unknown> = {
+                    EntityInfo: eventsEntityInfo,
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        if (!state.ID) state.ID = crypto.randomUUID();
+                    },
+                    Validate: () => ({ Success: true, Errors: [] }),
+                    Save: async () => {
+                        host.LatestResult = { CompleteMessage: `Create API is disabled for ${entityName}` };
+                        return false;
+                    },
+                };
+                return new Proxy(host, {
+                    get: (target, prop: string) => (prop in target ? target[prop] : state[prop] ?? null),
+                    set: (target, prop: string, value: unknown) => {
+                        if (prop in target) target[prop] = value;
+                        else state[prop] = value;
+                        return true;
+                    },
+                }) as T;
+            },
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const rows = (tables.get(params.EntityName) ?? []).filter((r) => evaluateFilter(r, params.ExtraFilter));
+                return {
+                    Success: true,
+                    Results: rows.map((r) => ({ ...r }) as T),
+                    UserViewRunID: '',
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            },
+            async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+                return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
+            },
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const result = await EngagementEventService.Instance.ProcessIngestBatch(
+            [
+                {
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: null,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/telemetry',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: '2026-12-12T12:00:00.000Z',
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: false,
+                },
+            ],
+            user,
+            serverProvider,
+        );
+
+        expect(result.ErrorCount).toBe(0);
+        expect(result.PersistedCount).toBe(1);
+        expect(result.PersistedEventIDs).toHaveLength(1);
+        expect(executeSQL).toHaveBeenCalledTimes(1);
+        expect(persistedRows).toHaveLength(1);
+
+        // Verify PostgreSQL dialect quoting & $1 placeholders work identically
+        const pgExecuteSQL = vi.fn(async (sql: string, params?: unknown[]) => {
+            expect(sql).toContain('INSERT INTO "__mj"."EngagementEvent" ("ID",');
+            expect(sql).toContain('$1');
+            expect(params).toBeDefined();
+            return [];
+        });
+        const pgProvider = {
+            ...serverProvider,
+            QuoteSchemaAndView: (schema: string, table: string) => `"${schema}"."${table}"`,
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            ExecuteSQL: pgExecuteSQL,
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const pgResult = await EngagementEventService.Instance.ProcessIngestBatch(
+            [
+                {
+                    EventType: 'Page CTA',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: null,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/pg-telemetry',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: '2026-12-12T12:05:00.000Z',
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: false,
+                },
+            ],
+            user,
+            pgProvider,
+        );
+        expect(pgResult.ErrorCount).toBe(0);
+        expect(pgResult.PersistedCount).toBe(1);
+        expect(pgExecuteSQL).toHaveBeenCalledTimes(1);
+    });
 });
