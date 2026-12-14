@@ -2026,7 +2026,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private sessionHydrationSeq = 0;
   private handoffMetadataSeq = 0;
   private conversationLoadSeq = 0;
-  private inFlightConversationLoad: { ConversationID: string; Seq: number } | null = null;
+  private inFlightConversationLoad: { AuthSeq: number; ConversationID: string; Seq: number } | null = null;
   private loadedConversationKey: string | null = null;
   private managedPolicyLoadSeq = 0;
   private readonly defaultExposureMode: RealtimeChannelExposure = 'state';
@@ -3585,7 +3585,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.IsNewConversation = false;
     this.conversationLoadSeq += 1;
     this.inFlightConversationLoad = null;
-    this.loadedConversationKey = `${event.conversation.ID.toLowerCase()}:${this.conversationLoadSeq}`;
+    this.loadedConversationKey = this.buildConversationLoadKey(
+      this.sessionHydrationSeq,
+      this.conversationLoadSeq,
+      event.conversation.ID
+    );
     this.cdr.markForCheck();
   }
 
@@ -4735,6 +4739,74 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
+  private buildConversationLoadKey(authSeq: number, convSeq: number, conversationId: string): string {
+    return `${authSeq}:${convSeq}:${conversationId.toLowerCase()}`;
+  }
+
+  private isSameConversationLoadInFlight(
+    authSeq: number,
+    convSeq: number,
+    conversationId: string
+  ): boolean {
+    return (
+      this.inFlightConversationLoad !== null &&
+      this.inFlightConversationLoad.AuthSeq === authSeq &&
+      this.inFlightConversationLoad.Seq === convSeq &&
+      UUIDsEqual(this.inFlightConversationLoad.ConversationID, conversationId)
+    );
+  }
+
+  private clearInFlightConversationLoadIfMatch(
+    authSeq: number,
+    convSeq: number,
+    conversationId: string
+  ): void {
+    if (this.isSameConversationLoadInFlight(authSeq, convSeq, conversationId)) {
+      this.inFlightConversationLoad = null;
+    }
+  }
+
+  private async loadProviderConversation(
+    conversationId: string,
+    authSeq: number,
+    convSeq: number
+  ): Promise<void> {
+    const isStale = (): boolean =>
+      authSeq !== this.sessionHydrationSeq ||
+      convSeq !== this.conversationLoadSeq ||
+      !this.ActiveConversationId ||
+      !UUIDsEqual(this.ActiveConversationId, conversationId);
+
+    if (isStale()) {
+      return;
+    }
+
+    this.inFlightConversationLoad = {
+      AuthSeq: authSeq,
+      ConversationID: conversationId,
+      Seq: convSeq,
+    };
+    try {
+      const ok = await ConversationEngine.Instance.Config(true);
+      if (!ok || isStale()) {
+        return;
+      }
+      const found = ConversationEngine.Instance.Conversations.find((c) =>
+        UUIDsEqual(c.ID, conversationId)
+      );
+      if (found) {
+        this.ActiveConversation = found;
+        this.ActiveConversationName = found.Name;
+        this.loadedConversationKey = this.buildConversationLoadKey(authSeq, convSeq, conversationId);
+      }
+      this.cdr.markForCheck();
+    } catch {
+      // Keep loadedConversationKey unset on failure so subsequent retries can reload
+    } finally {
+      this.clearInFlightConversationLoadIfMatch(authSeq, convSeq, conversationId);
+    }
+  }
+
   private setActiveConversationSelection(conversationId: string | null): boolean {
     const normalized = conversationId?.trim() || null;
     if (!normalized) {
@@ -4823,33 +4895,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const targetConvId = p.ConversationID;
       const convChanged = this.setActiveConversationSelection(targetConvId);
       const convSeq = this.conversationLoadSeq;
-      const expectedKey = `${targetConvId.toLowerCase()}:${convSeq}`;
-      const alreadyLoadingSame =
-        this.inFlightConversationLoad !== null &&
-        this.inFlightConversationLoad.Seq === convSeq &&
-        UUIDsEqual(this.inFlightConversationLoad.ConversationID, targetConvId);
+      const expectedKey = this.buildConversationLoadKey(authSeq, convSeq, targetConvId);
+      const alreadyLoadingSame = this.isSameConversationLoadInFlight(authSeq, convSeq, targetConvId);
       const alreadyLoadedSame = this.loadedConversationKey === expectedKey;
 
       if (this.IsProviderReady) {
-        if (convChanged || (!this.ActiveConversation && !alreadyLoadingSame)) {
-          void ConversationEngine.Instance.Config(true).then(() => {
-            if (
-              authSeq !== this.sessionHydrationSeq ||
-              convSeq !== this.conversationLoadSeq ||
-              !UUIDsEqual(this.ActiveConversationId, targetConvId)
-            ) {
-              return;
-            }
-            const found = ConversationEngine.Instance.Conversations.find((c) =>
-              UUIDsEqual(c.ID, targetConvId)
-            );
-            if (found) {
-              this.ActiveConversation = found;
-              this.ActiveConversationName = found.Name;
-              this.loadedConversationKey = expectedKey;
-            }
-            this.cdr.markForCheck();
-          });
+        if (!alreadyLoadingSame && !alreadyLoadedSame && (convChanged || !this.ActiveConversation)) {
+          void this.loadProviderConversation(targetConvId, authSeq, convSeq);
         }
       } else if (this.IsSignedIn && !alreadyLoadingSame && !alreadyLoadedSame) {
         void this.loadLightweightConversationMessages(targetConvId, authSeq, convSeq).then(() => {
@@ -5280,11 +5332,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (!this.IsProviderReady && this.ActiveConversationId) {
         const convIdToLoad = this.ActiveConversationId;
         const convSeqToLoad = this.conversationLoadSeq;
-        const expectedKey = `${convIdToLoad.toLowerCase()}:${convSeqToLoad}`;
-        const alreadyLoadingSame =
-          this.inFlightConversationLoad !== null &&
-          this.inFlightConversationLoad.Seq === convSeqToLoad &&
-          UUIDsEqual(this.inFlightConversationLoad.ConversationID, convIdToLoad);
+        const expectedKey = this.buildConversationLoadKey(hydrationSeq, convSeqToLoad, convIdToLoad);
+        const alreadyLoadingSame = this.isSameConversationLoadInFlight(
+          hydrationSeq,
+          convSeqToLoad,
+          convIdToLoad
+        );
         if (!alreadyLoadingSame && this.loadedConversationKey !== expectedKey) {
           await this.loadLightweightConversationMessages(convIdToLoad, hydrationSeq, convSeqToLoad);
         }
@@ -5370,7 +5423,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.ActiveConversation = existing;
           this.ActiveConversationName = existing.Name;
           this.IsNewConversation = false;
-          this.loadedConversationKey = `${targetConvId.toLowerCase()}:${convSeq}`;
+          this.loadedConversationKey = this.buildConversationLoadKey(
+            hydrationSeq,
+            convSeq,
+            targetConvId
+          );
         }
       }
 
@@ -5680,7 +5737,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    this.inFlightConversationLoad = { ConversationID: conversationId, Seq: conversationSeq };
+    this.inFlightConversationLoad = {
+      AuthSeq: hydrationSeq,
+      ConversationID: conversationId,
+      Seq: conversationSeq,
+    };
     const safeId = conversationId.replace(/'/g, "''");
     try {
       const res = await this.runViewsViaGraphQL(
@@ -5695,28 +5756,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ],
         hydrationSeq
       );
-      if (!res || isStale()) {
+      if (!res || !res[0]?.Success || !res[1]?.Success || isStale()) {
         return;
       }
-      const convRow = res[0]?.Results?.[0];
+      const convRow = res[0].Results?.[0];
       if (convRow?.['Name']) {
         this.ActiveConversationName = String(convRow['Name']);
       }
-      const details = res[1]?.Results ?? [];
+      const details = res[1].Results ?? [];
       this.SyncedLightweightMessages = details.map((d, idx) => ({
         ID: String(d['ID'] ?? `msg-${idx}`),
         Role: String(d['Role'] ?? 'AI'),
         Message: String(d['Message'] ?? ''),
       }));
-      this.loadedConversationKey = `${conversationId.toLowerCase()}:${conversationSeq}`;
+      this.loadedConversationKey = this.buildConversationLoadKey(
+        hydrationSeq,
+        conversationSeq,
+        conversationId
+      );
     } finally {
-      if (
-        this.inFlightConversationLoad &&
-        this.inFlightConversationLoad.Seq === conversationSeq &&
-        UUIDsEqual(this.inFlightConversationLoad.ConversationID, conversationId)
-      ) {
-        this.inFlightConversationLoad = null;
-      }
+      this.clearInFlightConversationLoadIfMatch(hydrationSeq, conversationSeq, conversationId);
     }
   }
 

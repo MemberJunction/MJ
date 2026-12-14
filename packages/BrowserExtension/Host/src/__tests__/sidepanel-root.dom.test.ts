@@ -3905,7 +3905,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
             failFirstLoad = false;
             await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-a' });
-            await vi.waitFor(() => expect(convAFetchCount).toBe(2));
+            await vi.waitFor(() => expect(panel.SyncedLightweightMessages).toHaveLength(1));
+            expect(convAFetchCount).toBe(2);
             expect(panel.SyncedLightweightMessages[0].Message).toBe('Msg 2');
 
             // 2. Reauthentication with token-2 on the SAME conv-a must reload under new auth generation
