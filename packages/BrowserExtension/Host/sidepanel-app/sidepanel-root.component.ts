@@ -2024,11 +2024,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private playbookRunner: GuidedPlaybookRunner | null = null;
   private playbookExecutionSeq = 0;
   private pendingPlaybookStepKey: string | null = null;
+  private hasTemporarySnapshotInvalidation = false;
+  private expectedPlaybookNavigation: {
+    PlaybookId: string;
+    TabId: number | null;
+    DestinationUrl: string | null;
+  } | null = null;
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
+  private manualAuthSessionSeq = 0;
+  private signOutEpoch = 0;
   private handoffMetadataSeq = 0;
+  private unversionedHandoffSeq = 0;
   private lastCommittedHandoffGeneration = 0;
+  private readonly rolledBackHandoffGenerations = new Set<number>();
   private suppressedExpiredAuthToken: string | null = null;
   private conversationLoadSeq = 0;
   private inFlightConversationLoad: { AuthSeq: number; ConversationID: string; Seq: number } | null = null;
@@ -2760,6 +2770,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     const claims = this.decodeJwtClaims(token);
+    this.manualAuthSessionSeq += 1;
     this.sessionHydrationSeq += 1;
     await this.applyAuthenticatedSession({
       Provider: 'Bearer Token',
@@ -2793,10 +2804,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.AuthDrawerOpen = true;
     this.activeScanSeq += 1;
     this.authDiscoverySeq += 1;
+    this.signOutEpoch += 1;
+    this.manualAuthSessionSeq += 1;
     this.sessionHydrationSeq += 1;
     this.handoffMetadataSeq += 1;
+    this.unversionedHandoffSeq += 1;
     this.policyChangeEpoch += 1;
+    this.hasTemporarySnapshotInvalidation = false;
+    this.expectedPlaybookNavigation = null;
     this.invalidatePendingPlaybookExecutions();
+    DomainPolicyPreferencesStore.Instance.InvalidateSession();
     this.tabActivatedEpoch += 1;
     this.pageNavigationEpoch += 1;
     this.domainPreferenceWriteSeqByField.Exposure += 1;
@@ -3379,7 +3396,36 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
   }
 
-  private clearPagePerceptionState(options?: { keepDomainHostname?: boolean }): void {
+  private isExpectedPlaybookNavigation(tabId: number | null, url: string | null): boolean {
+    if (!this.expectedPlaybookNavigation || !this.SelectedPlaybook) {
+      return false;
+    }
+    if (this.expectedPlaybookNavigation.PlaybookId !== this.SelectedPlaybook.Id) {
+      return false;
+    }
+    if (
+      this.expectedPlaybookNavigation.TabId !== null &&
+      tabId !== null &&
+      this.expectedPlaybookNavigation.TabId !== tabId
+    ) {
+      return false;
+    }
+    const normalizedUrl = this.normalizeUrlForNavigation(url);
+    if (
+      this.expectedPlaybookNavigation.DestinationUrl !== null &&
+      normalizedUrl !== null &&
+      this.expectedPlaybookNavigation.DestinationUrl !== normalizedUrl
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private clearPagePerceptionState(options?: {
+    keepDomainHostname?: boolean;
+    temporarySnapshotOnly?: boolean;
+    channelReadSeq?: number;
+  }): void {
     this.pageNavigationEpoch += 1;
     this.PageSnapshot = null;
     this.PageDossier = null;
@@ -3388,9 +3434,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.committedSnapshotUrl = null;
     this.ActiveTabUrl = '';
     this.ActiveHostLabel = 'Ready';
+    this.hasTemporarySnapshotInvalidation = Boolean(
+      options?.keepDomainHostname && options?.temporarySnapshotOnly
+    );
     if (!options?.keepDomainHostname) {
       this.activeDomainHostname = null;
       this.resetDomainRequestedPreferences(null);
+      this.expectedPlaybookNavigation = null;
       this.invalidatePendingPlaybookExecutions();
       this.ContextualQuickActions = [];
       this.AvailablePlaybooks = [];
@@ -3399,14 +3449,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.ElementSearchQuery = '';
       this.ElementRoleFilter = 'all';
     }
-    this.browserChannel.ClearPageSnapshot();
+    this.browserChannel.ClearPageSnapshot(
+      options?.temporarySnapshotOnly && options.channelReadSeq !== undefined
+        ? { SourceReadSeq: options.channelReadSeq }
+        : undefined
+    );
   }
 
   private isScanStaleOrPaused(scanSeq: number): boolean {
     return scanSeq !== this.activeScanSeq || this.isPerceptionSuppressed();
   }
 
-  private async readActiveTabPageSnapshot(scanSeq: number): Promise<{
+  private async readActiveTabPageSnapshot(
+    scanSeq: number,
+    options?: { channelReadSeq?: number }
+  ): Promise<{
     Status: 'ok';
     Snapshot: BrowserPageStateSnapshot;
     IsNavigation: boolean;
@@ -3447,7 +3504,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabId = tabTarget.TabId;
     this.activeDomainHostname = nextTabHostname;
     if (isNavBeforeRead) {
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      const expectedBeforeRead =
+        !tabChangedBeforeRead && this.isExpectedPlaybookNavigation(tabTarget.TabId, nextTabUrl);
+      if (
+        !expectedBeforeRead &&
+        this.SelectedPlaybook !== null &&
+        (this.ActivePlaybookStepIndex > 0 || this.pendingPlaybookStepKey !== null)
+      ) {
+        this.invalidatePendingPlaybookExecutions();
+        this.expectedPlaybookNavigation = null;
+        this.ActivePlaybookStepIndex = 0;
+      }
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        temporarySnapshotOnly: true,
+        channelReadSeq: options?.channelReadSeq,
+      });
     }
 
     if (hostChanged) {
@@ -3474,6 +3546,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return { Status: 'superseded' };
     }
     if (this.isPerceptionSuppressed()) {
+      this.hasTemporarySnapshotInvalidation = false;
       return { Status: 'suppressed' };
     }
 
@@ -3496,9 +3569,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const isNavigation = isNavBeforeRead || snapHostChanged || snapUrlChanged || snapTabChanged;
 
     if (isNavigation) {
-      this.clearPagePerceptionState({ keepDomainHostname: true });
+      const expectedAfterRead =
+        !snapTabChanged && this.isExpectedPlaybookNavigation(tabResult.TabId, snap.Url);
+      if (
+        !expectedAfterRead &&
+        this.SelectedPlaybook !== null &&
+        (this.ActivePlaybookStepIndex > 0 || this.pendingPlaybookStepKey !== null)
+      ) {
+        this.invalidatePendingPlaybookExecutions();
+        this.expectedPlaybookNavigation = null;
+        this.ActivePlaybookStepIndex = 0;
+      }
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        temporarySnapshotOnly: true,
+        channelReadSeq: options?.channelReadSeq,
+      });
     }
     // Commit tab identity and snapshot together only after sequence & perception checks pass
+    this.hasTemporarySnapshotInvalidation = false;
     this.ActiveTabId = tabResult.TabId;
     this.committedSnapshotTabId = tabResult.TabId;
     this.committedSnapshotUrl = snapNormalizedUrl ?? nextTabUrl ?? null;
@@ -3516,7 +3605,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     }
 
-    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
+    await this.browserChannel.UpdatePageSnapshot(
+      snap,
+      isNavigation,
+      options?.channelReadSeq !== undefined ? { SourceReadSeq: options.channelReadSeq } : undefined
+    );
     if (scanSeq !== this.activeScanSeq) {
       return { Status: 'superseded' };
     }
@@ -3831,6 +3924,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public SelectPlaybook(playbook: BrowserPlaybookDefinition): void {
+    this.expectedPlaybookNavigation = null;
     this.invalidatePendingPlaybookExecutions();
     this.SelectedPlaybook = playbook;
     this.ActivePlaybookStepIndex = 0;
@@ -3885,6 +3979,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         EnterpriseCeiling: this.SupportPermissionCeiling,
         ApprovedByUser: true,
       }).Allowed;
+
+    const expectedNavDestUrl = isNavigateStep
+      ? this.normalizeUrlForNavigation((step.NavigateUrl ?? playbook.StartUrl ?? '').trim() || null)
+      : null;
+    if (isNavigateStep) {
+      this.expectedPlaybookNavigation = {
+        PlaybookId: playbook.Id,
+        TabId: expectedTabId,
+        DestinationUrl: expectedNavDestUrl,
+      };
+    }
 
     const intentionalNavGuard = isNavigateStep
       ? this.createIntentionalNavigationGuard({
@@ -4007,12 +4112,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
 
       if (!isExecutionValid()) {
+        if (isNavigateStep && this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
+          this.expectedPlaybookNavigation = null;
+        }
         return;
       }
       if (!receipt.Success) {
+        if (isNavigateStep && this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
+          this.expectedPlaybookNavigation = null;
+        }
         this.showToast(receipt.Error || 'Step blocked by permission policy.');
         this.cdr.markForCheck();
         return;
+      }
+      if (!isNavigateStep && this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
+        this.expectedPlaybookNavigation = null;
       }
       if (this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1) {
         this.ActivePlaybookStepIndex += 1;
@@ -4219,7 +4333,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
-      GetPageState: async () => {
+      GetPageState: async (readOpts) => {
         const scanSeq = ++this.activeScanSeq;
         if (this.isPerceptionSuppressed()) {
           return {
@@ -4233,7 +4347,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             EscalatedToDebugger: false,
           };
         }
-        const outcome = await this.readActiveTabPageSnapshot(scanSeq);
+        const outcome = await this.readActiveTabPageSnapshot(scanSeq, {
+          channelReadSeq: readOpts?.ChannelReadSeq,
+        });
         if (outcome.Status === 'ok') {
           this.rebuildAgentAppContext();
           this.cdr.markForCheck();
@@ -4999,8 +5115,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private refreshContextualQuickActionsAndPlaybooks(): void {
-    if (this.isPerceptionSuppressed() || (!this.PageSnapshot && !this.ActiveTabUrl)) {
+    if (this.isPerceptionSuppressed()) {
+      this.hasTemporarySnapshotInvalidation = false;
+      this.expectedPlaybookNavigation = null;
+      this.invalidatePendingPlaybookExecutions();
       this.ContextualQuickActions = [];
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      return;
+    }
+    if (!this.PageSnapshot && !this.ActiveTabUrl) {
+      this.ContextualQuickActions = [];
+      if (this.hasTemporarySnapshotInvalidation) {
+        return;
+      }
       this.AvailablePlaybooks = [];
       this.SelectedPlaybook = null;
       this.ActivePlaybookStepIndex = 0;
@@ -5092,17 +5221,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       return true;
     });
+    const preserveAcrossExpectedNav =
+      this.SelectedPlaybook !== null &&
+      !matchingPlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id) &&
+      this.isExpectedPlaybookNavigation(this.ActiveTabId, this.ActiveTabUrl);
+    const effectivePlaybooks = preserveAcrossExpectedNav
+      ? [this.SelectedPlaybook!, ...matchingPlaybooks]
+      : matchingPlaybooks;
 
-    this.AvailablePlaybooks = matchingPlaybooks;
-    if (matchingPlaybooks.length === 0) {
+    this.AvailablePlaybooks = effectivePlaybooks;
+    if (effectivePlaybooks.length === 0) {
       if (this.SelectedPlaybook !== null) {
         this.invalidatePendingPlaybookExecutions();
       }
+      this.expectedPlaybookNavigation = null;
       this.SelectedPlaybook = null;
       this.ActivePlaybookStepIndex = 0;
-    } else if (!this.SelectedPlaybook || !matchingPlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id)) {
+    } else if (!this.SelectedPlaybook || !effectivePlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id)) {
+      this.expectedPlaybookNavigation = null;
       this.invalidatePendingPlaybookExecutions();
-      this.SelectedPlaybook = matchingPlaybooks[0];
+      this.SelectedPlaybook = effectivePlaybooks[0];
       this.ActivePlaybookStepIndex = 0;
     }
   }
@@ -5359,14 +5497,35 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           !handoffRemoved &&
           typeof oldAuthToken === 'string' &&
           this.suppressedExpiredAuthToken === oldAuthToken;
+        const oldHandoff = handoffChange?.oldValue as PersistedHandoffSession | undefined;
+        const oldHandoffGen =
+          typeof oldHandoff?.HandoffGeneration === 'number' &&
+          Number.isFinite(oldHandoff.HandoffGeneration)
+            ? oldHandoff.HandoffGeneration
+            : null;
+        const isRollbackCleanup =
+          !authRemoved &&
+          handoffRemoved &&
+          ((oldHandoffGen !== null && this.rolledBackHandoffGenerations.has(oldHandoffGen)) ||
+            (oldHandoff?.AuthoritativeEventChannel === 'MJ_EXT_HANDOFF_COMMITTED' &&
+              oldHandoffGen !== null &&
+              oldHandoffGen > this.lastCommittedHandoffGeneration));
         if (isSelfExpiredAuthCleanup) {
           this.suppressedExpiredAuthToken = null;
+        } else if (isRollbackCleanup) {
+          if (oldHandoffGen !== null) {
+            this.rolledBackHandoffGenerations.delete(oldHandoffGen);
+          }
         } else if (authRemoved || handoffRemoved) {
           this.clearLocalSessionState();
           return;
         }
         const nextHandoff = handoffChange?.newValue as PersistedHandoffSession | undefined;
-        if (nextHandoff && nextHandoff.AuthoritativeEventChannel !== 'MJ_EXT_HANDOFF_COMMITTED') {
+        if (
+          nextHandoff &&
+          nextHandoff.AuthoritativeEventChannel !== 'MJ_EXT_HANDOFF_COMMITTED' &&
+          this.acceptHandoffIfGenerationCurrent(nextHandoff, { source: 'storage' })
+        ) {
           void this.applyHandoffSessionPayload(nextHandoff);
         }
       }
@@ -5457,16 +5616,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.clearLocalSessionState();
         return;
       }
+      if (message?.Type === 'MJ_EXT_HANDOFF_ROLLED_BACK') {
+        const rolledBackGen = (message.Payload as { HandoffGeneration?: unknown } | undefined)
+          ?.HandoffGeneration;
+        if (typeof rolledBackGen === 'number' && Number.isFinite(rolledBackGen)) {
+          this.rolledBackHandoffGenerations.add(rolledBackGen);
+        }
+        return;
+      }
       if (message?.Type === 'MJ_EXT_HANDOFF_COMMITTED' && message.Payload) {
         const handoffPayload = message.Payload as PersistedHandoffSession;
-        if (
-          typeof handoffPayload.HandoffGeneration === 'number' &&
-          handoffPayload.HandoffGeneration <= this.lastCommittedHandoffGeneration
-        ) {
+        if (!this.acceptHandoffIfGenerationCurrent(handoffPayload, { source: 'live' })) {
           return;
-        }
-        if (typeof handoffPayload.HandoffGeneration === 'number') {
-          this.lastCommittedHandoffGeneration = handoffPayload.HandoffGeneration;
         }
         void this.applyHandoffSessionPayload(handoffPayload);
       }
@@ -5671,18 +5832,85 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private acceptHandoffIfGenerationCurrent(
+    handoff: PersistedHandoffSession | null | undefined,
+    options: {
+      source: 'bootstrap' | 'live' | 'storage';
+      expectedMetadataSeq?: number;
+      startSignOutEpoch?: number;
+      startUnversionedSeq?: number;
+    }
+  ): boolean {
+    if (!handoff) {
+      return false;
+    }
+    const incomingGen =
+      typeof handoff.HandoffGeneration === 'number' && Number.isFinite(handoff.HandoffGeneration)
+        ? handoff.HandoffGeneration
+        : null;
+    if (options.source === 'bootstrap') {
+      if (
+        options.startSignOutEpoch !== undefined &&
+        options.startSignOutEpoch !== this.signOutEpoch
+      ) {
+        return false;
+      }
+      if (
+        options.startUnversionedSeq !== undefined &&
+        options.startUnversionedSeq !== this.unversionedHandoffSeq
+      ) {
+        return false;
+      }
+      if (incomingGen !== null) {
+        if (incomingGen <= this.lastCommittedHandoffGeneration) {
+          return false;
+        }
+        this.lastCommittedHandoffGeneration = incomingGen;
+        return true;
+      }
+      if (
+        options.expectedMetadataSeq !== undefined &&
+        options.expectedMetadataSeq !== this.handoffMetadataSeq
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (incomingGen !== null) {
+      if (incomingGen <= this.lastCommittedHandoffGeneration) {
+        return false;
+      }
+      this.lastCommittedHandoffGeneration = incomingGen;
+      return true;
+    }
+    this.unversionedHandoffSeq += 1;
+    return true;
+  }
+
   private async initializeSessionAndScan(expectedSeq?: number): Promise<void> {
     const hydrationSeq = expectedSeq ?? ++this.sessionHydrationSeq;
     const metadataSeq = ++this.handoffMetadataSeq;
+    const startSignOutEpoch = this.signOutEpoch;
+    const startManualAuthSeq = this.manualAuthSessionSeq;
+    const startUnversionedSeq = this.unversionedHandoffSeq;
+    let appliedBootstrapHandoffSeq: number | null = null;
     try {
-      if (hydrationSeq !== this.sessionHydrationSeq) {
+      if (
+        hydrationSeq !== this.sessionHydrationSeq ||
+        startSignOutEpoch !== this.signOutEpoch ||
+        startManualAuthSeq !== this.manualAuthSessionSeq
+      ) {
         return;
       }
       // 1. Always check open MemberJunction Explorer tabs FIRST so a signed-in MJ Explorer
       //    user connects immediately with a fresh token (including MSAL v5 encrypted sessions)
       //    and never sees a stale expired cached token or a redundant sign-in prompt.
       const syncedFromLiveTab = await this.syncWithOpenMjExplorerTab(true, hydrationSeq);
-      if (hydrationSeq !== this.sessionHydrationSeq) {
+      if (
+        hydrationSeq !== this.sessionHydrationSeq ||
+        startSignOutEpoch !== this.signOutEpoch ||
+        startManualAuthSeq !== this.manualAuthSessionSeq
+      ) {
         return;
       }
 
@@ -5700,7 +5928,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           });
         });
 
-        if (hydrationSeq !== this.sessionHydrationSeq) {
+        if (
+          startSignOutEpoch !== this.signOutEpoch ||
+          startManualAuthSeq !== this.manualAuthSessionSeq
+        ) {
           return;
         }
 
@@ -5708,7 +5939,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         //    and no persisted handoff carries a fresher token), keeping conversation selection separate
         //    so any authoritative persisted or live handoff ConversationID is preserved.
         const persistedHandoff = storedItems.handoff;
-        const handoffActive = Boolean(persistedHandoff && metadataSeq === this.handoffMetadataSeq);
+        const handoffActive = this.acceptHandoffIfGenerationCurrent(persistedHandoff, {
+          source: 'bootstrap',
+          expectedMetadataSeq: metadataSeq,
+          startSignOutEpoch,
+          startUnversionedSeq,
+        });
+        if (!handoffActive && hydrationSeq !== this.sessionHydrationSeq) {
+          return;
+        }
+
+        const effectiveHydrationSeq =
+          handoffActive && hydrationSeq !== this.sessionHydrationSeq
+            ? ++this.sessionHydrationSeq
+            : hydrationSeq;
+        if (handoffActive) {
+          appliedBootstrapHandoffSeq = effectiveHydrationSeq;
+        }
+
         const handoffHasFreshToken = Boolean(
           handoffActive && persistedHandoff?.IdToken && !this.isJwtExpired(persistedHandoff.IdToken)
         );
@@ -5725,7 +5973,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.browserChannel.SetRunPrivacyMode(persistedHandoff.RunPrivacyMode);
         }
 
-        if (!syncedFromLiveTab && !handoffHasFreshToken && storedItems.auth?.IdToken) {
+        if (
+          !syncedFromLiveTab &&
+          !handoffHasFreshToken &&
+          hydrationSeq === this.sessionHydrationSeq &&
+          storedItems.auth?.IdToken
+        ) {
           if (!this.isJwtExpired(storedItems.auth.IdToken)) {
             const authToApply: PersistedAuthSession =
               metadataSeq === this.handoffMetadataSeq && !handoffHasConversation
@@ -5734,7 +5987,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             await this.applyAuthenticatedSession(authToApply, {
               expectedHydrationSeq: hydrationSeq,
             });
-            if (hydrationSeq !== this.sessionHydrationSeq) {
+            if (
+              hydrationSeq !== this.sessionHydrationSeq ||
+              startSignOutEpoch !== this.signOutEpoch ||
+              startManualAuthSeq !== this.manualAuthSessionSeq
+            ) {
               return;
             }
           } else {
@@ -5744,13 +6001,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
 
         // 3. Apply authoritative persisted handoff metadata & conversation afterward,
-        //    only when no newer live handoff has superseded bootstrap metadata.
-        if (persistedHandoff && metadataSeq === this.handoffMetadataSeq) {
+        //    only when bootstrap handoff won the shared generation-aware acceptance check.
+        if (persistedHandoff && handoffActive) {
           await this.applyHandoffSessionPayload(persistedHandoff, {
             fromBootstrap: true,
-            expectedHydrationSeq: hydrationSeq,
+            expectedHydrationSeq: effectiveHydrationSeq,
           });
-          if (hydrationSeq !== this.sessionHydrationSeq) {
+          if (
+            effectiveHydrationSeq !== this.sessionHydrationSeq ||
+            startSignOutEpoch !== this.signOutEpoch ||
+            startManualAuthSeq !== this.manualAuthSessionSeq
+          ) {
             return;
           }
         }
@@ -5758,7 +6019,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
       await this.ScanActiveTab();
     } finally {
-      if (hydrationSeq === this.sessionHydrationSeq) {
+      if (
+        hydrationSeq === this.sessionHydrationSeq ||
+        (appliedBootstrapHandoffSeq !== null &&
+          appliedBootstrapHandoffSeq === this.sessionHydrationSeq)
+      ) {
         this.AuthDrawerOpen = !this.IsSignedIn;
       }
       this.IsBootstrapped = true;
@@ -6184,6 +6449,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (isStale()) {
         return;
       }
+      DomainPolicyPreferencesStore.Instance.ReconcileFromEngine(this.ProviderToUse, this.CurrentUser);
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
 
       if (this.ActiveConversationId) {
         const targetConvId = this.ActiveConversationId;
@@ -6834,6 +7101,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     if (directIdToken) {
+      this.manualAuthSessionSeq += 1;
       const claims = this.decodeJwtClaims(directIdToken);
       await this.applyAuthenticatedSession({
         Provider: flow.provider,
@@ -6866,6 +7134,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         };
         const jwt = tokenData.id_token || tokenData.access_token;
         if (jwt) {
+          this.manualAuthSessionSeq += 1;
           const claims = this.decodeJwtClaims(jwt);
           await this.applyAuthenticatedSession({
             Provider: flow.provider,

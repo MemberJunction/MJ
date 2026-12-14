@@ -5273,4 +5273,494 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('keeps progress after a cross-site Navigate', async () => {
+        const i = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(i, () => new ExtensionSidePanelRootComponent());
+        let url = 'https://a.example/start';
+        const tab = () => ({ id: 1, active: true, url });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [tab()],
+                get: async () => tab(),
+                update: async (_id: number, x: { url: string }) => {
+                    url = x.url;
+                    return tab();
+                },
+                sendMessage: async () => ({
+                    Url: url,
+                    Hostname: new URL(url).hostname,
+                    Title: 'Demo',
+                    InteractiveElements: [],
+                    CapturedSignals: {},
+                }),
+            },
+        });
+        try {
+            p['configureBrowserChannelAdapter']();
+            p['allConfiguredPlaybooks'] = [
+                {
+                    Id: 'p',
+                    Name: 'P',
+                    Description: 'Demo',
+                    Steps: [
+                        {
+                            Kind: 'Navigate',
+                            StepId: 'go',
+                            Title: 'Go',
+                            Instruction: 'Go',
+                            NavigateUrl: 'https://b.example/end',
+                        },
+                        {
+                            Kind: 'WaitForUserAction',
+                            StepId: 'done',
+                            Title: 'Done',
+                            Instruction: 'Done',
+                        },
+                    ],
+                },
+            ];
+            await p.ScanActiveTab();
+            await p.OnExecutePlaybookStep({
+                PlaybookID: 'p',
+                StepID: 'go',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+            await p.ScanActiveTab();
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+        } finally {
+            p.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves cross-site Navigate progress across origin UrlPatterns while resetting on unrelated navigation, selection change, unavailable tab, and permission downgrade', async () => {
+        const i = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(i, () => new ExtensionSidePanelRootComponent());
+        let url: string | null = 'https://a.example/start';
+        let activeTabId = 1;
+        const makeTab = () => (url ? { id: activeTabId, active: true, url } : null);
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => {
+                    const t = makeTab();
+                    return t ? [t] : [];
+                },
+                get: async () => makeTab(),
+                update: async (_id: number, x: { url: string }) => {
+                    url = x.url;
+                    return makeTab();
+                },
+                sendMessage: async () =>
+                    url
+                        ? {
+                              Url: url,
+                              Hostname: new URL(url).hostname,
+                              Title: 'Demo',
+                              InteractiveElements: [],
+                              CapturedSignals: {},
+                          }
+                        : null,
+            },
+        });
+        try {
+            p['configureBrowserChannelAdapter']();
+            const originScopedPlaybook = {
+                Id: 'p-cross',
+                Name: 'Cross',
+                Description: 'Cross-site demo',
+                UrlPatterns: ['a.example'],
+                Steps: [
+                    {
+                        Kind: 'Navigate' as const,
+                        StepId: 'go',
+                        Title: 'Go',
+                        Instruction: 'Go',
+                        NavigateUrl: 'https://b.example/end',
+                    },
+                    {
+                        Kind: 'WaitForUserAction' as const,
+                        StepId: 'done',
+                        Title: 'Done',
+                        Instruction: 'Done',
+                    },
+                ],
+            };
+            p['allConfiguredPlaybooks'] = [originScopedPlaybook];
+
+            // 1. Expected cross-site Navigate preserves origin-scoped playbook and step index
+            await p.ScanActiveTab();
+            await p.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross',
+                StepID: 'go',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+            await p.ScanActiveTab();
+            expect(p.SelectedPlaybook?.Id).toBe('p-cross');
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+
+            // 2. Unrelated navigation resets progress
+            url = 'https://unrelated.example/away';
+            await p.ScanActiveTab();
+            expect(p.ActivePlaybookStepIndex).toBe(0);
+
+            // 3. Selection change resets progress
+            url = 'https://a.example/start';
+            await p.ScanActiveTab();
+            await p.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross',
+                StepID: 'go',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+            p.SelectPlaybook({ ...originScopedPlaybook, Id: 'p-other' });
+            expect(p.SelectedPlaybook?.Id).toBe('p-other');
+            expect(p.ActivePlaybookStepIndex).toBe(0);
+
+            // 4. Unavailable tab clears playbook and progress
+            p.SelectPlaybook(originScopedPlaybook);
+            url = null;
+            await p.ScanActiveTab();
+            expect(p.SelectedPlaybook).toBeNull();
+            expect(p.ActivePlaybookStepIndex).toBe(0);
+
+            // 5. Permission downgrade to Disabled clears playbook and progress
+            url = 'https://a.example/start';
+            await p.ScanActiveTab();
+            await p.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross',
+                StepID: 'go',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(p.ActivePlaybookStepIndex).toBe(1);
+            p.ManagedPolicy = { LockedSupportPermissionCeiling: 'Disabled' };
+            p['applyMdmPolicyPrecedence']();
+            expect(p.SelectedPlaybook).toBeNull();
+            expect(p.ActivePlaybookStepIndex).toBe(0);
+        } finally {
+            p.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('orders persisted bootstrap handoffs against live events before and after bootstrap while honoring explicit sign-out', async () => {
+        const makePanel = () => {
+            const i = Injector.create({
+                providers: [
+                    { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                    { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                    { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+                ],
+            });
+            return runInInjectionContext(i, () => new ExtensionSidePanelRootComponent());
+        };
+
+        // Case A: Stale live event (gen 2) arrives BEFORE bootstrap storage.get resolves with newer persisted gen 7;
+        // then stale live event (gen 4) arrives AFTER bootstrap completes -> both stale events lose to gen 7
+        {
+            const p = makePanel();
+            let runtimeListener!: (m: { Type?: string; Payload?: object }) => void;
+            let resolveStorage!: (items: Record<string, object>) => void;
+            vi.stubGlobal('chrome', {
+                tabs: { query: async () => [] },
+                runtime: {
+                    onMessage: {
+                        addListener: (fn: typeof runtimeListener) => {
+                            runtimeListener = fn;
+                        },
+                    },
+                },
+                storage: {
+                    local: {
+                        get: (_keys: string[], cb: (items: Record<string, object>) => void) => {
+                            resolveStorage = cb;
+                        },
+                    },
+                },
+            });
+            try {
+                p['wireChromeExtensionListeners']();
+                const bootPromise = p['initializeSessionAndScan']();
+                await vi.waitFor(() => expect(resolveStorage).toBeTypeOf('function'));
+
+                // Stale live event before bootstrap completes
+                runtimeListener({
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
+                    Payload: {
+                        ConversationID: 'conv-stale-2',
+                        RunPrivacyMode: 'Standard',
+                        HandoffGeneration: 2,
+                    },
+                });
+                await Promise.resolve();
+                expect(p.ActiveConversationId).toBe('conv-stale-2');
+
+                resolveStorage({
+                    mj_ext_handoff_session: {
+                        ConversationID: 'conv-persisted-7',
+                        RunPrivacyMode: 'EphemeralPayload',
+                        HandoffGeneration: 7,
+                    },
+                });
+                await bootPromise;
+
+                expect(p.ActiveConversationId).toBe('conv-persisted-7');
+                expect(p.RunPrivacyMode).toBe('EphemeralPayload');
+
+                // Stale live event after bootstrap completes (gen 4 < persisted gen 7) is rejected
+                runtimeListener({
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
+                    Payload: {
+                        ConversationID: 'conv-stale-4',
+                        RunPrivacyMode: 'Standard',
+                        HandoffGeneration: 4,
+                    },
+                });
+                await Promise.resolve();
+                expect(p.ActiveConversationId).toBe('conv-persisted-7');
+                expect(p.RunPrivacyMode).toBe('EphemeralPayload');
+            } finally {
+                p.ngOnDestroy();
+                vi.unstubAllGlobals();
+            }
+        }
+
+        // Case B: Newer live event (gen 9) arrives BEFORE bootstrap resolves with stale persisted gen 3 -> live gen 9 wins
+        {
+            const p = makePanel();
+            let runtimeListener!: (m: { Type?: string; Payload?: object }) => void;
+            let resolveStorage!: (items: Record<string, object>) => void;
+            vi.stubGlobal('chrome', {
+                tabs: { query: async () => [] },
+                runtime: {
+                    onMessage: {
+                        addListener: (fn: typeof runtimeListener) => {
+                            runtimeListener = fn;
+                        },
+                    },
+                },
+                storage: {
+                    local: {
+                        get: (_keys: string[], cb: (items: Record<string, object>) => void) => {
+                            resolveStorage = cb;
+                        },
+                    },
+                },
+            });
+            try {
+                p['wireChromeExtensionListeners']();
+                const bootPromise = p['initializeSessionAndScan']();
+                await vi.waitFor(() => expect(resolveStorage).toBeTypeOf('function'));
+
+                runtimeListener({
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
+                    Payload: {
+                        ConversationID: 'conv-live-9',
+                        RunPrivacyMode: 'EphemeralPayload',
+                        HandoffGeneration: 9,
+                    },
+                });
+                await Promise.resolve();
+
+                resolveStorage({
+                    mj_ext_handoff_session: {
+                        ConversationID: 'conv-persisted-3',
+                        RunPrivacyMode: 'Standard',
+                        HandoffGeneration: 3,
+                    },
+                });
+                await bootPromise;
+
+                expect(p.ActiveConversationId).toBe('conv-live-9');
+                expect(p.RunPrivacyMode).toBe('EphemeralPayload');
+            } finally {
+                p.ngOnDestroy();
+                vi.unstubAllGlobals();
+            }
+        }
+
+        // Case C: Explicit sign-out during bootstrap prevents persisted handoff from restoring session
+        {
+            const p = makePanel();
+            let resolveStorage!: (items: Record<string, object>) => void;
+            vi.stubGlobal('chrome', {
+                tabs: { query: async () => [] },
+                runtime: { onMessage: { addListener: vi.fn() } },
+                storage: {
+                    local: {
+                        get: (_keys: string[], cb: (items: Record<string, object>) => void) => {
+                            resolveStorage = cb;
+                        },
+                        remove: vi.fn(),
+                    },
+                },
+            });
+            try {
+                const bootPromise = p['initializeSessionAndScan']();
+                await vi.waitFor(() => expect(resolveStorage).toBeTypeOf('function'));
+                p.OnSignOut();
+                resolveStorage({
+                    mj_ext_handoff_session: {
+                        ConversationID: 'conv-signed-out',
+                        RunPrivacyMode: 'Standard',
+                        HandoffGeneration: 15,
+                    },
+                });
+                await bootPromise;
+                expect(p.ActiveConversationId).toBeNull();
+                expect(p.IsSignedIn).toBe(false);
+            } finally {
+                p.ngOnDestroy();
+                vi.unstubAllGlobals();
+            }
+        }
+    });
+
+    it('preserves preexisting authenticated panel state when worker rolls back a delayed superseded write after replacement rejection', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const storageListeners: Array<
+            (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, areaName: string) => void
+        > = [];
+        const runtimeListeners: Array<
+            (msg: { Type?: string; Payload?: object }, sender: object, reply: (r: object) => void) => void
+        > = [];
+        const db: Record<string, unknown> = {
+            mj_ext_auth_session: {
+                Provider: 'Entra',
+                IdToken: 'token-valid',
+                UserName: 'Alice',
+                Email: 'alice@example.com',
+                GraphQLUrl: 'https://api.example.com/graphql',
+                ExplorerOrigin: 'https://portal.example.com',
+            },
+        };
+
+        const emitStorageChanged = (
+            changes: Record<string, { oldValue?: unknown; newValue?: unknown }>
+        ) => {
+            for (const fn of storageListeners) {
+                fn(changes, 'local');
+            }
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [] },
+            storage: {
+                onChanged: {
+                    addListener: (fn: (typeof storageListeners)[number]) => storageListeners.push(fn),
+                },
+                local: {
+                    get: async () => ({ ...db }),
+                    remove: async () => {},
+                },
+            },
+            runtime: {
+                onMessage: {
+                    addListener: (fn: (typeof runtimeListeners)[number]) => runtimeListeners.push(fn),
+                },
+                sendMessage: async () => {},
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+
+            // Preexisting authenticated panel state
+            panel.IsSignedIn = true;
+            panel.SignedInUserDisplay = 'Alice';
+            panel.ActiveConversationId = 'conv-preexisting';
+
+            const stagedSupersededHandoff = {
+                ConversationID: 'conv-delayed-A',
+                RunPrivacyMode: 'EphemeralPayload',
+                HandoffGeneration: 1,
+                AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+            };
+
+            // 1. Delayed superseded write lands in storage (authoritative channel never emits MJ_EXT_HANDOFF_COMMITTED for it)
+            db['mj_ext_handoff_session'] = stagedSupersededHandoff;
+            emitStorageChanged({
+                mj_ext_handoff_session: { oldValue: undefined, newValue: stagedSupersededHandoff },
+            });
+            await Promise.resolve();
+            expect(panel.ActiveConversationId).toBe('conv-preexisting');
+
+            // 2. Replacement fails -> worker emits rollback notification and removes uncommitted mj_ext_handoff_session
+            for (const fn of runtimeListeners) {
+                fn(
+                    {
+                        Type: 'MJ_EXT_HANDOFF_ROLLED_BACK',
+                        Payload: { HandoffGeneration: 1 },
+                    },
+                    {},
+                    vi.fn()
+                );
+            }
+            delete db['mj_ext_handoff_session'];
+            emitStorageChanged({
+                mj_ext_handoff_session: { oldValue: stagedSupersededHandoff, newValue: undefined },
+            });
+            await Promise.resolve();
+
+            // Preexisting authenticated panel state MUST be preserved
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.SignedInUserDisplay).toBe('Alice');
+            expect(panel.ActiveConversationId).toBe('conv-preexisting');
+
+            // Also verify rollback removal without prior runtime message still preserves preexisting panel state
+            const stagedSecond = {
+                ConversationID: 'conv-delayed-A2',
+                RunPrivacyMode: 'EphemeralPayload',
+                HandoffGeneration: 2,
+                AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+            };
+            emitStorageChanged({
+                mj_ext_handoff_session: { oldValue: stagedSecond, newValue: undefined },
+            });
+            await Promise.resolve();
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.ActiveConversationId).toBe('conv-preexisting');
+
+            // 3. Subsequent genuine sign-out still clears peer panel state
+            emitStorageChanged({
+                mj_ext_auth_session: { oldValue: db['mj_ext_auth_session'], newValue: undefined },
+                mj_ext_handoff_session: { oldValue: { ConversationID: 'conv-preexisting' }, newValue: undefined },
+            });
+            for (const fn of runtimeListeners) {
+                fn({ Type: 'MJ_EXT_SIGN_OUT' }, {}, vi.fn());
+            }
+            await Promise.resolve();
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.ActiveConversationId).toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });
