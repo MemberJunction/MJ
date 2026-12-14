@@ -83,6 +83,20 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(grandTotalText).toBe('750');
   });
 
+  it('formats independent currency measures and grand totals using the live metric settings', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [
+        { field: 'Revenue', op: 'sum', format: 'currency', currencyCode: 'EUR', decimals: 2 },
+        { field: 'Revenue', op: 'sum', format: 'currency', currencyCode: '$', decimals: 0 },
+      ],
+    });
+    const texts = (selector: string) => QueryAll(fixture, selector).map(cell => cell.textContent?.trim());
+    expect(texts('.pivot-data-cell').slice(0, 2)).toEqual(['€400.00', '$400']);
+    expect(texts('.pivot-grand-total-cell')).toEqual(['€750.00', '$750']);
+  });
+
   it('selects every metric in the active cell and preserves the fallback tab without searching rows per metric', () => {
     const fixture = renderPivot({
       rowFields: ['Region'],

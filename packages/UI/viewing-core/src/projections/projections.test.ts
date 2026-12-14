@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { EntityFieldInfo, EntityFieldValueListType, EntityFieldValueInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import type { ViewingRecord } from '../types/view-metadata.types.js';
 import { KanbanGroupingEngine, KANBAN_UNASSIGNED_KEY } from './kanban-grouping.engine.js';
-import { PivotAggregatorEngine } from './pivot-aggregator.engine.js';
+import { PivotAggregatorEngine, type PivotValueConfig } from './pivot-aggregator.engine.js';
 import { ChartSeriesEngine } from './chart-series.engine.js';
 import { CalendarPlacement } from './calendar-placement.js';
 
@@ -94,6 +94,51 @@ describe('KanbanGroupingEngine', () => {
 });
 
 describe('PivotAggregatorEngine', () => {
+  it('reuses formatters only while the metric settings match, including after in-place edits', () => {
+    const metric: PivotValueConfig = { Field: 'Amount', Op: 'sum', Format: 'currency', CurrencyCode: ' eur ', Decimals: 2 };
+    const compact: PivotValueConfig = { ...metric, Format: 'compact', Decimals: 1 };
+    const format = PivotAggregatorEngine.FormatValue;
+    const NativeNumberFormat = Intl.NumberFormat;
+    const created = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function(locales, options) {
+      return new NativeNumberFormat(locales, options);
+    });
+    try {
+      expect(format(1250, metric)).toBe('€1,250.00');
+      expect(format(1250, compact)).toBe('1.3K');
+      const initial = created.mock.calls.length;
+      expect(initial).toBeGreaterThan(0);
+      expect(format(-0, metric)).toBe('-€0.00');
+      expect(format(2510, compact)).toBe('2.5K');
+      expect(created).toHaveBeenCalledTimes(initial);
+      metric.CurrencyCode = '$';
+      expect(format(1250, metric)).toBe('$1,250.00');
+      metric.Decimals = 0;
+      expect(format(1.6, metric)).toBe('$2');
+      metric.Format = 'number';
+      expect(format(-12.6, metric)).toBe('-13');
+      metric.Format = 'compact';
+      expect(format(3000, metric)).toBe('3K');
+      metric.ShowAs = 'percent_of_row';
+      expect(format(0.125, metric)).toBe('13%');
+      expect(format(Number.POSITIVE_INFINITY, metric)).toBe('—');
+      expect(format(null, metric)).toBe('—');
+      expect(format(1234.567)).toBe('1,234.57');
+    } finally {
+      created.mockRestore();
+    }
+  });
+
+  it('retains the plain currency fallback if the formatter fails at display time', () => {
+    const getter = vi.spyOn(Intl.NumberFormat.prototype, 'format', 'get').mockImplementation(() => {
+      throw new Error('unavailable');
+    });
+    try {
+      expect(PivotAggregatorEngine.FormatValue(1234.5, { Field: 'Price', Op: 'sum', Format: 'currency' })).toBe('1,234.5');
+    } finally {
+      getter.mockRestore();
+    }
+  });
+
   it('keeps distinct sets scoped to the filtered metric, cell, subtotal and grand total', () => {
     const when = new Date('2026-02-12T00:00:00.000Z');
     const records: ViewingRecord[] = [

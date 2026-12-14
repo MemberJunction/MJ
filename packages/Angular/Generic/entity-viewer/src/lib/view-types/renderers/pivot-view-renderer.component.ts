@@ -26,9 +26,7 @@ import {
   PivotExportMatrix,
   PivotRow,
   PivotTableProjection,
-  PivotValueConfig,
   ResolveSmartViewDefaults,
-  SafeFormatCurrency,
   ViewingFieldValue,
 } from '@memberjunction/viewing-core';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
@@ -1192,15 +1190,7 @@ export class PivotViewRendererComponent
 
   /** Formats a pivot cell value using `PivotAggregatorEngine.FormatValue` with safe currency fallback. */
   public FormatMetricCell(value: number | null, metricIndex: number): string {
-    const metricCfg: PivotValueConfig | undefined = this.Projection.MetricConfigs?.[metricIndex];
-    if (
-      metricCfg?.Format === 'currency' &&
-      (metricCfg.ShowAs === undefined || metricCfg.ShowAs === 'value') &&
-      typeof value === 'number'
-    ) {
-      return SafeFormatCurrency(value, metricCfg.CurrencyCode, 'en-US', metricCfg.Decimals ?? 0);
-    }
-    return PivotAggregatorEngine.FormatValue(value, metricCfg);
+    return PivotAggregatorEngine.FormatValue(value, this.Projection.MetricConfigs?.[metricIndex]);
   }
 
   /** Backward-compatible numeric formatter helper. */

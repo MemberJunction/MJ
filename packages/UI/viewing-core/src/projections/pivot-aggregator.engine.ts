@@ -1,7 +1,7 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import { FormatDateBucket, type ChartDateBucket } from './chart-series.engine.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
-import { SafeFormatCurrency } from '../types/view-config-schemas.js';
+import { CreateCurrencyFormatter } from '../types/view-config-schemas.js';
 
 /** Aggregation functions supported by {@link PivotAggregatorEngine}. */
 export type PivotAggregateOp = 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max';
@@ -163,6 +163,14 @@ const KEY_SEPARATOR = '\u001f';
  * heatmap/data-bar metric bounds, and `.xlsx`/`.csv` matrix flattening while omitting FLS-denied fields.
  */
 export class PivotAggregatorEngine {
+  // One formatter per live metric. The settings can be edited in place.
+  private static readonly formatters = new WeakMap<PivotValueConfig, {
+    Format: PivotValueConfig['Format'];
+    Decimals: PivotValueConfig['Decimals'];
+    CurrencyCode: PivotValueConfig['CurrencyCode'];
+    Formatter: (value: number) => string;
+  }>();
+
   /**
    * Builds a {@link PivotTableProjection} over `records`.
    */
@@ -424,22 +432,28 @@ export class PivotAggregatorEngine {
       const pct = showAs !== 'value' ? value * 100 : value;
       return `${pct.toFixed(decimals)}%`;
     }
-    switch (metric?.Format) {
-      case 'currency':
-        return SafeFormatCurrency(value, metric.CurrencyCode, 'en-US', metric.Decimals ?? 0);
-      case 'compact':
-        return new Intl.NumberFormat('en-US', {
-          notation: 'compact',
-          maximumFractionDigits: metric.Decimals ?? 1,
-        }).format(value);
-      case 'integer':
-        return Math.round(value).toLocaleString('en-US');
-      case 'number':
-      default:
-        return Number.isInteger(value)
-          ? value.toLocaleString('en-US')
-          : value.toLocaleString('en-US', { maximumFractionDigits: metric?.Decimals ?? 2 });
+    if (metric?.Format === 'integer') return Math.round(value).toLocaleString('en-US');
+    if (metric?.Format !== 'compact' && metric?.Format !== 'currency' && Number.isInteger(value)) {
+      return value.toLocaleString('en-US');
     }
+    if (!metric) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const formatter = PivotAggregatorEngine.formatterFor(metric);
+    return formatter ? formatter(value) : value.toLocaleString('en-US');
+  }
+
+  private static formatterFor(metric: PivotValueConfig): ((value: number) => string) | undefined {
+    const cached = this.formatters.get(metric);
+    const { Format, Decimals, CurrencyCode } = metric;
+    if (cached && cached.Format === Format && cached.Decimals === Decimals && cached.CurrencyCode === CurrencyCode) {
+      return cached.Formatter;
+    }
+    const formatter = Format === 'currency'
+      ? CreateCurrencyFormatter(CurrencyCode, 'en-US', Decimals ?? 0)
+      : new Intl.NumberFormat('en-US', Format === 'compact'
+        ? { notation: 'compact', maximumFractionDigits: Decimals ?? 1 }
+        : { maximumFractionDigits: Decimals ?? 2 }).format;
+    if (formatter) this.formatters.set(metric, { Format, Decimals, CurrencyCode, Formatter: formatter });
+    return formatter;
   }
 
   /**
