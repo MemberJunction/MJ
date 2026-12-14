@@ -1,5 +1,414 @@
 # @memberjunction/react-test-harness
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [1ea9250]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [bed927d]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [f3ff22c]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [3d6d905]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [e88a97d]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [d8eb1cf]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [07f49b8]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [9d8af7d]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [9a42cb2]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [684ee11]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/core-entities-server@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/sql-dialect@6.3.0-edge.4
+  - @memberjunction/sql-parser@6.3.0-edge.4
+  - @memberjunction/react-linter@6.3.0-edge.4
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.4
+  - @memberjunction/interactive-component-types@6.3.0-edge.4
+  - @memberjunction/react-runtime@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- a8b1649: Add typed TSX `ComponentSpec` Babel compilation with JSX parity (Gate G9), extended `BuildStylesFromTheme` design and container surface contrast tokens, `GenerateComponentSpecDeclarations` + strict `erasableSyntaxOnly` Gate G8 `TypeCheckTsxComponentSpec`, TSX mode in `ComponentLinter` with `no-unsafe-eval-or-dom`, Hermes compiler preset preservation, and offline `axe-core` `RunAccessibilityAudit` in `@memberjunction/react-test-harness`.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [8cf37fa]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [7a2f253]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [ac297da]
+- Updated dependencies [f386d68]
+- Updated dependencies [a8b1649]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [22ed572]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/aiengine@6.3.0-edge.3
+  - @memberjunction/core-entities-server@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/sql-dialect@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/react-runtime@6.3.0-edge.3
+  - @memberjunction/react-linter@6.3.0-edge.3
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.3
+  - @memberjunction/sql-parser@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- b550fbc: The test page's network is now an allowlist.
+  - Pages opened by `BrowserManager` may reach only the origins (scheme, host and port) of the core runtime CDN URLs and their fallbacks, and of registered Component Library CDN URLs (`CDNUrl`, `CDNCssUrl`), plus `allowedNetworkHosts`. A bare host name in `allowedNetworkHosts` allows that host on any port. Other requests are aborted, every WebSocket is closed, service workers are blocked, and WebRTC is removed from every frame. A context the harness creates also sends its traffic through an in-process allowlisting proxy (`AllowlistProxy`), which refuses what request routing never sees (Speculation Rules prefetches, WebRTC's TURN connections), and gets a context-wide route. A browser the harness launches also gets flags that send WebRTC only through that proxy and turn off DNS prefetching. A reused external context is not a sandbox: only the harness's own pages in it are routed.
+  - `NavigateTo(url)` lets the page it opens reach that URL's origin, and only that page. New `BrowserManager.AllowNetworkUrlsForPage(page, urls)` does the same for any page, and `ClosePage(page)` removes a page's routes before closing it.
+  - `ComponentExecutionResult.blockedNetworkRequests` lists blocked requests as origin + path (query strings dropped), and each one raises a medium `network-request-blocked` warning (`NETWORK_REQUEST_BLOCKED_RULE`). Warnings do not change `codeExecutionSuccess`. `proxyBlockedNetworkRequests` lists what the proxy refused during the run; no page is known for those, and they raise no warning.
+  - `networkAccess: 'unrestricted'` turns the filter off for local debugging. New exports: `NetworkAllowlist`, `NetworkAccessMode`, `HostOfUrl`, `RedactUrl`, `LibraryNetworkUrls`, `CoreRuntimeNetworkUrls`, `BROWSER_LAUNCH_ARGS`, `DISABLE_WEBRTC_SCRIPT`, `AllowlistProxy`; new `BrowserManager.AllowNetworkUrls()`, `GetBlockedRequests(page)` and `GetProxyBlockedRequests()`.
+
+- Updated dependencies [4d51997]
+- Updated dependencies [c6b3913]
+- Updated dependencies [f41ea95]
+- Updated dependencies [0360f3f]
+- Updated dependencies [3c70bf7]
+- Updated dependencies [2f41586]
+- Updated dependencies [03e803d]
+- Updated dependencies [30460b0]
+- Updated dependencies [4fe5106]
+- Updated dependencies [cd98580]
+- Updated dependencies [916fe91]
+- Updated dependencies [e6b15b9]
+- Updated dependencies [d7a630c]
+- Updated dependencies [d7a630c]
+- Updated dependencies [3c2a521]
+- Updated dependencies [dfc0449]
+- Updated dependencies [1b3ae5f]
+- Updated dependencies [2122c07]
+- Updated dependencies [0711e70]
+- Updated dependencies [90174df]
+- Updated dependencies [29f6a8b]
+- Updated dependencies [c799eea]
+- Updated dependencies [a1ed57b]
+- Updated dependencies [7df9dfd]
+- Updated dependencies [4feb8ad]
+- Updated dependencies [d7a630c]
+- Updated dependencies [59afb5f]
+- Updated dependencies [3b2cd33]
+- Updated dependencies [9499d4b]
+- Updated dependencies [8369c1c]
+- Updated dependencies [d635ec5]
+- Updated dependencies [5f514f2]
+- Updated dependencies [3d5adab]
+- Updated dependencies [9471265]
+- Updated dependencies [d529e66]
+- Updated dependencies [6757289]
+- Updated dependencies [942e220]
+- Updated dependencies [62f6560]
+- Updated dependencies [346795c]
+- Updated dependencies [6d26f4f]
+- Updated dependencies [a5dbc84]
+- Updated dependencies [8b8b278]
+- Updated dependencies [c63e493]
+- Updated dependencies [96bf010]
+- Updated dependencies [b7ee801]
+- Updated dependencies [93dbc99]
+- Updated dependencies [193d979]
+- Updated dependencies [49a5866]
+- Updated dependencies [6cd3f38]
+- Updated dependencies [be7f58e]
+  - @memberjunction/ai-core-plus@6.3.0-edge.2
+  - @memberjunction/aiengine@6.3.0-edge.2
+  - @memberjunction/core-entities@6.3.0-edge.2
+  - @memberjunction/core-entities-server@6.3.0-edge.2
+  - @memberjunction/core@6.3.0-edge.2
+  - @memberjunction/react-linter@6.3.0-edge.2
+  - @memberjunction/global@6.3.0-edge.2
+  - @memberjunction/react-runtime@6.3.0-edge.2
+  - @memberjunction/sql-parser@6.3.0-edge.2
+  - @memberjunction/sql-dialect@6.3.0-edge.2
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.2
+  - @memberjunction/interactive-component-types@6.3.0-edge.2
+
+## 6.3.0-edge.1
+
+### Patch Changes
+
+- Updated dependencies [13a71da]
+- Updated dependencies [d4350c0]
+- Updated dependencies [ae69eec]
+- Updated dependencies [a1d83dc]
+- Updated dependencies [49731ee]
+- Updated dependencies [b5c4a3c]
+- Updated dependencies [2f64a46]
+- Updated dependencies [e5a392f]
+- Updated dependencies [5c0fba9]
+- Updated dependencies [2d938cf]
+- Updated dependencies [2006748]
+- Updated dependencies [7a3333e]
+- Updated dependencies [0f4d357]
+- Updated dependencies [1351528]
+- Updated dependencies [3abebb3]
+- Updated dependencies [4ba5642]
+- Updated dependencies [44b885a]
+- Updated dependencies [e768fd4]
+- Updated dependencies [e912249]
+- Updated dependencies [804537f]
+- Updated dependencies [acd082e]
+- Updated dependencies [e73f729]
+- Updated dependencies [7b84db6]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [c5a5197]
+- Updated dependencies [8c2b0d0]
+- Updated dependencies [0fdcb51]
+- Updated dependencies [880a114]
+- Updated dependencies [fa811cc]
+- Updated dependencies [bc39181]
+- Updated dependencies [09cdf29]
+- Updated dependencies [1f24d8a]
+- Updated dependencies [c51c6f3]
+- Updated dependencies [35bffba]
+- Updated dependencies [86326f2]
+- Updated dependencies [9532ed3]
+- Updated dependencies [a9e640a]
+- Updated dependencies [46173bd]
+- Updated dependencies [4262206]
+- Updated dependencies [f53f828]
+- Updated dependencies [be80954]
+- Updated dependencies [12ac0f8]
+- Updated dependencies [8977a00]
+- Updated dependencies [eb27e92]
+- Updated dependencies [346a8d6]
+- Updated dependencies [2b4969f]
+- Updated dependencies [dc30912]
+- Updated dependencies [1864853]
+- Updated dependencies [d1bf1c9]
+- Updated dependencies [c17c7be]
+- Updated dependencies [0af123e]
+- Updated dependencies [cdcbfd1]
+- Updated dependencies [05100bd]
+- Updated dependencies [fff3a52]
+- Updated dependencies [f5ccd44]
+- Updated dependencies [38ca94f]
+- Updated dependencies [6ea73e6]
+- Updated dependencies [7ad8b8a]
+- Updated dependencies [9066253]
+- Updated dependencies [e781aec]
+- Updated dependencies [1197598]
+- Updated dependencies [ce32cbf]
+- Updated dependencies [64cc6f4]
+- Updated dependencies [7747b73]
+- Updated dependencies [3e9d745]
+- Updated dependencies [687393c]
+  - @memberjunction/core-entities-server@6.3.0-edge.1
+  - @memberjunction/ai-core-plus@6.3.0-edge.1
+  - @memberjunction/core@6.3.0-edge.1
+  - @memberjunction/core-entities@6.3.0-edge.1
+  - @memberjunction/global@6.3.0-edge.1
+  - @memberjunction/aiengine@6.3.0-edge.1
+  - @memberjunction/interactive-component-types@6.3.0-edge.1
+  - @memberjunction/react-linter@6.3.0-edge.1
+  - @memberjunction/react-runtime@6.3.0-edge.1
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.1
+  - @memberjunction/sql-parser@6.3.0-edge.1
+  - @memberjunction/sql-dialect@6.3.0-edge.1
+
+## 6.3.0-edge.0
+
+### Minor Changes
+
+- 90dd090: RunView and RunViews rows reach the component shaped as MJ Explorer returns them: date fields are `Date` and numeric strings are numbers (the per-cell rules of `ProviderBase.NormalizeSimpleRowTypes`), and `'entity_object'` rows are objects whose fields are prototype getters, so spreading, `Object.keys` and `JSON.stringify` lose them as with a `BaseEntity`. Components that passed against ISO strings and plain objects but broke in Explorer now fail in the harness. RunQuery rows are unchanged.
+
+### Patch Changes
+
+- d87bb40: Declare the repo-root data (metadata/, migrations/, metadata-optional/ and other repo-root files) that these packages' tests read as a turbo `test` input, so a change to that data re-runs them instead of replaying a cached pass. Adds a package `turbo.json` to each; no runtime change.
+- Updated dependencies [62eca59]
+- Updated dependencies [4d2c52d]
+- Updated dependencies [7ed32af]
+- Updated dependencies [567d7b9]
+- Updated dependencies [c07f654]
+- Updated dependencies [9ec4dce]
+- Updated dependencies [0d484c2]
+- Updated dependencies [03bb8b6]
+- Updated dependencies [a01e840]
+- Updated dependencies [6555a44]
+- Updated dependencies [0ebebfe]
+- Updated dependencies [16ac431]
+- Updated dependencies [9eb002d]
+- Updated dependencies [1dd1af1]
+- Updated dependencies [87ac205]
+- Updated dependencies [18bb8fa]
+- Updated dependencies [6049806]
+- Updated dependencies [63636e0]
+- Updated dependencies [abb285b]
+- Updated dependencies [4884a47]
+- Updated dependencies [5c3d369]
+- Updated dependencies [b2789ee]
+- Updated dependencies [31cc053]
+- Updated dependencies [2641e47]
+- Updated dependencies [b332459]
+- Updated dependencies [100b9c2]
+- Updated dependencies [6bd8271]
+- Updated dependencies [6c6f0dc]
+- Updated dependencies [6fd9fb7]
+- Updated dependencies [2aa1c10]
+- Updated dependencies [8bd2fab]
+- Updated dependencies [70b5e38]
+- Updated dependencies [755b210]
+- Updated dependencies [28cec7d]
+- Updated dependencies [b9fda3f]
+- Updated dependencies [b68d388]
+- Updated dependencies [66fcfde]
+- Updated dependencies [5c4fa7c]
+- Updated dependencies [8c3c8a4]
+- Updated dependencies [fbbc06a]
+- Updated dependencies [7ace3ee]
+- Updated dependencies [2b349b9]
+- Updated dependencies [d87bb40]
+- Updated dependencies [c889b72]
+  - @memberjunction/core@6.3.0-edge.0
+  - @memberjunction/core-entities@6.3.0-edge.0
+  - @memberjunction/react-runtime@6.3.0-edge.0
+  - @memberjunction/global@6.3.0-edge.0
+  - @memberjunction/aiengine@6.3.0-edge.0
+  - @memberjunction/core-entities-server@6.3.0-edge.0
+  - @memberjunction/ai-core-plus@6.3.0-edge.0
+  - @memberjunction/sql-dialect@6.3.0-edge.0
+  - @memberjunction/react-linter@6.3.0-edge.0
+  - @memberjunction/sql-parser@6.3.0-edge.0
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.0
+  - @memberjunction/interactive-component-types@6.3.0-edge.0
+
 ## 6.2.0
 
 ### Minor Changes

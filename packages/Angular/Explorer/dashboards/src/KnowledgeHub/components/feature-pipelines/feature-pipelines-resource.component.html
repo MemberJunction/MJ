@@ -53,19 +53,27 @@
     } @else {
       <div class="fp-grid">
         @for (pipeline of FilteredPipelines; track pipeline.ID) {
-          <div class="fp-card" [class.fp-card--disabled]="pipeline.Status !== 'Active'">
+          <mj-card class="fp-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.fp-card--disabled]="pipeline.Status !== 'Active'">
             <div class="fp-card__head">
               <i class="fp-card__icon" [class]="WorkTypeIcon(pipeline.WorkType)"></i>
               <div class="fp-card__title">
                 <h3 [title]="pipeline.Name">{{ pipeline.Name }}</h3>
                 <div class="fp-card__subhead">
                   <span class="fp-card__worktype">{{ pipeline.WorkType }}</span>
-                  <span class="fp-type-badge" [class.fp-type-badge--decision]="pipeline.PipelineType === 'Decision'">{{ pipeline.PipelineType }}</span>
+                  <mj-badge class="fp-type-badge" [Tone]="pipeline.PipelineType === 'Decision' ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill [class.fp-type-badge--decision]="pipeline.PipelineType === 'Decision'">{{ pipeline.PipelineType }}</mj-badge>
                 </div>
               </div>
-              <span class="fp-status" [class]="RunStatusClass(pipeline.LastRunStatus)">
+              <mj-badge
+                class="fp-status"
+                [class.fp-status--completed]="pipeline.LastRunStatus === 'Completed'"
+                [class.fp-status--failed]="pipeline.LastRunStatus === 'Failed'"
+                [class.fp-status--running]="pipeline.LastRunStatus === 'Running'"
+                [Tone]="pipeline.LastRunStatus === 'Completed' ? 'success' : (pipeline.LastRunStatus === 'Failed' ? 'error' : (pipeline.LastRunStatus === 'Running' ? 'info' : 'neutral'))"
+                Variant="subtle"
+                Size="xs"
+                Pill>
                 {{ RunStatusLabel(pipeline.LastRunStatus) }}
-              </span>
+              </mj-badge>
             </div>
 
             @if (pipeline.Description) {
@@ -116,7 +124,7 @@
                 <i class="fa-solid fa-eye"></i> View
               </button>
             </div>
-          </div>
+          </mj-card>
         }
       </div>
     }

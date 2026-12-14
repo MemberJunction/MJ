@@ -22,6 +22,7 @@ import { TraceTarget } from '../types/trace.js';
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { IsBlockedByDismissableOverlay, DismissOverlay } from './overlay-dismiss.js';
 import {
+    ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,
     INTERACTIVITY_PROBE,
     MapRawToInteractiveElement,
@@ -31,6 +32,7 @@ import {
 } from '../browser-probe/index.js';
 
 export {
+    ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,
     INTERACTIVITY_PROBE,
     MapRawToInteractiveElement,
@@ -95,6 +97,46 @@ export async function extractInteractiveElements(
     timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS
 ): Promise<InteractiveElement[]> {
     return ExtractInteractiveElements(page, timeoutMs);
+}
+
+/**
+ * Resolve the meaningful interactive or clickable DOM element under viewport
+ * coordinates `(x, y)`. Used as a live-DOM grounding fallback right before
+ * executing an ungrounded coordinate click so valid clicks on real UI controls
+ * (such as custom clickable nav/tree/list items) still capture a durable
+ * selector, role, name, and scope for replay recording.
+ *
+ * Bounded by `timeoutMs` (same `page.evaluate()` hang protection as
+ * {@link ExtractInteractiveElements}). Never throws — returns `null` on miss,
+ * empty background click, absent page, or timeout.
+ */
+export async function ExtractElementAtPoint(
+    page: Page | null,
+    x: number,
+    y: number,
+    timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS
+): Promise<InteractiveElement | null> {
+    if (!page || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const expiry = new Promise<null>(resolve => {
+            timer = setTimeout(() => resolve(null), timeoutMs);
+        });
+        const raw = await Promise.race([
+            page.evaluate(ELEMENTATPOINTPROBE, { x, y }),
+            expiry,
+        ]);
+        if (!raw) {
+            return null;
+        }
+        return MapRawToInteractiveElement(raw, -1);
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 /** Resolve an element's locator (its stored `xpath=` selector). */

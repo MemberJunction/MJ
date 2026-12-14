@@ -196,7 +196,7 @@ export interface FormOverrideDialogResult {
         .scope-readonly { margin: 0; font-size: 13px; }
         .error { color: var(--mj-status-error-text, #b91c1c); background: var(--mj-status-error-bg, #fee2e2); padding: 8px 12px; border-radius: 4px; font-size: 13px; margin-top: 8px; }
         .btn { padding: 8px 16px; border: 1px solid var(--mj-border-default, #e0e0e0); border-radius: 4px; background: var(--mj-bg-surface, #fff); color: var(--mj-text-primary, #111); font-size: 14px; cursor: pointer; }
-        .btn-primary { background: var(--mj-brand-primary, #5B4FE9); color: #fff; border-color: var(--mj-brand-primary, #5B4FE9); font-weight: 500; }
+        .btn-primary { background: var(--mj-brand-primary, #5B4FE9); color: var(--mj-brand-on-primary); border-color: var(--mj-brand-primary, #5B4FE9); font-weight: 500; }
     `],
 })
 export class FormOverrideDialogComponent extends BaseAngularComponent implements OnInit, OnChanges {

@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ChangeDetectorRef, NgZone, ViewEncapsulation } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ChangeDetectorRef, NgZone } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup } from '@angular/forms';
 import { Metadata, RunView } from '@memberjunction/core';
@@ -27,7 +27,6 @@ interface RolePermissions {
 @Component({
   standalone: false,
   selector: 'mj-permission-dialog',
-  encapsulation: ViewEncapsulation.None,
   templateUrl: './permission-dialog.component.html',
   styleUrls: ['./permission-dialog.component.css']
 })

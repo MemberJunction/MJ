@@ -1724,8 +1724,8 @@
       "ID": "D08BCD9D-B26F-4C96-87E7-436DE63F18FF"
     },
     "sync": {
-      "lastModified": "2026-08-05T18:34:40.715Z",
-      "checksum": "7e5af2133ee757c726cd9b5ef3fdeb0e1e738630a04d4f61a3a0c0737dfcdfb8"
+      "lastModified": "2026-11-10T23:41:52.413Z",
+      "checksum": "39b34eaeae6d8f3d0eaf3aecefc4d7e0d6bbbb33823a0eb1b028cd9ee57f40ad"
     }
   },
   {
@@ -1741,6 +1741,10 @@
     },
     "primaryKey": {
       "ID": "565F40FE-0B97-4BA2-9C8B-5D8A7E59EF3D"
+    },
+    "sync": {
+      "lastModified": "2026-11-10T23:41:52.604Z",
+      "checksum": "78b17dd4b7f398149bc0ffa5bc883cc982d6071b89bebfca2a28c691b07a26f6"
     }
   },
   {
@@ -1758,8 +1762,8 @@
       "ID": "DB1253D8-5B43-4FB1-880D-908EE2E5B37F"
     },
     "sync": {
-      "lastModified": "2026-08-05T18:34:40.840Z",
-      "checksum": "3184c0608f0153030631f147daa28edc67971afc0c48ec8296d3b5a4a5557290"
+      "lastModified": "2026-11-18T00:24:49.962Z",
+      "checksum": "a5198467be3928ee76158d21268c9c5a0246752ca18fc0bc51285e3bfb433bd7"
     }
   },
   {
@@ -1815,8 +1819,8 @@
       "ID": "21A95BC1-2CCD-4949-A90F-4262F1DBDB62"
     },
     "sync": {
-      "lastModified": "2026-08-05T18:34:40.667Z",
-      "checksum": "5e815dc2183cb0a68788986ccc9d9505f339da9a75a41b427b039f3daa49da52"
+      "lastModified": "2026-11-10T23:41:52.823Z",
+      "checksum": "9b6233fd8674813f8b3446cfbce780dc7bcb8c51a033ca14578fa4460096f17c"
     }
   },
   {
@@ -2005,8 +2009,8 @@
       "ID": "BE1FED28-72D1-4F2E-8FAB-77747639732B"
     },
     "sync": {
-      "lastModified": "2026-08-05T18:34:40.972Z",
-      "checksum": "a220c703fa8e62563301e99e1358df3ac62da0ac883733ac4ac11f312b436169"
+      "lastModified": "2026-11-10T23:41:53.042Z",
+      "checksum": "e4e498016736ecd707f3ba14db9ed655d10d15ce762b361db366857f1cf3ad4a"
     }
   },
   {
@@ -2216,6 +2220,111 @@
     "sync": {
       "lastModified": "2026-06-16T01:17:22.724Z",
       "checksum": "5585b54d4a17d37dd5f2ac309a5f1d7b36a3bc7920942eebe7086f8ea9e8d7c1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ViewingQueryHelpers",
+      "Namespace": "Generic/Viewing",
+      "Title": "Viewing Query Helpers",
+      "Type": "Utility",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/viewing-query-helpers.spec.json"
+    },
+    "primaryKey": {
+      "ID": "2CC39074-E617-4799-9867-93BD270B2336"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ViewingFilterHelpers",
+      "Namespace": "Generic/Viewing",
+      "Title": "Viewing Filter Helpers",
+      "Type": "Utility",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/viewing-filter-helpers.spec.json"
+    },
+    "primaryKey": {
+      "ID": "A1098B2F-5F50-4D1B-848C-BCB7CC45B205"
+    }
+  },
+  {
+    "fields": {
+      "Name": "FilterPillBar",
+      "Namespace": "Generic/Viewing",
+      "Title": "Filter Pill Bar",
+      "Type": "Navigation",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/filter-pill-bar.spec.json"
+    },
+    "primaryKey": {
+      "ID": "17655E8C-3B58-474A-B852-3E4510201FB2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "RecordCardGrid",
+      "Namespace": "Generic/Viewing",
+      "Title": "Record Card Grid",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/record-card-grid.spec.json"
+    },
+    "primaryKey": {
+      "ID": "95F40346-3C66-4CAC-B5C7-C5A1AA5EB800"
+    }
+  },
+  {
+    "fields": {
+      "Name": "KanbanBoard",
+      "Namespace": "Generic/Viewing",
+      "Title": "Kanban Board",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/kanban-board.spec.json"
+    },
+    "primaryKey": {
+      "ID": "439E33CB-79CD-4B70-8518-F3637E23A07E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "PivotMatrix",
+      "Namespace": "Generic/Viewing",
+      "Title": "Pivot Matrix",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/pivot-matrix.spec.json"
+    },
+    "primaryKey": {
+      "ID": "736E1520-C3A8-4574-A0D4-A5C6619F56B5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UserViewViewer",
+      "Namespace": "Generic/Viewing",
+      "Title": "User View Viewer",
+      "Type": "Report",
+      "Version": "1.0.0",
+      "VersionSequence": 1,
+      "Status": "Published",
+      "Specification": "@file:spec/generic/user-view-viewer.spec.json"
+    },
+    "primaryKey": {
+      "ID": "90F38EC4-C33C-44FC-BC38-336AE0FFDF17"
     }
   }
 ]

@@ -1,0 +1,104 @@
+<mj-surface class="aa-widget" Level="base" Padding="md" Radius="surface">
+  <div class="aa-header">
+    <div class="aa-badges">
+      <mj-badge
+        class="aa-active-pill"
+        [Tone]="ActiveRuns > 0 ? 'info' : 'neutral'"
+        Variant="subtle"
+        Size="sm"
+        Pill
+        [Dot]="ActiveRuns > 0">
+        {{ ActiveRuns }} running
+      </mj-badge>
+      @if (FailedRuns > 0) {
+        <mj-badge class="aa-failed-pill" Tone="error" Variant="subtle" Size="sm" Pill>
+          {{ FailedRuns }} failed
+        </mj-badge>
+      }
+    </div>
+    <div class="aa-filter-tabs" role="tablist" aria-label="Filter agent runs">
+      <button
+        type="button"
+        role="tab"
+        class="aa-filter-btn"
+        [class.active]="!EffectiveFailedOnly"
+        [attr.aria-selected]="!EffectiveFailedOnly"
+        (click)="SetFailedOnly(false)">All</button>
+      <button
+        type="button"
+        role="tab"
+        class="aa-filter-btn"
+        [class.active]="EffectiveFailedOnly"
+        [attr.aria-selected]="EffectiveFailedOnly"
+        (click)="SetFailedOnly(true)">Failed</button>
+    </div>
+  </div>
+
+  <div class="aa-kpi-grid">
+    <mj-stat-tile
+      class="aa-stat-tile"
+      Label="Recent Runs"
+      [Value]="TotalRuns"
+      IconName="activity"
+      IconTone="info"
+      Size="sm"
+      Level="elevated"
+      Elevation="sm"
+      [AriaLabel]="'Recent Runs: ' + TotalRuns" />
+    <mj-stat-tile
+      class="aa-stat-tile"
+      Label="Success Rate"
+      [Value]="SuccessRateLabel"
+      [IconName]="FailedRuns > 0 ? 'alert-triangle' : 'check'"
+      [IconTone]="FailedRuns > 0 ? 'warning' : 'success'"
+      Size="sm"
+      Level="elevated"
+      Elevation="sm"
+      [AriaLabel]="'Success Rate: ' + SuccessRateLabel" />
+    <mj-card class="aa-token-card" Level="elevated" Elevation="sm" Padding="sm" Gap="xs">
+      <mj-metric
+        Label="Tokens"
+        [Value]="TotalTokensLabel"
+        Size="sm"
+        Density="sm"
+        Tone="neutral" />
+    </mj-card>
+  </div>
+
+  @if (Runs.length > 0) {
+    <mj-card class="aa-run-list" Level="base" Padding="xs" Gap="xs">
+      @for (run of Runs; track run.ID) {
+        <mj-row
+          class="aa-run-row"
+          Density="sm"
+          [Interactive]="true"
+          [Tone]="run.StatusTone"
+          (AfterSelect)="OnRunClick(run)">
+          <span mjRowLeading class="aa-run-icon" aria-hidden="true">
+            <mj-icon [Name]="run.IconName" Size="sm" [Tone]="run.StatusTone" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="aa-run-body">
+            <span class="aa-run-name">{{ run.AgentName }}</span>
+            <span class="aa-run-preview">{{ run.SummaryPreview }}</span>
+          </span>
+          <span mjRowTrailing>
+            <mj-badge class="aa-status-badge" [Tone]="run.StatusTone" Variant="subtle" Size="xs" Pill>
+              {{ run.Status }}
+            </mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="aa-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>
+          {{ EffectiveFailedOnly ? 'No failed agent runs in recent window.' : 'No recent AI agent runs recorded.' }}
+        </span>
+      </mj-row>
+    </mj-card>
+  }
+</mj-surface>

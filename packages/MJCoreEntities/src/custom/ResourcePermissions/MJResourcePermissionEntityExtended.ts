@@ -1,16 +1,115 @@
-import { BaseEntity, CompositeKey, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, LogError } from "@memberjunction/core";
+import { BaseEntity, BaseEntityResult, CompositeKey, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, LogError } from "@memberjunction/core";
 import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
-import { MJResourcePermissionEntity, MJUserEntity } from "../../generated/entity_subclasses";
+import { MJResourcePermissionEntity, MJResourceTypeEntity, MJUserEntity } from "../../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissionEngine";
 import { ConversationEngine } from "../../engines/conversations";
-import { CreateShareNotification } from "../Permissions/shareNotification";
-import { CheckShareManagePermission } from "../Permissions/BaseShareEntityExtended";
+import { CreateShareNotification, MarkEntityShareNotificationDispatched } from "../Permissions/shareNotification";
+import { AsShareMetadataProvider, CheckShareManagePermission } from "../Permissions/BaseShareEntityExtended";
 
 /** `MJ: Resource Types.ID` for Conversations. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 
 /** `MJ: Resource Types.ID` for Projects (Conversation Folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
+
+/** Fields that decide who holds which access. A change to one of them needs grant rights. */
+const GRANT_FIELDS = [
+    'Status',
+    'PermissionLevel',
+    'UserID',
+    'RoleID',
+    'Type',
+    'ResourceTypeID',
+    'ResourceRecordID',
+    'SharedByUserID',
+    'StartSharingAt',
+    'EndSharingAt',
+] as const;
+
+const SINGULAR_RESOURCE_TYPE_LABELS: Record<string, string> = {
+    conversations: 'Conversation',
+    lists: 'List',
+    dashboards: 'Dashboard',
+    artifacts: 'Artifact',
+    collections: 'Collection',
+    'user views': 'View',
+    queries: 'Query',
+    records: 'Record',
+    projects: 'Folder',
+};
+
+function resolveSingularResourceTypeLabel(rawLabel: string | null | undefined): string {
+    const trimmed = rawLabel?.trim();
+    if (!trimmed) {
+        return 'resource';
+    }
+    const mapped = SINGULAR_RESOURCE_TYPE_LABELS[trimmed.toLowerCase()];
+    return mapped ?? trimmed;
+}
+
+function readEntityFieldString(entity: BaseEntity, fieldName: string): string | null {
+    if (typeof entity.GetFieldByName === 'function') {
+        const field = entity.GetFieldByName(fieldName);
+        if (field && field.Value !== null && field.Value !== undefined) {
+            const str = String(field.Value).trim();
+            return str.length > 0 ? str : null;
+        }
+    }
+    return null;
+}
+
+function buildResourceShareExtraConfiguration(
+    resourceTypeName: string | null | undefined,
+    resourceRecordId: string,
+    permissionId: string,
+    permissionLevel: MJResourcePermissionEntity['PermissionLevel']
+): Record<string, string | number | boolean | null | undefined> {
+    const normalized = resourceTypeName?.trim().toLowerCase() ?? '';
+    const base: Record<string, string | number | boolean | null | undefined> = {
+        ResourcePermissionID: permissionId,
+        ResourceRecordID: resourceRecordId,
+        ...(permissionLevel ? { PermissionLevel: permissionLevel } : {}),
+    };
+
+    // Never include ParentID, parent conversation names, or sibling/child thread metadata
+    // on conversation shares so private side threads remain isolated.
+    if (normalized === 'conversations') {
+        return {
+            type: 'conversation',
+            conversationId: resourceRecordId,
+            ...base,
+        };
+    }
+    if (normalized === 'lists') {
+        return {
+            type: 'list',
+            listId: resourceRecordId,
+            ...base,
+        };
+    }
+    if (normalized === 'dashboards') {
+        return {
+            type: 'dashboard',
+            dashboardId: resourceRecordId,
+            ...base,
+        };
+    }
+    if (normalized === 'artifacts') {
+        return {
+            type: 'artifact',
+            artifactId: resourceRecordId,
+            ...base,
+        };
+    }
+    if (normalized === 'user views' || normalized === 'user view' || normalized === 'views') {
+        return {
+            type: 'user-view',
+            viewId: resourceRecordId,
+            ...base,
+        };
+    }
+    return base;
+}
 
 /**
  * Subclass for the Resource Permissiosn entity that implements some workflow logic
@@ -62,7 +161,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
     private async currentUserOwnsResourceAsync(): Promise<boolean> {
         const user = this.ContextCurrentUser;
         if (!user) return false;
-        const provider = this.ProviderToUse as unknown as IMetadataProvider;
+        const provider = AsShareMetadataProvider(this.ProviderToUse);
         if (provider?.ProviderType !== 'Database') return false;
 
         try {
@@ -85,7 +184,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
             ]);
             const loaded = await resourceRecord.InnerLoad(ck);
             if (!loaded) return false;
-            const ownerId = resourceRecord.Get(typeFields.OwnerIDFieldName);
+            const ownerId = readEntityFieldString(resourceRecord, typeFields.OwnerIDFieldName);
             return !!ownerId && UUIDsEqual(ownerId, user.ID);
         } catch (error) {
             LogError(
@@ -112,24 +211,29 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
     }
 
     /**
-     * Async wrapper that runs the full authorization check (including the
-     * async resource-owner lookup) before delegating to the base delete. Sets
-     * `_authorizedByOwnerOverride` so the sync `CheckPermissions` called by
-     * the base class will bypass the role-based gate.
+     * Server-side delete gate. The caller must be able to manage the share
+     * ({@link callerMayManageShare}), be the grantee of the row (to withdraw a
+     * request or leave a share), or be an Owner-type user. Sets
+     * `_authorizedByOwnerOverride` for a manager so the sync `CheckPermissions`
+     * called by the base class bypasses the role-based gate.
      */
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        const provider = this.ProviderToUse as unknown as IMetadataProvider;
-        if (provider?.ProviderType === 'Database') {
-            if (await this.callerMayManageShare()) {
-                this._authorizedByOwnerOverride = true;
-                try {
-                    return await super.Delete(options);
-                } finally {
-                    this._authorizedByOwnerOverride = false;
-                }
+        const provider = AsShareMetadataProvider(this.ProviderToUse);
+        if (provider?.ProviderType !== 'Database') {
+            return super.Delete(options);
+        }
+        if (await this.callerMayManageShare()) {
+            this._authorizedByOwnerOverride = true;
+            try {
+                return await super.Delete(options);
+            } finally {
+                this._authorizedByOwnerOverride = false;
             }
         }
-        return super.Delete(options);
+        if (this.callerIsOwnerType() || this.callerIsStoredGrantee()) {
+            return super.Delete(options);
+        }
+        return this.refuseWrite('delete', 'Only the owner can remove this share.');
     }
 
     /**
@@ -181,24 +285,32 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
      * @param options 
      */
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        const p = <IMetadataProvider><any>this.ProviderToUse;
-        if (p.ProviderType === 'Database') {
+        const p = AsShareMetadataProvider(this.ProviderToUse);
+        if (p?.ProviderType === 'Database') {
             // operating on the server side so we can do the notification logic
             // first check to see if we're a new record and the status is "Requested"
-            const newRequest =  !this.IsSaved && this.Status === 'Requested';
-            const statusField = this.Fields.find(f=>f.Name.trim().toLowerCase() === 'status');
-            const statusChangedfromRequested = this.IsSaved && statusField.Dirty && statusField.OldValue.trim().toLowerCase() === 'requested';
-            // New direct share (grantor picked this user explicitly via the share dialog).
-            // Captured before `super.Save()` since `IsSaved` flips afterwards.
+            const newRequest = !this.IsSaved && this.Status === 'Requested';
+            const statusField = typeof this.GetFieldByName === 'function'
+                ? this.GetFieldByName('Status')
+                : this.Fields.find(f => f.Name.trim().toLowerCase() === 'status');
+            const previousStatus = typeof statusField?.OldValue === 'string'
+                ? statusField.OldValue.trim().toLowerCase()
+                : '';
+            const statusChangedfromRequested = Boolean(this.IsSaved && statusField?.Dirty && previousStatus === 'requested');
+            // New direct share (or re-granting a previously revoked share) for an approved user target.
+            // Captured before `super.Save()` since `IsSaved` and dirty flags reset afterwards.
             const newApprovedUserShare =
-                !this.IsSaved && this.Status === 'Approved' && this.Type === 'User' && !!this.UserID;
+                this.Type === 'User' &&
+                !!this.UserID &&
+                this.Status === 'Approved' &&
+                (!this.IsSaved || (Boolean(statusField?.Dirty) && previousStatus === 'revoked'));
 
-            // just in case, config the engine but it probably already has been configured in which case nothing will happen 
-            const engine = <ResourcePermissionEngine> ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(p, ResourcePermissionEngine);
+            // just in case, config the engine but it probably already has been configured in which case nothing will happen
+            const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(p, ResourcePermissionEngine) as ResourcePermissionEngine;
             await engine.Config(false, this.ContextCurrentUser);
-            const rt = engine.ResourceTypes.find((rt: any) => UUIDsEqual(rt.ID, this.ResourceTypeID));
+            const rt = engine.ResourceTypes.find((item: MJResourceTypeEntity) => UUIDsEqual(item.ID, this.ResourceTypeID));
             const entityName = rt?.Entity ?? (UUIDsEqual(this.ResourceTypeID, PROJECTS_RESOURCE_TYPE_ID) ? 'MJ: Projects' : null);
-            const rtEntityRecord = engine.ResourceTypes.find((rt: any) => rt.Name.trim().toLowerCase() === "records")
+            const rtEntityRecord = engine.ResourceTypes.find((item: MJResourceTypeEntity) => item.Name.trim().toLowerCase() === 'records');
 
             // now get the field names for the given resource type based on its entity metadata with this helper method in the engine
             const resourceTypeFields = engine.GetResourceTypeInfoFields(this.ResourceTypeID);
@@ -210,37 +322,24 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                         FieldName: resourceTypeFields.PrimaryKeyFieldName,
                         Value: this.ResourceRecordID
                     }
-                ])
+                ]);
                 await resourceRecord.InnerLoad(ck);
 
-                // we have the resource record (e.g. the User View, Dashboard, Report, etc)
-                // now grab the record name and owner from it 
-                const recordName = resourceRecord.Get(resourceTypeFields.NameFieldName);
-                const recordOwnerID = resourceRecord.Get(resourceTypeFields.OwnerIDFieldName);
+                // we have the resource record (e.g. the User View, Dashboard, Conversation, List, etc)
+                // now grab the record name and owner from it
+                const recordName = readEntityFieldString(resourceRecord, resourceTypeFields.NameFieldName);
+                const recordOwnerID = readEntityFieldString(resourceRecord, resourceTypeFields.OwnerIDFieldName);
 
-                // Authorization gate for *granting* a share: only the resource's
-                // owner (or an existing Owner-level grantee) may create an Approved
-                // permission row. Access-request creates (Status='Requested') are
-                // allowed because the owner still approves them downstream.
-                if (!this.IsSaved && this.Status !== 'Requested') {
-                    const authorized = this.callerMayGrantShare(engine, recordOwnerID);
-                    if (!authorized) {
-                        LogError(
-                            `User ${this.ContextCurrentUser?.ID ?? '(none)'} attempted to create a ${this.ResourceType} ` +
-                            `share on record ${this.ResourceRecordID} without Owner rights.`
-                        );
-                        const result = this.LatestResult as unknown as { Success: boolean; Message?: string } | undefined;
-                        if (result) {
-                            result.Success = false;
-                            result.Message = 'Only the owner can share this resource.';
-                        }
-                        return false;
-                    }
+                if (!this.callerMaySaveGrant(engine, recordOwnerID)) {
+                    return this.refuseWrite(this.IsSaved ? 'update' : 'create', 'Only the owner can share this resource.');
                 }
 
                 // we now have our cached state values of newRequest and statusChanged and can proceed with the logic below
                 // after we call super.Save() to actually save the record
                 if (await super.Save(options)) {
+                    const resourceTypeName = rt?.Name ?? this.ResourceType ?? undefined;
+                    const resourceTypeLabel = resolveSingularResourceTypeLabel(this.ResourceType ?? rt?.Name);
+
                     // All three workflow branches now route through CreateShareNotification so
                     // NotificationEngine honors the recipient's per-channel preferences (in-app /
                     // email / SMS) and the "Resource Shared" email template renders uniformly.
@@ -255,16 +354,18 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: this.UserID!, // the *requester* is the actor; the owner receives
                                 GranteeUserID: recordOwnerID,
-                                ResourceTypeLabel: this.ResourceType ?? rt?.Name ?? 'resource',
+                                ResourceTypeLabel: resourceTypeLabel,
                                 ResourceTypeName: rtEntityRecord?.Name, // route deep-link via "Records" ResourceType so the owner can approve/reject
                                 ResourceName: recordName,
                                 ResourceRecordID: this.ID, // target the permission row itself — the owner approves *this* request
-                                Title: `New Request for Access to ${this.ResourceType}`,
-                                Message: `A new request for access to ${this.ResourceType} record "${recordName}" has been made by ${requester.Name} (${requester.Email})`,
+                                PermissionLevel: this.PermissionLevel ?? undefined,
+                                Title: `New Request for Access to ${resourceTypeLabel}`,
+                                Message: `A new request for access to ${resourceTypeLabel} record "${recordName ?? this.ResourceRecordID}" has been made by ${requester.Name} (${requester.Email})`,
                                 ExtraConfiguration: {
                                     Entity: 'MJ: Resource Permissions',
                                     ResourceRecordID: this.ResourceRecordID,
                                     ResourcePermissionID: this.ID,
+                                    ...(this.PermissionLevel ? { PermissionLevel: this.PermissionLevel } : {}),
                                 },
                             });
                         }
@@ -276,38 +377,51 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                             ContextUser: this.ContextCurrentUser,
                             GrantorUserID: this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID!,
                             GranteeUserID: this.UserID!,
-                            ResourceTypeLabel: this.ResourceType ?? rt?.Name ?? 'resource',
-                            ResourceTypeName: rt?.Name,
+                            ResourceTypeLabel: resourceTypeLabel,
+                            ResourceTypeName: resourceTypeName,
                             ResourceName: recordName,
                             ResourceRecordID: this.ResourceRecordID,
-                            Title: `Request for Access to ${this.ResourceType} ${this.Status}`,
-                            Message: `Your request for access to ${this.ResourceType} record "${recordName}" has been ${this.Status}`,
-                            ExtraConfiguration: { ResourcePermissionID: this.ID },
+                            PermissionLevel: this.PermissionLevel ?? undefined,
+                            Title: `Request for Access to ${resourceTypeLabel} ${this.Status}`,
+                            Message: `Your request for access to ${resourceTypeLabel} record "${recordName ?? this.ResourceRecordID}" has been ${this.Status}`,
+                            ExtraConfiguration: buildResourceShareExtraConfiguration(
+                                resourceTypeName,
+                                this.ResourceRecordID,
+                                this.ID,
+                                this.PermissionLevel
+                            ),
                         });
                         return true;
                     }
                     else if (newApprovedUserShare) {
                         const grantorId = this.SharedByUserID ?? this.ContextCurrentUser?.ID ?? recordOwnerID;
                         if (grantorId && !UUIDsEqual(grantorId, this.UserID!)) {
+                            MarkEntityShareNotificationDispatched(this);
                             void CreateShareNotification({
                                 Provider: p,
                                 ContextUser: this.ContextCurrentUser,
                                 GrantorUserID: grantorId,
                                 GranteeUserID: this.UserID!,
-                                ResourceTypeLabel: this.ResourceType ?? rt?.Name ?? 'resource',
-                                ResourceTypeName: rt?.Name,
+                                ResourceTypeLabel: resourceTypeLabel,
+                                ResourceTypeName: resourceTypeName,
                                 ResourceName: recordName,
                                 ResourceRecordID: this.ResourceRecordID,
+                                PermissionLevel: this.PermissionLevel ?? undefined,
                                 ActionsSummary: this.PermissionLevel
                                     ? `${this.PermissionLevel} access`
                                     : undefined,
-                                ExtraConfiguration: { ResourcePermissionID: this.ID },
+                                ExtraConfiguration: buildResourceShareExtraConfiguration(
+                                    resourceTypeName,
+                                    this.ResourceRecordID,
+                                    this.ID,
+                                    this.PermissionLevel
+                                ),
                             });
                         }
                         return true;
                     }
                     else {
-                        return true; // nothing to notify about (update without status change, etc.)
+                        return true; // nothing to notify about (revocation, update without status change, etc.)
                     }
                 }
                 else {
@@ -315,13 +429,68 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                 }
             }
             else {
-                throw new Error(`Resource Type ${rt.Name} does not have the required fields for ResourceTypeInfoFields`);
+                throw new Error(`Resource Type ${rt?.Name ?? this.ResourceTypeID} does not have the required fields for ResourceTypeInfoFields`);
             }
         }
         else {
             // call the super class to do the actual save
             return super.Save(options);
         }
+    }
+
+    /**
+     * Authorization gate for writing a grant row.
+     *  - Create: an access request (`Status = 'Requested'`) is open to anyone; any other
+     *    create needs grant rights ({@link callerMayGrantShare}).
+     *  - Update: a change to a grant field ({@link GRANT_FIELDS}) needs grant rights.
+     *    Owner-type users are exempt. Without grant rights, the grantee or the grantor may
+     *    only revoke the row. The resource of a saved row can not change.
+     */
+    private callerMaySaveGrant(engine: ResourcePermissionEngine, recordOwnerID: string | null | undefined): boolean {
+        if (!this.IsSaved) {
+            return this.Status === 'Requested' || this.callerMayGrantShare(engine, recordOwnerID);
+        }
+        const changed = GRANT_FIELDS.filter((name) => this.GetFieldByName(name)?.Dirty === true);
+        if (changed.length === 0 || this.callerIsOwnerType()) return true;
+        if (changed.includes('ResourceTypeID') || changed.includes('ResourceRecordID')) return false;
+        if (this.callerMayGrantShare(engine, recordOwnerID)) return true;
+        const revokeOnly = changed.length === 1 && changed[0] === 'Status' && this.Status === 'Revoked';
+        return revokeOnly && (this.callerIsStoredGrantee() || this.callerIsStoredGrantor());
+    }
+
+    /** `true` when the context user is an Owner-type (administrator or system) user. */
+    private callerIsOwnerType(): boolean {
+        return this.ContextCurrentUser?.Type?.trim().toLowerCase() === 'owner';
+    }
+
+    /** Stored (pre-save) value of a field. */
+    private storedValue(fieldName: string): string | null {
+        const field = this.GetFieldByName(fieldName);
+        return (field ? field.OldValue : null) as string | null;
+    }
+
+    /** `true` when the stored row is a user grant to the context user. */
+    private callerIsStoredGrantee(): boolean {
+        const user = this.ContextCurrentUser;
+        const granteeId = this.storedValue('UserID');
+        return !!user && this.storedValue('Type') === 'User' && !!granteeId && UUIDsEqual(granteeId, user.ID);
+    }
+
+    /** `true` when the stored row was granted by the context user. */
+    private callerIsStoredGrantor(): boolean {
+        const user = this.ContextCurrentUser;
+        const grantorId = this.storedValue('SharedByUserID');
+        return !!user && !!grantorId && UUIDsEqual(grantorId, user.ID);
+    }
+
+    /** Logs and records a refused write. Always returns `false`. */
+    private refuseWrite(action: 'create' | 'update' | 'delete', reason: string): false {
+        LogError(
+            `User ${this.ContextCurrentUser?.ID ?? '(none)'} was refused a ${action} of a ${this.ResourceType} ` +
+            `permission on record ${this.ResourceRecordID}.`
+        );
+        this.RegisterResultHistoryEntry(new BaseEntityResult(false, reason, action));
+        return false;
     }
 
     /**

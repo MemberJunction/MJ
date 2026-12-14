@@ -9,10 +9,14 @@ import {
   ResolvePolymorphicTargetEntity,
   BuildPolymorphicCompositeKey,
   PolymorphicCacheKey,
-  BatchResolvePolymorphicRecordNames
-} from '../utils/record.util';
-import { PillColorUtil } from '../pill/pill.component';
-import { HighlightUtil } from '../utils/highlight.util';
+  BatchResolvePolymorphicRecordNames,
+  PillColorUtil,
+  HighlightUtil,
+  CardTemplateEngine,
+  CardsLayoutMode,
+  FieldFormatterCore,
+  PivotNumberFormat,
+} from '@memberjunction/viewing-core';
 
 /**
  * Precomputed display field value for a card, resolved once per record per
@@ -46,6 +50,12 @@ interface CardViewModel {
   trackId: string;
   /** Whether this card is the currently selected record. */
   isSelected: boolean;
+  /** Whether this card is checked in multi-select mode. */
+  isMultiSelected: boolean;
+  /** Prominent KPI metric formatted value (empty when no MetricField is configured). */
+  metricValue: string;
+  /** Label for the KPI metric badge. */
+  metricLabel: string;
   /** Avatar/background color derived from the PK hash. */
   color: string;
   /** How to render the thumbnail (image/icon/none). */
@@ -162,6 +172,24 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    */
   @Input() pageSize: number = 100;
 
+  /** Gallery layout mode: Magazine grid, Masonry waterfall, or Compact horizontal rows. */
+  @Input() Layout: CardsLayoutMode = 'magazine';
+
+  /** Optional prominent KPI metric field rendered as a hero badge on each card. */
+  @Input() MetricField: string | null = null;
+
+  /** Formatting applied to `MetricField`. */
+  @Input() MetricFormat: PivotNumberFormat = 'compact';
+
+  /** Show hover quick actions (Open, Copy Link) on each card. */
+  @Input() ShowQuickActions: boolean = true;
+
+  /** Show multi-select checkboxes on cards. */
+  @Input() EnableMultiSelect: boolean = false;
+
+  /** Set of primary-key strings currently checked in multi-select mode. */
+  @Input() MultiSelectedIds: ReadonlySet<string> = new Set();
+
   /**
    * Emitted when a record is selected (single click)
    */
@@ -171,6 +199,12 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    * Emitted when a record should be opened (double click or open button)
    */
   @Output() recordOpened = new EventEmitter<RecordOpenedEvent>();
+
+  /** Emitted when a card's multi-select checkbox is toggled. */
+  @Output() MultiSelectToggled = new EventEmitter<{ Record: Record<string, unknown>; PkString: string; Selected: boolean }>();
+
+  /** Emitted when the user clicks the hover Copy Link quick action on a card. */
+  @Output() CopyLinkRequested = new EventEmitter<{ Record: Record<string, unknown>; PkString: string }>();
 
   /** Auto-generated card template */
   public AutoCardTemplate: CardTemplate | null = null;
@@ -259,15 +293,16 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     // RegExp-building highlightMatch() calls for every card on every selection
     // click (O(n) heavy work). Instead we only flip the cheap isSelected flags.
     const contentChanged = !!(changes['records'] || changes['filterText'] ||
-        changes['hiddenFieldMatches'] || changes['entity'] || changes['cardTemplate']);
+        changes['hiddenFieldMatches'] || changes['HiddenFieldMatches'] || changes['entity'] ||
+        changes['cardTemplate'] || changes['CardTemplate'] || changes['MetricField'] || changes['MetricFormat']);
     if (contentChanged) {
       // Full rebuild also recomputes isSelected correctly (buildCardViewModel does).
       this.buildCardViewModels();
       if (this.entity && this.EffectiveRecords.length > 0) {
         void this.resolvePolymorphicNamesForCards();
       }
-    } else if (changes['selectedRecordId']) {
-      // Selection-only change: just update the isSelected flags on the existing
+    } else if (changes['selectedRecordId'] || changes['MultiSelectedIds']) {
+      // Selection-only change: just update the isSelected / isMultiSelected flags on the existing
       // VMs (string compare per card — no rebuild, no regex, no allocation).
       this.updateSelectionFlags();
     }
@@ -355,145 +390,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    * Generate card template from entity metadata
    */
   private generateCardTemplate(entity: EntityInfo): CardTemplate | null {
-    const fields = entity.Fields;
-    if (!fields || fields.length === 0) return null;
-
-    return {
-      titleFields: this.findTitleFields(entity, fields),
-      subtitleField: this.findSubtitleField(fields),
-      descriptionField: this.findDescriptionField(fields),
-      displayFields: this.findDisplayFields(fields),
-      thumbnailFields: this.findThumbnailFields(fields),
-      badgeField: this.findBadgeField(fields)
-    };
-  }
-
-  /**
-   * Find all fields that form the record title, in display order.
-   * Supports multiple IsNameField fields (e.g., FirstName + LastName → "Elizabeth Rodriguez").
-   */
-  private findTitleFields(entity: EntityInfo, fields: EntityFieldInfo[]): string[] {
-    // 1. All IsNameField fields, sorted by Sequence
-    const nameFields = fields
-      .filter(f => f.IsNameField)
-      .sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999));
-    if (nameFields.length > 0) return nameFields.map(f => f.Name);
-
-    // 2. Single NameField from entity
-    if (entity.NameField) return [entity.NameField.Name];
-
-    // 3. Heuristic: field named "Name" or "Title"
-    const heuristic = fields.find(f =>
-      (f.Name.toLowerCase() === 'name' || f.Name.toLowerCase() === 'title') &&
-      f.TSType === 'string' && !f.IsPrimaryKey
-    );
-    if (heuristic) return [heuristic.Name];
-
-    // 4. Field ending with "Name"
-    const endsWithName = fields.find(f =>
-      f.Name.toLowerCase().endsWith('name') && f.TSType === 'string' &&
-      !f.IsPrimaryKey && !f.Name.toLowerCase().includes('file')
-    );
-    if (endsWithName) return [endsWithName.Name];
-
-    // 5. First string field
-    const firstString = fields.find(f =>
-      f.TSType === 'string' && !f.IsPrimaryKey && !f.Name.toLowerCase().includes('id')
-    );
-    if (firstString) return [firstString.Name];
-
-    const pk = fields.find(f => f.IsPrimaryKey);
-    return [pk?.Name || 'ID'];
-  }
-
-  private findSubtitleField(fields: EntityFieldInfo[]): string | null {
-    const keywords = ['status', 'type', 'category', 'state', 'stage'];
-    for (const keyword of keywords) {
-      const field = fields.find(f =>
-        f.Name.toLowerCase().includes(keyword) && f.TSType === 'string' && !f.IsPrimaryKey
-      );
-      if (field) return field.Name;
-    }
-    return null;
-  }
-
-  private findDescriptionField(fields: EntityFieldInfo[]): string | null {
-    const keywords = ['description', 'desc', 'summary', 'notes', 'comments'];
-    for (const keyword of keywords) {
-      const field = fields.find(f => f.Name.toLowerCase().includes(keyword) && f.TSType === 'string');
-      if (field) return field.Name;
-    }
-    return null;
-  }
-
-  private findDisplayFields(fields: EntityFieldInfo[]): CardDisplayField[] {
-    const displayFields: CardDisplayField[] = [];
-    const excludePatterns = ['id', 'name', 'title', 'description', 'desc', 'summary', 'notes',
-                            'status', 'type', 'category', 'state', 'stage', 'password', 'secret',
-                            '__mj_', 'createdat', 'updatedat', 'createdby', 'updatedby'];
-
-    const defaultInViewFields = fields.filter(f =>
-      f.DefaultInView === true && !f.IsPrimaryKey &&
-      !excludePatterns.some(p => f.Name.toLowerCase().includes(p))
-    );
-
-    for (const field of defaultInViewFields) {
-      if (displayFields.length >= 4) break;
-      displayFields.push({
-        name: field.Name,
-        type: this.getFieldType(field),
-        label: this.GetFieldLabel(field)
-      });
-    }
-
-    if (displayFields.length >= 2) return displayFields;
-
-    const metricKeywords = ['amount', 'total', 'count', 'value', 'price', 'cost', 'quantity', 'qty', 'balance', 'revenue', 'score'];
-    for (const field of fields) {
-      if (displayFields.length >= 4) break;
-      if (displayFields.some(df => df.name === field.Name)) continue;
-
-      if (metricKeywords.some(kw => field.Name.toLowerCase().includes(kw))) {
-        displayFields.push({
-          name: field.Name,
-          type: this.getFieldType(field),
-          label: this.GetFieldLabel(field)
-        });
-      }
-    }
-
-    return displayFields;
-  }
-
-  /**
-   * Find all potential thumbnail fields in priority order
-   * Returns an array so we can fall back per-record if one is empty
-   */
-  private findThumbnailFields(fields: EntityFieldInfo[]): string[] {
-    const images = fields
-      .filter(f => f.ExtendedType === 'Image' && f.TSType === 'string')
-      .map(f => f.Name);
-    const imageSet = new Set(images);
-    const icons = fields
-      .filter(f => f.ExtendedType === 'Icon' && f.TSType === 'string' && !imageSet.has(f.Name))
-      .map(f => f.Name);
-    return [...images, ...icons];
-  }
-
-  private findBadgeField(fields: EntityFieldInfo[]): string | null {
-    const keywords = ['priority', 'severity', 'importance', 'rating', 'rank', 'level'];
-    for (const keyword of keywords) {
-      const field = fields.find(f => f.Name.toLowerCase().includes(keyword));
-      if (field) return field.Name;
-    }
-    return null;
-  }
-
-  private getFieldType(field: EntityFieldInfo): CardFieldType {
-    if (field.TSType === 'boolean' || field.Type?.toLowerCase() === 'bit') return 'boolean';
-    if (field.TSType === 'number') return 'number';
-    if (field.TSType === 'Date' || field.Type?.toLowerCase().includes('date')) return 'date';
-    return 'text';
+    return CardTemplateEngine.GenerateTemplate(entity);
   }
 
   // ========================================
@@ -543,21 +440,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
   }
 
   GetNumericValue(record: Record<string, unknown>, fieldName: string): string {
-    const value = record[fieldName];
-    if (value === null || value === undefined) return '-';
-
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
-    if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
-
-    const fieldNameLower = fieldName.toLowerCase();
-    if (['amount', 'price', 'cost', 'value', 'revenue', 'total'].some(k => fieldNameLower.includes(k))) {
-      return `$${num.toLocaleString()}`;
-    }
-
-    return num.toLocaleString();
+    return FieldFormatterCore.FormatCompactNumber(record[fieldName], fieldName);
   }
 
   /** @deprecated Use {@link GetNumericValue}. */
@@ -687,6 +570,17 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     return this.OnOpenClick(event, record);
   }
 
+  public OnCopyLinkClick(event: Event, vm: CardViewModel): void {
+    event.stopPropagation();
+    this.CopyLinkRequested.emit({ Record: vm.record, PkString: vm.pkString });
+  }
+
+  public OnToggleMultiSelect(event: Event, vm: CardViewModel): void {
+    event.stopPropagation();
+    const nextSelected = !vm.isMultiSelected;
+    this.MultiSelectToggled.emit({ Record: vm.record, PkString: vm.pkString, Selected: nextSelected });
+  }
+
   // ========================================
   // PRECOMPUTED VIEW-MODELS (perf)
   // ========================================
@@ -713,6 +607,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
   private updateSelectionFlags(): void {
     for (const vm of this.CardViewModels) {
       vm.isSelected = vm.pkString.length > 0 && vm.pkString === this.selectedRecordId;
+      vm.isMultiSelected = vm.pkString.length > 0 && this.MultiSelectedIds.has(vm.pkString);
     }
   }
 
@@ -729,21 +624,32 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     const subtitleValue = subtitleField ? this.GetFieldValue(record, subtitleField) : '';
     const descriptionField = template?.descriptionField ?? null;
 
+    const metricMeta = this.MetricField
+      ? this.entity?.Fields.find((f) => f.Name.toLowerCase() === this.MetricField!.toLowerCase())
+      : undefined;
+    const metricLabel = metricMeta?.DisplayNameOrName ?? this.MetricField ?? '';
+    const metricValue = this.MetricField ? this.formatMetricValue(record[this.MetricField]) : '';
+
+    const rawDescription = descriptionField ? this.GetFieldValue(record, descriptionField).trim() : '';
+    const truncatedDescription =
+      rawDescription.length > 100 ? rawDescription.substring(0, 100) + '...' : rawDescription;
+
     return {
       record,
       pkString,
       trackId,
       isSelected: pkString.length > 0 && pkString === this.selectedRecordId,
+      isMultiSelected: pkString.length > 0 && this.MultiSelectedIds.has(pkString),
+      metricValue,
+      metricLabel,
       color: this.computeRecordColor(pkString),
       thumbnailType: this.GetThumbnailType(record),
       thumbnailUrl: this.GetThumbnailUrl(record),
       initials: this.GetInitials(record),
       highlightedTitle: this.HighlightMatch(this.GetCombinedTitle(record)),
       subtitleValue,
-      highlightedSubtitle: this.HighlightMatch(subtitleValue),
-      highlightedDescription: descriptionField
-        ? this.HighlightMatch(this.GetTextValue(record, descriptionField, 100))
-        : '',
+      highlightedSubtitle: subtitleValue ? this.HighlightMatch(subtitleValue) : '',
+      highlightedDescription: truncatedDescription ? this.HighlightMatch(truncatedDescription) : '',
       displayFields: this.buildDisplayFieldVMs(record, template),
       badgeValue: template?.badgeField ? this.GetFieldValue(record, template.badgeField) : '',
       hasHiddenFieldMatch: this.computeHasHiddenFieldMatch(pkString),
@@ -782,13 +688,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    * Derive the avatar/background color from an already-computed PK string.
    */
   private computeRecordColor(pkString: string): string {
-    if (!this.entity || !pkString) return 'var(--mj-brand-primary)';
-    const colors = ['var(--mj-brand-primary)', 'var(--mj-status-success)', 'var(--mj-status-warning)', 'var(--mj-brand-primary)', 'var(--mj-status-error)', 'var(--mj-brand-primary)', 'var(--mj-text-muted)', 'var(--mj-text-secondary)'];
-    let hash = 0;
-    for (let i = 0; i < pkString.length; i++) {
-      hash = pkString.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    return colors[Math.abs(hash) % colors.length];
+    return CardTemplateEngine.ComputeRecordColor(pkString);
   }
 
   /**
@@ -815,12 +715,11 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    * Joins multiple IsNameField values with spaces (e.g., "Elizabeth Rodriguez").
    */
   GetCombinedTitle(record: Record<string, unknown>): string {
-    const template = this.EffectiveTemplate;
-    if (!template?.titleFields || template.titleFields.length === 0) return '';
-    const parts = template.titleFields
-      .map(f => this.GetFieldValue(record, f))
-      .filter(v => v && v.trim().length > 0);
-    return parts.length > 0 ? parts.join(' ') : '';
+    return CardTemplateEngine.GetCombinedTitle(
+      record,
+      this.EffectiveTemplate,
+      (rec, fieldName) => this.GetFieldValue(rec, fieldName)
+    );
   }
 
   /** @deprecated Use {@link GetCombinedTitle}. */
@@ -829,12 +728,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
   }
 
   GetInitials(record: Record<string, unknown>): string {
-    const title = this.GetCombinedTitle(record);
-    if (!title) return '?';
-
-    const words = title.split(/\s+/).filter(w => w.length > 0);
-    if (words.length === 1) return words[0].substring(0, 2).toUpperCase();
-    return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+    return CardTemplateEngine.GetInitials(this.GetCombinedTitle(record));
   }
 
   /** @deprecated Use {@link GetInitials}. */
@@ -987,14 +881,36 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Highlight matching text in a string based on the filter text
-   * Uses HighlightUtil which only highlights if the text actually matches the pattern
+   * Uses HighlightUtil which escapes HTML and only highlights if the text matches the pattern
    */
   HighlightMatch(text: string): string {
-    return HighlightUtil.highlight(text, this.filterText, false);
+    return HighlightUtil.highlight(text, this.filterText);
   }
 
   /** @deprecated Use {@link HighlightMatch}. */
   highlightMatch(text: string): string {
     return this.HighlightMatch(text);
+  }
+
+  private formatMetricValue(raw: unknown): string {
+    if (raw === null || raw === undefined || raw === '') return '';
+    const num = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isFinite(num)) return String(raw);
+    switch (this.MetricFormat) {
+      case 'currency':
+        return new Intl.NumberFormat('en-US', {
+          style: 'currency',
+          currency: 'USD',
+          maximumFractionDigits: Math.abs(num) >= 1000 ? 0 : 2,
+        }).format(num);
+      case 'percent':
+        return `${(Math.abs(num) <= 1 ? num * 100 : num).toFixed(1)}%`;
+      case 'integer':
+        return Math.round(num).toLocaleString('en-US');
+      case 'compact':
+        return FieldFormatterCore.FormatCompactNumber(num, this.MetricField ?? '');
+      default:
+        return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    }
   }
 }

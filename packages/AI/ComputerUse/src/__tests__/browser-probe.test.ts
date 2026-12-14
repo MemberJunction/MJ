@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
+    ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,
     MapRawToInteractiveElement,
     ProbeDomInteractiveElements,
@@ -155,5 +156,13 @@ describe('@memberjunction/computer-use/browser-probe — Playwright-free DOM gro
         expect(ShouldAcceptHeal(resolution.confidence)).toBe(true);
         expect(resolution.selector).toBe('xpath=/html/body[1]/div[3]/button[1]');
         expect(resolution.element).toBe(el0);
+    });
+
+    it('exports ELEMENTATPOINTPROBE as a self-contained Playwright-free function', () => {
+        expect(typeof ELEMENTATPOINTPROBE).toBe('function');
+        const serialized = ELEMENTATPOINTPROBE.toString();
+        expect(serialized).toContain('elementFromPoint');
+        expect(serialized).toContain('treeitem');
+        expect(serialized).toContain('searchbox');
     });
 });

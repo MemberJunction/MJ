@@ -12,27 +12,43 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          TransactionGroupBase, TransactionItem, DatasetItemFilterType, DatasetResultType, DatasetStatusResultType, EntityRecordNameInput, EntityRecordNameCache,
          EntityRecordNameResult, RecordDependency, GetRecordDependenciesOptions, RecordMergeRequest, RecordMergeResult,
          RunQueryResult, PotentialDuplicateRequest, PotentialDuplicateResponse, CompositeKey, EntityDeleteOptions,
-         RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec,
+         RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
          RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckResult,
          RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult,
-         KeyValuePair, getGraphQLTypeNameBase, AggregateExpression, InMemoryLocalStorageProvider, ReadableFieldsTransportKey,
+    IsDatestampsOnlyReturnMode,
+    KeyValuePair, getGraphQLTypeNameBase, AggregateExpression, InMemoryLocalStorageProvider, ReadableFieldsTransportKey,
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter } from "@memberjunction/core";
-import { MJGlobal, MJEventType, UUIDsEqual, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
-import { MJUserViewEntityExtended, ViewInfo } from '@memberjunction/core-entities'
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
+import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
+import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
 import { gql, GraphQLClient } from 'graphql-request'
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import { Client, createClient } from 'graphql-ws';
 import { FieldMapper } from './FieldMapper';
+import { DeserializeColumnarRows } from './columnarWireFormat';
 import { v4 as uuidv4 } from 'uuid';
 import { GraphQLTransactionGroup } from "./graphQLTransactionGroup";
 import { GraphQLAIClient } from "./graphQLAIClient";
 import { BrowserIndexedDBStorageProvider } from "./storage-providers";
 import { SanitizeGraphQLError, ToSafeGraphQLError } from "./sanitizeGraphQLError";
 import { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from "./graphQLOperationKind";
+import { ClientTabInvalidationMultiplexer, TabMultiplexerEnvironment, CacheInvalidationEventData } from "./ClientTabInvalidationMultiplexer";
+import {
+    SharedTabKernelClient,
+    type KernelRunViewSlotAcquisition,
+    type SharedTabKernelCatchUpPayload,
+    type SharedWorkerFactory,
+} from "./SharedTabKernelClient";
+import { SharedTabKernelStorageProvider } from "./SharedTabKernelStorageProvider";
+import {
+    CanonicalizeKernelRequestKey,
+    CloneKernelValue,
+    type SharedTabKernelEnvironment,
+    type SharedTabKernelStats,
+} from "./SharedTabKernelProtocol";
 
 /**
  * Structured network operation observation emitted by {@link GraphQLDataProvider}
@@ -160,13 +176,72 @@ function credentialsKey(url: string, token: string, mjAPIKey: string, userAPIKey
  * - 'unknown': no active socket (never opened, or cleanly disposed). Consumers
  *   should treat this as "no signal" — not a failure.
  */
-export type SocketConnectionState = 'connected' | 'disconnected' | 'unknown';
+import {
+    WS_KEEPALIVE_MS,
+    WS_PONG_TIMEOUT_MS,
+    WS_CONNECTION_ACK_TIMEOUT_MS,
+    type SocketConnectionState,
+} from './wsConstants';
+export {
+    WS_KEEPALIVE_MS,
+    WS_PONG_TIMEOUT_MS,
+    WS_CONNECTION_ACK_TIMEOUT_MS,
+} from './wsConstants';
+export type { SocketConnectionState } from './wsConstants';
+
+/** Parameters passed to {@link GraphQLDataProvider.PreviewSmartFilter}. */
+export interface SmartFilterPreviewParams {
+    EntityName: string;
+    Prompt: string;
+    AlternateBaseView?: string;
+    CurrentColumns?: string[];
+    CurrentOrderBy?: string;
+    CurrentViewType?: string;
+    CurrentWhereClause?: string;
+    CurrentSmartFilterPrompt?: string;
+}
+
+/** Result returned by {@link GraphQLDataProvider.PreviewSmartFilter}. */
+export interface SmartFilterPreviewResult {
+    Success: boolean;
+    WhereClause: string;
+    HasWhereClauseChange?: boolean;
+    SmartFilterPrompt?: string;
+    ClearFilter?: boolean;
+    UserExplanation: string;
+    ErrorMessage?: string;
+    OrderBy?: string;
+    Columns?: string[];
+    AddColumns?: string[];
+    RemoveColumns?: string[];
+    ViewTypeName?: string;
+    GroupByField?: string;
+    ViewTypeConfigJson?: string;
+}
 
 /**
  * Callback invoked when token refresh fails irrecoverably (e.g., session fully expired).
  * The client application should use this to notify the user and force re-authentication.
  */
 export type AuthenticationErrorCallback = (error: Error) => void;
+
+interface QueuedEntityRecordNameRequest {
+    entityName: string;
+    compositeKey: CompositeKey;
+    contextUser?: UserInfo;
+    forceRefresh: boolean;
+    resolve: (value: string) => void;
+    reject: (reason: Error) => void;
+}
+
+/** One (entity, key) lookup in a coalesced batch; settling it settles every caller that asked for it. */
+interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
+    entityName: string;
+    compositeKey: CompositeKey;
+    contextUser?: UserInfo;
+    forceRefresh: boolean;
+    callers: QueuedEntityRecordNameRequest[];
+}
 
 /** The RunQueriesWithCacheCheck response as it arrives over GraphQL. */
 interface RunQueriesCacheCheckGQLResponse {
@@ -188,6 +263,8 @@ interface RunQueriesCacheCheckGQLResponse {
  * Options for {@link GraphQLDataProvider.ExecuteGQL}.
  */
 export interface ExecuteGQLOptions {
+    /** Recheck a scoped request before refreshing an expired token and again before replaying it. */
+    CheckRetryScope?: () => void;
     /**
      * The entities a mutation is known to write. After a mutation the provider drops its RunView
      * dedup-linger entries; with this set, only the entries touching these entities are dropped
@@ -201,6 +278,19 @@ export interface ExecuteGQLOptions {
      * call `InvalidateRunViewDedupCache()` itself.
      */
     AffectedEntityNames?: readonly string[];
+}
+
+/** One logical lookup, including every caller waiting for this exact name in the current window. */
+interface DatasetStatusCheck extends CoalescedCaller<DatasetStatusResultType> {
+    datasetName: string;
+    callers: CoalescedCaller<DatasetStatusResultType>[];
+}
+
+interface DatasetStatusScope {
+    userId: string;
+    queue: Map<string, DatasetStatusCheck>;
+    pending: Set<DatasetStatusCheck>;
+    timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -229,9 +319,13 @@ export interface TaskGraphFrameEvent {
     conditionText?: string;
     reason?: string;
     /** ClaimChanged */
-    claimEvent?: 'claimed' | 'heartbeat-lost' | 'reclaimed';
+    claimEvent?: 'claimed' | 'heartbeat-lost' | 'reclaimed' | 'retry-scheduled';
     claimedBy?: string;
     claimExpiresAt?: string;
+    /** On a 'retry-scheduled' claim event: which retry is coming, counting from 1. */
+    attempt?: number;
+    /** On a 'retry-scheduled' claim event: the earliest moment the retry may run. */
+    nextAttemptAt?: string;
     /** PassCompleted */
     passNumber?: number;
     eligibleCount?: number;
@@ -385,36 +479,8 @@ export class GraphQLProviderConfigData extends ProviderConfigDataBase {
 
 
 
-/**
- * How often the client sends a keepalive ping, in ms.
- *
- * Matched to MJAPI's own cadence: graphql-ws's `useServer(options, ws, keepAlive)` defaults its
- * third positional argument to 12s, so the server already pings and terminates on an unanswered
- * pong. Pinging at a comparable rate makes the two ends detect a dead link at roughly the same
- * time instead of leaving the client blind for half a minute after the server has given up.
- */
-export const WS_KEEPALIVE_MS = 10_000;
-
-/**
- * How long to wait for a pong before declaring the socket dead, in ms.
- *
- * REQUIRED, not optional. graphql-ws re-arms its keepalive ping ONLY on pong receipt, so a
- * half-open socket receives exactly one ping and then goes silent forever — its own JSDoc says
- * "NOTHING will happen automatically with the client if the server never responds to a
- * PingMessage with a PongMessage." Without this watchdog the socket never closes, `retryAttempts`
- * never engages (it fires only on abnormal CLOSURE), and every recovery path that keys off
- * `on('closed')` stays asleep indefinitely. See MJ #4222.
- */
-export const WS_PONG_TIMEOUT_MS = 10_000;
-
-/**
- * How long to wait for `ConnectionAck` after opening the socket, in ms.
- *
- * graphql-ws defaults this to 0, i.e. disabled — a reconnect that completes the TCP handshake but
- * never acks would hang forever, which is the same blindness as an unanswered pong, just on the
- * reconnect path. On expiry graphql-ws closes with `4418`, which is retriable.
- */
-export const WS_CONNECTION_ACK_TIMEOUT_MS = 10_000;
+// WS_KEEPALIVE_MS, WS_PONG_TIMEOUT_MS, and WS_CONNECTION_ACK_TIMEOUT_MS live in ./wsConstants.ts
+// so the lightweight @memberjunction/graphql-dataprovider/worker entry point does not import this module.
 
 // The GraphQLDataProvider implements both the IEntityDataProvider and IMetadataProvider interfaces.
 /**
@@ -429,6 +495,12 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * cache-invalidation / cross-server sync behavior.
      */
     public static VerboseCacheInvalidationLogging = false;
+
+    /**
+     * Controls whether concurrent `GetEntityRecordName` calls within the same microtask turn
+     * are coalesced into a single batched `GetEntityRecordNames` network request.
+     */
+    public static CoalesceEntityRecordNames: boolean = true;
 
     /**
      * Global Object Store key — follows BaseSingleton's naming convention so the
@@ -483,15 +555,37 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         return g ? g[GraphQLDataProvider._globalStoreKey] as GraphQLDataProvider : undefined;
     }
 
-    constructor() {
+    constructor(ignoreExistingSingleton: boolean = false) {
         super();
-        const g = GetGlobalObjectStore();
-        if (g && g[GraphQLDataProvider._globalStoreKey]) {
-            return g[GraphQLDataProvider._globalStoreKey] as this;
+        if (!ignoreExistingSingleton) {
+            const g = GetGlobalObjectStore();
+            if (g && g[GraphQLDataProvider._globalStoreKey]) {
+                const existing = g[GraphQLDataProvider._globalStoreKey] as GraphQLDataProvider;
+                // Allow a more-specific UI-layer subclass (e.g. AngularGraphQLDataProvider) constructed
+                // prior to Config() to upgrade an unconfigured base singleton, while preserving strict
+                // singleton identity for same-class or already-configured instances.
+                if (this.constructor === GraphQLDataProvider || existing instanceof this.constructor || existing.ConfigData) {
+                    return existing as this;
+                }
+            }
+            if (g) {
+                g[GraphQLDataProvider._globalStoreKey] = this;
+            }
         }
-        if (g) {
-            g[GraphQLDataProvider._globalStoreKey] = this;
-        }
+    }
+
+    /**
+     * Lifecycle hook invoked around background transport operations (WebSocket connection
+     * creation/teardown, ping/pong watchdog timers, subscription frame listeners, and periodic
+     * maintenance intervals) that should not trigger host UI framework render/tick cycles on
+     * every frame.
+     *
+     * Default implementation executes `fn()` directly with zero framework coupling. UI framework
+     * subclasses override this hook to run background transport I/O outside their framework's
+     * automatic change-detection tracking.
+     */
+    protected ExecuteInBackgroundScope<T>(fn: () => T): T {
+        return fn();
     }
 
     private _client: GraphQLClient;
@@ -626,7 +720,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     public async Config(configData: GraphQLProviderConfigData, providerToUse?: IMetadataProvider, separateConnection?: boolean, forceRefreshSessionId?: boolean): Promise<boolean> {
         try {
             await this.connectClient(configData, separateConnection, forceRefreshSessionId);
-            return super.Config(configData); // now parent class can do it's config
+            const result = await super.Config(configData); // now parent class can do it's config
+            if (!separateConnection && GraphQLDataProvider.Instance === this) {
+                this.initOrUpdateSharedTabKernel();
+            }
+            return result;
         }
         catch (e) {
             LogError(e);
@@ -661,6 +759,12 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         //     separateConnection,
         //     hasRefreshFunction: !!configData.Data?.RefreshTokenFunction
         // });
+
+        // A queued check or a failed batch's fallback must never migrate to a new connection.
+        if (this._client && (separateConnection || forceRefreshSessionId || GraphQLDataProvider.Instance !== this ||
+            this.isBuiltWithOtherCredentials(this._client, configData))) {
+            this.cancelDatasetStatusChecks();
+        }
 
         // CRITICAL: Always set this instance's _configData first
         // This ensures BuildDatasetFilterFromConfig() can access ConfigData.IncludeSchemas
@@ -701,6 +805,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // This ensures ExecuteGQL() can use this._client.request()
             this._sessionId = GraphQLDataProvider.Instance._sessionId;
             this._client = GraphQLDataProvider.Instance._client;
+
+            this.initOrUpdateSharedTabKernel();
+            if (this._sharedTabKernel && configData.Token) {
+                this._sharedTabKernel.UpdateAuthToken(configData.Token, Boolean(configData.Data?.RefreshTokenFunction));
+            }
         }
     }
 
@@ -745,6 +854,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param value The header value
      */
     public SetDynamicHeader(key: string, value: string): void {
+        if (this._dynamicHeaders.get(key) !== value) {
+            this.beforeDatasetHeaderChange(key);
+        }
         this._dynamicHeaders.set(key, value);
         if (this._client) {
             this._client.setHeader(key, value);
@@ -753,6 +865,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         if (GraphQLDataProvider.Instance &&
             GraphQLDataProvider.Instance !== this &&
             GraphQLDataProvider.Instance._configData === this._configData) {
+            if (GraphQLDataProvider.Instance._dynamicHeaders.get(key) !== value) {
+                GraphQLDataProvider.Instance.beforeDatasetHeaderChange(key);
+            }
             GraphQLDataProvider.Instance._dynamicHeaders.set(key, value);
             if (GraphQLDataProvider.Instance._client) {
                 GraphQLDataProvider.Instance._client.setHeader(key, value);
@@ -767,7 +882,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param key The header name to remove
      */
     public RemoveDynamicHeader(key: string): void {
-        this._dynamicHeaders.delete(key);
+        if (this._dynamicHeaders.has(key)) {
+            this.beforeDatasetHeaderChange(key);
+            this._dynamicHeaders.delete(key);
+        }
         if (this._client) {
             // graphql-request's setHeader with empty string effectively removes it;
             // but to be safe, we recreate with all current headers
@@ -776,7 +894,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         if (GraphQLDataProvider.Instance &&
             GraphQLDataProvider.Instance !== this &&
             GraphQLDataProvider.Instance._configData === this._configData) {
-            GraphQLDataProvider.Instance._dynamicHeaders.delete(key);
+            if (GraphQLDataProvider.Instance._dynamicHeaders.has(key)) {
+                GraphQLDataProvider.Instance.beforeDatasetHeaderChange(key);
+                GraphQLDataProvider.Instance._dynamicHeaders.delete(key);
+            }
             if (GraphQLDataProvider.Instance._client) {
                 GraphQLDataProvider.Instance._client.setHeader(key, '');
             }
@@ -882,6 +1003,69 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             ExecutionTime: 0,
             ErrorMessage: 'Ad-hoc query execution failed — no response from server'
         };
+    }
+
+    /**
+     * Resolves a RunQuery request for the RunQuery cache from `QueryEngine` — the engine bound to
+     * this provider's connection — rather than from the metadata object, which holds no saved
+     * queries unless the provider is configured with `LoadQueryMetadata`. The answer names the
+     * cache slot (the resolved query's ID, name and category path), the `Context.*` tokens the query
+     * reads (so a result that depends on the user or the day is not reused across them), and whether
+     * `user` may run it (`MJQueryEntityExtended.UserCanRun`). No `definition`: the server validates a
+     * client's slots. Non-throwing: an engine that is not loaded, or a lookup that fails, answers
+     * unresolvable, and the cache gate falls back to its warmer rule.
+     */
+    protected override ResolveQueryCacheAuthorization(params: RunQueryParams, user?: UserInfo): QueryCacheAuthorization {
+        try {
+            const engine = this.cacheQueryEngine();
+            const query = engine ? GraphQLDataProvider.findCacheQuery(engine, params) : undefined;
+            if (!engine || !query) {
+                return { resolvable: false, authorized: false };
+            }
+            return {
+                resolvable: true,
+                authorized: !user || query.UserCanRun(user).canRun,
+                categoryPath: query.CategoryPath,
+                queryName: query.Name,
+                contextTokens: GraphQLDataProvider.queryContextTokens(engine, query.ID),
+                queryId: query.ID
+            };
+        } catch (e) {
+            LogStatusEx({ message: `ResolveQueryCacheAuthorization: resolution failed (${e instanceof Error ? e.message : String(e)}) — treating as unresolvable.`, verboseOnly: true });
+            return { resolvable: false, authorized: false };
+        }
+    }
+
+    /** The loaded `QueryEngine` for this provider's connection, or null while it is not loaded. */
+    private cacheQueryEngine(): QueryEngine | null {
+        const engine = QueryEngine.GetProviderInstance(this, QueryEngine) as QueryEngine;
+        return engine.Loaded ? engine : null;
+    }
+
+    /**
+     * The query a request names: by ID when it has one, otherwise by name (case- and
+     * whitespace-insensitive), where a stated category path must also match.
+     */
+    private static findCacheQuery(engine: QueryEngine, params: RunQueryParams): MJQueryEntityExtended | undefined {
+        if (params.QueryID) {
+            return engine.Queries.find(q => UUIDsEqual(q.ID, params.QueryID));
+        }
+        const name = params.QueryName?.trim().toLowerCase();
+        if (!name) {
+            return undefined;
+        }
+        const path = params.CategoryPath?.trim().toLowerCase();
+        return engine.Queries.find(q => q.Name?.trim().toLowerCase() === name
+            && (!path || q.CategoryPath?.trim().toLowerCase() === path));
+    }
+
+    /** The `Context.*` tokens query `queryID` reads, with every query it composes and their platform variants. */
+    private static queryContextTokens(engine: QueryEngine, queryID: string): ContextToken[] {
+        return FindQueryContextTokens(
+            queryID,
+            id => [engine.Queries.find(q => UUIDsEqual(q.ID, id))?.SQL, ...engine.QuerySQLs.filter(s => UUIDsEqual(s.QueryID, id)).map(s => s.SQL)],
+            id => engine.Dependencies.filter(d => UUIDsEqual(d.QueryID, id)).map(d => d.DependsOnQueryID)
+        );
     }
 
     protected async InternalRunQueries(params: RunQueryParams[], contextUser?: UserInfo): Promise<RunQueryResult[]> {
@@ -1232,6 +1416,174 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
 
 
+    public override InvalidateRunViewDedupCache(entityNames?: readonly string[]): void {
+        super.InvalidateRunViewDedupCache(entityNames);
+        if (this._sharedTabKernel?.IsKernelConnected) {
+            this._sharedTabKernel.NotifyMutation(entityNames);
+        }
+    }
+
+    private collectEntityNamesForKernel(entityName: string): string[] {
+        const names: string[] = [];
+        let current = entityName ? this.EntityByName(entityName) : undefined;
+        while (current) {
+            names.push(current.Name);
+            current = current.ParentEntityInfo ?? undefined;
+        }
+        if (names.length === 0 && entityName) {
+            names.push(entityName);
+        }
+        return names;
+    }
+
+    private canUseKernelForRunViewItem(params: RunViewParams): boolean {
+        return !(
+            params.BypassCache ||
+            params.SaveViewResults ||
+            params.ForceAuditLog ||
+            params.AfterKey ||
+            params.ExcludeUserViewRunID ||
+            params.ExcludeDataFromAllPriorViewRuns
+        );
+    }
+
+    private async getReadySharedTabKernel(): Promise<SharedTabKernelClient | null> {
+        const kernel = this._sharedTabKernel;
+        if (!kernel || kernel.IsDisposed) {
+            return null;
+        }
+        if (kernel.IsKernelConnected) {
+            return kernel;
+        }
+        if (kernel.Mode === 'connecting') {
+            const connected = await kernel.WaitUntilReady();
+            return connected && kernel.IsKernelConnected ? kernel : null;
+        }
+        return null;
+    }
+
+    /**
+     * Coordinates a batch of RunView/RunViewsWithCacheCheck items against the worker L1 cache
+     * and in-flight coalescing registry, executing only missing/non-coalesced indices over HTTP.
+     */
+    private async executeBatchWithKernelCoalescing<TResult>(
+        kernel: SharedTabKernelClient,
+        items: ReadonlyArray<{ Eligible: boolean; CacheKey: string; EntityNames: string[] }>,
+        executeSubset: (indices: number[]) => Promise<TResult[]>,
+        isCacheable: (result: TResult) => boolean
+    ): Promise<TResult[]> {
+        const results = new Array<TResult>(items.length);
+        const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
+
+        await Promise.all(
+            items.map(async (item, index) => {
+                if (!item.Eligible) {
+                    return;
+                }
+                slots[index] = await kernel.AcquireRunViewSlot<TResult>(
+                    item.CacheKey,
+                    item.EntityNames,
+                    true,
+                    true
+                );
+            })
+        );
+
+        const executeIndices: number[] = [];
+        const executeEpochs = new Map<number, { RequestId: string; Epoch: number }>();
+        const waitPromises: Array<Promise<void>> = [];
+
+        for (let i = 0; i < items.length; i++) {
+            const slot = slots[i];
+            if (!slot) {
+                executeIndices.push(i);
+                continue;
+            }
+            if (slot.Outcome === 'l1_hit') {
+                results[i] = CloneKernelValue(slot.Data as TResult);
+            } else if (slot.Outcome === 'execute') {
+                executeIndices.push(i);
+                executeEpochs.set(i, { RequestId: slot.RequestId, Epoch: slot.Epoch });
+            } else if (slot.Outcome === 'wait' && slot.WaitForCoalescedOrFailover) {
+                const followUpFn = slot.WaitForCoalescedOrFailover;
+                const reqId = slot.RequestId;
+                waitPromises.push(
+                    followUpFn().then(
+                        (followUp) => {
+                            if (followUp.Outcome === 'coalesced_result') {
+                                results[i] = CloneKernelValue(followUp.Data as TResult);
+                            } else {
+                                executeIndices.push(i);
+                                executeEpochs.set(i, { RequestId: reqId, Epoch: followUp.Epoch });
+                            }
+                        },
+                        (err) => {
+                            if (!kernel.IsKernelConnected) {
+                                executeIndices.push(i);
+                            } else {
+                                throw err;
+                            }
+                        }
+                    )
+                );
+            } else {
+                executeIndices.push(i);
+            }
+        }
+
+        if (waitPromises.length > 0) {
+            await Promise.all(waitPromises);
+        }
+
+        if (executeIndices.length > 0) {
+            executeIndices.sort((a, b) => a - b);
+            try {
+                const subsetResults = await executeSubset(executeIndices);
+                for (let k = 0; k < executeIndices.length; k++) {
+                    const origIndex = executeIndices[k];
+                    const itemResult = subsetResults[k];
+                    results[origIndex] = itemResult;
+
+                    const execMeta = executeEpochs.get(origIndex);
+                    const itemMeta = items[origIndex];
+                    if (execMeta && itemMeta.Eligible) {
+                        // A failed view still goes to the tabs waiting on it, but is never written
+                        // to L1: the server fails every view of a batch it could not run, so the
+                        // failure may belong to another view, and caching it would answer the
+                        // caller's own re-run and later tabs with it (#6278).
+                        kernel.CompleteRunViewSlot(
+                            execMeta.RequestId,
+                            itemMeta.CacheKey,
+                            itemMeta.EntityNames,
+                            itemResult !== undefined && itemResult !== null && isCacheable(itemResult),
+                            execMeta.Epoch,
+                            { Success: true, Data: itemResult }
+                        );
+                    }
+                }
+            } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                for (const origIndex of executeIndices) {
+                    const execMeta = executeEpochs.get(origIndex);
+                    const itemMeta = items[origIndex];
+                    if (execMeta && itemMeta.Eligible) {
+                        kernel.CompleteRunViewSlot(
+                            execMeta.RequestId,
+                            itemMeta.CacheKey,
+                            itemMeta.EntityNames,
+                            true,
+                            execMeta.Epoch,
+                            { Success: false, ErrorMessage: errMsg }
+                        );
+                    }
+                }
+                throw err;
+            }
+        }
+
+        return results;
+    }
+
     /**************************************************************************/
     // START ---- IRunViewProvider
     /**************************************************************************/
@@ -1259,24 +1611,24 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     throw new Error(`Entity ${entity} not found in metadata`);
 
                 let dynamicView = false;
-                const graphQLTypeName = getGraphQLTypeNameBase(e);
 
                 if (params.ViewID) {
-                    qName = `Run${graphQLTypeName}ViewByID`;
+                    qName = 'RunViewByID';
                     paramType = 'RunViewByIDInput';
                     innerParams.ViewID = params.ViewID;
                 }
                 else if (params.ViewName) {
-                    qName = `Run${graphQLTypeName}ViewByName`;
+                    qName = 'RunViewByName';
                     paramType = 'RunViewByNameInput';
                     innerParams.ViewName = params.ViewName;
                 }
                 else {
                     dynamicView = true;
-                    qName = `Run${graphQLTypeName}DynamicView`;
+                    qName = 'RunDynamicView';
                     paramType = 'RunDynamicViewInput';
                     innerParams.EntityName = params.EntityName;
                 }
+                innerParams.WireFormat = 'columnar';
                 // ExtraFilter/OrderBy are resolved to strings by ProviderBase.PreRunView
                 innerParams.ExtraFilter = params.ExtraFilter ? (params.ExtraFilter as string) : '';
                 const serializedSingleFilter = this.serializeRunViewFilter(params.Filter);
@@ -1356,9 +1708,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 const query = gql`
                     query RunViewQuery ($input: ${paramType}!) {
                     ${qName}(input: $input) {
-                        Results {
-                            ${fieldList.join("\n                        ")}
-                        }
+                        Columns
+                        PrimaryKeyColumnIndices
+                        RowsJSON
+                        EntityID
                         UserViewRunID
                         RowCount
                         TotalRowCount
@@ -1382,46 +1735,64 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     });
                 }
 
-                const viewData = await this.ExecuteGQL(query, {input: innerParams} );
-                if (viewData && viewData[qName]) {
-                    // Log aggregate response for debugging
-                    const responseAggregates = viewData[qName].AggregateResults;
-                    if (innerParams.Aggregates?.length > 0) {
-                        LogStatusEx({
-                            message: '[GraphQLDataProvider] Received aggregate results:',
-                            verboseOnly: true,
-                            additionalArgs: [{
-                                entityName: entity,
-                                aggregateResultCount: responseAggregates?.length || 0,
-                                aggregateResults: responseAggregates,
-                                aggregateExecutionTime: viewData[qName].AggregateExecutionTime
-                            }]
-                        });
-                    }
+                const executeSingleRunView = async (): Promise<RunViewResult<T> | null> => {
+                    const viewData = await this.ExecuteGQL(query, {input: innerParams} );
+                    if (viewData && viewData[qName]) {
+                        // Log aggregate response for debugging
+                        const responseAggregates = viewData[qName].AggregateResults;
+                        if (innerParams.Aggregates?.length > 0) {
+                            LogStatusEx({
+                                message: '[GraphQLDataProvider] Received aggregate results:',
+                                verboseOnly: true,
+                                additionalArgs: [{
+                                    entityName: entity,
+                                    aggregateResultCount: responseAggregates?.length || 0,
+                                    aggregateResults: responseAggregates,
+                                    aggregateExecutionTime: viewData[qName].AggregateExecutionTime
+                                }]
+                            });
+                        }
 
-                    // now, if we have any results in viewData that are for the CodeName, we need to convert them to the Name
-                    // so that the caller gets back what they expect
-                    const results = viewData[qName].Results;
-                    if (results && results.length > 0) {
-                        const codeNameDiffFields = e.Fields.filter(f => f.CodeName !== f.Name && f.CodeName !== undefined);
-                        results.forEach(r => {
-                            // for _mj__ results, we need to convert them back to the Name
-                            this.ConvertBackToMJFields(r);
-                            codeNameDiffFields.forEach(f => {
-                                r[f.Name] = r[f.CodeName];
-                                // delete r[f.CodeName];  // Leave the CodeName in the results, it is useful to have both
-                            })
-                        })
+                        const rawResult = viewData[qName];
+                        const decodedRows: T[] = this.decodeRunViewWireRows<T>(rawResult);
+                        if (decodedRows.length > 0) {
+                            const codeNameDiffFields = e.Fields.filter(f => f.CodeName !== f.Name && f.CodeName !== undefined);
+                            if (codeNameDiffFields.length > 0) {
+                                for (const row of decodedRows) {
+                                    const rec = row as Record<string, unknown>;
+                                    for (const f of codeNameDiffFields) {
+                                        if (f.CodeName in rec && !(f.Name in rec)) {
+                                            rec[f.Name] = rec[f.CodeName];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        rawResult.Results = decodedRows;
+                        return rawResult;
                     }
-                    const result = viewData[qName];
+                    return null;
+                };
 
-                    return result;
+                const kernel = this.canUseKernelForRunViewItem(params)
+                    ? await this.getReadySharedTabKernel()
+                    : null;
+                if (kernel) {
+                    const cacheKey = CanonicalizeKernelRequestKey('rv', { qName, innerParams, fieldList });
+                    const entityNames = this.collectEntityNamesForKernel(e.Name);
+                    return await kernel.ExecuteWithKernelCoalescing<RunViewResult<T> | null>(
+                        cacheKey,
+                        entityNames,
+                        true,
+                        true,
+                        executeSingleRunView
+                    );
                 }
+
+                return await executeSingleRunView();
             }
             else
                 throw ("No parameters passed to RunView");
-
-            return null;
         }
         catch (e) {
             LogError(e);
@@ -1564,6 +1935,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         }));
                     }
 
+                    innerParam.WireFormat = 'columnar';
                     innerParams.push(innerParam);
                     fieldList.push(...this.getViewRunTimeFieldList(e, viewEntity, param, dynamicView));
             }
@@ -1584,14 +1956,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const query = gql`
                 query RunViewsQuery ($input: [RunViewGenericInput!]!) {
                 RunViews(input: $input) {
-                    Results {
-                        PrimaryKey {
-                            FieldName
-                            Value
-                        }
-                        EntityID
-                        Data
-                    }
+                    Columns
+                    PrimaryKeyColumnIndices
+                    RowsJSON
+                    EntityID
                     UserViewRunID
                     RowCount
                     TotalRowCount
@@ -1601,31 +1969,50 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 }
             }`;
 
-            const viewData: unknown = await this.ExecuteGQL(query, {input: innerParams} );
-            if (viewData && viewData["RunViews"]) {
-                // now, if we have any results in viewData that are for the CodeName, we need to convert them to the Name
-                // so that the caller gets back what they expect
-                const results: RunViewResult[] = viewData["RunViews"];
-                for(const [index, result] of results.entries()){
-                    //const codeNameDiffFields = entityInfos[index].Fields.filter(f => f.CodeName !== f.Name && f.CodeName !== undefined);
-                    result.Results = result.Results.map((data: unknown) => {
-                        let deserializeData: Record<string, unknown> = JSON.parse(data["Data"]);
-                        // for _mj__ results, we need to convert them back to the Name
-                        this.ConvertBackToMJFields(deserializeData);
-                        /*
-                        codeNameDiffFields.forEach(f => {
-                            deserializeData[f.Name] = deserializeData[f.CodeName];
-                            // delete r[f.CodeName];  // Leave the CodeName in the results, it is useful to have both
+            const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewResult<T>[] | null> => {
+                const viewData: unknown = await this.ExecuteGQL(query, {input: subsetInnerParams} );
+                if (viewData && viewData["RunViews"]) {
+                    const results: RunViewResult<T>[] = viewData["RunViews"];
+                    for (const result of results) {
+                        result.Results = this.decodeRunViewWireRows<T>(result as unknown as {
+                            Columns?: string[] | null;
+                            RowsJSON?: string | null;
+                            Results?: Array<Record<string, unknown>> | null;
                         });
-                        */
-                       return deserializeData;
-                    });
+                    }
+
+                    return results;
                 }
 
-                return results;
+                return null;
+            };
+
+            const kernel = params.length > 0 ? await this.getReadySharedTabKernel() : null;
+            if (kernel && params.some((p) => this.canUseKernelForRunViewItem(p))) {
+                const kernelItems = params.map((param, idx) => ({
+                    Eligible: this.canUseKernelForRunViewItem(param),
+                    CacheKey: CanonicalizeKernelRequestKey('rvs', {
+                        innerParam: innerParams[idx],
+                        resultType: param.ResultType ?? 'simple',
+                    }),
+                    EntityNames: this.collectEntityNamesForKernel(entityInfos[idx]?.Name ?? ''),
+                }));
+                return await this.executeBatchWithKernelCoalescing<RunViewResult<T>>(
+                    kernel,
+                    kernelItems,
+                    async (indices) => {
+                        const subsetInput = indices.map((i) => innerParams[i]);
+                        const subsetResults = await executeRunViewsSubset(subsetInput);
+                        if (!subsetResults) {
+                            throw new Error('RunViews returned empty response');
+                        }
+                        return subsetResults;
+                    },
+                    (result) => result.Success !== false
+                );
             }
 
-            return null;
+            return await executeRunViewsSubset(innerParams);
 
         }
         catch (e) {
@@ -1648,8 +2035,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         contextUser?: UserInfo
     ): Promise<RunViewsWithCacheCheckResponse<T>> {
         try {
-            // Build the GraphQL input
-            const buildInput = (includeFieldSecurityKey: boolean) => params.map(item => ({
+            // Build a single GraphQL input item
+            const buildSingleInput = (item: RunViewWithCacheCheckParams, includeFieldSecurityKey: boolean) => ({
                 params: {
                     EntityName: item.params.EntityName || '',
                     // ExtraFilter/OrderBy are resolved to strings by ProviderBase
@@ -1690,6 +2077,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     // strongest available "read true database state" arrived as its opposite, and
                     // BaseEngine.Config(true) in a browser could not escape a stale server slot.
                     BypassCache: item.params.BypassCache,
+                    WireFormat: 'columnar',
                     ...(item.params.Parameters !== undefined ? { Parameters: item.params.Parameters } : {}),
                 },
                 cacheStatus: item.cacheStatus ? {
@@ -1700,7 +2088,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     ...(includeFieldSecurityKey && item.cacheStatus.fieldSecurityKey != null
                         ? { fieldSecurityKey: item.cacheStatus.fieldSecurityKey } : {}),
                 } : null,
-            }));
+            });
 
             const query = gql`
                 query RunViewsWithCacheCheckQuery($input: [RunViewWithCacheCheckInput!]!) {
@@ -1719,23 +2107,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                                 error
                             }
                             errorMessage
-                            Results {
-                                PrimaryKey {
-                                    FieldName
-                                    Value
-                                }
-                                EntityID
-                                Data
-                            }
+                            Columns
+                            PrimaryKeyColumnIndices
+                            RowsJSON
+                            EntityID
                             differentialData {
-                                updatedRows {
-                                    PrimaryKey {
-                                        FieldName
-                                        Value
-                                    }
-                                    EntityID
-                                    Data
-                                }
+                                Columns
+                                PrimaryKeyColumnIndices
+                                RowsJSON
+                                EntityID
                                 deletedRecordIDs
                             }
                         }
@@ -1743,8 +2123,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 }
             `;
 
-            const responseData = await this.executeRunViewsCacheCheckGQL(query, buildInput);
-            const response = responseData?.['RunViewsWithCacheCheck'] as {
+            type RawCacheCheckResponse = {
                 success: boolean;
                 errorMessage?: string;
                 results: Array<{
@@ -1753,93 +2132,153 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     maxUpdatedAt?: string;
                     rowCount?: number;
                     errorMessage?: string;
+                    Columns?: string[];
+                    PrimaryKeyColumnIndices?: number[];
+                    RowsJSON?: string;
+                    EntityID?: string;
                     Results?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                     aggregateResults?: Array<{ expression: string; alias: string; value?: string; error?: string }>;
                     differentialData?: {
-                        updatedRows: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
+                        Columns?: string[];
+                        PrimaryKeyColumnIndices?: number[];
+                        RowsJSON?: string;
+                        EntityID?: string;
+                        updatedRows?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                         deletedRecordIDs: string[];
                     };
                 }>;
             };
 
-            if (!response) {
-                return {
-                    success: false,
-                    results: [],
-                    errorMessage: 'No response from server',
-                };
-            }
+            const transformCacheCheckResults = (rawResults: RawCacheCheckResponse['results']): RunViewWithCacheCheckResult<T>[] => {
+                return rawResults.map((result) => {
+                    if (result.status === 'differential' && result.differentialData) {
+                        const deserializedUpdatedRows: T[] = result.differentialData.RowsJSON !== undefined
+                            ? DeserializeColumnarRows<T>(
+                                result.differentialData.Columns,
+                                result.differentialData.RowsJSON,
+                                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+                            )
+                            : (result.differentialData.updatedRows ?? []).map(r => {
+                                const data = JSON.parse(r.Data);
+                                this.ConvertBackToMJFields(data);
+                                return data as T;
+                            });
 
-            // Transform results - deserialize Data fields for stale/differential results
-            const transformedResults: RunViewWithCacheCheckResult<T>[] = response.results.map((result, index) => {
-                const inputItem = params[index];
+                        return {
+                            viewIndex: result.viewIndex,
+                            status: result.status as 'current' | 'stale' | 'differential' | 'error',
+                            results: undefined,
+                            differentialData: {
+                                updatedRows: deserializedUpdatedRows,
+                                deletedRecordIDs: result.differentialData.deletedRecordIDs,
+                            },
+                            maxUpdatedAt: result.maxUpdatedAt,
+                            rowCount: result.rowCount,
+                            errorMessage: result.errorMessage,
+                        };
+                    }
 
-                if (result.status === 'differential' && result.differentialData) {
-                    // Deserialize the differential data
-                    const deserializedUpdatedRows: T[] = result.differentialData.updatedRows.map(r => {
-                        const data = JSON.parse(r.Data);
-                        this.ConvertBackToMJFields(data);
-                        return data as T;
-                    });
+                    if (result.status === 'stale' && (result.RowsJSON !== undefined || result.Results)) {
+                        const deserializedResults: T[] = result.RowsJSON !== undefined
+                            ? DeserializeColumnarRows<T>(
+                                result.Columns,
+                                result.RowsJSON,
+                                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+                            )
+                            : (result.Results ?? []).map(r => {
+                                const data = JSON.parse(r.Data);
+                                this.ConvertBackToMJFields(data);
+                                return data as T;
+                            });
+
+                        // Aggregates ride the stale reply (B40). The resolver JSON-stringifies each
+                        // value to preserve its type across GraphQL; parse it back so consumers get
+                        // the native number/string the AggregateResult contract declares.
+                        const aggregateResults = result.aggregateResults?.map(a => ({
+                            expression: a.expression,
+                            alias: a.alias,
+                            value: a.value !== undefined && a.value !== null ? JSON.parse(a.value) : null,
+                            error: a.error,
+                        }));
+
+                        return {
+                            viewIndex: result.viewIndex,
+                            status: result.status as 'current' | 'stale' | 'differential' | 'error',
+                            results: deserializedResults,
+                            maxUpdatedAt: result.maxUpdatedAt,
+                            rowCount: result.rowCount,
+                            errorMessage: result.errorMessage,
+                            aggregateResults,
+                        };
+                    }
 
                     return {
                         viewIndex: result.viewIndex,
                         status: result.status as 'current' | 'stale' | 'differential' | 'error',
                         results: undefined,
-                        differentialData: {
-                            updatedRows: deserializedUpdatedRows,
-                            deletedRecordIDs: result.differentialData.deletedRecordIDs,
-                        },
                         maxUpdatedAt: result.maxUpdatedAt,
                         rowCount: result.rowCount,
                         errorMessage: result.errorMessage,
                     };
-                }
+                });
+            };
 
-                if (result.status === 'stale' && result.Results) {
-                    // Deserialize the Data field and convert back MJ fields
-                    const deserializedResults: T[] = result.Results.map(r => {
-                        const data = JSON.parse(r.Data);
-                        this.ConvertBackToMJFields(data);
-                        return data as T;
-                    });
+            const executeSubset = async (subsetItems: RunViewWithCacheCheckParams[]): Promise<RunViewsWithCacheCheckResponse<T>> => {
+                const subsetBuildInput = (includeFieldSecurityKey: boolean) =>
+                    subsetItems.map(item => buildSingleInput(item, includeFieldSecurityKey));
+                const responseData = await this.executeRunViewsCacheCheckGQL(query, subsetBuildInput);
+                const response = responseData?.['RunViewsWithCacheCheck'] as RawCacheCheckResponse | undefined;
 
-                    // Aggregates ride the stale reply (B40). The resolver JSON-stringifies each
-                    // value to preserve its type across GraphQL; parse it back so consumers get
-                    // the native number/string the AggregateResult contract declares.
-                    const aggregateResults = result.aggregateResults?.map(a => ({
-                        expression: a.expression,
-                        alias: a.alias,
-                        value: a.value !== undefined && a.value !== null ? JSON.parse(a.value) : null,
-                        error: a.error,
-                    }));
-
+                if (!response) {
                     return {
-                        viewIndex: result.viewIndex,
-                        status: result.status as 'current' | 'stale' | 'differential' | 'error',
-                        results: deserializedResults,
-                        maxUpdatedAt: result.maxUpdatedAt,
-                        rowCount: result.rowCount,
-                        errorMessage: result.errorMessage,
-                        aggregateResults,
+                        success: false,
+                        results: [],
+                        errorMessage: 'No response from server',
                     };
                 }
 
                 return {
-                    viewIndex: result.viewIndex,
-                    status: result.status as 'current' | 'stale' | 'differential' | 'error',
-                    results: undefined,
-                    maxUpdatedAt: result.maxUpdatedAt,
-                    rowCount: result.rowCount,
-                    errorMessage: result.errorMessage,
+                    success: response.success,
+                    results: transformCacheCheckResults(response.results),
+                    errorMessage: response.errorMessage,
                 };
-            });
-
-            return {
-                success: response.success,
-                results: transformedResults,
-                errorMessage: response.errorMessage,
             };
+
+            const kernel = params.length > 0 ? await this.getReadySharedTabKernel() : null;
+            if (kernel && params.some((item) => this.canUseKernelForRunViewItem(item.params))) {
+                const kernelItems = params.map((item) => ({
+                    Eligible: this.canUseKernelForRunViewItem(item.params),
+                    CacheKey: CanonicalizeKernelRequestKey('rvcc', buildSingleInput(item, true)),
+                    EntityNames: this.collectEntityNamesForKernel(item.params.EntityName ?? ''),
+                }));
+                let subsetErrorMessage: string | undefined;
+                const coalesced = await this.executeBatchWithKernelCoalescing<RunViewWithCacheCheckResult<T>>(
+                    kernel,
+                    kernelItems,
+                    async (indices) => {
+                        const subsetItems = indices.map((i) => params[i]);
+                        const res = await executeSubset(subsetItems);
+                        if (!res.success) {
+                            subsetErrorMessage = res.errorMessage || 'RunViewsWithCacheCheck failed';
+                            throw new Error(subsetErrorMessage);
+                        }
+                        return res.results;
+                    },
+                    (result) => result.status !== 'error'
+                );
+                for (let i = 0; i < coalesced.length; i++) {
+                    if (coalesced[i]) {
+                        coalesced[i].viewIndex = i;
+                    }
+                }
+                return {
+                    success: true,
+                    results: coalesced,
+                    errorMessage: subsetErrorMessage,
+                };
+            }
+
+            return await executeSubset(params);
         } catch (e) {
             LogError(e);
             return {
@@ -2158,6 +2597,109 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     /**
+     * Generates an ephemeral AI Smart Filter SQL WHERE clause preview via the `PreviewSmartFilter`
+     * GraphQL endpoint without saving or mutating a `MJ: User Views` record.
+     */
+    public async PreviewSmartFilter(params: SmartFilterPreviewParams): Promise<SmartFilterPreviewResult> {
+        const entityName = params?.EntityName?.trim() ?? '';
+        const prompt = params?.Prompt?.trim() ?? '';
+        if (!entityName) {
+            return { Success: false, WhereClause: '', UserExplanation: '', ErrorMessage: 'EntityName is required.' };
+        }
+        if (!prompt) {
+            return { Success: false, WhereClause: '', UserExplanation: '', ErrorMessage: 'Prompt is required.' };
+        }
+
+        const query = gql`query PreviewSmartFilterQuery(
+            $entityName: String!,
+            $prompt: String!,
+            $alternateBaseView: String,
+            $currentColumns: [String!],
+            $currentOrderBy: String,
+            $currentViewType: String,
+            $currentWhereClause: String,
+            $currentSmartFilterPrompt: String
+        ) {
+            PreviewSmartFilter(
+                entityName: $entityName,
+                prompt: $prompt,
+                alternateBaseView: $alternateBaseView,
+                currentColumns: $currentColumns,
+                currentOrderBy: $currentOrderBy,
+                currentViewType: $currentViewType,
+                currentWhereClause: $currentWhereClause,
+                currentSmartFilterPrompt: $currentSmartFilterPrompt
+            ) {
+                Success
+                WhereClause
+                HasWhereClauseChange
+                SmartFilterPrompt
+                ClearFilter
+                UserExplanation
+                ErrorMessage
+                OrderBy
+                Columns
+                AddColumns
+                RemoveColumns
+                ViewTypeName
+                GroupByField
+                ViewTypeConfigJson
+            }
+        }`;
+
+        const cleanedColumns = Array.isArray(params.CurrentColumns)
+            ? params.CurrentColumns.map((c) => c.trim()).filter((c) => c.length > 0)
+            : [];
+
+        try {
+            const data = await this.ExecuteGQL(query, {
+                entityName,
+                prompt,
+                alternateBaseView: params.AlternateBaseView?.trim() || null,
+                currentColumns: cleanedColumns.length > 0 ? cleanedColumns : null,
+                currentOrderBy: params.CurrentOrderBy?.trim() || null,
+                currentViewType: params.CurrentViewType?.trim() || null,
+                currentWhereClause: params.CurrentWhereClause?.trim() || null,
+                currentSmartFilterPrompt: params.CurrentSmartFilterPrompt?.trim() || null,
+            }) as { PreviewSmartFilter?: SmartFilterPreviewResult } | null;
+
+            const result = data?.PreviewSmartFilter;
+            if (!result) {
+                return {
+                    Success: false,
+                    WhereClause: '',
+                    UserExplanation: '',
+                    ErrorMessage: 'PreviewSmartFilter returned an empty response.',
+                };
+            }
+            return {
+                Success: Boolean(result.Success),
+                WhereClause: result.WhereClause ?? '',
+                ...(typeof result.HasWhereClauseChange === 'boolean' ? { HasWhereClauseChange: result.HasWhereClauseChange } : {}),
+                ...(result.SmartFilterPrompt ? { SmartFilterPrompt: result.SmartFilterPrompt } : {}),
+                ...(result.ClearFilter === true ? { ClearFilter: true } : {}),
+                UserExplanation: result.UserExplanation ?? '',
+                ...(result.ErrorMessage ? { ErrorMessage: result.ErrorMessage } : {}),
+                ...(result.OrderBy ? { OrderBy: result.OrderBy } : {}),
+                ...(Array.isArray(result.Columns) && result.Columns.length > 0 ? { Columns: result.Columns } : {}),
+                ...(Array.isArray(result.AddColumns) && result.AddColumns.length > 0 ? { AddColumns: result.AddColumns } : {}),
+                ...(Array.isArray(result.RemoveColumns) && result.RemoveColumns.length > 0 ? { RemoveColumns: result.RemoveColumns } : {}),
+                ...(result.ViewTypeName ? { ViewTypeName: result.ViewTypeName } : {}),
+                ...(result.GroupByField ? { GroupByField: result.GroupByField } : {}),
+                ...(result.ViewTypeConfigJson ? { ViewTypeConfigJson: result.ViewTypeConfigJson } : {}),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return {
+                Success: false,
+                WhereClause: '',
+                UserExplanation: '',
+                ErrorMessage: message || 'Failed to preview smart filter.',
+            };
+        }
+    }
+
+    /**
      * Ranked search over many entities in one GraphQL round-trip.
      *
      * Both the singular {@link SearchEntity} and the batched `SearchEntities`
@@ -2366,9 +2908,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 FieldMap: request.FieldMap?.map(fm => {
                     return {
                         FieldName: fm.FieldName,
-                        Value: fm.Value.toString() // turn the value into a string, since that is what the server expects
+                        Value: fm.Value != null ? fm.Value.toString() : null
                     }
                 }),
+                ...(request.SubtypeFieldMaps ? {
+                    SubtypeFieldMaps: request.SubtypeFieldMaps.map(sm => ({
+                        EntityName: sm.EntityName,
+                        FieldMap: sm.FieldMap.map(fm => ({
+                            FieldName: fm.FieldName,
+                            Value: fm.Value != null ? fm.Value.toString() : null
+                        }))
+                    }))
+                } : {}),
                 RecordsToMerge: request.RecordsToMerge.map(r => {
                     return r.Copy();
                 })
@@ -2483,18 +3034,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private _isaParentPreSaveSnapshot = new WeakMap<
         BaseEntity,
-        Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>
+        {
+            wasSaved: boolean;
+            fields: Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>;
+        }
     >();
 
     private getParentPreSaveFieldSnapshot(
         entity: BaseEntity,
         field: EntityField
     ): { dirty: boolean; value: unknown; oldValue: unknown } | undefined {
-        const snapshot = this._isaParentPreSaveSnapshot.get(entity);
-        if (!snapshot) {
+        const entry = this._isaParentPreSaveSnapshot.get(entity);
+        if (!entry) {
             return undefined;
         }
-        const fSnap = snapshot.get(field.Name);
+        const fSnap = entry.fields.get(field.Name);
         if (!fSnap) {
             return undefined;
         }
@@ -2503,13 +3057,88 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         // current value no longer matches the value captured when IsParentEntitySave finalized it.
         // Evict only the mismatched field entry so other dirty fields on the same parent remain intact.
         if (field.Value !== fSnap.value) {
-            snapshot.delete(field.Name);
-            if (snapshot.size === 0) {
-                this._isaParentPreSaveSnapshot.delete(entity);
-            }
+            entry.fields.delete(field.Name);
             return undefined;
         }
         return fSnap;
+    }
+
+    /**
+     * Returns true when any ancestor in `entity`'s IS-A parent chain was already persisted
+     * before this chain save began. Reads `_isaParentPreSaveSnapshot.wasSaved` when present
+     * because `BaseEntity._innerSave` finalizes parent saves in memory (setting `parent.IsSaved = true`)
+     * before `GraphQLDataProvider.Save(leaf)` runs.
+     */
+    private hasSavedISAAncestorBeforeSave(entity: BaseEntity): boolean {
+        let parent = entity.ISAParent;
+        while (parent) {
+            const snap = this._isaParentPreSaveSnapshot.get(parent);
+            const wasSaved = snap ? snap.wasSaved : parent.IsSaved === true;
+            if (wasSaved) {
+                return true;
+            }
+            parent = parent.ISAParent;
+        }
+        return false;
+    }
+
+    /**
+     * Resolves the effective `DefaultValue` for `field`, walking the IS-A parent chain when
+     * `field` is an inherited virtual column on a child entity (whose own `__mj.EntityField`
+     * row does not duplicate the owning ancestor column's `DefaultValue`).
+     */
+    private resolveEffectiveDefaultValue(entity: BaseEntity, field: EntityField): string | null {
+        const ownDefault = field.EntityFieldInfo.DefaultValue;
+        if (ownDefault !== null && ownDefault !== undefined && String(ownDefault).trim().length > 0) {
+            return String(ownDefault);
+        }
+        let parent = entity.ISAParent;
+        while (parent) {
+            const parentFieldInfo = parent.EntityInfo.Fields.find(ef => ef.Name === field.Name);
+            if (
+                parentFieldInfo?.DefaultValue !== null &&
+                parentFieldInfo?.DefaultValue !== undefined &&
+                String(parentFieldInfo.DefaultValue).trim().length > 0
+            ) {
+                return String(parentFieldInfo.DefaultValue);
+            }
+            parent = parent.ISAParent;
+        }
+        if (entity.EntityInfo.IsChildType) {
+            const inherited = entity.EntityInfo.AllParentFields.find(pf => pf.Name === field.Name);
+            if (
+                inherited?.DefaultValue !== null &&
+                inherited?.DefaultValue !== undefined &&
+                String(inherited.DefaultValue).trim().length > 0
+            ) {
+                return String(inherited.DefaultValue);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts a literal UUID string from a column's `DefaultValue` if and only if the default
+     * represents a static UUID (e.g. `F51358F3-9447-4176-B313-BF8025FD8D09` or
+     * `'F51358F3-9447-4176-B313-BF8025FD8D09'::uuid`). SQL generator expressions such as
+     * `newsequentialid()`, `newid()`, or `gen_random_uuid()` return `null` so they are never
+     * serialized as literal strings.
+     */
+    private extractLiteralUuidDefault(defaultValue: string | null): string | null {
+        if (!defaultValue) {
+            return null;
+        }
+        let candidate = defaultValue.trim();
+        candidate = candidate.replace(/::uuid$/i, '').trim();
+        while (candidate.startsWith('(') && candidate.endsWith(')')) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        if (candidate.startsWith("'") && candidate.endsWith("'") && candidate.length >= 2) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate)
+            ? candidate
+            : null;
     }
 
     /**
@@ -2630,7 +3259,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     oldValue: this.getFieldOldValueOnChain(entity, f),
                 });
             }
-            this._isaParentPreSaveSnapshot.set(entity, snapshot);
+            this._isaParentPreSaveSnapshot.set(entity, {
+                wasSaved: entity.IsSaved === true,
+                fields: snapshot,
+            });
             const result = new BaseEntityResult();
             result.StartedAt = new Date();
             result.EndedAt = new Date();
@@ -2694,11 +3326,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // is dirty-only (BaseEntity.CheckFieldLevelUpdatePermissions). Create-denied values are
             // dropped server-side (ApplyFieldLevelCreateSuppression). Filtering either verb
             // here would replace a visible refusal with a silent success.
-            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && entity.ISAParent?.IsSaved === true;
+            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && this.hasSavedISAAncestorBeforeSave(entity);
             const isUpdate = entity.IsSaved && !isaPromotionCreate;
             const filterToDirtyOnly = isUpdate && !options?.IgnoreDirtyState;
             const effectiveReturnMode = options?.SaveReturnMode ?? entity.EntityInfo.SaveReturnMode;
-            const shouldMergeDeltaResponse = filterToDirtyOnly || effectiveReturnMode === 'datestamps_only';
+            const shouldMergeDeltaResponse = filterToDirtyOnly || IsDatestampsOnlyReturnMode(effectiveReturnMode, !isUpdate);
             const deniedReadFields = this.getDeniedReadFieldNamesForCurrentUser(entity.EntityInfo);
             const isDeniedRead = (fieldName: string) => deniedReadFields.has(fieldName.trim().toLowerCase());
             // Exclude non-Active (Deprecated / Disabled) fields from Save() unless the caller
@@ -2737,7 +3369,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return false;
                 }
                 if (effectiveReturnMode === 'datestamps_only') {
-                    return f.IsPrimaryKey || f.EntityFieldInfo.IsSpecialDateField;
+                    return (
+                        f.IsPrimaryKey ||
+                        f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField
+                    );
                 }
                 if (filterToDirtyOnly) {
                     // Every loaded non-binary field comes back, not only the dirty ones: the server
@@ -2746,6 +3382,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return (
                         f.IsPrimaryKey ||
                         f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField ||
                         this.isFieldDirtyOnChain(entity, f) ||
                         Boolean(serverDerivedFields?.has(f.Name)) ||
                         (!f.NotLoaded && !f.EntityFieldInfo.IsBinaryFieldType)
@@ -2790,13 +3427,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     }
                 }
 
-                if (val === null && f.EntityFieldInfo.AllowsNull === false) {
-                    // no value, field doesn't allow nulls, so set to default value, if available and then fall back to either 0 or empty string depending on type
-                    if (f.EntityFieldInfo.DefaultValue !== null) {
-                        // no value, but there is a default value, so use that, since field does NOT allow NULL
-                        val = f.EntityFieldInfo.DefaultValue;
-                    }
-                    else {
+                if ((val === null || val === undefined) && f.EntityFieldInfo.AllowsNull === false) {
+                    // No value on a NOT NULL column: resolve the effective default across the IS-A
+                    // chain (child virtual fields do not copy the owning ancestor's DefaultValue).
+                    const effectiveDefault = this.resolveEffectiveDefaultValue(entity, f);
+                    if (f.EntityFieldInfo.IsUniqueIdentifier) {
+                        const literalUuid = this.extractLiteralUuidDefault(effectiveDefault);
+                        if (literalUuid !== null) {
+                            val = literalUuid;
+                        } else {
+                            // Never fabricate '' for a uniqueidentifier/uuid column: '' is never
+                            // a valid GUID and crashes SQL parameter binding. Omit the field so
+                            // the server/DB default fires (or validation reports the missing field).
+                            continue;
+                        }
+                    } else if (effectiveDefault !== null) {
+                        val = effectiveDefault;
+                    } else {
                         // no default value, null value and field doesn't allow nulls, so set to either 0 or empty string
                         if (f.FieldType === EntityFieldTSType.Number || f.FieldType === EntityFieldTSType.Boolean)
                             val = 0;
@@ -2830,6 +3477,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // omitting clean fields, read-only fields, virtual fields, and NotLoaded fields.
             // When options?.IgnoreDirtyState is true, include all loaded writable fields alongside
             // primary keys.
+            let wireOldValues: { Key: string; Value: string | null }[] | undefined;
             if (isUpdate && options?.SkipOldValuesCheck === false) {
                 const oldValueFields = options?.IgnoreDirtyState
                     ? entity.Fields.filter(f => f.IsPrimaryKey || (!f.NotLoaded && !f.ReadOnly && !isDeniedRead(f.Name)))
@@ -2850,6 +3498,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return { Key: SharedFieldMapper.MapFieldName(f.CodeName), Value: val };
                 });
                 vars.input['OldValues___'] = ov; // add the OldValues prop to the input property that is part of the vars already
+                wireOldValues = ov;
             }
 
             if (entity.TransactionGroup) {
@@ -2863,12 +3512,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     mutationName: string;
                     mutationInputTypes: { varName: string; inputType: string }[];
                     ignoreDirtyState?: boolean;
+                    oldValues?: { Key: string; Value: string | null }[];
                 } = {
                     mutationName,
                     mutationInputTypes: mutationInputTypes
                 };
                 if (options?.IgnoreDirtyState) {
                     extraData.ignoreDirtyState = true;
+                }
+                // The group sends these with the item so the server checks this update for
+                // concurrent changes exactly as it checks a single-record update.
+                if (wireOldValues && wireOldValues.length > 0) {
+                    extraData.oldValues = wireOldValues;
                 }
 
                 entity.RaiseReadyForTransaction(); // let the entity know we're ready to be part of the transaction
@@ -2950,6 +3605,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // the message), so it states it on the wire and we repeat it — never inferred here. Without
             // the statement CompleteMessage keeps today's behaviour (the text may read twice).
             result.MessageIncludesErrors = result.Errors.length > 0 && extensions?.messageIncludesValidationErrors === true;
+            // A field-level concurrency refusal (ResolverBase throws it with this code) is reported the
+            // way a server-side save reports it, so a caller can tell "the row changed since it was
+            // loaded" from any other failure and reload the row before saving again.
+            if (extensions?.code === 'CONCURRENT_MODIFICATION_CONFLICT') {
+                const fields: unknown = extensions.conflictingFields;
+                result.ConcurrencyConflict = {
+                    ConflictingFields: Array.isArray(fields) ? fields.filter((f): f is string => typeof f === 'string') : [],
+                };
+            }
+            // A unique-key or foreign-key refusal names its kind on the wire, so browser code reads
+            // `LatestResult.ConstraintViolation` exactly as server code does, not the message text.
+            result.ConstraintViolation = ReadConstraintViolation(extensions?.constraintViolation);
             LogError(e);
             return null;
         }
@@ -3000,83 +3667,74 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         );
     }
 
-    public async Load(entity: BaseEntity, primaryKey: CompositeKey, EntityRelationshipsToLoad: string[] = null, user: UserInfo) : Promise<{}> {
+    public async Load(entity: BaseEntity, primaryKey: CompositeKey, _EntityRelationshipsToLoad: string[] = null, _user: UserInfo) : Promise<{}> {
         try {
-            const vars = {};
-            let pkeyInnerParamString: string = '';
-            let pkeyOuterParamString: string = '';
-
+            const pkInputs: Array<{ FieldName: string; Value: string }> = [];
             for (let i = 0; i < primaryKey.KeyValuePairs.length; i++) {
                 const field: EntityFieldInfo = this.ResolvePrimaryKeyField(entity, primaryKey.KeyValuePairs[i].FieldName, primaryKey.KeyValuePairs.length).EntityFieldInfo;
                 const val = primaryKey.GetValueByIndex(i);
-                const pkeyGraphQLType: string = field.GraphQLType;
-
-                // build up the param string for the outer query definition
-                if (pkeyOuterParamString.length > 0)
-                    pkeyOuterParamString += ', ';
-                pkeyOuterParamString += `$${field.CodeName}: ${pkeyGraphQLType}!`;
-
-                // build up the param string for the inner query call
-                if (pkeyInnerParamString.length > 0)
-                    pkeyInnerParamString += ', ';
-                // The GraphQL ARGUMENT name must match the server resolver's @Arg, which sanitizes a '__mj'-prefixed
-                // PK (the materialization surrogate '__mj_MaterializedRowID') to '_mj__…' because GraphQL forbids
-                // names starting with '__'. Mirror that here (same rule as the field-selection mapping below); the
-                // client-side VARIABLE name ($__mj_…) can keep the raw CodeName. Without this, loading a materialized
-                // entity record fails with "Unknown argument __mj_MaterializedRowID … did you mean _mj__…".
-                const pkeyGraphQLArgName = field.CodeName.startsWith('__mj_') ? field.CodeName.replace('__mj_', '_mj__') : field.CodeName;
-                pkeyInnerParamString += `${pkeyGraphQLArgName}: $${field.CodeName}`;
-
-                // build up the variables we are passing along to the query
                 if (field.TSType === EntityFieldTSType.Number) {
-                    if (isNaN(primaryKey.GetValueByIndex(i)))
+                    if (isNaN(val)) {
                         throw new Error(`Primary Key value ${val} (${field.Name}) is not a valid number`);
-                    vars[field.CodeName] =  parseInt(val); // converting to number here for graphql type to work properly
+                    }
                 }
-                else
-                    vars[field.CodeName] = val;
+                pkInputs.push({ FieldName: field.Name, Value: String(val) });
             }
 
-            const rel = EntityRelationshipsToLoad && EntityRelationshipsToLoad.length > 0 ? this.getRelatedEntityString(entity.EntityInfo, EntityRelationshipsToLoad) : '';
-
-            const graphQLTypeName = getGraphQLTypeNameBase(entity.EntityInfo);
-            // Field security: don't request fields this client believes it cannot read — the keys
-            // come back genuinely absent and InnerLoad marks them NotLoaded (D-1). This is an
-            // optimization, NOT the correctness mechanism: it is only as good as this client's
-            // metadata. `ReadableFields___` (requested just below) is what makes the result
-            // correct when that metadata is stale. Empty set for unrestricted users — no change.
-            const deniedReadFields = this.getDeniedReadFieldNamesForCurrentUser(entity.EntityInfo);
-                const query = gql`query Single${graphQLTypeName}${rel.length > 0 ? 'Full' : ''} (${pkeyOuterParamString}) {
-                ${graphQLTypeName}(${pkeyInnerParamString}) {
-                                    ${entity.EntityInfo.Fields.filter((f) => !deniedReadFields.has(f.Name.trim().toLowerCase())) /* binary fields included: a single-record Load hydrates every readable field, binary values arriving as base64 */
-                                      .map((f) => {
-                                        if (f.Name.trim().toLowerCase().startsWith('__mj_')) {
-                                          // fields that start with __mj_ need to be converted to _mj__ for the GraphQL query
-                                          return f.CodeName.replace('__mj_', '_mj__');
-                                        } else {
-                                          return f.CodeName;
-                                        }
-                                      })
-                                      .join('\n                    ')}
-                    ${this.fieldSecurityTransportSelection(entity.EntityInfo)}
-                    ${rel}
+            const query = gql`query GetEntityRecord($EntityName: String!, $PrimaryKey: [KeyValuePairInputType!]!) {
+                GetEntityRecord(EntityName: $EntityName, PrimaryKey: $PrimaryKey) {
+                    EntityID
+                    EntityName
+                    Data
                 }
-            }
-            `;
+            }`;
 
-            const d = await this.ExecuteGQL(query, vars)
-            if (d && d[graphQLTypeName]) {
-                // the resulting object has all the values in it, but we need to convert any elements that start with _mj__ back to __mj_
-                // (plus the stale-metadata null prune, so InnerLoad's key-omission marking is exact)
-                return this.ApplyServerFieldAccess(entity.EntityInfo, this.ConvertBackToMJFields(d[graphQLTypeName]));
+            const d = await this.ExecuteGQL(query, { EntityName: entity.EntityInfo.Name, PrimaryKey: pkInputs });
+            if (d?.GetEntityRecord?.Data) {
+                const parsed = JSON.parse(d.GetEntityRecord.Data) as Record<string, unknown>;
+                return this.ApplyServerFieldAccess(entity.EntityInfo, this.ConvertBackToMJFields(parsed));
             }
-            else
-                return null;
+            return null;
         }
         catch (e) {
             LogError(e);
             return null;
         }
+    }
+
+    /**
+     * Decodes a RunView / RunViews GraphQL payload from either columnar wire format
+     * (`Columns` + `RowsJSON`) or legacy row format (`Results[].Data` JSON strings / plain objects).
+     */
+    private decodeRunViewWireRows<T>(payload: {
+        Columns?: string[] | null;
+        RowsJSON?: string | null;
+        Results?: Array<Record<string, unknown>> | null;
+    } | null | undefined): T[] {
+        if (!payload) {
+            return [];
+        }
+        if (payload.RowsJSON !== undefined && payload.RowsJSON !== null) {
+            return DeserializeColumnarRows<T>(
+                payload.Columns,
+                payload.RowsJSON,
+                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+            );
+        }
+        if (!Array.isArray(payload.Results)) {
+            return [];
+        }
+        return payload.Results.map((entry) => {
+            if (entry && typeof entry === 'object' && typeof entry['Data'] === 'string') {
+                const parsed = JSON.parse(entry['Data'] as string) as Record<string, unknown>;
+                this.ConvertBackToMJFields(parsed);
+                return parsed as unknown as T;
+            }
+            if (entry && typeof entry === 'object') {
+                this.ConvertBackToMJFields(entry);
+            }
+            return entry as unknown as T;
+        });
     }
 
     /**
@@ -3262,6 +3920,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const extensions = e.response?.errors?.[0]?.extensions;
             result.Errors = DeserializeValidationErrors(extensions?.validationErrors);
             result.MessageIncludesErrors = result.Errors.length > 0 && extensions?.messageIncludesValidationErrors === true;
+            result.ConstraintViolation = ReadConstraintViolation(extensions?.constraintViolation);
             LogError(e);
 
             return false;
@@ -3281,6 +3940,50 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param itemFilters 
      * @returns 
      */
+    protected override supportsNativeDatasetItemDelta(): boolean {
+        return true;
+    }
+
+    public override async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+    ): Promise<DatasetResultType> {
+        const query = gql`query GetDatasetItemsByCode($DatasetName: String!, $ItemCodes: [String!]!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
+            GetDatasetItemsByCode(DatasetName: $DatasetName, ItemCodes: $ItemCodes, ItemFilters: $ItemFilters) {
+                DatasetID
+                DatasetName
+                Success
+                Status
+                LatestUpdateDate
+                Results
+            }
+        }`;
+        const data = await this.ExecuteGQL(query, {
+            DatasetName: datasetName,
+            ItemCodes: itemCodes,
+            ItemFilters: itemFilters,
+        });
+        if (data?.GetDatasetItemsByCode?.Success) {
+            return {
+                DatasetID: data.GetDatasetItemsByCode.DatasetID,
+                DatasetName: data.GetDatasetItemsByCode.DatasetName,
+                Success: data.GetDatasetItemsByCode.Success,
+                Status: data.GetDatasetItemsByCode.Status,
+                LatestUpdateDate: new Date(data.GetDatasetItemsByCode.LatestUpdateDate),
+                Results: JSON.parse(data.GetDatasetItemsByCode.Results),
+            };
+        }
+        return {
+            DatasetID: data?.GetDatasetItemsByCode?.DatasetID ?? '',
+            DatasetName: datasetName,
+            Success: false,
+            Status: data?.GetDatasetItemsByCode?.Status || 'Unknown',
+            LatestUpdateDate: null,
+            Results: null,
+        };
+    }
+
     public async GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetResultType> {
         const query = gql`query GetDatasetByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
             GetDatasetByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters) {
@@ -3316,120 +4019,159 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     // ── Dataset Status Coalescing ──────────────────────────────────────
-    // Multiple engines call GetDatasetStatusByName during startup. Instead of
-    // firing 3 separate GraphQL requests, we coalesce them into one batched call.
-    private static _datasetStatusQueue: Array<{
-        datasetName: string;
-        itemFilters?: DatasetItemFilterType[];
-        resolve: (result: DatasetStatusResultType) => void;
-        reject: (err: unknown) => void;
-    }> = [];
-    private static _datasetStatusTimer: ReturnType<typeof setTimeout> | null = null;
+    // A provider owns its own timer and callers, even when another instance uses the same endpoint.
+    private _datasetStatusScope: DatasetStatusScope | null = null;
     private static _datasetStatusCoalesceMs = 10;
 
     public async GetDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
-        // If coalescing is enabled and there are no item filters (simple case),
-        // enqueue for batching — except for MJ_Metadata when the queue is empty,
-        // because preValidateAndRefresh() checks MJ_Metadata alone before any
-        // engines start, so waiting 10ms in a timer only adds startup latency.
-        if (
-            GraphQLDataProvider._datasetStatusCoalesceMs > 0 &&
-            !itemFilters &&
-            !(datasetName === ProviderBase._mjMetadataDatasetName && GraphQLDataProvider._datasetStatusQueue.length === 0)
-        ) {
-            return this.enqueueDatasetStatusCheck(datasetName);
+        const userId = NormalizeUUID(this.CurrentUser?.ID ?? '');
+        if (this._datasetStatusScope && this._datasetStatusScope.userId !== userId) {
+            this.cancelDatasetStatusChecks();
         }
-        return this.executeDatasetStatusByName(datasetName, itemFilters);
-    }
+        const scope: DatasetStatusScope = this._datasetStatusScope ??= { userId, queue: new Map(), pending: new Set() };
+        // preValidateAndRefresh checks MJ_Metadata alone before engines start. Don't delay it.
+        const batch = GraphQLDataProvider._datasetStatusCoalesceMs > 0 && !itemFilters &&
+            !(datasetName === ProviderBase._mjMetadataDatasetName && scope.queue.size === 0);
 
-    private enqueueDatasetStatusCheck(datasetName: string): Promise<DatasetStatusResultType> {
         return new Promise<DatasetStatusResultType>((resolve, reject) => {
-            GraphQLDataProvider._datasetStatusQueue.push({ datasetName, resolve, reject });
-            if (!GraphQLDataProvider._datasetStatusTimer) {
-                GraphQLDataProvider._datasetStatusTimer = setTimeout(
-                    () => this.flushDatasetStatusQueue(),
-                    GraphQLDataProvider._datasetStatusCoalesceMs
-                );
+            const existing = batch && scope.queue.get(datasetName);
+            if (existing) {
+                existing.callers.push({ resolve, reject });
+                return;
             }
+            const check = this.createDatasetStatusCheck(scope, datasetName, { resolve, reject });
+            if (!batch) {
+                void this.executeDatasetStatusByName(scope, datasetName, itemFilters).then(check.resolve, check.reject);
+                return;
+            }
+            scope.queue.set(datasetName, check);
+            scope.timer ??= setTimeout(() => this.flushDatasetStatusQueue(scope), GraphQLDataProvider._datasetStatusCoalesceMs);
         });
     }
 
-    private async flushDatasetStatusQueue(): Promise<void> {
-        GraphQLDataProvider._datasetStatusTimer = null;
-        const queue = GraphQLDataProvider._datasetStatusQueue.splice(0);
-        if (queue.length === 0) return;
+    private createDatasetStatusCheck(scope: DatasetStatusScope, datasetName: string, first: CoalescedCaller<DatasetStatusResultType>): DatasetStatusCheck {
+        const check: DatasetStatusCheck = {
+            datasetName,
+            callers: [first],
+            resolve: result => {
+                if (!scope.pending.has(check)) return;
+                try {
+                    this.checkDatasetStatusScope(scope);
+                    // Each caller owns its dates, array and nested entries. No copy for a single caller.
+                    check.callers.forEach((caller, i) => caller.resolve(i === 0 ? result : structuredClone(result)));
+                    scope.pending.delete(check);
+                } catch (error) {
+                    check.reject(error);
+                }
+            },
+            reject: error => {
+                if (scope.pending.delete(check)) {
+                    check.callers.forEach(caller => caller.reject(error));
+                    check.callers.length = 0;
+                }
+            },
+        };
+        scope.pending.add(check);
+        return check;
+    }
 
-        // Single request — no batching needed
-        if (queue.length === 1) {
-            try {
-                const result = await this.executeDatasetStatusByName(queue[0].datasetName, queue[0].itemFilters);
-                queue[0].resolve(result);
-            } catch (err) {
-                queue[0].reject(err);
-            }
+    private checkDatasetStatusScope(scope: DatasetStatusScope): void {
+        // The config is mutable. Also catch an in-place credential change before Connect rebuilds the client.
+        if (scope !== this._datasetStatusScope || scope.userId !== NormalizeUUID(this.CurrentUser?.ID ?? '') ||
+            (this._client && this._configData && this.isBuiltWithOtherCredentials(this._client, this._configData))) {
+            throw new Error('Dataset status check cancelled because the provider context changed');
+        }
+    }
+
+    private beforeDatasetHeaderChange(key: string): void {
+        const scope = this._datasetStatusScope;
+        if (!scope) return;
+        // Only this observability header is known to leave the data scope intact.
+        // Arbitrary headers can select another tenant, so keep cancelling those.
+        if (key.toLowerCase() !== 'x-mj-diagnostic-session') {
+            this.cancelDatasetStatusChecks();
             return;
         }
+        // Drain the old window before mutating the client. Already-dispatched
+        // callers remain in pending so logout or a credential change can cancel them.
+        if (scope.queue.size) {
+            clearTimeout(scope.timer);
+            void this.flushDatasetStatusQueue(scope);
+        }
+    }
 
-        // Batch: use GetMultipleDatasetStatusByName
-        const names = queue.map(q => q.datasetName);
+    private cancelDatasetStatusChecks(): void {
+        const scope = this._datasetStatusScope;
+        if (!scope) return;
+        this._datasetStatusScope = null;
+        clearTimeout(scope.timer);
+        scope.queue.clear();
+        // Include requests already on the wire. A late reply or fallback cannot settle new callers.
+        const error = new Error('Dataset status check cancelled because the provider context changed');
+        for (const check of scope.pending) check.reject(error);
+    }
+
+    private async flushDatasetStatusQueue(scope: DatasetStatusScope): Promise<void> {
+        scope.timer = undefined;
+        const queue = Array.from(scope.queue.values());
+        scope.queue.clear(); // A later window always rechecks freshness, even during an outstanding request.
+        // The fallback rechecks scope before sending a single request per unique name.
+        await SettleCoalescedBatch(
+            queue,
+            entries => this.fetchDatasetStatusBatch(scope, entries.map(e => e.datasetName)),
+            entry => this.executeDatasetStatusByName(scope, entry.datasetName),
+            'GraphQLDataProvider.flushDatasetStatusQueue'
+        );
+    }
+
+    /**
+     * Fetches the status of every named dataset in one GetMultipleDatasetStatusByName query and
+     * returns them in the order asked. Throws when the query fails as a whole.
+     */
+    private async fetchDatasetStatusBatch(scope: DatasetStatusScope, names: string[]): Promise<DatasetStatusResultType[]> {
+        this.checkDatasetStatusScope(scope);
         LogStatusEx({
             message: `⚡ [Coalesce] Batching ${names.length} dataset status checks into 1 request: [${names.join(', ')}]`,
             verboseOnly: true
         });
 
-        try {
-            const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
-                GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
-                    DatasetID
-                    DatasetName
-                    Success
-                    Status
-                    LatestUpdateDate
-                    EntityUpdateDates
-                }
-            }`;
-            const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names });
-            const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
-                DatasetID: r.DatasetID as string,
-                DatasetName: r.DatasetName as string,
-                Success: r.Success as boolean,
-                Status: r.Status as string,
-                LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
-                EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
-            }));
-
-            // Match results back to callers by dataset name
-            for (const entry of queue) {
-                const result = results.find(r => r.DatasetName === entry.datasetName);
-                if (result) {
-                    entry.resolve(result);
-                } else {
-                    entry.resolve({
-                        DatasetID: "",
-                        DatasetName: entry.datasetName,
-                        Success: false,
-                        Status: 'Not found in batch response',
-                        LatestUpdateDate: null,
-                        EntityUpdateDates: null
-                    });
-                }
+        const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
+            GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
+                DatasetID
+                DatasetName
+                Success
+                Status
+                LatestUpdateDate
+                EntityUpdateDates
             }
-        } catch (err) {
-            // Fall back to individual calls if batch fails
-            LogError(`Dataset status batch failed, falling back to individual calls: ${err}`);
-            const fallbackPromises = queue.map(async (entry) => {
-                try {
-                    const result = await this.executeDatasetStatusByName(entry.datasetName, entry.itemFilters);
-                    entry.resolve(result);
-                } catch (fallbackErr) {
-                    entry.reject(fallbackErr);
-                }
-            });
-            await Promise.all(fallbackPromises);
+        }`;
+        const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names }, true, { CheckRetryScope: () => this.checkDatasetStatusScope(scope) });
+        const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
+            DatasetID: r.DatasetID as string,
+            DatasetName: r.DatasetName as string,
+            Success: r.Success as boolean,
+            Status: r.Status as string,
+            LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
+            EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
+        }));
+
+        // Preserve exact, first-match semantics, independent of response order.
+        const byName = new Map<string, DatasetStatusResultType>();
+        for (const row of results) {
+            if (!byName.has(row.DatasetName)) byName.set(row.DatasetName, row);
         }
+        return names.map(name => byName.get(name) ?? {
+            DatasetID: "",
+            DatasetName: name,
+            Success: false,
+            Status: 'Not found in batch response',
+            LatestUpdateDate: null,
+            EntityUpdateDates: null
+        });
     }
 
-    private async executeDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
+    private async executeDatasetStatusByName(scope: DatasetStatusScope, datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
+        this.checkDatasetStatusScope(scope);
         const query = gql`query GetDatasetStatusByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
             GetDatasetStatusByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters) {
                 DatasetID
@@ -3440,7 +4182,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 EntityUpdateDates
             }
         }`;
-        const data = await this.ExecuteGQL(query,  {DatasetName: datasetName, ItemFilters: itemFilters});
+        const data = await this.ExecuteGQL(query, { DatasetName: datasetName, ItemFilters: itemFilters }, true, {
+            CheckRetryScope: () => this.checkDatasetStatusScope(scope),
+        });
         if (data && data.GetDatasetStatusByName && data.GetDatasetStatusByName.Success) {
             return {
                 DatasetID: data.GetDatasetStatusByName.DatasetID,
@@ -3522,6 +4266,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * because every request on a connection is answered as the same user.
      */
     private readonly _recordNames = new EntityRecordNameCache();
+    private readonly _recordNameCoalesceQueue: QueuedEntityRecordNameRequest[] = [];
+    private _recordNameCoalesceMicrotaskScheduled = false;
+
+    private recordLookupKey(entityName: string, compositeKey: CompositeKey): string {
+        const keyParts = compositeKey?.KeyValuePairs
+            ? compositeKey.KeyValuePairs.map((kv) => {
+                const val = typeof kv.Value === 'string' ? NormalizeUUID(kv.Value) : String(kv.Value ?? '');
+                return `${kv.FieldName.toLowerCase()}|${val}`;
+            }).join('||')
+            : '';
+        return `${(entityName || '').trim().toLowerCase()}:::${keyParts}`;
+    }
 
     public override async GetCachedRecordName(entityName: string, compositeKey: CompositeKey, loadIfNeeded?: boolean): Promise<string | undefined> {
         const cached = this._recordNames.Get(entityName, compositeKey);
@@ -3544,8 +4300,139 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     public override async GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh: boolean = false): Promise<string> {
-        return this._recordNames.GetOrFetch(entityName, compositeKey, forceRefresh,
-            () => this.InternalGetEntityRecordName(entityName, compositeKey));
+        if (!GraphQLDataProvider.CoalesceEntityRecordNames) {
+            return this._recordNames.GetOrFetch(entityName, compositeKey, forceRefresh,
+                () => this.InternalGetEntityRecordName(entityName, compositeKey));
+        }
+
+        if (!entityName || !compositeKey || !compositeKey.KeyValuePairs || compositeKey.KeyValuePairs.length === 0) {
+            return this.InternalGetEntityRecordName(entityName, compositeKey);
+        }
+
+        if (!forceRefresh) {
+            const cached = this._recordNames.Get(entityName, compositeKey);
+            if (cached !== undefined) {
+                return cached;
+            }
+        }
+
+        return new Promise<string>((resolve, reject) => {
+            this._recordNameCoalesceQueue.push({
+                entityName,
+                compositeKey,
+                contextUser,
+                forceRefresh,
+                resolve,
+                reject,
+            });
+            if (!this._recordNameCoalesceMicrotaskScheduled) {
+                this._recordNameCoalesceMicrotaskScheduled = true;
+                this.scheduleRecordNameMicrotaskCoalesceDrain(this._recordNameCoalesceQueue.length, 1);
+            }
+        });
+    }
+
+    private scheduleRecordNameMicrotaskCoalesceDrain(seenLength: number, hop: number): void {
+        queueMicrotask(() => {
+            const currentLength = this._recordNameCoalesceQueue.length;
+            if (currentLength === 0) {
+                this._recordNameCoalesceMicrotaskScheduled = false;
+                return;
+            }
+            if (hop < 5 || (currentLength > seenLength && hop < 16)) {
+                this.scheduleRecordNameMicrotaskCoalesceDrain(currentLength, hop + 1);
+                return;
+            }
+            this._recordNameCoalesceMicrotaskScheduled = false;
+            void this.flushRecordNameCoalesceQueue();
+        });
+    }
+
+    private async flushRecordNameCoalesceQueue(): Promise<void> {
+        const queue = this._recordNameCoalesceQueue.splice(0);
+        // The callers do not know about each other, so a batch that fails as a whole (the server
+        // throws for the entire GetEntityRecordNames query when one entity is denied) is re-run per
+        // lookup: one bad lookup never fails another (#6278).
+        await SettleCoalescedBatch(
+            this.groupRecordNameRequests(queue),
+            items => this.fetchRecordNameBatch(items),
+            item => this._recordNames.GetOrFetch(
+                item.entityName,
+                item.compositeKey,
+                item.forceRefresh,
+                () => this.InternalGetEntityRecordName(item.entityName, item.compositeKey)
+            ),
+            'GraphQLDataProvider.flushRecordNameCoalesceQueue'
+        );
+    }
+
+    /**
+     * Folds queued record-name requests into one lookup per (entity, key), each settling every
+     * caller that asked for it. A forced refresh by any caller forces the shared lookup.
+     */
+    private groupRecordNameRequests(queue: QueuedEntityRecordNameRequest[]): UniqueRecordNameBatchItem[] {
+        const uniqueMap = new Map<string, UniqueRecordNameBatchItem>();
+        for (const item of queue) {
+            const key = this.recordLookupKey(item.entityName, item.compositeKey);
+            const existing = uniqueMap.get(key);
+            if (existing) {
+                existing.callers.push(item);
+                existing.forceRefresh = existing.forceRefresh || item.forceRefresh;
+                continue;
+            }
+            const callers: QueuedEntityRecordNameRequest[] = [item];
+            uniqueMap.set(key, {
+                entityName: item.entityName,
+                compositeKey: item.compositeKey,
+                contextUser: item.contextUser,
+                forceRefresh: item.forceRefresh,
+                callers,
+                resolve: (name: string) => callers.forEach(caller => caller.resolve(name)),
+                reject: (err: unknown) => {
+                    const error = err instanceof Error ? err : new Error(String(err));
+                    callers.forEach(caller => caller.reject(error));
+                },
+            });
+        }
+        return Array.from(uniqueMap.values());
+    }
+
+    /**
+     * Fetches every lookup's record name in one GetEntityRecordNames query and returns them in
+     * lookup order; a lookup the server could not answer gets `undefined`. Throws when the query
+     * fails as a whole.
+     */
+    private async fetchRecordNameBatch(uniqueItems: readonly UniqueRecordNameBatchItem[]): Promise<string[]> {
+        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
+            EntityName: u.entityName,
+            CompositeKey: u.compositeKey,
+        }));
+        const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
+        const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
+        // The name cache fills a short server answer with holes. A lookup the server did not
+        // answer is a failed batch, so each lookup is asked alone, never resolved as undefined.
+        const answered = results?.filter(r => r !== undefined && r !== null).length ?? 0;
+        if (answered !== uniqueItems.length) {
+            throw new Error(`GetEntityRecordNames answered ${answered} of ${uniqueItems.length} lookups`);
+        }
+
+        return uniqueItems.map((unique, i) => {
+            let result: EntityRecordNameResult | undefined = results && results[i];
+            if (
+                !result ||
+                result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
+                (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
+            ) {
+                result = results?.find(
+                    (r) =>
+                        !!r &&
+                        r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
+                        ((!unique.compositeKey && !r.CompositeKey) ||
+                            (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
+                );
+            }
+            return (result?.Success ? result.RecordName : undefined) as string;
+        });
     }
 
     public override async GetEntityRecordNames(info: EntityRecordNameInput[], contextUser?: UserInfo, forceRefresh: boolean = false): Promise<EntityRecordNameResult[]> {
@@ -4031,7 +4918,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 if (code === 'JWT_EXPIRED') {
                     if (refreshTokenIfNeeded) {
                         // token expired, so we need to refresh it and try again, preserving traceId
+                        options?.CheckRetryScope?.();
                         await this.RefreshToken();
+                        options?.CheckRetryScope?.();
                         return await this.executeGQLInternal(query, variables, false/*don't attempt to refresh again*/, options, traceId, retryCount + 1);
                     }
                     else {
@@ -4147,37 +5036,35 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
     }
 
+    // A status retry may outlive the login that requested it. A completed refresh must never
+    // install the previous user's bearer token on a replacement client or report errors to it.
+    private isRefreshClientCurrent(client: GraphQLClient): boolean {
+        return client === this._client && (!client || !this.isBuiltWithOtherCredentials(client, this._configData));
+    }
+
     private async performTokenRefresh(): Promise<void> {
+        const client = this._client;
         if (this._configData.Data.RefreshTokenFunction) {
             try {
-                const newToken = await this._configData.Data.RefreshTokenFunction();
-                if (newToken) {
-                    this._configData.Token = newToken; // update the token
-                    const newClient = this.CreateNewGraphQLClient(this._configData.URL,
-                                                                  this._configData.Token,
-                                                                  this._sessionId,
-                                                                  this._configData.MJAPIKey,
-                                                                  this._configData.UserAPIKey);
-
-                    // Update this instance's client
-                    this._client = newClient;
-
-                    // CRITICAL: Also update the singleton's client if we're in singleton mode
-                    // Check if this._configData is the same reference as Instance._configData
-                    if (GraphQLDataProvider.Instance &&
-                        GraphQLDataProvider.Instance._configData === this._configData) {
-                        GraphQLDataProvider.Instance._client = newClient;
+                const candidateKernel = this._sharedTabKernel;
+                const shouldCoordinate =
+                    candidateKernel &&
+                    !candidateKernel.IsDisposed &&
+                    (candidateKernel.IsKernelConnected || candidateKernel.Mode === 'connecting');
+                if (shouldCoordinate) {
+                    const kernel = await this.getReadySharedTabKernel();
+                    if (!this.isRefreshClientCurrent(client)) return;
+                    if (kernel) {
+                        const newToken = await kernel.CoordinateTokenRefresh(() => this.executeLocalRefreshTokenFn(client));
+                        if (this.isRefreshClientCurrent(client)) this.applySyncedAuthToken(newToken);
+                        return;
                     }
                 }
-                else {
-                    const error = new Error('Refresh token function returned null or undefined token');
-                    this.notifyAuthenticationError(error);
-                    throw error;
-                }
+                await this.executeLocalRefreshTokenFn(client);
             }
             catch (e) {
                 const error = e instanceof Error ? e : new Error(String(e));
-                this.notifyAuthenticationError(error);
+                if (this.isRefreshClientCurrent(client)) this.notifyAuthenticationError(error);
                 throw e;
             }
         }
@@ -4185,6 +5072,45 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const error = new Error('No refresh token function provided');
             this.notifyAuthenticationError(error);
             throw error;
+        }
+    }
+
+    private async executeLocalRefreshTokenFn(client = this._client): Promise<string> {
+        if (!this.isRefreshClientCurrent(client)) throw new Error('Token refresh cancelled because the provider context changed');
+        const refreshFn = this._configData?.Data?.RefreshTokenFunction;
+        if (!refreshFn) {
+            throw new Error('No refresh token function provided');
+        }
+        const newToken = await refreshFn();
+        if (!this.isRefreshClientCurrent(client)) throw new Error('Token refresh cancelled because the provider context changed');
+        if (!newToken) {
+            const error = new Error('Refresh token function returned null or undefined token');
+            this.notifyAuthenticationError(error);
+            throw error;
+        }
+        this.applySyncedAuthToken(newToken);
+        return newToken;
+    }
+
+    private applySyncedAuthToken(newToken: string): void {
+        if (!newToken || !this._configData) {
+            return;
+        }
+        this._configData.Token = newToken; // update the token
+        const newClient = this.CreateNewGraphQLClient(this._configData.URL,
+                                                      this._configData.Token,
+                                                      this._sessionId,
+                                                      this._configData.MJAPIKey,
+                                                      this._configData.UserAPIKey);
+
+        // Update this instance's client
+        this._client = newClient;
+
+        // CRITICAL: Also update the singleton's client if we're in singleton mode
+        // Check if this._configData is the same reference as Instance._configData
+        if (GraphQLDataProvider.Instance &&
+            GraphQLDataProvider.Instance._configData === this._configData) {
+            GraphQLDataProvider.Instance._client = newClient;
         }
     }
 
@@ -4330,15 +5256,27 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
 
     private _localStorageProvider: ILocalStorageProvider;
-    get LocalStorageProvider(): ILocalStorageProvider {
-        if (!this._localStorageProvider) {
+    private _fallbackLocalStorageProvider: ILocalStorageProvider | null = null;
+
+    private getFallbackLocalStorageProvider(): ILocalStorageProvider {
+        if (!this._fallbackLocalStorageProvider) {
             // Use BrowserIndexedDBStorageProvider in browser environments where indexedDB is available,
             // otherwise fall back to InMemoryLocalStorageProvider for Node.js/server environments
             if (typeof indexedDB !== 'undefined') {
-                this._localStorageProvider = new BrowserIndexedDBStorageProvider();
+                this._fallbackLocalStorageProvider = new BrowserIndexedDBStorageProvider();
             } else {
-                this._localStorageProvider = new InMemoryLocalStorageProvider();
+                this._fallbackLocalStorageProvider = new InMemoryLocalStorageProvider();
             }
+        }
+        return this._fallbackLocalStorageProvider;
+    }
+
+    get LocalStorageProvider(): ILocalStorageProvider {
+        if (!this._localStorageProvider) {
+            this._localStorageProvider = new SharedTabKernelStorageProvider(
+                () => this._sharedTabKernel,
+                () => this.getFallbackLocalStorageProvider()
+            );
         }
 
         return this._localStorageProvider;
@@ -4399,6 +5337,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * /healthcheck confirms the server is back online.
      */
     public ForceSocketReconnect(): void {
+        if (this._sharedTabKernel?.IsKernelConnected) {
+            this._sharedTabKernel.ForceSocketReconnect();
+        }
         this.disposeWSClient();
     }
     private _pushStatusSubjects: Map<string, {
@@ -4423,136 +5364,138 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @returns Active WebSocket client
      */
     private getOrCreateWSClient(): Client {
-        const now = Date.now();
+        return this.ExecuteInBackgroundScope(() => {
+            const now = Date.now();
 
-        // Check if existing client is too old and should be recreated
-        if (this._wsClient && this._wsClientCreatedAt) {
-            const age = now - this._wsClientCreatedAt;
-            if (age > this.WS_CLIENT_MAX_AGE_MS && this._activeSubscriptionCount === 0) {
-                // Client is old and no active subscriptions, recreate it
-                this.disposeWSClient();
+            // Check if existing client is too old and should be recreated
+            if (this._wsClient && this._wsClientCreatedAt) {
+                const age = now - this._wsClientCreatedAt;
+                if (age > this.WS_CLIENT_MAX_AGE_MS && this._activeSubscriptionCount === 0) {
+                    // Client is old and no active subscriptions, recreate it
+                    this.disposeWSClient();
+                }
             }
-        }
 
-        // Create new client if needed
-        if (!this._wsClient) {
-            this._isDisposingSocketIntentionally = false;
-            // Bind handlers to this LOCAL client, not to `this._wsClient`. A pong watchdog armed
-            // on one socket must never be able to terminate a *replacement* socket created while
-            // that timer was still pending.
-            const client = createClient({
-                url: this.ConfigData.WSURL,
-                // Function form: re-evaluated on every connection attempt (including
-                // retries after 4403 "Token expired"). This lets the client pick up a
-                // freshly-refreshed token instead of reusing the stale one.
-                connectionParams: () => ({
-                    Authorization: 'Bearer ' + this.ConfigData.Token,
-                    // Also carry the API keys (if configured) so API-key / MCP / Node clients can authenticate
-                    // the subscription socket — the server validates these the same way it does the HTTP headers.
-                    ...(this.ConfigData.MJAPIKey ? { 'x-mj-api-key': this.ConfigData.MJAPIKey } : {}),
-                    ...(this.ConfigData.UserAPIKey ? { 'x-mj-user-api-key': this.ConfigData.UserAPIKey } : {}),
-                }),
-                keepAlive: WS_KEEPALIVE_MS,
-                connectionAckWaitTimeout: WS_CONNECTION_ACK_TIMEOUT_MS,
-                retryAttempts: 3,
-                shouldRetry: () => true,
-            });
-            this._wsClient = client;
-            this._wsClientCreatedAt = now;
+            // Create new client if needed
+            if (!this._wsClient) {
+                this._isDisposingSocketIntentionally = false;
+                // Bind handlers to this LOCAL client, not to `this._wsClient`. A pong watchdog armed
+                // on one socket must never be able to terminate a *replacement* socket created while
+                // that timer was still pending.
+                const client = createClient({
+                    url: this.ConfigData.WSURL,
+                    // Function form: re-evaluated on every connection attempt (including
+                    // retries after 4403 "Token expired"). This lets the client pick up a
+                    // freshly-refreshed token instead of reusing the stale one.
+                    connectionParams: () => ({
+                        Authorization: 'Bearer ' + this.ConfigData.Token,
+                        // Also carry the API keys (if configured) so API-key / MCP / Node clients can authenticate
+                        // the subscription socket — the server validates these the same way it does the HTTP headers.
+                        ...(this.ConfigData.MJAPIKey ? { 'x-mj-api-key': this.ConfigData.MJAPIKey } : {}),
+                        ...(this.ConfigData.UserAPIKey ? { 'x-mj-user-api-key': this.ConfigData.UserAPIKey } : {}),
+                    }),
+                    keepAlive: WS_KEEPALIVE_MS,
+                    connectionAckWaitTimeout: WS_CONNECTION_ACK_TIMEOUT_MS,
+                    retryAttempts: 3,
+                    shouldRetry: () => true,
+                });
+                this._wsClient = client;
+                this._wsClientCreatedAt = now;
 
-            // The pong timer belongs to this client alone, so a late event from a replaced client
-            // can never disarm the watchdog of the client that took its place.
-            let pongTimeout: ReturnType<typeof setTimeout> | null = null;
-            const disarmPongWatchdog = (): void => {
-                if (pongTimeout !== null) {
-                    clearTimeout(pongTimeout);
-                    pongTimeout = null;
-                }
-            };
-            this._disarmPongWatchdog = disarmPongWatchdog;
-
-            // ── Pong watchdog (MJ #4222) ──
-            // graphql-ws sends the keepalive ping but deliberately does nothing when no pong
-            // comes back, and re-arms the ping ONLY on pong receipt. So on a half-open socket
-            // the library emits exactly one 'ping' and then falls permanently silent: no close,
-            // no error, no retry. This watchdog is what converts that silence into a real close
-            // event, which is the single signal the retry logic, `_socketStateSubject`,
-            // ServerConnectivityService, ConversationStreaming and FireAndForgetHelper all wait on.
-            client.on('ping', (received: boolean) => {
-                // `received === true` is a server-initiated ping, which graphql-ws answers on our
-                // behalf — it tells us nothing about whether OUR traffic is getting through. Only
-                // a ping we sent starts the countdown.
-                if (received) {
-                    return;
-                }
-                disarmPongWatchdog();
-                pongTimeout = setTimeout(() => {
-                    pongTimeout = null;
-                    try {
-                        // Issues a synthetic `4499 Terminated` close. graphql-ws treats terminate
-                        // as non-fatal, so `retryAttempts`/`shouldRetry` reconnect as normal.
-                        client.terminate();
-                    } catch {
-                        // Socket already gone — the close we wanted has effectively happened.
+                // The pong timer belongs to this client alone, so a late event from a replaced client
+                // can never disarm the watchdog of the client that took its place.
+                let pongTimeout: ReturnType<typeof setTimeout> | null = null;
+                const disarmPongWatchdog = (): void => {
+                    if (pongTimeout !== null) {
+                        clearTimeout(pongTimeout);
+                        pongTimeout = null;
                     }
-                }, WS_PONG_TIMEOUT_MS);
-            });
-            client.on('pong', (received: boolean) => {
-                // The link is proven alive in both directions; stand the watchdog down.
-                if (received) {
+                };
+                this._disarmPongWatchdog = disarmPongWatchdog;
+
+                // ── Pong watchdog (MJ #4222) ──
+                // graphql-ws sends the keepalive ping but deliberately does nothing when no pong
+                // comes back, and re-arms the ping ONLY on pong receipt. So on a half-open socket
+                // the library emits exactly one 'ping' and then falls permanently silent: no close,
+                // no error, no retry. This watchdog is what converts that silence into a real close
+                // event, which is the single signal the retry logic, `_socketStateSubject`,
+                // ServerConnectivityService, ConversationStreaming and FireAndForgetHelper all wait on.
+                client.on('ping', (received: boolean) => {
+                    // `received === true` is a server-initiated ping, which graphql-ws answers on our
+                    // behalf — it tells us nothing about whether OUR traffic is getting through. Only
+                    // a ping we sent starts the countdown.
+                    if (received) {
+                        return;
+                    }
                     disarmPongWatchdog();
-                }
-            });
+                    pongTimeout = this.ExecuteInBackgroundScope(() => setTimeout(() => {
+                        pongTimeout = null;
+                        try {
+                            // Issues a synthetic `4499 Terminated` close. graphql-ws treats terminate
+                            // as non-fatal, so `retryAttempts`/`shouldRetry` reconnect as normal.
+                            client.terminate();
+                        } catch {
+                            // Socket already gone — the close we wanted has effectively happened.
+                        }
+                    }, WS_PONG_TIMEOUT_MS));
+                });
+                client.on('pong', (received: boolean) => {
+                    // The link is proven alive in both directions; stand the watchdog down.
+                    if (received) {
+                        disarmPongWatchdog();
+                    }
+                });
 
-            // Emit connectivity events — consumed by ServerConnectivityService
-            client.on('connected', (_socket: unknown, _payload: unknown, wasRetry: boolean) => {
-                this._socketStateSubject.next('connected');
-                if (wasRetry) {
-                    // A RECONNECT, not a first connect. This is the only trustworthy reconnect
-                    // signal available: graphql-ws re-establishes subscriptions transparently, so
-                    // the RxJS stream may never error or complete, and `_socketStateSubject` can
-                    // re-emit 'connected' without an intervening 'disconnected' when the close was
-                    // suppressed. Anything published while the socket was down was dropped with no
-                    // replay, so a listener must reconcile against durable state (MJ #4222).
-                    this._socketReconnectedSubject.next();
-                }
-            });
-            client.on('closed', (event: unknown) => {
-                // Whatever closed the socket, no pong can arrive on it now. Disarm first so a
-                // pending watchdog cannot fire against an already-dead client.
-                disarmPongWatchdog();
-                // A replaced client's late close says nothing about the socket in use now.
-                if (this._wsClient !== client) {
-                    return;
-                }
-                // Ignore closes we initiated via disposeWSClient() — those already
-                // emit 'unknown' themselves. Only treat unexpected closes (retries
-                // exhausted) as 'disconnected'.
-                if (this._isDisposingSocketIntentionally) {
-                    return;
-                }
-                this._socketStateSubject.next('disconnected');
+                // Emit connectivity events — consumed by ServerConnectivityService
+                client.on('connected', (_socket: unknown, _payload: unknown, wasRetry: boolean) => {
+                    this._socketStateSubject.next('connected');
+                    if (wasRetry) {
+                        // A RECONNECT, not a first connect. This is the only trustworthy reconnect
+                        // signal available: graphql-ws re-establishes subscriptions transparently, so
+                        // the RxJS stream may never error or complete, and `_socketStateSubject` can
+                        // re-emit 'connected' without an intervening 'disconnected' when the close was
+                        // suppressed. Anything published while the socket was down was dropped with no
+                        // replay, so a listener must reconcile against durable state (MJ #4222).
+                        this._socketReconnectedSubject.next();
+                    }
+                });
+                client.on('closed', (event: unknown) => {
+                    // Whatever closed the socket, no pong can arrive on it now. Disarm first so a
+                    // pending watchdog cannot fire against an already-dead client.
+                    disarmPongWatchdog();
+                    // A replaced client's late close says nothing about the socket in use now.
+                    if (this._wsClient !== client) {
+                        return;
+                    }
+                    // Ignore closes we initiated via disposeWSClient() — those already
+                    // emit 'unknown' themselves. Only treat unexpected closes (retries
+                    // exhausted) as 'disconnected'.
+                    if (this._isDisposingSocketIntentionally) {
+                        return;
+                    }
+                    this._socketStateSubject.next('disconnected');
 
-                // If the server closed with 4403 "Token expired", eagerly refresh
-                // the token so that graphql-ws retries use a fresh one. Without this,
-                // all retry attempts would reuse the stale token and fail.
-                const closeCode = (event as { code?: number })?.code;
-                if (closeCode === 4403 && this._configData.Data.RefreshTokenFunction) {
-                    this.RefreshToken().catch(() => {
-                        // RefreshToken failure is handled via notifyAuthenticationError
-                    });
-                }
-            });
+                    // If the server closed with 4403 "Token expired", eagerly refresh
+                    // the token so that graphql-ws retries use a fresh one. Without this,
+                    // all retry attempts would reuse the stale token and fail.
+                    const closeCode = (event as { code?: number })?.code;
+                    if (closeCode === 4403 && this._configData.Data.RefreshTokenFunction) {
+                        this.RefreshToken().catch(() => {
+                            // RefreshToken failure is handled via notifyAuthenticationError
+                        });
+                    }
+                });
 
-            // Start cleanup timer if not already running
-            if (!this._subscriptionCleanupTimer) {
-                this._subscriptionCleanupTimer = setInterval(() => {
-                    this.cleanupStaleSubscriptions();
-                }, this.SUBSCRIPTION_CLEANUP_INTERVAL_MS);
+                // Start cleanup timer if not already running
+                if (!this._subscriptionCleanupTimer) {
+                    this._subscriptionCleanupTimer = this.ExecuteInBackgroundScope(() => setInterval(() => {
+                        this.cleanupStaleSubscriptions();
+                    }, this.SUBSCRIPTION_CLEANUP_INTERVAL_MS));
+                }
             }
-        }
 
-        return this._wsClient;
+            return this._wsClient;
+        });
     }
 
     /**
@@ -4560,21 +5503,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Does NOT complete subjects - caller should handle that separately to avoid double-cleanup
      */
     private disposeWSClient(): void {
-        if (this._wsClient) {
-            this._isDisposingSocketIntentionally = true;
-            // Disarm before disposing: a deliberate teardown must not leave a watchdog running
-            // against a client that is going away.
-            this._disarmPongWatchdog?.();
-            this._disarmPongWatchdog = null;
-            try {
-                this._wsClient.dispose();
-            } catch (e) {
-                console.error('[GraphQLDataProvider] Error disposing WebSocket client:', e);
+        this.ExecuteInBackgroundScope(() => {
+            if (this._wsClient) {
+                this._isDisposingSocketIntentionally = true;
+                // Disarm before disposing: a deliberate teardown must not leave a watchdog running
+                // against a client that is going away.
+                this._disarmPongWatchdog?.();
+                this._disarmPongWatchdog = null;
+                try {
+                    this._wsClient.dispose();
+                } catch (e) {
+                    console.error('[GraphQLDataProvider] Error disposing WebSocket client:', e);
+                }
+                this._wsClient = null;
+                this._wsClientCreatedAt = null;
+                this._socketStateSubject.next('unknown');
             }
-            this._wsClient = null;
-            this._wsClientCreatedAt = null;
-            this._socketStateSubject.next('unknown');
-        }
+        });
     }
 
     /**
@@ -4681,24 +5626,27 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     /**
-     * Generic subscription method for GraphQL subscriptions
-     * @param subscription The GraphQL subscription query
-     * @param variables Variables to pass to the subscription
-     * @returns Observable that emits subscription data
+     * Opens a GraphQL subscription over the direct per-tab `graphql-ws` client.
      */
-    public Subscribe(subscription: string, variables?: any): Observable<any> {
+    private openDirectWebSocketSubscription(
+        subscription: string,
+        variables?: Record<string, unknown>,
+        extensions?: Record<string, unknown>
+    ): Observable<unknown> {
         return new Observable((observer) => {
             const client = this.getOrCreateWSClient();
             this._activeSubscriptionCount++;
-            const { traceparent } = GraphQLDataProvider.MintTraceparent();
-            const diagCtx = typeof GetDiagnosticContext === 'function' ? GetDiagnosticContext() : undefined;
-            const extensions: Record<string, unknown> = {
-                traceparent,
-                ...(diagCtx?.sessionId ? { diagnosticSessionId: diagCtx.sessionId } : {}),
-            };
+            const effectiveExtensions = extensions ?? (() => {
+                const { traceparent } = GraphQLDataProvider.MintTraceparent();
+                const diagCtx = typeof GetDiagnosticContext === 'function' ? GetDiagnosticContext() : undefined;
+                return {
+                    traceparent,
+                    ...(diagCtx?.sessionId ? { diagnosticSessionId: diagCtx.sessionId } : {}),
+                };
+            })();
 
-            const unsubscribe = client.subscribe(
-                { query: subscription, variables, extensions },
+            const unsubscribe = this.ExecuteInBackgroundScope(() => client.subscribe(
+                { query: subscription, variables, extensions: effectiveExtensions },
                 {
                     next: (data) => {
                         observer.next(data.data);
@@ -4735,15 +5683,97 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         observer.complete();
                     },
                 }
-            );
+            ));
 
             // Return cleanup function - this is ALWAYS called when subscription ends
             // whether by error, completion, or manual unsubscribe
             return () => {
                 this._activeSubscriptionCount--;
-                unsubscribe();
+                this.ExecuteInBackgroundScope(() => unsubscribe());
             };
         });
+    }
+
+    /**
+     * Subscribes via the SharedTabKernelHost single origin WebSocket when active/connecting,
+     * transparently falling back to the direct per-tab WebSocket when unavailable.
+     */
+    private subscribeViaKernelOrDirect(
+        kind: 'cache_invalidation' | 'status_updates' | 'generic',
+        channelKey: string,
+        subscription: string,
+        variables?: Record<string, unknown>,
+        sessionId?: string
+    ): Observable<unknown> {
+        const { traceparent } = GraphQLDataProvider.MintTraceparent();
+        const diagCtx = typeof GetDiagnosticContext === 'function' ? GetDiagnosticContext() : undefined;
+        const extensions: Record<string, unknown> = {
+            traceparent,
+            ...(diagCtx?.sessionId ? { diagnosticSessionId: diagCtx.sessionId } : {}),
+        };
+
+        const kernel = this._sharedTabKernel;
+        if (!kernel || kernel.IsDisposed) {
+            return this.openDirectWebSocketSubscription(subscription, variables, extensions);
+        }
+
+        if (kernel.IsKernelConnected) {
+            return new Observable((observer) => {
+                this._activeSubscriptionCount++;
+                const sub = kernel.Subscribe(kind, channelKey, subscription, variables, sessionId, extensions).subscribe(observer);
+                return () => {
+                    this._activeSubscriptionCount--;
+                    sub.unsubscribe();
+                };
+            });
+        }
+
+        if (kernel.Mode === 'connecting') {
+            return new Observable((observer) => {
+                let cancelled = false;
+                let innerSub: Subscription | null = null;
+                void kernel.WaitUntilReady().then((connected) => {
+                    if (cancelled) {
+                        return;
+                    }
+                    if (connected && kernel.IsKernelConnected) {
+                        this._activeSubscriptionCount++;
+                        const s = kernel.Subscribe(kind, channelKey, subscription, variables, sessionId, extensions).subscribe(observer);
+                        innerSub = new Subscription(() => {
+                            this._activeSubscriptionCount--;
+                            s.unsubscribe();
+                        });
+                    } else {
+                        innerSub = this.openDirectWebSocketSubscription(subscription, variables, extensions).subscribe(observer);
+                    }
+                });
+                return () => {
+                    cancelled = true;
+                    innerSub?.unsubscribe();
+                };
+            });
+        }
+
+        return this.openDirectWebSocketSubscription(subscription, variables, extensions);
+    }
+
+    /**
+     * Generic subscription method for GraphQL subscriptions
+     * @param subscription The GraphQL subscription query
+     * @param variables Variables to pass to the subscription
+     * @returns Observable that emits subscription data
+     */
+    public Subscribe(subscription: string, variables?: any): Observable<any> {
+        const channelKey = CanonicalizeKernelRequestKey('sub', {
+            subscription,
+            variables: variables ?? null,
+        });
+        return this.subscribeViaKernelOrDirect(
+            'generic',
+            channelKey,
+            subscription,
+            variables as Record<string, unknown> | undefined
+        );
     }
 
     /** @deprecated Use {@link Subscribe}. */
@@ -4792,66 +5822,32 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
         // Create new Subject for status updates (no buffering - status updates are ephemeral)
         const subject = new Subject<string>();
-        const client = this.getOrCreateWSClient();
+        const channelKey = `status_updates:${sessionId}`;
 
-        // Subscribe to WebSocket and pipe data to Subject
+        // Subscribe to SharedTabKernel single WS (or direct WS fallback) and pipe data to Subject
         const subscription = new Subscription();
         subscription.add(
-            new Observable((observer) => {
-                const unsubscribe = client.subscribe(
-                    { query: SUBSCRIBE_TO_STATUS, variables: { sessionId } },
-                    {
-                        next: (data: any) => {
-                            // Update last emission time
-                            const entry = this._pushStatusSubjects.get(sessionId);
-                            if (entry) {
-                                entry.lastEmissionAt = Date.now();
-                            }
-                            // Extract the message and emit to subject
-                            observer.next(data.data.statusUpdates.message);
-                        },
-                        error: async (error: unknown) => {
-                            // Check if error is JWT_EXPIRED
-                            const errorObj = error as { extensions?: { code?: string }, message?: string };
-                            const isTokenExpired =
-                                errorObj?.extensions?.code === 'JWT_EXPIRED' ||
-                                errorObj?.message?.includes('token has expired') ||
-                                errorObj?.message?.includes('JWT_EXPIRED');
-
-                            if (isTokenExpired) {
-                                LogStatusEx({ message: '[GraphQLDataProvider] PushStatusUpdates JWT token expired, refreshing and reconnecting...', verboseOnly: true });
-                                try {
-                                    // Refresh the token
-                                    await this.RefreshToken();
-
-                                    // Dispose old WebSocket client
-                                    this.disposeWSClient();
-
-                                    // Complete the subscription - components will auto-reconnect via RxJS retry logic
-                                    observer.complete();
-                                } catch (refreshError) {
-                                    console.error('[GraphQLDataProvider] Failed to refresh token for PushStatusUpdates:', refreshError);
-                                    observer.error(refreshError);
-                                }
-                            } else {
-                                observer.error(error);
-                            }
-                        },
-                        complete: () => {
-                            observer.complete();
-                        },
+            this.subscribeViaKernelOrDirect(
+                'status_updates',
+                channelKey,
+                SUBSCRIBE_TO_STATUS,
+                { sessionId },
+                sessionId
+            ).subscribe({
+                next: (rawPayload: unknown) => {
+                    const entry = this._pushStatusSubjects.get(sessionId);
+                    if (entry) {
+                        entry.lastEmissionAt = Date.now();
                     }
-                );
-
-                // Increment AFTER successful subscription setup
-                this._activeSubscriptionCount++;
-
-                return () => {
-                    this._activeSubscriptionCount--;
-                    unsubscribe();
-                };
-            }).subscribe({
-                next: (message: string) => subject.next(message),
+                    const payload = rawPayload as {
+                        statusUpdates?: { message?: string };
+                        data?: { statusUpdates?: { message?: string } };
+                    } | null | undefined;
+                    const message = payload?.statusUpdates?.message ?? payload?.data?.statusUpdates?.message;
+                    if (message !== undefined) {
+                        subject.next(message);
+                    }
+                },
                 error: (error) => {
                     // On error, complete subject and remove from cache
                     subject.error(error);
@@ -4973,6 +5969,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 claimEvent
                 claimedBy
                 claimExpiresAt
+                attempt
+                nextAttemptAt
                 passNumber
                 eligibleCount
                 heldCount
@@ -5018,23 +6016,25 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Call this when shutting down the provider or on logout
      */
     public DisposeWebSocketResources(): void {
-        // Stop cleanup timer
-        if (this._subscriptionCleanupTimer) {
-            clearInterval(this._subscriptionCleanupTimer);
-            this._subscriptionCleanupTimer = null;
-        }
+        this.ExecuteInBackgroundScope(() => {
+            // Stop cleanup timer
+            if (this._subscriptionCleanupTimer) {
+                clearInterval(this._subscriptionCleanupTimer);
+                this._subscriptionCleanupTimer = null;
+            }
 
-        // Unsubscribe from cache invalidation
-        this.UnsubscribeFromCacheInvalidation();
+            // Unsubscribe from cache invalidation
+            this.UnsubscribeFromCacheInvalidation();
 
-        // Complete all subjects and clear cache
-        this.completeAllSubjects();
+            // Complete all subjects and clear cache
+            this.completeAllSubjects();
 
-        // Reset counters
-        this._activeSubscriptionCount = 0;
+            // Reset counters
+            this._activeSubscriptionCount = 0;
 
-        // Dispose WebSocket client
-        this.disposeWSClient();
+            // Dispose WebSocket client
+            this.disposeWSClient();
+        });
     }
 
     /** @deprecated Use {@link DisposeWebSocketResources}. */
@@ -5056,6 +6056,83 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _lastCacheInvalidationSequence = 0;
     private _lastCacheServerProcessId: string | null = null;
     private _catchUpInFlight: Promise<boolean> | null = null;
+    private _tabMuxEnv: TabMultiplexerEnvironment | null = null;
+    private _tabInvalidationMultiplexer: ClientTabInvalidationMultiplexer | null = null;
+    private static _sharedWorkerFactory: SharedWorkerFactory | null = null;
+    private _sharedTabKernelEnv: SharedTabKernelEnvironment | null = null;
+    private _sharedTabKernel: SharedTabKernelClient | null = null;
+    private _sharedTabKernelScopeKey: string | null = null;
+
+    /**
+     * Enables or disables the cross-tab SharedWorker WebSocket, L1 cache, and IDB owner kernel.
+     * Falls back automatically to {@link ClientTabInvalidationMultiplexer} (`BroadcastChannel` + Web Locks)
+     * when `SharedWorker` is unavailable in the runtime (e.g. mobile Safari, SSR, Node).
+     */
+    public static EnableSharedTabKernel: boolean = true;
+
+    /**
+     * Registers a browser `SharedWorker` factory (called at app bootstrap, e.g. in `MJExplorer` with
+     * `() => new SharedWorker(new URL('./shared-tab-kernel.worker', import.meta.url), { type: 'module' })`)
+     * so Angular's bundler compiles the worker natively without leaking worker URLs into `@memberjunction/graphql-dataprovider`.
+     */
+    public static SetSharedWorkerFactory(factory: SharedWorkerFactory | null): void {
+        GraphQLDataProvider._sharedWorkerFactory = factory;
+    }
+
+    /**
+     * Returns the currently registered browser `SharedWorker` factory, if any.
+     */
+    public static GetSharedWorkerFactory(): SharedWorkerFactory | null {
+        return GraphQLDataProvider._sharedWorkerFactory;
+    }
+
+    /**
+     * Enables or disables multi-tab cache invalidation multiplexing across tabs.
+     * When true (default) and Web Locks + BroadcastChannel/SharedWorker are supported,
+     * tabs coordinate to elect a single leader tab that maintains the WebSocket subscription
+     * and relays invalidations to follower tabs.
+     */
+    public static EnableMultiTabInvalidationMultiplexing: boolean = true;
+
+    /**
+     * Injects a test or custom browser environment for multi-tab cache invalidation multiplexing.
+     * Allows deterministic simulation of Web Locks and BroadcastChannel in tests.
+     */
+    public SetTabInvalidationMultiplexerEnvironment(env: TabMultiplexerEnvironment | null): void {
+        this._tabMuxEnv = env;
+    }
+
+    /**
+     * Injects a test or custom Shared Tab Kernel environment (`CreateKernelPort` / `CreateKernelWorker` /
+     * fallback `BroadcastChannel` + `Locks`) and starts/reconfigures the kernel when already configured.
+     */
+    public SetSharedTabKernelEnvironment(env: SharedTabKernelEnvironment | null): void {
+        this._sharedTabKernelEnv = env;
+    }
+
+    /**
+     * Gets the active Shared Tab Kernel client, if initialized.
+     */
+    public get SharedTabKernel(): SharedTabKernelClient | null {
+        return this._sharedTabKernel;
+    }
+
+    /**
+     * Queries live runtime metrics from the SharedWorker kernel host (returns `null` in fallback or non-kernel mode).
+     */
+    public async GetSharedTabKernelStats(): Promise<SharedTabKernelStats | null> {
+        if (!this._sharedTabKernel) {
+            return null;
+        }
+        return this._sharedTabKernel.GetKernelStats();
+    }
+
+    /**
+     * Gets the active multi-tab invalidation multiplexer, if initialized.
+     */
+    public get TabInvalidationMultiplexer(): ClientTabInvalidationMultiplexer | null {
+        return this._sharedTabKernel ?? this._tabInvalidationMultiplexer;
+    }
 
     /**
      * Latest monotonic cache invalidation sequence number observed from the server.
@@ -5097,9 +6174,19 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Useful when reconnecting to a new server endpoint or resetting state in tests.
      */
     public ResetCacheSequenceState(): void {
+        this.cancelDatasetStatusChecks();
         this._lastCacheInvalidationSequence = 0;
         this._lastCacheServerProcessId = null;
         this._catchUpInFlight = null;
+        if (this._sharedTabKernel) {
+            void this._sharedTabKernel.Dispose();
+            this._sharedTabKernel = null;
+            this._sharedTabKernelScopeKey = null;
+        }
+        if (this._tabInvalidationMultiplexer) {
+            void this._tabInvalidationMultiplexer.Dispose();
+            this._tabInvalidationMultiplexer = null;
+        }
     }
 
     /**
@@ -5125,7 +6212,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             return;
         }
         if (serverSequence > this._lastCacheInvalidationSequence) {
-            void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+            const mux = this.TabInvalidationMultiplexer;
+            if (mux && !mux.IsLeader) {
+                void mux.RequestCatchUp(
+                    serverSequence,
+                    serverProcessId ?? this._lastCacheServerProcessId
+                );
+            } else {
+                void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+            }
         }
     }
 
@@ -5150,9 +6245,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
     }
 
-    private async performCacheInvalidationCatchUp(sinceSequence: number): Promise<boolean> {
+    private async executeCacheInvalidationCatchUpQuery(sinceSequence: number): Promise<SharedTabKernelCatchUpPayload> {
         if (!this._client) {
-            return false;
+            return {
+                Success: false,
+                CurrentSequence: this._lastCacheInvalidationSequence,
+                ServerProcessId: this._lastCacheServerProcessId,
+                RequiresFullRefresh: false,
+                Events: [],
+            };
         }
         const query = gql`
             query GetCacheInvalidationsSince($sinceSequence: Int!) {
@@ -5193,44 +6294,78 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             }>(query, { sinceSequence });
             const catchUp = response?.GetCacheInvalidationsSince;
             if (!catchUp) {
-                return false;
+                return {
+                    Success: false,
+                    CurrentSequence: this._lastCacheInvalidationSequence,
+                    ServerProcessId: this._lastCacheServerProcessId,
+                    RequiresFullRefresh: false,
+                    Events: [],
+                };
             }
-            this._lastCacheServerProcessId = catchUp.ServerProcessID;
-            if (catchUp.CurrentSequence > this._lastCacheInvalidationSequence) {
-                this._lastCacheInvalidationSequence = catchUp.CurrentSequence;
-            }
-            if (catchUp.RequiresFullRefresh) {
-                return false;
-            }
-            for (const event of catchUp.Events) {
-                this.dispatchCacheInvalidationEvent(event);
-            }
-            return true;
+            return {
+                Success: true,
+                CurrentSequence: catchUp.CurrentSequence,
+                ServerProcessId: catchUp.ServerProcessID,
+                RequiresFullRefresh: catchUp.RequiresFullRefresh,
+                Events: catchUp.Events,
+            };
         } catch (err) {
             if (GraphQLDataProvider.VerboseCacheInvalidationLogging) {
                 console.warn('[GraphQLDataProvider] CatchUpCacheInvalidations failed:', err);
             }
-            return false;
+            return {
+                Success: false,
+                CurrentSequence: this._lastCacheInvalidationSequence,
+                ServerProcessId: this._lastCacheServerProcessId,
+                RequiresFullRefresh: false,
+                Events: [],
+            };
         }
     }
 
-    private dispatchCacheInvalidationEvent(event: {
-        EntityName: string;
-        PrimaryKeyValues: string | null;
-        Action: string;
-        SourceServerID: string;
-        Timestamp: string;
-        OriginSessionID?: string;
-        RecordData?: string;
-        Sequence?: number;
-    }): void {
+    private async performCacheInvalidationCatchUp(sinceSequence: number): Promise<boolean> {
+        const catchUp = await this.executeCacheInvalidationCatchUpQuery(sinceSequence);
+        if (!catchUp.Success) {
+            return false;
+        }
+        this._lastCacheServerProcessId = catchUp.ServerProcessId;
+        if (catchUp.CurrentSequence > this._lastCacheInvalidationSequence) {
+            this._lastCacheInvalidationSequence = catchUp.CurrentSequence;
+        }
+        if (catchUp.RequiresFullRefresh) {
+            if (this._tabInvalidationMultiplexer?.IsLeader) {
+                this._tabInvalidationMultiplexer.PublishWatermarkSync(
+                    catchUp.CurrentSequence,
+                    catchUp.ServerProcessId,
+                    true
+                );
+            }
+            return false;
+        }
+        for (const event of catchUp.Events) {
+            this.dispatchCacheInvalidationEvent(event);
+            if (this._tabInvalidationMultiplexer?.IsLeader) {
+                this._tabInvalidationMultiplexer.PublishInvalidationToFollowers(event, this._lastCacheServerProcessId);
+            }
+        }
+        if (this._tabInvalidationMultiplexer?.IsLeader) {
+            this._tabInvalidationMultiplexer.PublishWatermarkSync(
+                catchUp.CurrentSequence,
+                catchUp.ServerProcessId,
+                false
+            );
+        }
+        return true;
+    }
+
+    private dispatchCacheInvalidationEvent(event: CacheInvalidationEventData): void {
         if (typeof event.Sequence === 'number' && event.Sequence > this._lastCacheInvalidationSequence) {
             this._lastCacheInvalidationSequence = event.Sequence;
         }
 
         // Skip events that originated from this browser session — we already
         // handled the cache update locally via the BaseEntity.Save()/Delete() event.
-        if (event.OriginSessionID && event.OriginSessionID === this.sessionId) {
+        if (event.OriginSessionID && (UUIDsEqual(event.OriginSessionID, this.sessionId) || event.OriginSessionID === this.sessionId)) {
             if (GraphQLDataProvider.VerboseCacheInvalidationLogging) {
                 console.debug(`[GraphQLDataProvider] Skipping self-originated cache invalidation for "${event.EntityName}" (action: ${event.Action})`);
             }
@@ -5291,13 +6426,245 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         return this.Subscribe(query, { sessionID: sessionId });
     }
 
+    private _shouldSubscribeCacheInvalidation = false;
+
+    private computeSharedTabKernelScopeKey(): string {
+        const wsOrHttpUrl = this.ConfigData?.WSURL || this.ConfigData?.URL || 'default';
+        const userId = this.CurrentUser?.ID ?? 'anon';
+        return `${wsOrHttpUrl}|${userId}`;
+    }
+
+    private shouldUseSharedTabKernel(): boolean {
+        return (
+            GraphQLDataProvider.EnableSharedTabKernel &&
+            GraphQLDataProvider.EnableMultiTabInvalidationMultiplexing &&
+            (this._sharedTabKernelEnv !== null || GraphQLDataProvider._sharedWorkerFactory !== null)
+        );
+    }
+
+    /**
+     * Initializes or upgrades the {@link SharedTabKernelClient} when a worker factory or test
+     * kernel environment is registered. Re-keys seamlessly when `CurrentUser` resolves.
+     */
+    private initOrUpdateSharedTabKernel(): void {
+        if (!this.shouldUseSharedTabKernel() || !this.ConfigData) {
+            return;
+        }
+        const scopeKey = this.computeSharedTabKernelScopeKey();
+        if (this._sharedTabKernel && !this._sharedTabKernel.IsDisposed && this._sharedTabKernelScopeKey === scopeKey) {
+            return;
+        }
+
+        if (this._sharedTabKernel) {
+            this.closeCacheInvalidationSubscription();
+            void this._sharedTabKernel.Dispose();
+            this._sharedTabKernel = null;
+            this._sharedTabKernelScopeKey = null;
+        }
+
+        const kernel = new SharedTabKernelClient({
+            ScopeKey: scopeKey,
+            SessionId: this._sessionId || uuidv4(),
+            WsUrl: this.ConfigData.WSURL || '',
+            GraphQLUrl: this.ConfigData.URL || '',
+            Token: this.ConfigData.Token || '',
+            MJAPIKey: this.ConfigData.MJAPIKey,
+            UserAPIKey: this.ConfigData.UserAPIKey,
+            CanRefreshToken: Boolean(this.ConfigData.Data?.RefreshTokenFunction),
+            Environment: this._sharedTabKernelEnv ?? undefined,
+            WorkerFactory: GraphQLDataProvider._sharedWorkerFactory,
+            OnTokenSynced: (newToken: string) => {
+                this.applySyncedAuthToken(newToken);
+            },
+            OnRefreshTokenRequested: () => this.executeLocalRefreshTokenFn(),
+            OnSocketStateChanged: (state: SocketConnectionState, reconnected: boolean) => {
+                this._socketStateSubject.next(state);
+                if (reconnected) {
+                    this._socketReconnectedSubject.next();
+                }
+            },
+            OnAuthError: (err: Error) => {
+                this.notifyAuthenticationError(err);
+            },
+            OnPerformDelegateCatchUp: (sinceSequence: number) =>
+                this.executeCacheInvalidationCatchUpQuery(sinceSequence),
+            OnRemoteMutationNotice: (entityNames?: readonly string[]) => {
+                super.InvalidateRunViewDedupCache(entityNames);
+            },
+            Callbacks: {
+                OnBecomeLeader: async () => {
+                    if (this._shouldSubscribeCacheInvalidation) {
+                        this.openCacheInvalidationSubscription();
+                        if (this._lastCacheInvalidationSequence > 0) {
+                            await this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                        }
+                    }
+                },
+                OnLoseLeadership: () => {
+                    this.closeCacheInvalidationSubscription();
+                },
+                OnRemoteInvalidation: (event: CacheInvalidationEventData, serverProcessId: string | null) => {
+                    if (serverProcessId) {
+                        this._lastCacheServerProcessId = serverProcessId;
+                    }
+                    this.dispatchCacheInvalidationEvent(event);
+                },
+                OnPerformCatchUp: async (_targetSeq: number, _srvProcId: string | null) => {
+                    return this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                },
+                GetCurrentSequence: () => this._lastCacheInvalidationSequence,
+                GetServerProcessId: () => this._lastCacheServerProcessId,
+                OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) => {
+                    if (serverProcessId) {
+                        this._lastCacheServerProcessId = serverProcessId;
+                    }
+                    if (sequence > this._lastCacheInvalidationSequence) {
+                        this._lastCacheInvalidationSequence = sequence;
+                    }
+                    if (requiresFullRefresh) {
+                        void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                    }
+                },
+            },
+        });
+
+        this._sharedTabKernel = kernel;
+        this._sharedTabKernelScopeKey = scopeKey;
+        this.ExecuteInBackgroundScope(() => kernel.Start());
+    }
+
+    private openKernelCacheInvalidationSubscription(kernel: SharedTabKernelClient): void {
+        if (this._cacheInvalidationSubscription || !this.ConfigData?.WSURL || kernel.IsDisposed) {
+            return;
+        }
+
+        const CACHE_INVALIDATION_SUB = gql`subscription CacheInvalidation {
+            cacheInvalidation {
+                EntityName
+                PrimaryKeyValues
+                Action
+                SourceServerID
+                Timestamp
+                OriginSessionID
+                RecordData
+                Sequence
+            }
+        }`;
+
+        this._activeSubscriptionCount++;
+        const sub = kernel.Subscribe(
+            'cache_invalidation',
+            'cache_invalidation',
+            CACHE_INVALIDATION_SUB
+        ).subscribe({
+            next: (rawData: unknown) => {
+                const event = (rawData as { cacheInvalidation?: CacheInvalidationEventData } | null | undefined)?.cacheInvalidation;
+                if (event) {
+                    this.dispatchCacheInvalidationEvent(event);
+                }
+            },
+            error: (error: unknown) => {
+                console.error('[GraphQLDataProvider] Kernel cache invalidation subscription error:', error);
+                this._cacheInvalidationSubscription = null;
+            },
+            complete: () => {
+                this._cacheInvalidationSubscription = null;
+            },
+        });
+
+        this._cacheInvalidationSubscription = new Subscription(() => {
+            this._activeSubscriptionCount = Math.max(0, this._activeSubscriptionCount - 1);
+            sub.unsubscribe();
+        });
+    }
+
     public SubscribeToCacheInvalidation(): void {
-        if (this._cacheInvalidationSubscription) {
-            return; // Already subscribed
+        this._shouldSubscribeCacheInvalidation = true;
+        if (this._cacheInvalidationSubscription || this._tabInvalidationMultiplexer) {
+            return; // Already subscribed or legacy multiplexing active
         }
 
         if (!this.ConfigData?.WSURL) {
             return; // No WebSocket URL configured, skip
+        }
+
+        if (this.shouldUseSharedTabKernel()) {
+            this.initOrUpdateSharedTabKernel();
+            const kernel = this._sharedTabKernel;
+            if (kernel && !kernel.IsDisposed) {
+                void kernel.WaitUntilReady().then((connected) => {
+                    if (!this._shouldSubscribeCacheInvalidation || kernel.IsDisposed || this._cacheInvalidationSubscription) {
+                        return;
+                    }
+                    if (connected && kernel.IsKernelConnected) {
+                        this.openKernelCacheInvalidationSubscription(kernel);
+                    } else if (ClientTabInvalidationMultiplexer.IsSupported(this._sharedTabKernelEnv)) {
+                        if (kernel.IsLeader) {
+                            this.openCacheInvalidationSubscription();
+                        }
+                    } else {
+                        this.openCacheInvalidationSubscription();
+                    }
+                });
+                return;
+            }
+        }
+
+        if (GraphQLDataProvider.EnableMultiTabInvalidationMultiplexing &&
+            ClientTabInvalidationMultiplexer.IsSupported(this._tabMuxEnv)) {
+            const userId = this.CurrentUser?.ID ?? 'anon';
+            const scopeKey = `${this.ConfigData.WSURL}|${userId}`;
+            this._tabInvalidationMultiplexer = new ClientTabInvalidationMultiplexer({
+                ScopeKey: scopeKey,
+                Environment: this._tabMuxEnv,
+                Callbacks: {
+                    OnBecomeLeader: async () => {
+                        this.openCacheInvalidationSubscription();
+                        if (this._lastCacheInvalidationSequence > 0) {
+                            await this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                        }
+                    },
+                    OnLoseLeadership: () => {
+                        this.closeCacheInvalidationSubscription();
+                    },
+                    OnRemoteInvalidation: (event: CacheInvalidationEventData, serverProcessId: string | null) => {
+                        if (serverProcessId) {
+                            this._lastCacheServerProcessId = serverProcessId;
+                        }
+                        this.dispatchCacheInvalidationEvent(event);
+                    },
+                    OnPerformCatchUp: async (_targetSeq: number, _srvProcId: string | null) => {
+                        return this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                    },
+                    GetCurrentSequence: () => this._lastCacheInvalidationSequence,
+                    GetServerProcessId: () => this._lastCacheServerProcessId,
+                    OnWatermarkSync: (sequence: number, serverProcessId: string | null, requiresFullRefresh: boolean) => {
+                        if (serverProcessId) {
+                            this._lastCacheServerProcessId = serverProcessId;
+                        }
+                        if (sequence > this._lastCacheInvalidationSequence) {
+                            this._lastCacheInvalidationSequence = sequence;
+                        }
+                        if (requiresFullRefresh) {
+                            void this.CatchUpCacheInvalidations(this._lastCacheInvalidationSequence);
+                        }
+                    },
+                },
+            });
+            const mux = this._tabInvalidationMultiplexer;
+            this.ExecuteInBackgroundScope(() => mux.Start());
+            return;
+        }
+
+        this.openCacheInvalidationSubscription();
+    }
+
+    private openCacheInvalidationSubscription(): void {
+        if (this._cacheInvalidationSubscription) {
+            return;
+        }
+        if (!this.ConfigData?.WSURL) {
+            return;
         }
 
         const CACHE_INVALIDATION_SUB = gql`subscription CacheInvalidation {
@@ -5316,10 +6683,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         const observable = this.Subscribe(CACHE_INVALIDATION_SUB);
 
         this._cacheInvalidationSubscription = observable.subscribe({
-            next: (data: Record<string, { EntityName: string; PrimaryKeyValues: string | null; Action: string; SourceServerID: string; Timestamp: string; OriginSessionID?: string; RecordData?: string; Sequence?: number }>) => {
+            next: (data: Record<string, CacheInvalidationEventData>) => {
                 const event = data?.cacheInvalidation;
                 if (!event) return;
                 this.dispatchCacheInvalidationEvent(event);
+                if (this._tabInvalidationMultiplexer?.IsLeader) {
+                    this._tabInvalidationMultiplexer.PublishInvalidationToFollowers(event, this._lastCacheServerProcessId);
+                }
             },
             error: (error: unknown) => {
                 console.error('[GraphQLDataProvider] Cache invalidation subscription error:', error);
@@ -5331,6 +6701,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 this._cacheInvalidationSubscription = null;
             },
         });
+    }
+
+    private closeCacheInvalidationSubscription(): void {
+        if (this._cacheInvalidationSubscription) {
+            this._cacheInvalidationSubscription.unsubscribe();
+            this._cacheInvalidationSubscription = null;
+        }
     }
 
     /**
@@ -5395,11 +6772,19 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * Unsubscribes from cache invalidation events. Called during cleanup/logout.
      */
     public UnsubscribeFromCacheInvalidation(): void {
+        this._shouldSubscribeCacheInvalidation = false;
+        this.cancelDatasetStatusChecks();
         this.CancelPendingMetadataMemberRefresh();
-        if (this._cacheInvalidationSubscription) {
-            this._cacheInvalidationSubscription.unsubscribe();
-            this._cacheInvalidationSubscription = null;
+        if (this._sharedTabKernel) {
+            void this._sharedTabKernel.Dispose();
+            this._sharedTabKernel = null;
+            this._sharedTabKernelScopeKey = null;
         }
+        if (this._tabInvalidationMultiplexer) {
+            void this._tabInvalidationMultiplexer.Dispose();
+            this._tabInvalidationMultiplexer = null;
+        }
+        this.closeCacheInvalidationSubscription();
     }
 
     /**************************************************************************

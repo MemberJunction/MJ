@@ -1,6 +1,9 @@
-import { DatabaseProviderBase, IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, RunView, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationRecordMapEntity } from '@memberjunction/core-entities';
 import { QuoteTextLiteral, type SqlQuoter } from './prefetchFilter.js';
+
+/** How a record map came to point at its MJ row (#3528): the sync inserted it, or matched one that existed. */
+export type PendingRecordMapOrigin = 'Created' | 'Adopted';
 
 /** One external↔MJ mapping awaiting write. */
 export interface PendingRecordMap {
@@ -10,6 +13,8 @@ export interface PendingRecordMap {
     ExternalID: string;
     /** The MJ record's primary key, '|'-joined for composite PKs. */
     EntityRecordID: string;
+    /** Written only when the map row is new; an existing row keeps its origin. */
+    Origin: PendingRecordMapOrigin;
 }
 
 /** A mapping that did not make it to the database, with the reason. */
@@ -20,10 +25,7 @@ export interface RecordMapFailure {
 }
 
 /** An existing map row, as read back for a chunk. */
-interface ExistingRecordMap {
-    ID: string;
-    EntityRecordID: string;
-}
+export type ExistingRecordMap = Pick<MJCompanyIntegrationRecordMapEntity, 'ID' | 'ExternalSystemRecordID' | 'EntityRecordID'>;
 
 /**
  * Batched writer for `MJ: Company Integration Record Maps`.
@@ -131,7 +133,8 @@ export class RecordMapBatch {
             externalID: string,
             entityID: string,
             entityRecordID: string,
-            contextUser: UserInfo
+            contextUser: UserInfo,
+            origin: PendingRecordMapOrigin
         ) => Promise<void>,
     ) {}
 
@@ -230,25 +233,11 @@ export class RecordMapBatch {
         entityID: string,
         chunk: PendingRecordMap[]
     ): Promise<Map<string, ExistingRecordMap> | null> {
-        const q = this.quoter;
-        if (!q) return null; // no dialect to quote with — the per-row path resolves each row itself
-
-        // The external IDs are the only free-text values here (the other two are UUIDs), and they
-        // are compared against an nvarchar column — see `quoteTextLiteral`.
-        const inList = chunk.map(m => QuoteTextLiteral(m.ExternalID, q)).join(',');
-        const rv = new RunView();
-        const result = await rv.RunView<{ ID: string; ExternalSystemRecordID: string; EntityRecordID: string }>({
-            EntityName: 'MJ: Company Integration Record Maps',
-            ExtraFilter:
-                `${q.QuoteIdentifier('CompanyIntegrationID')}=${q.QuoteStringLiteral(this.companyIntegrationID)} ` +
-                `AND ${q.QuoteIdentifier('EntityID')}=${q.QuoteStringLiteral(entityID)} ` +
-                `AND ${q.QuoteIdentifier('ExternalSystemRecordID')} IN (${inList})`,
-            Fields: ['ID', 'ExternalSystemRecordID', 'EntityRecordID'],
-            IgnoreMaxRows: true, // a chunk can exceed the entity's default row cap
-            ResultType: 'simple',
-            BypassCache: true, // this decides INSERT vs UPDATE; a stale miss duplicates the row
-        }, this.contextUser);
-
+        if (!(this.provider instanceof DatabaseProviderBase)) return null;
+        const result = await RecordMapBatch.ReadChunk(
+            new RunView(this.provider), this.provider.Dialect, this.companyIntegrationID, entityID,
+            chunk.map(m => m.ExternalID), this.contextUser
+        );
         if (!result.Success) return null;
 
         const byExternalID = new Map<string, ExistingRecordMap>();
@@ -256,7 +245,7 @@ export class RecordMapBatch {
             // First row wins if the table somehow carries a duplicate for this key: writing to
             // whichever we saw last would flip the mapping between syncs for no reason.
             if (!byExternalID.has(row.ExternalSystemRecordID)) {
-                byExternalID.set(row.ExternalSystemRecordID, { ID: row.ID, EntityRecordID: row.EntityRecordID });
+                byExternalID.set(row.ExternalSystemRecordID, row);
             }
         }
         return byExternalID;
@@ -277,9 +266,14 @@ export class RecordMapBatch {
                 const loaded = await recordMap.Load(existingID);
                 // The row was read a moment ago, so a failure to load means it has since been
                 // deleted. Insert rather than abandon the mapping.
-                if (!loaded) recordMap.NewRecord();
+                if (!loaded) {
+                    recordMap.NewRecord();
+                    recordMap.Origin = mapping.Origin;
+                }
             } else {
                 recordMap.NewRecord();
+                // An existing mapping keeps the origin it was written with (#3528).
+                recordMap.Origin = mapping.Origin;
             }
 
             recordMap.CompanyIntegrationID = this.companyIntegrationID;
@@ -312,7 +306,7 @@ export class RecordMapBatch {
 
         for (const m of chunk) {
             try {
-                await this.saveSingle(this.companyIntegrationID, m.ExternalID, entityID, m.EntityRecordID, this.contextUser);
+                await this.saveSingle(this.companyIntegrationID, m.ExternalID, entityID, m.EntityRecordID, this.contextUser, m.Origin);
             } catch (err) {
                 this.failures.push({
                     ExternalID: m.ExternalID,
@@ -323,17 +317,27 @@ export class RecordMapBatch {
         }
     }
 
-    /**
-     * The provider's dialect, for the one place SQL text is unavoidable — a `RunView`
-     * `ExtraFilter`. Same seam `buildContentHashPrefetchFilter` uses, so both filters this engine
-     * builds quote by the platform's own rule rather than a hand-rolled `replace(/'/g, "''")`
-     * that happens to match it today.
-     *
-     * Narrowed with `instanceof` rather than cast: `IMetadataProvider` in general carries no
-     * dialect (a client-side provider has none), and null routes to the per-row path instead of
-     * guessing an escaping rule.
-     */
-    private get quoter(): SqlQuoter | null {
-        return this.provider instanceof DatabaseProviderBase ? this.provider.Dialect : null;
+    /** Read one bounded chunk. Leave key comparison, ambiguous matches and failure policy to each caller. */
+    public static ReadChunk(
+        rv: RunView,
+        q: SqlQuoter,
+        companyIntegrationID: string,
+        entityID: string,
+        externalIDs: readonly string[],
+        contextUser: UserInfo
+    ): Promise<RunViewResult<ExistingRecordMap>> {
+        const inList = externalIDs.map(id => QuoteTextLiteral(id, q)).join(',');
+        return rv.RunView<ExistingRecordMap>({
+            EntityName: 'MJ: Company Integration Record Maps',
+            ExtraFilter:
+                `${q.QuoteIdentifier('CompanyIntegrationID')}=${q.QuoteStringLiteral(companyIntegrationID)} ` +
+                `AND ${q.QuoteIdentifier('EntityID')}=${q.QuoteStringLiteral(entityID)} ` +
+                `AND ${q.QuoteIdentifier('ExternalSystemRecordID')} IN (${inList})`,
+            Fields: ['ID', 'ExternalSystemRecordID', 'EntityRecordID'],
+            IgnoreMaxRows: true, // a chunk can exceed the entity's default row cap
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true, // this decides INSERT vs UPDATE; a stale miss duplicates the row
+        }, contextUser);
     }
 }

@@ -1898,7 +1898,7 @@ try {
       border-radius: 8px;
       border: 1px solid var(--mj-brand-primary, #0076b6);
       background: var(--mj-brand-primary, #0076b6);
-      color: #ffffff;
+      color: var(--mj-brand-on-primary, #ffffff);
       cursor: pointer;
     }
   </style>

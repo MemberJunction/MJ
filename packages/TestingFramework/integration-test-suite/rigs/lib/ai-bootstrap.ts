@@ -81,6 +81,14 @@ const TERMINAL = new Set(['Completed', 'Failed', 'Cancelled']);
 const SUSPENDED = new Set(['AwaitingFeedback', 'Paused']);
 /** An agent run "ran without error" if it completed or intentionally suspended (awaiting feedback/paused). */
 const RAN_OK = new Set(['Completed', 'AwaitingFeedback', 'Paused']);
+/** Tool-calling modes where a turn may legitimately answer with tool calls and empty assistant text. */
+const NATIVE_TOOL_CALLING_MODES = new Set(['Native', 'NativeImplicit', 'NativeRecovered']);
+
+function isNativeToolCallTurnWithEmptyText(row: Row): boolean {
+    const mode = row.ToolCallingMode != null ? String(row.ToolCallingMode) : '';
+    const hasErrorMessage = row.ErrorMessage != null && String(row.ErrorMessage).trim().length > 0;
+    return NATIVE_TOOL_CALLING_MODES.has(mode) && !hasErrorMessage;
+}
 
 /** Sleep — used to let fire-and-forget run/step/log saves land before we read them back. */
 export const Settle = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -105,7 +113,11 @@ export async function VerifyPromptRun(promptRunID: string, user: UserInfo): Prom
     Assert(TERMINAL.has(String(row.Status)), `Prompt run ${promptRunID}: non-terminal Status '${row.Status}' (stuck at Running?)`);
     Assert(row.CompletedAt != null, `Prompt run ${promptRunID}: CompletedAt is null while Status='${row.Status}' (finalize save lost)`);
     if (row.Success === true) {
-        Assert(row.Result != null && String(row.Result).length > 0, `Prompt run ${promptRunID}: succeeded but Result is empty`);
+        const hasResult = row.Result != null && String(row.Result).length > 0;
+        Assert(
+            hasResult || isNativeToolCallTurnWithEmptyText(row),
+            `Prompt run ${promptRunID}: succeeded but Result is empty`
+        );
         Assert(Number(row.ExecutionTimeMS) > 0, `Prompt run ${promptRunID}: succeeded but ExecutionTimeMS not recorded`);
     }
     return row;

@@ -226,6 +226,29 @@ describe('EntityField', () => {
             expect(data.Validate().Success).toBe(true);
         });
 
+        it('should fail validation when a uniqueidentifier field is set to empty or whitespace string', () => {
+            const fieldInfo = createMockFieldInfo({
+                Name: 'EnvironmentID',
+                Type: 'uniqueidentifier',
+                IsUniqueIdentifier: true,
+                AllowsNull: false,
+                DefaultValue: 'F51358F3-9447-4176-B313-BF8025FD8D09',
+            });
+            const emptyField = new EntityField(fieldInfo);
+            emptyField.Value = '';
+            const emptyResult = emptyField.Validate();
+            expect(emptyResult.Success).toBe(false);
+            expect(emptyResult.Errors[0].Source).toBe('EnvironmentID');
+
+            const blankField = new EntityField(fieldInfo);
+            blankField.Value = '   ';
+            expect(blankField.Validate().Success).toBe(false);
+
+            const validField = new EntityField(fieldInfo);
+            validField.Value = 'F51358F3-9447-4176-B313-BF8025FD8D09';
+            expect(validField.Validate().Success).toBe(true);
+        });
+
         // Active-status (deprecated/disabled) enforcement lives at BaseEntity.Get/Set/SetMany — NOT on
         // the low-level EntityField accessors. So EntityField.Value / Dirty / Validate must NEVER emit a
         // deprecation warning, even for a deprecated field: they are framework-internal value machinery.

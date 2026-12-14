@@ -1,11 +1,11 @@
 {
   "fields": {
     "Name": "Chat",
-    "Description": "Agent conversations, artifact collections, and tasks",
+    "Description": "Agent conversations, artifact collections, and background agent activity",
     "Icon": "fa-solid fa-comments",
     "DefaultForNewUser": true,
     "Color": "#9c27b0",
-    "DefaultSequence": 1,
+    "DefaultSequence": 10,
     "Status": "Active",
     "NavigationStyle": "Both",
     "HideNavBarIconWhenActive": true,
@@ -19,15 +19,15 @@
         "isDefault": true
       },
       {
-        "Label": "Collections",
-        "Icon": "fa-solid fa-folder-open",
+        "Label": "Library",
+        "Icon": "fa-solid fa-book-open",
         "ResourceType": "Custom",
         "DriverClass": "ChatCollectionsResource",
         "isDefault": false
       },
       {
-        "Label": "Tasks",
-        "Icon": "fa-solid fa-tasks",
+        "Label": "Agent Activity",
+        "Icon": "fa-solid fa-diagram-project",
         "ResourceType": "Custom",
         "DriverClass": "ChatTasksResource",
         "isDefault": false
@@ -41,7 +41,7 @@
     "ID": "7A873E1A-692E-43FA-97F8-57D8161A985C"
   },
   "sync": {
-    "lastModified": "2026-02-24T19:34:10.220Z",
-    "checksum": "eef749e6083153093241ec4a7be827c2efc79d221318e8877f6518474a4dfdf1"
+    "lastModified": "2026-12-10T03:04:57.452Z",
+    "checksum": "0b6709f0f726a6f17549552f1dfff92c22bc81944c1f8dc56643825fc275b6be"
   }
 }

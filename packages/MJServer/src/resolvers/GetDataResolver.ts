@@ -10,7 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { GetReadOnlyDataSource, GetReadOnlyProvider } from '../util.js';
 import { GetDbType } from '../index.js';
 import { GetSystemUser } from '../auth/index.js';
-import sql from 'mssql';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
  
 @InputType()
 export class GetDataInputType {
@@ -131,9 +131,11 @@ export class GetDataResolver {
                 throw new Error('Access token is not valid or has expired');
             }
 
-            // Use the read-only connection for executing queries
-            const readOnlyDataSource = GetReadOnlyDataSource(context.dataSources, {allowFallbackToReadWrite: false})
-            if (!readOnlyDataSource) {
+            // Prefer the Read-Only provider so execution travels through provider RLS session stamping
+            // and platform routing; fall back to ExecuteSQLWithPool over the explicit Read-Only pool.
+            const roProvider = context.providers ? GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false }) : null;
+            const readOnlyDataSource = roProvider ? null : GetReadOnlyDataSource(context.dataSources, { allowFallbackToReadWrite: false });
+            if (!roProvider && !readOnlyDataSource) {
                 throw new Error('Read-only data source not found');
             }
 
@@ -168,17 +170,22 @@ export class GetDataResolver {
                             return { result: null, error: validation.error || 'SQL validation failed' };
                         }
 
-                        const request = new sql.Request(readOnlyDataSource);
-                        const result = await request.query(sqlToRun);
-                        return { result: result.recordset, error: null };
+                        const rows = roProvider
+                            ? await roProvider.ExecuteSQL<Record<string, unknown>>(sqlToRun, undefined, { description: 'GetDataResolver.GetData' }, systemUser)
+                            : await SQLServerDataProvider.ExecuteSQLWithPool(readOnlyDataSource!, sqlToRun, undefined, systemUser);
+                        return { result: rows, error: null };
                     } catch (err) {
                         // Extract clean SQL error message
                         let errorMessage = err instanceof Error ? err.message : String(err);
 
                         // SQL Server errors often have additional context in properties
                         // Try to get more context from the error object
+                        interface SqlServerErrorContext {
+                            precedingErrors?: Array<{ message?: string }>;
+                            lineNumber?: number;
+                        }
                         if (err && typeof err === 'object') {
-                            const sqlError = err as any;
+                            const sqlError = err as SqlServerErrorContext;
 
                             // SQL Server error objects may have a 'procName' with the problematic token
                             // or 'lineNumber' and other useful properties
@@ -218,14 +225,19 @@ export class GetDataResolver {
                                 Queries: input.Queries, 
                                 ErrorMessages: errorMessages }
 
-            RecordTokenUse(input.Token, {request: input, results: returnVal});
+            RecordTokenUse(input.Token, {
+                QueryCount: input.Queries.length,
+                Success: returnVal.Success,
+                ErrorCount: errorMessages.filter((e) => e !== null).length,
+            });
 
             // Success below is derived from having no errorMessages, check that array
             return returnVal;
         } 
         catch (err) {
             LogError(err);
-            return { Success: false, ErrorMessages: [typeof err === 'string' ? err : (err as any).message], Results: [], Queries: input.Queries };
+            const msg = err instanceof Error ? err.message : String(err);
+            return { Success: false, ErrorMessages: [msg], Results: [], Queries: input.Queries };
         }
     }
 
@@ -266,7 +278,8 @@ export class GetDataResolver {
         } 
         catch (err) {
             LogError(err);
-            return { Success: false, ErrorMessage: typeof err === 'string' ? err : (err as any).message, Results: [] };
+            const msg = err instanceof Error ? err.message : String(err);
+            return { Success: false, ErrorMessage: msg, Results: [] };
         }
     }
 
@@ -274,10 +287,12 @@ export class GetDataResolver {
 }
  
 
+export type TokenUsePayload = Record<string, string | number | boolean | null | undefined | object>;
+
 export class TokenUseLog {
     Token: string;
     UsedAt: Date;
-    UsePayload: any;
+    UsePayload: TokenUsePayload;
 }
 /**
  * Used to track all active access tokens that are requested by anyone within the server to be able to send to external services that can
@@ -291,16 +306,18 @@ export class GetDataAccessToken {
     /**
      * Can be used to store any payload to identify who requested the creation of the token, for example Skip might use this to put in a conversation ID to know which conversation a request is coming back for.
      */
-    RequestorPayload: any;
+    RequestorPayload?: TokenUsePayload;
     TokenUses: TokenUseLog[];
 }
 const __accessTokens: GetDataAccessToken[] = [];
+/** Precomputed SHA-256 digests keyed by active GetDataAccessToken instance to avoid re-hashing on every lookup. */
+const __accessTokenDigests = new Map<GetDataAccessToken, Buffer>();
 const __defaultTokenLifeSpan = 1000 * 60 * 5; // 5 minutes
 
 /**
  * Non-short-circuiting constant-time scan over active access tokens: hashes the presented token
- * once and compares against every stored token digest with `timingSafeEqual` without breaking early,
- * so neither prefix similarity, token length, nor array index leaks through timing.
+ * once and compares against every precomputed stored token digest with `timingSafeEqual` without
+ * breaking early, so neither prefix similarity, token length, nor array index leaks through timing.
  */
 function findMatchingAccessTokenIndex(token: string): number {
     if (typeof token !== 'string' || token.length === 0) {
@@ -309,7 +326,12 @@ function findMatchingAccessTokenIndex(token: string): number {
     const targetDigest = createHash('sha256').update(token).digest();
     let matchedIndex = -1;
     for (let i = 0; i < __accessTokens.length; i++) {
-        const candidateDigest = createHash('sha256').update(__accessTokens[i].Token).digest();
+        const entry = __accessTokens[i];
+        let candidateDigest = __accessTokenDigests.get(entry);
+        if (!candidateDigest) {
+            candidateDigest = createHash('sha256').update(entry.Token).digest();
+            __accessTokenDigests.set(entry, candidateDigest);
+        }
         if (timingSafeEqual(candidateDigest, targetDigest)) {
             matchedIndex = i;
         }
@@ -333,7 +355,10 @@ function findMatchingAccessTokenIndex(token: string): number {
 export function PruneExpiredTokens(now: Date = new Date()): void {
     for (let i = __accessTokens.length - 1; i >= 0; i--) {
         if (__accessTokens[i].ExpiresAt <= now) {
-            __accessTokens.splice(i, 1);
+            const [removed] = __accessTokens.splice(i, 1);
+            if (removed) {
+                __accessTokenDigests.delete(removed);
+            }
         }
     }
 }
@@ -353,7 +378,7 @@ export function getAccessTokenCount(): number {
     return GetAccessTokenCount();
 }
 
-export function RegisterAccessToken(token?: string, lifeSpan: number = __defaultTokenLifeSpan, requestorPayload?: any): GetDataAccessToken {
+export function RegisterAccessToken(token?: string, lifeSpan: number = __defaultTokenLifeSpan, requestorPayload?: TokenUsePayload): GetDataAccessToken {
     PruneExpiredTokens();
 
     const tokenToUse = token || uuidv4();
@@ -369,17 +394,21 @@ export function RegisterAccessToken(token?: string, lifeSpan: number = __default
     newToken.RequstedAt = new Date();
     newToken.RequestorPayload = requestorPayload;
     __accessTokens.push(newToken);
+    __accessTokenDigests.set(newToken, createHash('sha256').update(tokenToUse).digest());
     return newToken;
 }
 
 /** @deprecated Use {@link RegisterAccessToken}. */
-export function registerAccessToken(token?: string, lifeSpan: number = __defaultTokenLifeSpan, requestorPayload?: any): GetDataAccessToken {
+export function registerAccessToken(token?: string, lifeSpan: number = __defaultTokenLifeSpan, requestorPayload?: TokenUsePayload): GetDataAccessToken {
     return RegisterAccessToken(token, lifeSpan, requestorPayload);
 }
 export function DeleteAccessToken(token: string) {
     const index = findMatchingAccessTokenIndex(token);
     if (index >= 0) {
-        __accessTokens.splice(index, 1);
+        const [removed] = __accessTokens.splice(index, 1);
+        if (removed) {
+            __accessTokenDigests.delete(removed);
+        }
     }
     else {
         throw new Error('Access token does not exist');
@@ -410,12 +439,19 @@ export function IsTokenValid(token: string) {
 export function isTokenValid(token: string) {
     return IsTokenValid(token);
 } 
-export function RecordTokenUse(token: string, usePayload: any) {
+
+/** Maximum number of use logs kept per token to prevent unbounded memory growth. */
+export const MAX_TOKEN_USES_PER_TOKEN = 100;
+
+export function RecordTokenUse(token: string, usePayload: TokenUsePayload) {
     const index = findMatchingAccessTokenIndex(token);
     if (index >= 0) {
         const t = __accessTokens[index];
         if (!t.TokenUses) {
             t.TokenUses = [];
+        }
+        if (t.TokenUses.length >= MAX_TOKEN_USES_PER_TOKEN) {
+            t.TokenUses.shift();
         }
         t.TokenUses.push({ Token: t.Token, UsedAt: new Date(), UsePayload: usePayload });
     }
@@ -425,6 +461,15 @@ export function RecordTokenUse(token: string, usePayload: any) {
 }
 
 /** @deprecated Use {@link RecordTokenUse}. */
-export function recordTokenUse(token: string, usePayload: any) {
+export function recordTokenUse(token: string, usePayload: TokenUsePayload) {
     return RecordTokenUse(token, usePayload);
+}
+
+/** Helper exposed for tests to inspect token uses without exposing internal array. */
+export function GetTokenUsesForTest(token: string): ReadonlyArray<{ UsedAt: Date; UsePayload: TokenUsePayload }> | undefined {
+    const index = findMatchingAccessTokenIndex(token);
+    if (index >= 0) {
+        return __accessTokens[index].TokenUses;
+    }
+    return undefined;
 }

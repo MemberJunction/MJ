@@ -5,3 +5,6 @@ export * from './Calendar';
 export * from './CredentialUtils';
 export * from './AddressUtils';
 export * from './FilterUtils';
+export * from './StructuredError';
+export * from './DispatchTypes';
+export * from './DispatchDrivers';

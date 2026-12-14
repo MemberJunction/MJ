@@ -2,62 +2,43 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 0; /* Critical for nested flex scrolling */
+  min-height: 0;
   position: relative;
-  background: var(--mj-bg-surface);
-  box-shadow: 1px 0 3px rgba(0, 0, 0, 0.05);
+  background: var(--mj-bg-surface-sunken);
 }
+
 .navigation-panel-container.collapsed {
   align-items: center;
   padding-top: 48px;
 }
 
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px;
-  border-bottom: 1px solid var(--mj-border-default);
-  flex-shrink: 0;
-}
-
-.panel-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--mj-text-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
 .collapse-toggle {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 10px;
+  right: 10px;
   width: 28px;
   height: 28px;
-  border: none;
-  background: var(--mj-bg-surface-card);
-  border-radius: 6px;
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  border-radius: 7px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--mj-text-secondary);
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
   z-index: 10;
 }
+
 .collapse-toggle:hover {
   background: var(--mj-bg-surface-hover);
   color: var(--mj-text-primary);
 }
+
 .collapsed .collapse-toggle {
   right: auto;
   left: 50%;
   transform: translateX(-50%);
-  background: transparent;
-}
-.collapsed .collapse-toggle:hover {
-  background: var(--mj-bg-surface-card);
 }
 
 .panel-content {
@@ -65,18 +46,221 @@
   flex-direction: column;
   height: 100%;
   overflow: hidden;
-  padding: 48px 8px 8px 8px;
-  min-height: 0; /* Allow flex children to shrink below content size */
+  padding: 44px 8px 8px 8px;
+  min-height: 0;
 }
 
-/* The Favorites/Recent accordions sit at natural height; the Entities accordion
-   uses [Fill] so it claims the leftover rail height (see .nav-accordion--entities). */
+/* Command Studio Rail Header */
+.rail-studio-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 2px 10px 2px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.rail-studio-search {
+  margin-bottom: 0;
+}
+
+.rail-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rail-mode-segmented {
+  flex: 1;
+  display: inline-flex;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.rail-mode-btn {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--mj-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+  white-space: nowrap;
+}
+
+.rail-mode-btn:hover {
+  color: var(--mj-text-primary);
+}
+
+.rail-mode-btn.active {
+  background: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+}
+
+/* Command Studio Rail Sections & Items */
+.rail-section {
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+.rail-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mj-text-muted);
+  padding: 4px 8px 5px;
+  user-select: none;
+}
+
+.rail-shortcut-item,
+.rail-view-item,
+.rail-entity-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--mj-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.1s ease, color 0.1s ease;
+  margin-bottom: 1px;
+}
+
+.rail-shortcut-item:hover,
+.rail-view-item:hover,
+.rail-entity-item:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.rail-shortcut-item.active,
+.rail-view-item.active,
+.rail-entity-item.active {
+  background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+  color: var(--mj-brand-primary);
+  font-weight: 600;
+}
+
+.ri-icon {
+  width: 15px;
+  text-align: center;
+  font-size: 11.5px;
+  flex-shrink: 0;
+  color: var(--mj-text-muted);
+}
+
+.rail-shortcut-item.active .ri-icon,
+.rail-view-item.active .ri-icon,
+.rail-entity-item.active .ri-icon {
+  color: var(--mj-brand-primary);
+}
+
+.ri-icon--warning {
+  color: var(--mj-status-warning);
+}
+
+.ri-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ri-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--mj-text-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-subtle);
+  flex-shrink: 0;
+}
+
+.ri-star-btn {
+  border: none;
+  background: transparent;
+  color: var(--mj-text-disabled);
+  cursor: pointer;
+  padding: 2px 3px;
+  font-size: 10.5px;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+  flex-shrink: 0;
+}
+
+.rail-entity-item:hover .ri-star-btn,
+.ri-star-btn.fav,
+.ri-star-btn:focus-visible {
+  opacity: 1;
+}
+
+.ri-star-btn.fav {
+  color: var(--mj-status-warning);
+}
+
+/* Scrollable Entities Directory */
+.rail-entities-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rail-entities-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.rail-entities-scroll::-webkit-scrollbar,
+.nav-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rail-entities-scroll::-webkit-scrollbar-track,
+.nav-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rail-entities-scroll::-webkit-scrollbar-thumb,
+.nav-scroll::-webkit-scrollbar-thumb {
+  background: var(--mj-border-strong);
+  border-radius: 3px;
+}
+
+.rail-empty-state {
+  padding: 16px 10px;
+  text-align: center;
+  color: var(--mj-text-muted);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Legacy Accordions & Tree */
 .nav-accordion {
   flex-shrink: 0;
 }
 
-/* Section label inside the accordion title slot. The accordion title row already
-   provides the flex layout + 8px gap, so the icon needs no extra right-margin. */
 .section-icon {
   width: 18px;
   color: var(--mj-text-secondary);
@@ -91,26 +275,12 @@
   color: var(--mj-text-muted);
 }
 
-/* Capped, scrollable list body for Favorites / Recent. */
 .nav-scroll {
   max-height: 200px;
   overflow-y: auto;
   min-height: 0;
 }
-.nav-scroll::-webkit-scrollbar {
-  width: 6px;
-}
-.nav-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.nav-scroll::-webkit-scrollbar-thumb {
-  background: var(--mj-border-strong);
-  border-radius: 3px;
-}
 
-/* Entities: the Fill accordion's body is a flex:1 region; this container fills it
-   so the search box stays pinned and the tree scrolls internally. FlushBody gives
-   us the padding budget back, applied here. */
 .entity-tree-container {
   flex: 1;
   display: flex;
@@ -137,30 +307,26 @@
 .nav-item {
   display: flex;
   align-items: center;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.12s ease;
   gap: 10px;
   margin-bottom: 2px;
 }
+
 .nav-item:hover {
-  background: var(--mj-bg-surface-card);
+  background: var(--mj-bg-surface-hover);
 }
+
 .nav-item.selected {
   background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
   color: var(--mj-brand-primary);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--mj-brand-primary) 15%, transparent);
 }
-.nav-item.selected i {
-  color: var(--mj-brand-primary);
-}
-.nav-item.selected .nav-item-label {
-  font-weight: 600;
-}
+
 .nav-item i {
   width: 18px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--mj-text-secondary);
   flex-shrink: 0;
   text-align: center;
@@ -175,7 +341,7 @@
 }
 
 .nav-item-label {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--mj-text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -187,47 +353,50 @@
   color: var(--mj-text-muted);
 }
 
+/* Search Box */
 .entity-search {
   position: relative;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   flex-shrink: 0;
 }
 
 .search-icon {
   position: absolute;
-  left: 12px;
+  left: 10px;
   top: 50%;
   transform: translateY(-50%);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--mj-text-muted);
 }
 
 .search-input {
   width: 100%;
-  padding: 10px 36px 10px 36px;
+  padding: 7px 30px 7px 30px;
   border: 1px solid var(--mj-border-default);
-  border-radius: 8px;
-  font-size: 13px;
-  background: var(--mj-bg-surface-card);
-  transition: all 0.15s ease;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
+
 .search-input:focus {
   outline: none;
   border-color: var(--mj-brand-primary);
-  background: var(--mj-bg-surface);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
 }
+
 .search-input::placeholder {
   color: var(--mj-text-muted);
 }
 
 .clear-search {
   position: absolute;
-  right: 6px;
+  right: 4px;
   top: 50%;
   transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: none;
   background: transparent;
   border-radius: 50%;
@@ -237,44 +406,13 @@
   justify-content: center;
   color: var(--mj-text-muted);
 }
+
 .clear-search:hover {
-  background: var(--mj-border-default);
-  color: var(--mj-text-muted);
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
 }
 
-.entity-list {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-  padding-right: 4px;
-}
-.entity-list::-webkit-scrollbar {
-  width: 6px;
-}
-.entity-list::-webkit-scrollbar-track {
-  background: transparent;
-}
-.entity-list::-webkit-scrollbar-thumb {
-  background: var(--mj-border-strong);
-  border-radius: 3px;
-}
-.entity-list::-webkit-scrollbar-thumb:hover {
-  background: var(--mj-border-strong);
-}
-
-.entity-list-inner {
-  /* Inner container grows naturally based on content */
-  /* Does not scroll - parent .entity-list handles scrolling */
-}
-
-.entity-item .nav-item-label {
-  flex: 1;
-}
-
-/* ============================================
-   NAV PANEL APPLICATION GROUPS
-   ============================================ */
-
+/* App Groups in Rail */
 .nav-app-group {
   margin-bottom: 2px;
 }
@@ -282,31 +420,35 @@
 .nav-app-group-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 7px;
+  padding: 5.5px 8px;
   cursor: pointer;
   border-radius: 6px;
-  transition: background 0.12s;
+  transition: background 0.12s ease;
   user-select: none;
 }
 
 .nav-app-group-header:hover {
-  background: var(--mj-bg-surface-card);
+  background: var(--mj-bg-surface-hover);
+}
+
+.nav-app-group-chevron {
+  font-size: 9px;
+  width: 10px;
+  color: var(--mj-text-muted);
 }
 
 .nav-app-group-icon {
   font-size: 12px;
-  color: var(--mj-text-secondary);
-  width: 16px;
+  color: var(--mj-brand-primary);
+  width: 15px;
   text-align: center;
   flex-shrink: 0;
 }
 
 .nav-app-group-name {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   color: var(--mj-text-secondary);
   flex: 1;
   white-space: nowrap;
@@ -317,29 +459,18 @@
 .nav-app-group-count {
   font-size: 10px;
   color: var(--mj-text-muted);
-  background: var(--mj-bg-surface-card);
-  padding: 1px 6px;
-  border-radius: 8px;
-}
-
-.nav-app-group-chevron {
-  font-size: 9px;
-  color: var(--mj-text-muted);
-  transition: transform 0.15s;
-}
-
-.nav-app-group-chevron.expanded {
-  transform: rotate(90deg);
+  font-weight: 600;
 }
 
 .nav-app-group-entities {
-  padding-left: 8px;
+  margin-left: 13px;
+  padding-left: 14px;
+  border-left: 1px solid var(--mj-border-subtle);
+  margin-top: 2px;
+  margin-bottom: 6px;
 }
 
-.nav-app-group-entities .nav-item {
-  padding: 8px 10px 8px 16px;
-}
-
+/* Collapsed State */
 .collapsed-icons {
   display: flex;
   flex-direction: column;
@@ -349,8 +480,8 @@
 }
 
 .icon-btn {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border: none;
   background: transparent;
   border-radius: 8px;
@@ -359,15 +490,17 @@
   align-items: center;
   justify-content: center;
   color: var(--mj-text-secondary);
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
   position: relative;
 }
+
 .icon-btn:hover {
-  background: var(--mj-bg-surface-sunken);
+  background: var(--mj-bg-surface-hover);
   color: var(--mj-brand-primary);
 }
+
 .icon-btn i {
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .collapsed-badge {
@@ -378,7 +511,7 @@
   height: 16px;
   font-size: 10px;
   font-weight: 600;
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
   background: var(--mj-brand-primary);
   border-radius: 8px;
   display: flex;

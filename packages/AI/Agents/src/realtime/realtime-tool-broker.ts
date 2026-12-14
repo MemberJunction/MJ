@@ -23,7 +23,7 @@
  */
 
 import { RealtimeToolCall } from '@memberjunction/ai';
-import { AgentExecutionProgressCallback } from '@memberjunction/ai-core-plus';
+import { AgentExecutionProgressCallback, type RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
 import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
 
 /**
@@ -192,6 +192,16 @@ export interface DelegateToTargetRequest {
      * alongside their own progress plumbing; delegates without progress support may ignore it.
      */
     OnProgress?: AgentExecutionProgressCallback;
+    /**
+     * Server-enforced tool-policy ceiling stamped by the broker (`'read-only'` blocks all mutations
+     * across the delegated target agent and any nested sub-agents).
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /**
+     * When `true` (e.g. multi-party remote call audio is active), marks the delegated turn as carrying
+     * untrusted external input so outbound/governed mutations are additionally gated.
+     */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -206,6 +216,10 @@ export interface DelegatedRunArtifact {
     ArtifactVersionID: string;
     /** The artifact's display name (tab title in the call overlay). */
     Name: string;
+    /** Optional artifact type name (e.g. `'Excel Spreadsheet'`, `'Markdown Document'`, `'Presentation'`). */
+    ArtifactTypeName?: string;
+    /** Optional viewer plugin driver class (e.g. `'SpreadsheetArtifactViewerPlugin'`). */
+    DriverClass?: string;
 }
 
 /**
@@ -256,6 +270,8 @@ export interface ToolExecutionResult {
     Success: boolean;
     /** The textual result to feed back to the model as the tool response. */
     Output: string;
+    /** Optional artifacts created or mutated by this direct tool call so the overlay can open/focus them. */
+    Artifacts?: DelegatedRunArtifact[];
 }
 
 /**
@@ -334,6 +350,15 @@ export interface RealtimeToolBrokerDeps {
 
     /** Optional error logger. */
     LogError?: RealtimeErrorLogger;
+
+    /**
+     * Server-enforced tool policy ceiling for this broker (`'full'` default, or `'read-only'`).
+     * Stamped onto every {@link DelegateToTargetRequest}.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+
+    /** When `true`, stamps `UntrustedExternalSender: true` onto delegated target requests. */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -359,6 +384,16 @@ export class RealtimeToolBroker {
      */
     constructor(deps: RealtimeToolBrokerDeps) {
         this.deps = deps;
+    }
+
+    /** Effective tool policy ceiling enforced by this broker (`'full'` or `'read-only'`). */
+    public get EffectiveToolPolicy(): RealtimeToolPolicy {
+        return this.deps.ToolPolicy === 'read-only' ? 'read-only' : 'full';
+    }
+
+    /** `true` when this broker runs under a server-enforced `'read-only'` tool-policy ceiling. */
+    public get IsReadOnlyMode(): boolean {
+        return this.EffectiveToolPolicy === 'read-only';
     }
 
     /**
@@ -407,7 +442,9 @@ export class RealtimeToolBroker {
             const result = await this.deps.DelegateToTarget({
                 CallID: call.CallID,
                 Arguments: call.Arguments,
-                AbortSignal: controller.signal
+                AbortSignal: controller.signal,
+                ToolPolicy: this.EffectiveToolPolicy,
+                ...(this.deps.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
             });
             return this.serializeResult(result.Success, result.Output, result.PausedRunID, result.RunID, result.Artifacts);
         } catch (error) {
@@ -428,7 +465,7 @@ export class RealtimeToolBroker {
     private async runOtherTool(call: RealtimeToolCall): Promise<ExecutedToolCall> {
         try {
             const result = await this.deps.ExecuteTool(call);
-            return this.serializeResult(result.Success, result.Output);
+            return this.serializeResult(result.Success, result.Output, undefined, undefined, result.Artifacts);
         } catch (error) {
             this.logError(error, `executing tool '${call.ToolName}'`);
             return this.serializeError(error);
@@ -461,7 +498,13 @@ export class RealtimeToolBroker {
             success: boolean;
             output: string;
             runId?: string;
-            artifacts?: { artifactId: string; artifactVersionId: string; name: string }[];
+            artifacts?: {
+                artifactId: string;
+                artifactVersionId: string;
+                name: string;
+                artifactTypeName?: string;
+                driverClass?: string;
+            }[];
         } = { success, output };
         if (runID) {
             payload.runId = runID;
@@ -471,7 +514,9 @@ export class RealtimeToolBroker {
             payload.artifacts = artifacts.map(a => ({
                 artifactId: a.ArtifactID,
                 artifactVersionId: a.ArtifactVersionID,
-                name: a.Name
+                name: a.Name,
+                ...(a.ArtifactTypeName ? { artifactTypeName: a.ArtifactTypeName } : {}),
+                ...(a.DriverClass ? { driverClass: a.DriverClass } : {}),
             }));
         }
         return {
@@ -491,7 +536,7 @@ export class RealtimeToolBroker {
      * @param error The thrown error or message.
      * @returns The serialized error result (always `Success: false`).
      */
-    private serializeError(error: unknown): ExecutedToolCall {
+    private serializeError(error: Error | string | number | boolean | object | null | undefined): ExecutedToolCall {
         const message = error instanceof Error ? error.message : String(error);
         return { ResultJson: JSON.stringify({ success: false, error: message }), Success: false };
     }
@@ -502,7 +547,7 @@ export class RealtimeToolBroker {
      * @param error The thrown error or message.
      * @param operation A short description of what was being attempted.
      */
-    private logError(error: unknown, operation: string): void {
+    private logError(error: Error | string | number | boolean | object | null | undefined, operation: string): void {
         const message = error instanceof Error ? error.message : String(error);
         this.deps.LogError?.(`RealtimeToolBroker error while ${operation}: ${message}`);
     }

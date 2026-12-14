@@ -464,6 +464,33 @@ describe('Metadata Info Classes Configuration — Unit & Integration Tests', () 
             expect(rehydratedEntity.Configuration).toEqual(originalEntity.Configuration);
             expect(rehydratedEntity.Configuration?.UI?.Form?.PrimaryRelatedBudget).toBe(8);
         });
+
+        it('parses ConfigurationObject.UI.Form.DefaultWidthMode for centered, full-width, and omitted defaults', () => {
+            const fullWidthEntity = new EntityInfo({
+                ID: 'e-dwm-1',
+                Name: 'Deals',
+                Configuration: JSON.stringify({
+                    UI: { Form: { DefaultWidthMode: 'full-width' } },
+                }),
+            });
+            expect(fullWidthEntity.ConfigurationObject?.UI?.Form?.DefaultWidthMode).toBe('full-width');
+
+            const centeredEntity = new EntityInfo({
+                ID: 'e-dwm-2',
+                Name: 'Contacts',
+                Configuration: JSON.stringify({
+                    UI: { Form: { DefaultWidthMode: 'centered' } },
+                }),
+            });
+            expect(centeredEntity.ConfigurationObject?.UI?.Form?.DefaultWidthMode).toBe('centered');
+
+            const defaultEntity = new EntityInfo({
+                ID: 'e-dwm-3',
+                Name: 'Notes',
+                Configuration: JSON.stringify({ UI: { Form: { Layout: 'auto' } } }),
+            });
+            expect(defaultEntity.ConfigurationObject?.UI?.Form?.DefaultWidthMode).toBeUndefined();
+        });
     });
 
     // ─────────────────────────────────────────────────────────────────────────────

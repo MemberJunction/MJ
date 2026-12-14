@@ -18,7 +18,8 @@
  *   NTL4  a text-terminal agent's final permitted turn asks for text (toolChoice 'none');
  *   NTL5  native-only mode renders a tools-only system prompt and declares the framework tools; a
  *         scratchpad write made on a tool-call turn reaches the next turn's runtime state;
- *   NTL6  an agent without NativeOnly keeps the envelope-teaching prompt and its control tools;
+ *   NTL6  an implicit native agent without NativeOnly uses the unified native control plane (tools-only
+ *         prompt + framework/loop control tools), while a hybrid/envelope model keeps LoopAgentResponse;
  *   NTL7  with relaxed turn shapes, two payload_change_request calls in one turn apply in call order;
  *   NTL8  with relaxed turn shapes, complete_task after a payload write completes in one turn;
  *   NTL9  an Action plus ask_user in one turn: by default nothing runs and every call is answered
@@ -27,7 +28,7 @@
  *   NTL11 a tool call the provider rejected comes back as a corrective retry naming the tools;
  *   NTL12 a tools-payload rejection retries once without tools, keeping the calls in the history as text;
  *   NTL13 older large tool-call arguments are compacted when the agent opts in;
- *   NTL14 a complete_task refused by FinalPayloadValidation does not apply its payload change.
+ *   NTL14 a complete_task refused by FinalPayloadValidation holds its payload change; the next completion builds on it.
  *
  * Self-cleaning: Setup creates the vendor, model, model-vendor row, prompts and agents (named
  * 'IT: NTL …', and removes any an interrupted earlier run left); Teardown purges every run and
@@ -95,6 +96,7 @@ export class ITNtlDocAgent extends BaseAgent {
 
 interface NtlFixture extends NativeLoopFixture {
     ModelID: string;
+    HybridModelID: string;
     VendorID: string;
 }
 
@@ -109,7 +111,7 @@ const INSTRUCTIONS = '# Native Tool Loop Fixture\n\nDo what the user asks using 
 
 async function setup(ctx: IntegrationCheckContext): Promise<void> {
     await RemoveStaleFixtures(ctx, PREFIX);
-    const f: NtlFixture = { ...NewFixture(), ModelID: '', VendorID: '' };
+    const f: NtlFixture = { ...NewFixture(), ModelID: '', HybridModelID: '', VendorID: '' };
     fixture = f;
     // The prompt runner only calls a model it holds a credential for; the stand-in needs none.
     process.env[`AI_VENDOR_API_KEY__${SCRIPTED_DRIVER.toUpperCase()}`] ??= 'scripted';
@@ -117,7 +119,11 @@ async function setup(ctx: IntegrationCheckContext): Promise<void> {
     f.ModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Model`, {
         LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'implicit', NativeToolResults: true }
     });
+    f.HybridModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Hybrid Model`, {
+        LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'envelope', NativeToolResults: true }
+    });
     await CreateModelVendor(ctx, f, { ModelID: f.ModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted' });
+    await CreateModelVendor(ctx, f, { ModelID: f.HybridModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted-hybrid' });
     const actionPrompt = await CreateNativePrompt(ctx, f, `${ACTION_AGENT} - Prompt`, INSTRUCTIONS);
     const docPrompt = await CreateNativePrompt(ctx, f, `${DOC_AGENT} - Prompt`, INSTRUCTIONS);
     const docControl = { NativeControl: { Terminal: 'text', PayloadChangeTool: false, NativeOnly: true, CompactToolArguments: true } };
@@ -150,7 +156,7 @@ interface Outcome {
 }
 
 /** Runs a fixture agent against the scripted model and returns what happened. */
-async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[]): Promise<Outcome> {
+async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[], modelId: string = fx().ModelID): Promise<Outcome> {
     const agent = AIEngine.Instance.Agents.find((a) => a.Name === agentName);
     Assert(!!agent, `fixture agent '${agentName}' is loaded in AIEngine`);
     ResetScript(turns);
@@ -158,7 +164,7 @@ async function run(ctx: IntegrationCheckContext, agentName: string, request: str
         agent: agent!,
         conversationMessages: [{ role: ChatMessageRole.user, content: request }],
         contextUser: ctx.User,
-        override: { modelId: fx().ModelID, vendorId: fx().VendorID }
+        override: { modelId, vendorId: fx().VendorID }
     });
     const runID = result.agentRun?.ID;
     Assert(!!runID, `${agentName}: the run was recorded`);
@@ -320,16 +326,37 @@ export const NativeToolLoopChecks: NamedCheck[] = [
     },
     {
         Id: 'native-tool-loop.NTL6',
-        Name: 'NTL6: an agent without NativeOnly keeps the envelope-teaching prompt and the default control tools',
+        Name: 'NTL6: an implicit agent without NativeOnly uses the unified native control plane while a hybrid/envelope model keeps LoopAgentResponse',
         Fn: async (ctx) => {
             const o = await run(ctx, ACTION_AGENT, 'Say hello.', [TextTurn('Hello.')]);
-            assertCompleted(o, 'NTL6');
-            const first = request(o, 0, 'NTL6');
-            Assert(systemPrompt(first).includes('LoopAgentResponse'), 'NTL6: the hybrid prompt still renders');
-            for (const tool of [ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task']) {
-                Assert(first.Tools.includes(tool), `NTL6: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            assertCompleted(o, 'NTL6 implicit');
+            const first = request(o, 0, 'NTL6 implicit');
+            const prompt = systemPrompt(first);
+            Assert(prompt.includes('# How You Act'), 'NTL6 implicit: unified tools-only prompt renders without NativeOnly');
+            for (const envelope of ['LoopAgentResponse', 'nextStep', 'taskComplete']) {
+                Assert(!prompt.includes(envelope), `NTL6 implicit: unified prompt teaches no envelope token '${envelope}'`);
             }
-            Assert(!first.Tools.includes('scratchpad_write'), 'NTL6: no framework tools without NativeOnly');
+            for (const tool of [
+                ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task',
+                'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline', 'expand_message', 'emit_ui_commands'
+            ]) {
+                Assert(first.Tools.includes(tool), `NTL6 implicit: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            }
+
+            const hybrid = await run(
+                ctx,
+                ACTION_AGENT,
+                'Say hello.',
+                [TextTurn(JSON.stringify({ taskComplete: true, message: 'Hello.' }))],
+                fx().HybridModelID
+            );
+            assertCompleted(hybrid, 'NTL6 hybrid');
+            const firstHybrid = request(hybrid, 0, 'NTL6 hybrid');
+            Assert(systemPrompt(firstHybrid).includes('LoopAgentResponse'), 'NTL6 hybrid: envelope-teaching prompt still renders for non-implicit models');
+            Assert(firstHybrid.Tools.includes(ACTION_TOOL), `NTL6 hybrid: Action tool '${ACTION_TOOL}' is declared`);
+            for (const controlOnly of ['payload_change_request', 'ask_user', 'complete_task', 'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline']) {
+                Assert(!firstHybrid.Tools.includes(controlOnly), `NTL6 hybrid: control tool '${controlOnly}' is stripped on non-implicit turns`);
+            }
         }
     },
     {
@@ -451,24 +478,24 @@ export const NativeToolLoopChecks: NamedCheck[] = [
     },
     {
         Id: 'native-tool-loop.NTL14',
-        Name: 'NTL14: a complete_task refused by FinalPayloadValidation does not apply its payload change, and its result says to send it again',
+        Name: 'NTL14: a complete_task refused by FinalPayloadValidation holds its payload change, says so, and the next completion builds on it',
         Fn: async (ctx) => {
             const complete = (elements: Record<string, unknown>) =>
                 ToolCallTurn([{ name: 'complete_task', args: { message: 'Done.', payloadChangeRequest: { newElements: elements } } }]);
-            // The first completion lacks the count; the second sends only the count. Had the first
-            // change been kept, the second would pass. It is refused too, so the third sends both.
+            // The first completion lacks the count and is refused; its change is held, not applied.
+            // The second sends only the count, is validated on top of the held status, and passes.
             const o = await run(ctx, VALIDATED_AGENT, 'Record the status and the count, then finish.', [
-                complete({ status: 'ready' }), complete({ count: 2 }), complete({ status: 'ready', count: 2 })
+                complete({ status: 'ready' }), complete({ count: 2 })
             ]);
             assertCompleted(o, 'NTL14');
-            AssertEqual(o.Requests.length, 3, 'NTL14: two refused completions, then an accepted one');
+            AssertEqual(o.Requests.length, 2, 'NTL14: one refused completion, then an accepted correction');
             const second = request(o, 1, 'NTL14');
             assertValidHistory(second, 'NTL14');
             const refused = answersTo(second, 'complete_task');
-            Assert(refused.length === 1 && refused[0].isError === true && (refused[0].content ?? '').includes('was NOT applied'),
-                `NTL14: the refused complete_task says its change was not applied, got ${JSON.stringify(refused)}`);
+            Assert(refused.length === 1 && refused[0].isError === true && (refused[0].content ?? '').includes('was not applied yet: it is held'),
+                `NTL14: the refused complete_task says its change is held, got ${JSON.stringify(refused)}`);
             AssertEqual(o.FinalStep, 'Success', 'NTL14: the run ended on Success');
-            AssertEqual(JSON.stringify(o.Payload), JSON.stringify({ status: 'ready', count: 2 }), 'NTL14: only the accepted change is in the payload');
+            AssertEqual(JSON.stringify(o.Payload), JSON.stringify({ status: 'ready', count: 2 }), 'NTL14: the held change and the correction are both in the payload');
         }
     }
 ];

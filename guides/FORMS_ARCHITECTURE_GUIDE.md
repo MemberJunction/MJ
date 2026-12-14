@@ -295,7 +295,7 @@ related-entity grids. At runtime, registered `BaseFormPanel`s can:
 - **replace some fields of one section** (`replacesFieldNames`) — at the top or bottom of that section (`sectionPosition`)
 - **sit inside a section** (`inSectionKey` + `sectionPosition`) — at its top or bottom, replacing nothing
 
-Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/form-contributions.md`](../plans/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
+Discovery is `GetAllRegistrationsByMetadata`. Last-wins is ClassFactory `Priority` per `contributionKey`. Plan: [`/plans/complete/form-contributions.md`](../plans/complete/form-contributions.md). Authoring: [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md).
 
 `replacesSectionKey` is the CodeGen `SectionKey` on the baked `<mj-collapsible-panel>` (camelCase of the section name — look at the generated form HTML). Must name a concrete `entity`, not `'*'`.
 
@@ -902,6 +902,30 @@ The `<mj-record-changes>` history drawer and `<mj-record-form-container>` work t
 - **Full-Record + Calculated DisplayName Rehydration**: The container stashes the live field values (`liveRecordPreviewStash`) and rehydrates `Record.Fields` from the version's `FullRecordJSON` + `ChangesJSON` overlay without marking the record dirty (`Dirty === false`). If a read-only composite `DisplayName` / `FullName` field in `FullRecordJSON` was stale relative to changed name parts (`FirstName`, `MiddleName`, `LastName`), the container synthesizes the historical display name and broadcasts `FormSlotCoordinator.NotifyVersionPreviewChanged()` so custom `BaseFormPanel` headers and slots re-render immediately.
 - **Interactive Scrubber & Changed-Field Jump Chips**: The top scrubber bar provides `◀ Prev` / `Next ▶` version stepping, clickable changed-field diff chips (which scroll to and highlight the modified field in the form), a `"Timeline"` button to pop the `<mj-record-changes>` drawer back open with the active version highlighted, `"Restore This Version"`, and `"Exit Preview"`.
 - **Burst-Aware Cluster Strip (`<mj-burst-cluster-strip>`) & Multi-Year Semantic Zoom**: `<mj-record-changes>` embeds `<mj-burst-cluster-strip>` from `@memberjunction/ng-ui-components` to group irregular change histories into active editing sessions separated by non-linear quiet-gap connectors (`⋯ 11 mos quiet ⋯`), automatically coalescing multi-year histories into zoomable calendar eras (`Year` → `Month` → `Session Burst`).
+
+### 7h. Folded IS-A Subtype Sections (`<mj-folded-subtype-section>`) & "Notes & suggestions" UI Drivers (`FieldSuggestionCardComponent`)
+
+Two metadata-driven extension mechanisms in `@memberjunction/ng-base-forms` connect generated forms to `MJ: Entities.SubtypeSelector` and `MJ: Comment Types`:
+
+1. **Opt-In Folded IS-A Subtype Sections (`SubtypeSelector.FoldIntoForm = true`)**:
+   - When a parent entity opts into `FoldIntoForm: true` (for example `MJ_BizApps_Tasks: Tasks` with `Path: "TypeID.ExtensionEntity"`), `<mj-record-form-container>` mounts `<mj-folded-subtype-section>` directly inside the form's field area.
+   - As soon as a user picks a type — **even on a brand-new record before its first save** — `<mj-folded-subtype-section>` calls `Record.ReconcileISAChild()` and renders the subtype's own fields inside an `<mj-collapsible-panel>` (or dynamically mounts a custom `EntitySubtypeUIDriverBase` component if the type row names a `SubtypeSelector.UIDriver`).
+   - `BaseFormComponent` folds the attached IS-A child into dirty tracking (`hasFoldedSubtypeDirtyState()`), `Validate()`, and `CancelEdit()` revert, while `<mj-isa-related-panel>` suppresses duplicate subtype cards so extension fields appear cleanly in one place.
+2. **"Notes & suggestions" Drawer, Per-Type Field Badges & `FieldSuggestionCardComponent`**:
+   - `<mj-record-comments>` and `RecordCommentsToolbarAction` expose the **Notes & suggestions** drawer and field popover, supporting type filter pills (`All`, `Notes`, `Suggestions`, plus custom `MJ: Comment Types`) when an entity enables multiple `AllowedCommentTypes` in `Configuration.Comments`.
+   - `<mj-form-field>` renders separate badges for open plain notes and pending `MJ: Field Suggestions`, opening the popover pre-filtered to that comment type.
+   - `<mj-comment-card-driver-host>` resolves `CommentType.UIDriverClass` via `MJGlobal.Instance.ClassFactory` (`EntitySubtypeUIDriverBase`), mounting `FieldSuggestionCardComponent` for `FIELD_SUGGESTION` threads (showing current vs. suggested ghost value, confidence/source badges, **Accept**, **Reject**, and on-demand **Discuss**) while keeping plain comments unchanged. See the [Anchored Conversations, Typed Record Comments & Field Suggestions Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md).
+
+### 7i. Tabbed Record Inspector Drawer (`RichRecordInspectorDrawerComponent`) & Embedded Panels
+
+To let data grids and entity viewers inspect, quick-edit, discuss, audit, and tag records without creating a circular package dependency between `@memberjunction/ng-entity-viewer` and `@memberjunction/ng-base-forms`, `@memberjunction/ng-base-forms` registers `RichRecordInspectorDrawerComponent` (`<mj-rich-record-inspector-drawer>`) via `@RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)` (retained from tree-shaking by `LoadRichRecordInspectorDrawer()`):
+
+- **Hydration & Keyboard Navigation**: Hydrates records via `BaseEntity.InnerLoad(BuildCompositeKey(...))`, supports Prev/Next and `j`/`k` row stepping across the host grid's row list, and propagates Quick Edit saves and accepted `MJ: Field Suggestions` back via `RecordMutated`.
+- **Zero-Nested-Overlay Embedded Tabs**: Renders four `role="tablist"` tabs without nested `<mj-slide-panel>` overlays:
+  1. **Summary & Quick Edit**: FLS- and permission-gated `<mj-form-field>` summary fields.
+  2. **Comments & Field Suggestions**: `<mj-record-comments Mode="inline">` (`FormRecordCommentsCoordinatorService`).
+  3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
+  4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
 
 ---
 

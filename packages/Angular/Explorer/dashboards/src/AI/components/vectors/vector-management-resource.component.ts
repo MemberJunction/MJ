@@ -58,6 +58,7 @@ import {
     IsVectorizableEntity,
     SuggestedMatchThresholds,
     TemplateFieldCapRefusal,
+    SelectedTemplateFieldPaths,
 } from './vector-document-rules';
 
 /** Flattened row for the entity sync table */
@@ -129,6 +130,9 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     /** Toggle between view modes */
     public ToggleViewMode(): void {
         this.ViewMode = this.ViewMode === 'index' ? 'operations' : 'index';
+        if (!this.HideToolbar) {
+            this.UpdateQueryParams({ view: this.ViewMode !== 'index' ? this.ViewMode : null });
+        }
         this.cdr.detectChanges();
     }
 
@@ -169,12 +173,7 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
 
     /** Parse {{ FieldName }} patterns from the edit panel's template */
     public get EditDocSelectedFields(): string[] {
-        if (!this.EditDocTemplate) return [];
-        const matches = this.EditDocTemplate.match(/\{\{\s*(\w+(?:\.\w+)*)\s*\}\}/g);
-        if (!matches) return [];
-        return [...new Set(
-            matches.map(m => m.replace(/\{\{\s*/, '').replace(/\s*\}\}/, ''))
-        )];
+        return SelectedTemplateFieldPaths(this.EditDocTemplate);
     }
 
     // --- Zero Vector Indexes Warning ---
@@ -605,6 +604,9 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
     // ================================================================
 
     async ngAfterViewInit(): Promise<void> {
+        if (!this.HideToolbar) {
+            this.applyQueryParams(this.GetQueryParams());
+        }
         await this.LoadData();
         // When embedded in a parent shell, that host owns agent reporting.
         if (!this.HideToolbar) {
@@ -612,6 +614,19 @@ export class VectorManagementResourceComponent extends BaseResourceComponent imp
             this.registerAgentTools();
         }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.HideToolbar) return;
+        this.applyQueryParams(params);
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const view = params['view'];
+        if (view === 'index' || view === 'operations') {
+            this.ViewMode = view;
+        }
     }
 
     // ================================================================

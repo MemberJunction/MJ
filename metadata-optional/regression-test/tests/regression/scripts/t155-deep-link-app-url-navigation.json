@@ -1,0 +1,43 @@
+{
+  "TestId": "72D0058B-6E19-4FD4-BCC9-A8238B610AE4",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "84fa8166",
+  "RecordedAt": "2026-12-05T15:56:22.459Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am currently on the Home page at %baseUrl%/. I need to navigate directly to %baseUrl%/app/Admin to test deep-linking to the Admin application.",
+      "UrlBefore": "%baseUrl%/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "%baseUrl%/app/Admin"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/Admin"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/admin/Identity%20&%20Access?section=users",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

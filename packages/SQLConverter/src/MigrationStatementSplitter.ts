@@ -11,7 +11,7 @@
  * whether or not banners are present:
  *
  *   keep/transpile : CREATE/ALTER TABLE · CREATE INDEX/TYPE · CREATE ROLE/SCHEMA
- *                    · sp_addextendedproperty (→ COMMENT ON)
+ *                    · sp_addextendedproperty / sp_updateextendedproperty (→ COMMENT ON)
  *   drop+regenerate: CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER whose name matches the
  *                    CodeGen convention (vw, spCreate, spUpdate, spDelete, fn, …)
  *                    + GRANT/REVOKE (CodeGen re-emits permissions)
@@ -24,7 +24,7 @@
 
 export type StatementKind =
   | 'schema-ddl'       // tables, indexes, types — keep + transpile
-  | 'comment'          // sp_addextendedproperty — keep, becomes COMMENT ON
+  | 'comment'          // sp_add/sp_updateextendedproperty — keep, becomes COMMENT ON
   | 'role-setup'       // CREATE ROLE/SCHEMA/USER — keep
   | 'codegen-object'   // generated view/sproc/function/trigger — drop, regenerate
   | 'grant'            // GRANT/REVOKE/DENY — drop, regenerate
@@ -65,16 +65,27 @@ const CODEGEN_NAME = /^(spCreate|spUpdate|spDelete|spRecompile|vw|fn|trgUpdate|t
  */
 const HAND_WRITTEN_OBJECT_ALLOWLIST = new Set(['vwentitieswithexternalchangetracking']);
 
+/** Options for {@link SplitByStatement}. */
+export interface SplitByStatementOptions {
+  /**
+   * Treat every `CREATE [OR ALTER] VIEW` as hand-written (`schema-ddl`), whatever its name.
+   * Set for a non-baseline file with no CodeGen banner: CodeGen always writes its banner, so a
+   * `vw…` view there is the app's own (a layered wrapper view, issue #5551), and nothing
+   * regenerates it if it is dropped.
+   */
+  HandWrittenViews?: boolean;
+}
+
 /**
  * Split SQL into GO batches and classify each by its leading statement.
  * Pure function — no I/O.
  */
-export function SplitByStatement(sql: string): StatementBatch[] {
+export function SplitByStatement(sql: string, options: SplitByStatementOptions = {}): StatementBatch[] {
   return sql
     .split(GO_SPLIT)
     .map((b) => b.trim())
     .filter((b) => b.length > 0)
-    .map(classifyBatch);
+    .map((b) => classifyBatch(b, options));
 }
 
 /** @deprecated Use {@link SplitByStatement}. */
@@ -83,12 +94,14 @@ export function splitByStatement(sql: string): StatementBatch[] {
 }
 
 /** Classify one GO batch by its first meaningful statement. */
-function classifyBatch(batch: string): StatementBatch {
+function classifyBatch(batch: string, options: SplitByStatementOptions): StatementBatch {
   const code = stripLeadingNoise(batch);
   const head = code.slice(0, 200);
 
-  if (/\bsp_addextendedproperty\b/i.test(batch)) {
-    return { kind: 'comment', sql: batch, evidence: 'sp_addextendedproperty' };
+  // An update is the same COMMENT ON as an add: PostgreSQL's COMMENT ON overwrites.
+  const extendedProperty = /\bsp_(add|update)extendedproperty\b/i.exec(batch);
+  if (extendedProperty) {
+    return { kind: 'comment', sql: batch, evidence: `sp_${extendedProperty[1].toLowerCase()}extendedproperty` };
   }
   if (/^\s*CREATE\s+TABLE\b/i.test(head)) return mk('schema-ddl', batch, 'CREATE TABLE');
   if (/^\s*ALTER\s+TABLE\b/i.test(head)) return mk('schema-ddl', batch, 'ALTER TABLE');
@@ -112,6 +125,9 @@ function classifyBatch(batch: string): StatementBatch {
     if (name && HAND_WRITTEN_OBJECT_ALLOWLIST.has(name.toLowerCase())) {
       // Hand-written despite the codegen-style name — keep + transpile.
       return mk('schema-ddl', batch, `${routine[1]} ${name} (hand-written allowlist)`);
+    }
+    if (options.HandWrittenViews && routine[1].toUpperCase() === 'VIEW') {
+      return mk('schema-ddl', batch, `VIEW ${name ?? '?'} (hand-written: no CodeGen banner)`);
     }
     const isGenerated = !!name && CODEGEN_NAME.test(name);
     return isGenerated

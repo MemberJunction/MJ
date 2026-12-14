@@ -160,13 +160,13 @@ export class GoldenLayoutWrapperService {
     /**
      * Initialize Golden Layout in the specified container.
      * @param container The HTML element to render Golden Layout in
-     * @param savedLayout Previously saved layout (from saveLayout()) or null for empty
+     * @param savedLayout Previously saved layout (ResolvedLayoutConfig from saveLayout(), or an unresolved LayoutConfig) or null for empty
      * @param componentFactory Factory function to create panel content
      * @param isEditing Whether editing (drag/drop/resize/close) is enabled
      */
     public Initialize(
         container: HTMLElement,
-        savedLayout: ResolvedLayoutConfig | null,
+        savedLayout: ResolvedLayoutConfig | LayoutConfig | null,
         componentFactory: PanelComponentFactory,
         isEditing = false
     ): void {
@@ -212,7 +212,7 @@ export class GoldenLayoutWrapperService {
     /** @deprecated Use {@link Initialize}. */
     public initialize(
         container: HTMLElement,
-        savedLayout: ResolvedLayoutConfig | null,
+        savedLayout: ResolvedLayoutConfig | LayoutConfig | null,
         componentFactory: PanelComponentFactory,
         isEditing = false
     ): void {
@@ -220,11 +220,11 @@ export class GoldenLayoutWrapperService {
     }
 
     /**
-     * Build LayoutConfig from saved ResolvedLayoutConfig.
-     * Uses GL's LayoutConfig.fromResolved() for proper conversion,
-     * then applies current edit mode settings.
+     * Build LayoutConfig from a saved ResolvedLayoutConfig or unresolved LayoutConfig.
+     * Converts resolved configs via GL's LayoutConfig.fromResolved(), uses unresolved
+     * LayoutConfigs directly, and applies current edit mode settings.
      */
-    private buildLayoutConfig(savedLayout: ResolvedLayoutConfig | null): LayoutConfig {
+    private buildLayoutConfig(savedLayout: ResolvedLayoutConfig | LayoutConfig | null): LayoutConfig {
         // Base settings: tabs can be dragged only in edit mode, stack headers have room for the part buttons,
         // and Golden Layout counts the spacing the viewer CSS adds beside the tabs
         const baseSettings: LayoutConfig = {
@@ -246,7 +246,7 @@ export class GoldenLayoutWrapperService {
             root: undefined
         };
 
-        // If we have a saved layout, convert it properly using GL's conversion
+        // If we have a saved layout, convert it if resolved or use it directly if already a LayoutConfig
         if (savedLayout && savedLayout.root) {
             try {
                 // Validate the saved layout has required structure
@@ -255,8 +255,12 @@ export class GoldenLayoutWrapperService {
                     return baseSettings;
                 }
 
-                // Use GL's built-in conversion from ResolvedLayoutConfig to LayoutConfig
-                const convertedConfig = LayoutConfig.fromResolved(savedLayout) as LayoutConfig;
+                // Only call LayoutConfig.fromResolved() when savedLayout is a ResolvedLayoutConfig
+                // (resolved === true). Calling fromResolved() on an unresolved LayoutConfig where
+                // sizes are strings (e.g. '52%') or omitted crashes in GL's formatSize().
+                const convertedConfig: LayoutConfig = LayoutConfig.isResolved(savedLayout)
+                    ? LayoutConfig.fromResolved(savedLayout)
+                    : savedLayout;
 
                 // Merge our base settings with the converted config
                 return {
@@ -284,10 +288,10 @@ export class GoldenLayoutWrapperService {
     }
 
     /**
-     * Validate that a saved layout config has the required structure for GL conversion.
-     * GL's fromResolved() can crash if certain properties are undefined.
+     * Validate that a saved layout config has the required structure for GL loading/conversion.
+     * GL's fromResolved() and loadLayout() can crash if certain properties are undefined.
      */
-    private isValidLayoutConfig(config: ResolvedLayoutConfig): boolean {
+    private isValidLayoutConfig(config: ResolvedLayoutConfig | LayoutConfig): boolean {
         if (!config || !config.root) {
             return false;
         }

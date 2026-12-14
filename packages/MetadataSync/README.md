@@ -446,14 +446,16 @@ This is useful for grouping related records in a single file, reducing file clut
 
 | Key | Purpose |
 |-----|---------|
+| `$schema` | JSON Schema reference for editors |
 | `fields` | Entity field values |
 | `relatedEntities` | Embedded related entity records |
+| `collections`, `embeds`, `extension` | [Composition axes](#first-class-composition-axes-collections-embeds-extension) |
 | `primaryKey` | Record identifier |
 | `sync` | Sync metadata (lastModified, checksum) |
 | `__mj_sync_notes` | System-managed resolution tracking |
 | `deleteRecord` | Deletion directive |
 
-Any key that is not one of the reserved keys above is preserved but ignored during sync operations. By convention, use an underscore prefix (`_`) for comment keys:
+A top-level key that starts with an underscore (`_`) is a comment. Push and pull keep it in the file, and sync ignores it. Keys that start with `__mj_` are reserved for MemberJunction. Validation rejects any other top-level key that is not in the table above:
 
 ```json
 {
@@ -469,6 +471,15 @@ Any key that is not one of the reserved keys above is preserved but ignored duri
   }
 }
 ```
+
+### File format on rewrite
+
+Push and pull write record files with 2-space indentation. When they rewrite an existing file, they keep two of its text conventions, so an unchanged record writes the same bytes:
+
+- **Trailing newline.** A file that ends with a newline keeps it.
+- **Non-ASCII escapes.** A file that writes non-ASCII characters as `\uXXXX` escapes (and has no literal non-ASCII characters) keeps that style.
+
+A new file has no trailing newline and uses literal characters.
 
 ## Special Reference Types
 

@@ -77,4 +77,69 @@ describe('EntityPermissionsGridComponent (DOM)', () => {
     expect(save.disabled).toBe(true);
     expect(cancel.disabled).toBe(true);
   });
+
+  it('renders RLS enforcement-layer badges with hover reasons and stops click propagation so cells do not toggle', async () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ imports: [EntityPermissionsModule] });
+    const fixture = TestBed.createComponent(EntityPermissionsGridComponent);
+    const filterNativeId = '11111111-1111-4111-8111-111111111111';
+    const filterAppId = '22222222-2222-4222-8222-222222222222';
+    const provider = createFakeProvider<Record<string, unknown>>({
+      runViewResults: [
+        {
+          Entity: 'MJ: Conversations',
+          RoleID: 'r1',
+          CanRead: true,
+          ReadRLSFilterID: filterNativeId,
+          CanCreate: false,
+          CanUpdate: true,
+          UpdateRLSFilterID: filterAppId,
+          CanDelete: false,
+        },
+      ],
+      roles: [{ Name: 'UI', ID: 'r1' }],
+    });
+    Object.defineProperty(provider, 'RowLevelSecurityFilters', {
+      value: [
+        {
+          ID: filterNativeId,
+          Name: 'Own Conversations',
+          EnforcementLayer: 'Native',
+          EnforcementAnalysis: JSON.stringify({
+            Platforms: { sqlserver: { Layer: 'Native', Reasons: [] }, postgresql: { Layer: 'Native', Reasons: [] } },
+          }),
+        },
+        {
+          ID: filterAppId,
+          Name: 'Legacy Filter',
+          EnforcementLayer: 'Application',
+          EnforcementAnalysis: JSON.stringify({
+            Platforms: { postgresql: { Layer: 'Application', Reasons: ['Unmapped token'] } },
+          }),
+        },
+      ],
+      configurable: true,
+    });
+    fixture.componentRef.setInput('Provider', provider);
+    fixture.componentRef.setInput('Mode', 'Role');
+    fixture.componentRef.setInput('RoleName', 'UI');
+    fixture.detectChanges(false);
+    await new Promise((r) => setTimeout(r, 0));
+    fixture.componentRef.changeDetectorRef.markForCheck();
+    fixture.detectChanges(false);
+
+    const badges = queryAll(fixture, '[data-testid="rls-cell-badge"]') as HTMLElement[];
+    expect(badges.length).toBe(2);
+    expect(badges[0].textContent?.trim()).toBe('Native');
+    expect(badges[0].className).toContain('rls-grid-badge--native');
+    expect(badges[1].textContent?.trim()).toContain('Application');
+    expect(badges[1].className).toContain('rls-grid-badge--application');
+    expect(badges[1].getAttribute('title')).toContain('Unmapped token');
+
+    // Clicking a badge must NOT flip the parent permission cell checkbox
+    const permBefore = fixture.componentInstance.Permissions[0].CanRead;
+    badges[0].click();
+    fixture.detectChanges(false);
+    expect(fixture.componentInstance.Permissions[0].CanRead).toBe(permBefore);
+  });
 });

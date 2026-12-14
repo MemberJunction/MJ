@@ -15,6 +15,7 @@ import { ParseJSONRecursive, ParseJSONOptions, UUIDsEqual, EscapeHTML } from '@m
 import {
     ParentTaskIDFromStepOutput,
     ReadPaneSizePair,
+    RememberedBreakpointsStore,
     ToPaneSizePair,
     type PaneSizePair,
 } from '@memberjunction/ng-task-graph-editor';
@@ -228,6 +229,9 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     /** The mode of operation - either 'agent' or 'prompt' */
     @Input() Mode: TestHarnessMode = 'agent';
 
+    /** When true, workflow mode initializes with Debug (Start Paused) emphasized as the primary action. */
+    @Input() InitialDebugMode: boolean = false;
+
     /** @deprecated Use {@link Mode}. */
     @Input() set mode(value: TestHarnessMode) {
       this.Mode = value;
@@ -338,6 +342,37 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     private workflowStartingData: Record<string, unknown> | null = null;
     /** Consumed by executeAgent; set only by DebugWorkflow so Pause-after-submit cannot race. */
     private startWorkflowPaused = false;
+
+    /** The person's remembered breakpoints for this workflow, as stable step IDs (#3798). */
+    public RememberedBreakpointStepIDs: string[] = [];
+
+    private readonly rememberedBreakpoints = new RememberedBreakpointsStore({
+        Get: (key) => UserInfoEngine.Instance.GetSetting(key),
+        Set: (key, value) => { void UserInfoEngine.Instance.SetSetting(key, value); },
+    });
+
+    /** Loads the remembered breakpoints for the current agent; called when the agent changes. */
+    private loadRememberedBreakpoints(): void {
+        this.RememberedBreakpointStepIDs = this.entity?.ID ? this.rememberedBreakpoints.Load(this.entity.ID) : [];
+    }
+
+    /** A step's "Remember Breakpoint for Future Runs" was toggled in the debugger. */
+    public OnRememberBreakpointToggled(event: { StepID: string; Remember: boolean }): void {
+        if (!this.entity?.ID) return;
+        this.RememberedBreakpointStepIDs = this.rememberedBreakpoints.Toggle(this.entity.ID, event.StepID, event.Remember);
+        this.cdr.detectChanges();
+    }
+
+    /**
+     * The submit-time debug request: start paused when asked, and start with the remembered breakpoints on a
+     * Debug run. A normal run carries neither, so remembered breakpoints never stop a run nobody is debugging.
+     */
+    public BuildWorkflowDebugRequest(): { paused?: boolean; breakpointStepIDs?: string[] } | undefined {
+        if (!this.startWorkflowPaused) return undefined;
+        return this.RememberedBreakpointStepIDs.length > 0
+            ? { paused: true, breakpointStepIDs: [...this.RememberedBreakpointStepIDs] }
+            : { paused: true };
+    }
     private workflowAttachTimer: ReturnType<typeof setInterval> | null = null;
 
     /** [chat, sidebar] percentages. Restored from `MJ: User Settings`. */
@@ -1012,6 +1047,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         }
         
         this.loadSavedConversations();
+        this.loadRememberedBreakpoints();
         this.subscribeToEvents();
         this.ResetHarness();
         
@@ -1048,6 +1084,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 this.Mode = 'agent';
                 this.loadSavedConversations();
             }
+            this.loadRememberedBreakpoints();
         }
         
         if (changes['isVisible']) {
@@ -2132,7 +2169,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 lastRunId: this.lastAgentRunId || undefined,
                 autoPopulateLastRunPayload: this.lastAgentRunId ? true : false,
                 configurationId: this.AgentConfigurationId || undefined,
-                taskGraphDebug: this.startWorkflowPaused ? { paused: true } : undefined,
+                taskGraphDebug: this.BuildWorkflowDebugRequest(),
             });
 
             // Stop elapsed time counter
@@ -2643,12 +2680,16 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     private loadSavedConversations() {
         try {
             const storageKey = this.getStorageKey();
-            const saved = localStorage.getItem(storageKey);
-            
+            if (!storageKey) {
+                this.SavedConversations = [];
+                return;
+            }
+            const saved = UserInfoEngine.Instance.GetSetting(storageKey);
+
             if (saved) {
                 const parsedData = JSON.parse(saved);
                 this.SavedConversations = parsedData || [];
-                
+
                 // Convert date strings back to Date objects
                 this.SavedConversations.forEach(conv => {
                     conv.createdAt = new Date(conv.createdAt);
@@ -2665,29 +2706,29 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = [];
         }
     }
-    
+
     /**
-     * Gets the storage key for saved conversations based on entity type and ID
+     * Gets the UserInfoEngine setting key for saved conversations based on entity type and ID
      */
     private getStorageKey(): string {
         if (!this.entity) {
             return '';
         }
-        
+
         const entityType = this.Mode === 'agent' ? 'agent' : 'prompt';
         const entityId = this.entity.ID || 'unknown';
-        return `mj_test_harness_${entityType}_${entityId}_conversations`;
+        return `mj.aiTestHarness.${entityType}.${entityId}.conversations.v1`;
     }
 
     /**
-     * Saves the current conversation to localStorage with user-provided name.
+     * Saves the current conversation to UserInfoEngine with user-provided name.
      * Handles both creating new conversations and updating existing ones.
      * Automatically limits storage to 50 conversations to prevent excessive memory usage.
-     * 
+     *
      * @example
      * ```typescript
      * // User clicks save button
-     * this.saveConversation(); // Prompts for name and saves
+     * this.SaveConversation(); // Prompts for name and saves
      * ```
      */
     public SaveConversation() {
@@ -2791,7 +2832,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             this.SavedConversations = this.SavedConversations.slice(0, 50);
         }
 
-        // Save to localStorage
+        // Save via UserInfoEngine
         this.saveConversationsToStorage();
         
         MJNotificationService.Instance.CreateSimpleNotification(
@@ -2827,12 +2868,15 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
     // Removed debug methods - no longer needed with ngModel binding
     
     /**
-     * Saves conversations to localStorage
+     * Saves conversations to UserInfoEngine
      */
     private saveConversationsToStorage() {
         try {
             const storageKey = this.getStorageKey();
-            localStorage.setItem(storageKey, JSON.stringify(this.SavedConversations));
+            if (!storageKey) {
+                return;
+            }
+            UserInfoEngine.Instance.SetSettingDebounced(storageKey, JSON.stringify(this.SavedConversations));
         } catch (error) {
             // Error saving conversations
             throw error;
@@ -2858,7 +2902,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
                 }
                 this.SavedConversations[index].updatedAt = new Date();
                 
-                // Save to localStorage
+                // Persist via UserInfoEngine
                 try {
                     this.saveConversationsToStorage();
                 } catch (error) {
@@ -3630,15 +3674,24 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
         
         // Links
-        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" class="markdown-link">$1</a>');
+        // SECURITY: this HTML goes through bypassSecurityTrustHtml, so the URL must be scheme-checked
+        // here — a model response containing [x](javascript:...) would otherwise be click-to-XSS.
+        // Only http:, https: and mailto: become anchors; anything else renders as plain text.
+        html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_fullMatch: string, text: string, url: string) => {
+            try {
+                const scheme = new URL(url, 'https://placeholder.invalid').protocol;
+                if (scheme === 'http:' || scheme === 'https:' || scheme === 'mailto:') {
+                    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="markdown-link">${text}</a>`;
+                }
+            } catch {
+                // Unparseable URL — fall through to plain text
+            }
+            return text;
+        });
         
-        // Unordered lists
-        html = html.replace(/^[*-+] (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ul class="markdown-list">$1</ul>');
-        
-        // Numbered lists
-        html = html.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ol class="markdown-list">$1</ol>');
+        // Unordered and ordered lists (linear-time line scan avoids polynomial regex backtracking)
+        html = this.wrapMarkdownListLines(html, /^[-*+] (.+)$/, 'ul');
+        html = this.wrapMarkdownListLines(html, /^\d+\. (.+)$/, 'ol');
         
         // Paragraphs and line breaks - improved handling
         html = html.replace(/\n\s*\n/g, '</p><p class="markdown-paragraph">');
@@ -3649,6 +3702,31 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/<p class="markdown-paragraph"><\/p>/g, '');
         
         return this.sanitizer.bypassSecurityTrustHtml(`<div class="markdown-content">${html}</div>`);
+    }
+
+    private wrapMarkdownListLines(input: string, lineRegex: RegExp, listTag: 'ul' | 'ol'): string {
+        const lines = input.split('\n');
+        const out: string[] = [];
+        let listBuffer: string[] = [];
+
+        const flushList = (): void => {
+            if (listBuffer.length > 0) {
+                out.push(`<${listTag} class="markdown-list">${listBuffer.join('')}</${listTag}>`);
+                listBuffer = [];
+            }
+        };
+
+        for (const line of lines) {
+            const match = lineRegex.exec(line);
+            if (match) {
+                listBuffer.push(`<li>${match[1]}</li>`);
+            } else {
+                flushList();
+                out.push(line);
+            }
+        }
+        flushList();
+        return out.join('\n');
     }
 
     /** @deprecated Use {@link RenderMarkdown}. */

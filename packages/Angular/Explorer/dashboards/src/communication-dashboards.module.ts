@@ -4,7 +4,7 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
-import { MJButtonDirective, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageSearchComponent, MJFilterChipComponent, MJFilterPopoverComponent, MJFilterPanelComponent, MJRefreshButtonComponent, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageSearchComponent, MJFilterChipComponent, MJFilterPopoverComponent, MJFilterPanelComponent, MJRefreshButtonComponent, MJEmptyStateComponent, MJLeftNavComponent, MJLeftNavContentComponent } from '@memberjunction/ng-ui-components';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 
 // Communication Components
@@ -15,10 +15,18 @@ import { CommunicationProvidersResourceComponent } from './Communication/communi
 import { CommunicationRunsResourceComponent } from './Communication/communication-runs-resource.component';
 import { CommunicationTemplatesResourceComponent } from './Communication/communication-templates-resource.component';
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
+import { CommunicationsAdminDashboardComponent } from './Communication/compliance/communications-admin-dashboard.component';
+import { CommunicationComplianceAdminResourceComponent } from './Communication/compliance/communication-compliance-admin-resource.component';
+import { CommsGateSimulatorTabComponent } from './Communication/compliance/comms-gate-simulator-tab.component';
+import { CommsSendersPermissionsTabComponent } from './Communication/compliance/comms-senders-permissions-tab.component';
+import { CommsRegimesJurisdictionsTabComponent } from './Communication/compliance/comms-regimes-jurisdictions-tab.component';
+import { CommsEndpointsSuppressionsTabComponent } from './Communication/compliance/comms-endpoints-suppressions-tab.component';
+import { CommsPoliciesPrincipalsTabComponent } from './Communication/compliance/comms-policies-principals-tab.component';
+import { CommsSendingDomainsTabComponent } from './Communication/compliance/comms-sending-domains-tab.component';
 
 /**
  * CommunicationDashboardsModule — Communication feature area: dashboard,
- * monitor, logs, providers, runs, and templates.
+ * monitor, logs, providers, runs, templates, and V2 Compliance Admin.
  */
 @NgModule({
   declarations: [
@@ -28,7 +36,9 @@ import { CommunicationsNewMessageResource } from './Communication/communication-
     CommunicationProvidersResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
-    CommunicationsNewMessageResource
+    CommunicationsNewMessageResource,
+    CommunicationsAdminDashboardComponent,
+    CommunicationComplianceAdminResourceComponent
   ],
   imports: [
     CommonModule,
@@ -47,7 +57,15 @@ import { CommunicationsNewMessageResource } from './Communication/communication-
     MJFilterChipComponent,
     MJFilterPopoverComponent,
     MJFilterPanelComponent,
-    MJRefreshButtonComponent
+    MJRefreshButtonComponent,
+    MJLeftNavComponent,
+    MJLeftNavContentComponent,
+    CommsGateSimulatorTabComponent,
+    CommsSendersPermissionsTabComponent,
+    CommsRegimesJurisdictionsTabComponent,
+    CommsEndpointsSuppressionsTabComponent,
+    CommsPoliciesPrincipalsTabComponent,
+    CommsSendingDomainsTabComponent
   ],
   exports: [
     CommunicationDashboardComponent,
@@ -56,7 +74,9 @@ import { CommunicationsNewMessageResource } from './Communication/communication-
     CommunicationProvidersResourceComponent,
     CommunicationRunsResourceComponent,
     CommunicationTemplatesResourceComponent,
-    CommunicationsNewMessageResource
+    CommunicationsNewMessageResource,
+    CommunicationsAdminDashboardComponent,
+    CommunicationComplianceAdminResourceComponent
   ]
 })
 export class CommunicationDashboardsModule { }

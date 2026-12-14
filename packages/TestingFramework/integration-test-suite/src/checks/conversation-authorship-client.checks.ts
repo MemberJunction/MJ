@@ -1,5 +1,5 @@
 /**
- * conversation-authorship-client.checks.ts — the 'conversation-authorship-client' bundle (CA1–CA12, client
+ * conversation-authorship-client.checks.ts — the 'conversation-authorship-client' bundle (CA1–CA13, client
  * transport, needs MJAPI): who a conversation message is from, enforced by the server and proven over the GraphQL
  * wire as two real users.
  *
@@ -42,8 +42,8 @@
  *        (claiming to be the owner message's author, or claiming it is an agent reply): MJAPI decides from the stored
  *        row, refuses, and the row does not move.
  *   CA8: the grantee cannot fill a conversation message's field from a transaction variable: a transaction group
- *        whose second item takes a value from the first is refused, nothing is written, and the pin the first item
- *        asked for does not land.
+ *        that creates a conversation and a message whose `ConversationID` takes the new conversation's ID is
+ *        refused by the message's rule, and nothing is written.
  *   CA9: a person's role cannot dodge the rules by its spelling: the grantee posting with `Role='user'` (lower case)
  *        and the owner's UserID is refused as posting as someone else, and no row exists.
  *   CA10: the grantee cannot move the owner's message into a conversation the grantee owns (where the owner's rules
@@ -53,6 +53,8 @@
  *   CA12: the grantee's agent turn still gets a reply, written by the server: the agent-turn mutation names the
  *        grantee's message, its acknowledgement names the reply row the server created, the server settles it, and
  *        the grantee cannot rewrite it. With no model keys the run itself fails fast; the check is about who writes.
+ *   CA13: the owner cannot hand the conversation to the grantee: a save with the grantee's `UserID` is refused, the
+ *        conversation keeps its owner, and the owner's message with no `UserID` still reads as the owner's (#5623).
  *
  * CA1–CA6 and CA10 save with entity objects from the acting user's own connection and assert both the
  * `Save()`/`Delete()` result and `LatestResult.CompleteMessage`. CA7–CA9 bypass the entity layer and send raw GraphQL,
@@ -106,7 +108,8 @@ const REFUSAL = {
     NoAccess: 'You do not have access to this conversation.',
     MovedConversation: 'A message cannot be moved to another conversation or fork.',
     TransactionVariable: 'A conversation message cannot take its values from a transaction variable.',
-    ServerWritesReplies: "Only the server writes an agent's reply."
+    ServerWritesReplies: "Only the server writes an agent's reply.",
+    OwnerUnchangeable: "A conversation's owner cannot be changed."
 } as const;
 
 /** How long CA12 waits for the server to settle the reply row it created (the run ends fast with no model to call). */
@@ -852,40 +855,52 @@ async function checkCa7ForgedOldValuesCannotClaimAuthorship(ctx: IntegrationChec
 /**
  * CA8 — a person's conversation message cannot take a field's value from a transaction variable. A 'Use' variable
  * sets its field at Submit(), after every write check has passed, so a message could be checked with one author and
- * saved with another. Shape (the simplest the resolver accepts that puts a 'Use' on a conversation message), built
- * the way GraphQLTransactionGroup builds it (`GetDataObjectJSON()` of client entities):
- *   item 0: Update of Setup's owner message, pinning it (`IsPinned`), which the grantee may do; it 'Define's the
- *           variable from its `ConversationID`;
+ * saved with another. Shape (one MJAPI's resolver accepts, so the message's own rule must refuse it), built the way
+ * GraphQLTransactionGroup builds it (`GetDataObjectJSON()` of client entities):
+ *   item 0: Create of a conversation owned by the grantee; it 'Define's the variable from its `ID`;
  *   item 1: Create of the grantee's own message (no UserID), which CA2 shows is otherwise allowed; it 'Use's the
  *           variable on its `ConversationID`.
- * The value the variable would carry is harmless (the same conversation); the point is that any 'Use' is refused.
- * Expect the group to fail with the variable refusal, no row for item 1, and Setup's message unpinned and unchanged
- * (nothing in a refused group is submitted). Depends on Setup's owner message.
+ * Expect the group to fail with the message rule's variable refusal, and nothing written: no conversation, and no
+ * row for item 1 in any conversation (nothing in a refused group is submitted). Uses only Setup's conversation and
+ * grant.
  */
 async function checkCa8TransactionVariableCannotFillAMessage(ctx: IntegrationCheckContext): Promise<void> {
     const fx = readyFixture('CA8');
-    const before = await readOwnerMessage(ctx, fx, 'CA8');
-    Assert(!before.IsPinned, "CA8 precondition: Setup's owner message must start unpinned, or the pin proves nothing");
-
-    const pin = await loadMessage(fx.Grantee, fx.OwnerMessageID);
-    pin.IsPinned = true;
+    const conversationName = `IT115 CA8 conversation ${fx.RunTag} ${MARKER}`;
+    const conversation = await fx.Grantee.Provider.GetEntityObject<MJConversationEntity>(CONVERSATIONS_ENTITY, fx.Grantee.Provider.CurrentUser);
+    conversation.NewRecord();
+    conversation.UserID = fx.Grantee.UserID;
+    conversation.Name = conversationName;
     const text = `${fx.RunTag} CA8: the grantee's message filled from a transaction variable ${MARKER}`;
     const post = await draftMessage(fx.Grantee, fx.ConversationID, text);
     const outcome = await sendTransactionGroup(fx.Grantee, {
         Items: [
-            { EntityName: DETAILS_ENTITY, EntityObjectJSON: await pin.GetDataObjectJSON(), OperationType: 'Update' },
+            { EntityName: CONVERSATIONS_ENTITY, EntityObjectJSON: await conversation.GetDataObjectJSON(), OperationType: 'Create' },
             { EntityName: DETAILS_ENTITY, EntityObjectJSON: await post.GetDataObjectJSON(), OperationType: 'Create' }
         ],
         Variables: [
-            { Name: 'SharedConversationID', ItemIndex: 0, FieldName: 'ConversationID', Type: 'Define' },
-            { Name: 'SharedConversationID', ItemIndex: 1, FieldName: 'ConversationID', Type: 'Use' }
+            { Name: 'NewConversationID', ItemIndex: 0, FieldName: 'ID', Type: 'Define' },
+            { Name: 'NewConversationID', ItemIndex: 1, FieldName: 'ConversationID', Type: 'Use' }
         ]
     });
+    const createdConversations = await conversationIdsNamed(ctx, conversationName);
+    fx.GranteeConversationIDs.push(...createdConversations);
     assertRefusedWith(outcome, REFUSAL.TransactionVariable,
         `CA8: ${fx.Grantee.Email} running a transaction group whose message takes its ConversationID from a variable`);
 
-    AssertEqual((await messagesWithText(ctx, fx, text)).length, 0, "CA8: rows carrying the refused group's new message");
-    await assertMessageUnchanged(ctx, before, "CA8: the owner's message after the refused group (its pin must not land)");
+    AssertEqual(createdConversations.length, 0, "CA8: conversations created by the refused group");
+    AssertEqual((await readMessages(ctx, `Message = '${EscapeSQLString(text)}'`)).length, 0,
+        "CA8: rows carrying the refused group's new message, in any conversation");
+}
+
+/** The IDs of the conversations with this exact name, read as the check's own user. */
+async function conversationIdsNamed(ctx: IntegrationCheckContext, name: string): Promise<string[]> {
+    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string }>(
+        { EntityName: CONVERSATIONS_ENTITY, ExtraFilter: `Name = '${EscapeSQLString(name)}'`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+        ctx.User
+    );
+    Assert(res.Success, `reading ${CONVERSATIONS_ENTITY} named '${name}' failed: ${res.ErrorMessage}`);
+    return res.Results.map((r) => r.ID);
 }
 
 /** CA9 — `Role='user'` (lower case) is still a person's message: posting it as the owner is refused. Uses only Setup's conversation and grant. */
@@ -1035,6 +1050,36 @@ async function checkCa12AgentTurnGetsAServerWrittenReply(ctx: IntegrationCheckCo
     console.log(`      → reply ${created!.ID} created by the server before the ack, settled ${settled.Status}, and not rewritable by the grantee`);
 }
 
+/**
+ * CA13 — the owner cannot hand the conversation to the grantee (#5623). Uses only Setup's conversation and owner
+ * message; a passing run leaves both untouched.
+ */
+async function checkCa13OwnerCannotChangeOwner(ctx: IntegrationCheckContext): Promise<void> {
+    const fx = readyFixture('CA13');
+    const before = await readOwnerMessage(ctx, fx, 'CA13');
+
+    const conversation = await fx.Owner.Provider.GetEntityObject<MJConversationEntity>(CONVERSATIONS_ENTITY, fx.Owner.Provider.CurrentUser);
+    Assert(await conversation.Load(fx.ConversationID), `CA13: ${fx.Owner.Email} could not load their conversation ${fx.ConversationID}`);
+    conversation.UserID = fx.Grantee.UserID;
+    let outcome: WriteOutcome;
+    try {
+        const done = await conversation.Save();
+        outcome = { Done: done, Message: conversation.LatestResult?.CompleteMessage ?? '' };
+    } catch (e) {
+        outcome = { Done: false, Message: errorText(e) };
+    }
+    assertRefusedWith(outcome, REFUSAL.OwnerUnchangeable, `CA13: ${fx.Owner.Email} handing the conversation to ${fx.Grantee.Email}`);
+
+    const stored = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJConversationEntity, 'ID' | 'UserID'>>(
+        { EntityName: CONVERSATIONS_ENTITY, ExtraFilter: `ID = '${fx.ConversationID}'`, Fields: ['ID', 'UserID'], ResultType: 'simple', BypassCache: true },
+        ctx.User
+    );
+    Assert(stored.Success && stored.Results.length === 1, `CA13: reading conversation ${fx.ConversationID} failed: ${stored.ErrorMessage}`);
+    Assert(sameUser(stored.Results[0].UserID, fx.Owner.UserID),
+        `CA13: the conversation's owner is now ${stored.Results[0].UserID}, expected ${fx.Owner.UserID}`);
+    await assertMessageUnchanged(ctx, before, "CA13: the owner's message after the refused owner change");
+}
+
 export const ConversationAuthorshipClientChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.CA1`,
@@ -1107,6 +1152,12 @@ export const ConversationAuthorshipClientChecks: NamedCheck[] = [
         Name: "CA12: the grantee's agent turn gets a reply the server creates (named in the ack) and settles, and the grantee cannot rewrite it",
         RequiresMutation: true,
         Fn: checkCa12AgentTurnGetsAServerWrittenReply
+    },
+    {
+        Id: `${BUNDLE}.CA13`,
+        Name: "CA13: the owner handing the conversation to the grantee is refused; the owner and the owner's message stay as they were",
+        RequiresMutation: true,
+        Fn: checkCa13OwnerCannotChangeOwner
     }
 ];
 

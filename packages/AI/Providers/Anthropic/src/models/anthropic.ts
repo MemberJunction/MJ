@@ -3,7 +3,7 @@ import { ContentBlock, MessageCreateParams, MessageParam, RedactedThinkingBlockP
 import { BaseLLM, ChatMessage, ChatMessageRole, ChatMessageContent, ChatMessageContentBlock, ChatParams, ChatResult, ClassifyParams, ClassifyResult,
     GetSystemPromptFromChatParams, GetUserMessageFromChatParams, SummarizeParams,
     SummarizeResult, ModelUsage, ErrorAnalyzer, parseBase64DataUrl, FileCapabilities,
-    ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS } from "@memberjunction/ai";
+    ChatToolCall, ChatReasoningBlock, CHAT_FINISH_REASON_TOOL_CALLS, NormalizeFinishReason } from "@memberjunction/ai";
 import { RegisterClass, ToJSONSafe } from "@memberjunction/global";
 import { BuildAnthropicThinking, ResolveSamplingParams, UsesAdaptiveThinking, type AnthropicThinkingRequest } from "./thinking-config";
 
@@ -68,6 +68,8 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: number;
         cacheReadTokens: number;
         cacheWriteTokens: number;
+        /** The `stop_reason` from the stream's `message_delta` event, when one arrived. */
+        stopReason: string | null;
     } = {
         accumulatedThinking: '',
         inThinkingBlock: false,
@@ -76,12 +78,21 @@ export class AnthropicLLM extends BaseLLM {
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
-        cacheWriteTokens: 0
+        cacheWriteTokens: 0,
+        stopReason: null
     };
 
     constructor(apiKey: string) {
         super(apiKey);
-        this._anthropic = new Anthropic({apiKey});
+        const customFetch = this.CustomFetch;
+        const anthropicFetch: NonNullable<ConstructorParameters<typeof Anthropic>[0]['fetch']> | undefined =
+            customFetch
+                ? (url, init) => customFetch(url, init)
+                : undefined;
+        this._anthropic = new Anthropic({
+            apiKey,
+            ...(anthropicFetch ? { fetch: anthropicFetch } : {}),
+        });
     }
 
     /**
@@ -933,9 +944,13 @@ export class AnthropicLLM extends BaseLLM {
             // captured.)
             const cacheReadTokens = result.usage.cache_read_input_tokens ?? 0;
             const cacheWriteTokens = result.usage.cache_creation_input_tokens ?? 0;
-            const usage = new ModelUsage(result.usage.input_tokens, result.usage.output_tokens);
-            usage.cacheReadTokens = cacheReadTokens;
-            usage.cacheWriteTokens = cacheWriteTokens;
+            const usage = this.BuildNormalizedModelUsage({
+                rawPromptTokens: result.usage.input_tokens,
+                completionTokens: result.usage.output_tokens,
+                cacheReadTokens,
+                cacheWriteTokens,
+                promptTokensAlreadyExcludesCache: true,
+            });
 
             // Normalize any native tool calls the model made. A turn can carry BOTH text and tool
             // calls, so this never displaces `content`.
@@ -952,10 +967,7 @@ export class AnthropicLLM extends BaseLLM {
                                 toolCalls: toolCalls,
                                 ...(reasoning ? { reasoning } : {})
                             },
-                            // Only the tool-call case gets a normalized reason; everything else keeps
-                            // this driver's long-standing "completed" so existing consumers are
-                            // untouched.
-                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : "completed",
+                            finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : NormalizeFinishReason(result.stop_reason),
                             index: 0
                         }
                     ],
@@ -1038,7 +1050,8 @@ export class AnthropicLLM extends BaseLLM {
             inputTokens: 0,
             outputTokens: 0,
             cacheReadTokens: 0,
-            cacheWriteTokens: 0
+            cacheWriteTokens: 0,
+            stopReason: null
         };
     }
 
@@ -1159,6 +1172,9 @@ export class AnthropicLLM extends BaseLLM {
         }
         if (chunk && chunk.type === 'message_delta' && chunk.usage?.output_tokens != null) {
             this._streamingState.outputTokens = chunk.usage.output_tokens;
+        }
+        if (chunk && chunk.type === 'message_delta' && typeof chunk.delta?.stop_reason === 'string') {
+            this._streamingState.stopReason = chunk.delta.stop_reason;
         }
 
         // Check for thinking_delta event (Anthropic specific)
@@ -1306,9 +1322,13 @@ export class AnthropicLLM extends BaseLLM {
         const thinkingContent = this._streamingState.accumulatedThinking.trim();
 
         // promptTokens stays "uncached input only"; cache buckets are disjoint (see ModelUsage).
-        const modelUsage = new ModelUsage(promptTokens, completionTokens);
-        modelUsage.cacheReadTokens = cacheReadTokens;
-        modelUsage.cacheWriteTokens = cacheWriteTokens;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            promptTokensAlreadyExcludesCache: true,
+        });
 
         // Set all properties
         result.data = {
@@ -1318,7 +1338,7 @@ export class AnthropicLLM extends BaseLLM {
                     content: content,
                     thinking: thinkingContent || undefined
                 },
-                finish_reason: 'stop',
+                finish_reason: NormalizeFinishReason(this._streamingState.stopReason),
                 index: 0
             }],
             usage: modelUsage

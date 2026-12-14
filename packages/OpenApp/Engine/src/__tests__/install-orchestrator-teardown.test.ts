@@ -56,6 +56,8 @@ vi.mock('../install/config-manager.js', () => ({
     AddServerDynamicPackages: vi.fn(),
     RemoveServerDynamicPackages: vi.fn(),
     PruneDynamicPackagesNotInManifest: vi.fn(() => ({ Success: true })),
+    AddPublicPages: vi.fn(() => ({ Success: true })),
+    CheckPublicPageSlugConflicts: vi.fn(() => ({ Success: true })),
     ToggleServerDynamicPackages: vi.fn(),
     AddEntityPackageMapping: vi.fn(),
     RemoveEntityPackageMapping: vi.fn(),
@@ -168,7 +170,12 @@ describe('RemoveApp — migrations-model teardown (HandleTeardown)', () => {
         );
         // ${mjSchema} resolved to the core schema default (__mj) and executed via the provider.
         expect(executeSQL).toHaveBeenCalledTimes(1);
-        expect(executeSQL).toHaveBeenCalledWith("DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';");
+        expect(executeSQL).toHaveBeenCalledWith(
+            "DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';",
+            undefined,
+            expect.objectContaining({ isMutation: true }),
+            expect.anything(),
+        );
     });
 
     it('reads the -pg teardown dir on PostgreSQL', async () => {

@@ -95,6 +95,38 @@ export interface TaskListChanges {
 }
 
 /**
+ * Describes changes to the structured key-value working data stored in the scratchpad.
+ *
+ * Unlike `payloadChangeRequest` (which writes deliverables/contracts and can trigger artifact
+ * creation), `scratchpad.data` holds private, run-scoped intermediate lists, IDs, and
+ * loop accumulators that persist across turns and are readable via `scratchpad.<key>`.
+ *
+ * @example
+ * ```typescript
+ * const dataChanges: ScratchpadDataChanges = {
+ *     set: { dmChannels: ['ch1', 'ch2'], processedCount: 2 },
+ *     remove: ['staleCursor']
+ * };
+ * ```
+ */
+export interface ScratchpadDataChanges {
+    /**
+     * Merge/set top-level keys in scratchpad data (adds new keys or overwrites existing keys by name).
+     */
+    set?: Record<string, unknown>;
+
+    /**
+     * Replace the entire scratchpad data object. Applied before `set` and `remove` if combined.
+     */
+    replace?: Record<string, unknown>;
+
+    /**
+     * Delete top-level keys from scratchpad data.
+     */
+    remove?: string[];
+}
+
+/**
  * The agent's private working memory — not shared with parent or sub-agents.
  *
  * Processed inline on the same turn as other response fields (zero turn cost).
@@ -113,6 +145,9 @@ export interface TaskListChanges {
  *                 { id: "t1", title: "Analyze sales data", status: "in_progress" },
  *                 { id: "t2", title: "Analyze marketing data", status: "pending" }
  *             ]
+ *         },
+ *         data: {
+ *             set: { dmChannels: ["ch1", "ch2"] }
  *         }
  *     }
  * }
@@ -132,11 +167,17 @@ export interface AgentScratchpad {
      * Maximum task count is configurable via AgentTypePromptParams (default: 50).
      */
     taskList?: TaskListChanges;
+
+    /**
+     * Structured key-value working data (`set`, `replace`, `remove`) for intermediate
+     * IDs, lists, and loop accumulators referenced as `scratchpad.<key>`.
+     */
+    data?: ScratchpadDataChanges;
 }
 
 /**
  * Snapshot of scratchpad state for persistence in step InputData/OutputData.
- * This is the serialized form — notes as a string, tasks as a flat array.
+ * This is the serialized form — notes as a string, tasks as a flat array, plus optional structured data.
  */
 export interface ScratchpadSnapshot {
     /**
@@ -148,4 +189,9 @@ export interface ScratchpadSnapshot {
      * Current task list as a flat array.
      */
     tasks: AgentTask[];
+
+    /**
+     * Current structured key-value working data, omitted when empty.
+     */
+    data?: Record<string, unknown>;
 }

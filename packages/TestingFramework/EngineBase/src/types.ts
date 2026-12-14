@@ -144,6 +144,13 @@ export interface TestRunOptions {
    * If undefined, the test's own RepeatCount is used.
    */
   repeatCountOverride?: number;
+
+  /**
+   * Additional context properties merged into `TestRun.RunContextDetails` and
+   * `TestSuiteRun.RunContextDetails` (for example, `MachineProfileKey` and `MachineProfile`
+   * captured during `mj test benchmark`).
+   */
+  RunContextExtras?: Record<string, unknown>;
 }
 
 /**
@@ -649,6 +656,16 @@ export interface RunContextDetails {
    * Pull request number (if applicable)
    */
   prNumber?: string;
+
+  /**
+   * Deterministic machine capability fingerprint key (e.g. `darwin-arm64-apple-m5-16c-sqlserver22-local`).
+   */
+  MachineProfileKey?: string;
+
+  /**
+   * Full machine capability & calibration fingerprint captured for benchmark runs.
+   */
+  MachineProfile?: Record<string, unknown>;
 
   /**
    * Additional custom properties for extensibility

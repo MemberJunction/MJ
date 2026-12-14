@@ -2,13 +2,14 @@
 interface LoopBodyActionStep {
     id?: string;  // Optional handle for referencing outputs from later steps in the same iteration (`steps.<id>.*`).
     name: string;  // Action name (canonical MJ Action name or sanitized native tool name).
-    params: Record<string, unknown>;  // Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `static:*`, or...
+    params: Record<string, unknown>;  // Parameters passed to the action (`item.field`, `steps.<id>.field`, `payload.*`, `scratchpad.*`,...
     condition?: string;  // Optional boolean expression evaluated before this step runs; falsy skips the step cleanly.
-    outputMapping?: string;  // Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}` or `"target[]"`) folding...
+    outputMapping?: string;  // Optional JSON mapping string (`{"ActionOutputField": "payloadPath"}`, `"scratchpad.<key>"`, or...
 }
 
 interface ForEachOperation {
-    collectionPath: string;  // Path in payload to array to iterate over
+    collectionPath: string;  // Path to array to iterate over (`payload.<path>`, `scratchpad.<key>`, `scratchpad.data.<key>`, or...
+    items?: unknown[];  // Inline array of items to iterate over directly when `collectionPath` is `''`.
     itemVariable?: string;  // Variable name for current item (default: "item")
     indexVariable?: string;  // Variable name for loop index (default: "index")
     maxIterations?: number;  // Maximum iterations. `undefined` takes the default (1000); any other value is the limit,
@@ -33,5 +34,19 @@ interface ForEachOperation {
         templateParameters?: Record<string, string>;  // Values bound into the prompt's template, alongside the loop's own item and index.
         outputMapping?: string;  // JSON mapping from the prompt's response into the payload, per iteration.
     };  // Execute a prompt per iteration.
+    enqueue?: ForEachEnqueueOperation;  // Enqueue work items onto a WorkQueue topic for bounded parallel fan-out instead of executing
+}
+
+interface ForEachEnqueueOperation {
+    topic?: string;  // Destination WorkQueue topic name (defaults to `Limits.TaskGraphQueue.DefaultEnqueueTopicName`).
+    handlerKey?: string;  // Optional registered `BaseWorkHandler` key for consumer execution.
+    actionName?: string;  // Optional MemberJunction Action name run by the default queue item worker per item.
+    subAgentName?: string;  // Optional MemberJunction Sub-Agent name run by the default queue item worker per item.
+    payloadTemplate?: Record<string, unknown>;  // Static or expression payload merged into each published queue item.
+    correlationKey?: string;  // Optional correlation key prefix/path; defaults to deterministic `<graphRunId>:<stepInvocationId>`.
+    publishConcurrency?: number;  // Bounded concurrent WorkQueue publish operations (clamped by...
+    maxActiveRunners?: number;  // Bounded concurrent active isolated runners on the host (clamped by...
+    maxRetries?: number;  // Maximum delivery/retry attempts per queued item (clamped by...
+    expiresInHours?: number;  // Deadline in hours while waiting for fan-out items to finish.
 }
 ```

@@ -28,7 +28,7 @@ import {
   type VideoBadgeVariant,
 } from '@memberjunction/ng-artifacts';
 import { ArtifactPermissionService } from '@memberjunction/ng-conversations';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { VideoCaptionMode, VideoProductionStatus } from '@memberjunction/video-studio-core';
 import { VSCopilotPanelComponent } from '../components/vs-copilot-panel.component';
@@ -108,6 +108,8 @@ export class VideoStudioProductionsResourceComponent
   extends BaseResourceComponent
   implements OnInit, OnDestroy
 {
+  private static readonly PREFS_SETTING = 'mj.videoStudio.productions.prefs.v1';
+
   public IsLoading = false;
   public LoadError: string | null = null;
 
@@ -170,6 +172,7 @@ export class VideoStudioProductionsResourceComponent
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
     this.slideInStateSub = this.SlideInState.State$.subscribe(() => {
       this.CopilotAppContext = this.buildCopilotAppContext();
       this.cdr.markForCheck();
@@ -179,6 +182,7 @@ export class VideoStudioProductionsResourceComponent
   }
 
   override ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(VideoStudioProductionsResourceComponent.PREFS_SETTING);
     this.slideInStateSub?.unsubscribe();
     this.slideInStateSub = null;
     super.ngOnDestroy();
@@ -282,37 +286,67 @@ export class VideoStudioProductionsResourceComponent
         const quotedIds = artifacts
           .map((a) => `'${EscapeSQLString(a.ID)}'`)
           .join(', ');
-        const latestVersionsSubquery = `SELECT v.ID FROM [__mj].[vwArtifactVersions] v INNER JOIN (SELECT ArtifactID, MAX(VersionNumber) AS MaxVer FROM [__mj].[vwArtifactVersions] WHERE ArtifactID IN (${quotedIds}) GROUP BY ArtifactID) latest ON v.ArtifactID = latest.ArtifactID AND v.VersionNumber = latest.MaxVer`;
-        const [versionsResult, attributesResult, companiesResult] = await rv.RunViews([
-          {
-            EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID IN (${latestVersionsSubquery})`,
-            Fields: ['ID', 'ArtifactID', 'VersionNumber'],
-            ResultType: 'simple',
-          },
-          {
-            EntityName: 'MJ: Artifact Version Attributes',
-            ExtraFilter: `ArtifactVersionID IN (${latestVersionsSubquery})`,
-            Fields: ['ArtifactVersionID', 'Name', 'Value'],
-            ResultType: 'simple',
-          },
+        const versionsResult = await rv.RunView<SimpleArtifactVersionRow>({
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: `ArtifactID IN (${quotedIds})`,
+          OrderBy: 'ArtifactID ASC, VersionNumber DESC',
+          Fields: ['ID', 'ArtifactID', 'VersionNumber'],
+          ResultType: 'simple',
+        });
+        if (!versionsResult?.Success) {
+          throw new Error(versionsResult?.ErrorMessage || 'Failed to load artifact versions.');
+        }
+
+        const latestVersionIds: string[] = [];
+        for (const row of (versionsResult.Results ?? []) as SimpleArtifactVersionRow[]) {
+          if (row?.ID && row?.ArtifactID) {
+            const aKey = row.ArtifactID.toLowerCase();
+            const existing = versionByArtifactId.get(aKey);
+            if (!existing || row.VersionNumber > existing.VersionNumber) {
+              versionByArtifactId.set(aKey, row);
+            }
+          }
+        }
+        for (const latest of versionByArtifactId.values()) {
+          latestVersionIds.push(latest.ID);
+        }
+
+        const quotedLatestVersionIds = latestVersionIds
+          .map((id) => `'${EscapeSQLString(id)}'`)
+          .join(', ');
+        const [attributesResult, companiesResult] = await rv.RunViews([
+          ...(latestVersionIds.length > 0
+            ? [
+                {
+                  EntityName: 'MJ: Artifact Version Attributes',
+                  ExtraFilter: `ArtifactVersionID IN (${quotedLatestVersionIds})`,
+                  Fields: ['ArtifactVersionID', 'Name', 'Value'],
+                  ResultType: 'simple' as const,
+                },
+              ]
+            : []),
           {
             EntityName: 'MJ: Companies',
             Fields: ['ID', 'Name'],
-            ResultType: 'simple',
+            ResultType: 'simple' as const,
           },
         ]);
 
+        const effectiveAttrResult = latestVersionIds.length > 0
+          ? attributesResult
+          : { Success: true, Results: [], ErrorMessage: undefined as string | undefined };
+        const effectiveCompaniesResult = latestVersionIds.length > 0 ? companiesResult : attributesResult;
+
         if (
-          !versionsResult?.Success ||
-          !attributesResult?.Success ||
-          (companiesResult && !companiesResult.Success)
+          !effectiveAttrResult?.Success ||
+          (effectiveCompaniesResult && !effectiveCompaniesResult.Success)
         ) {
           const errMessage =
-            (!versionsResult?.Success ? versionsResult?.ErrorMessage : undefined) ||
-            (!attributesResult?.Success ? attributesResult?.ErrorMessage : undefined) ||
-            (companiesResult && !companiesResult.Success ? companiesResult.ErrorMessage : undefined) ||
-            'Failed to load version or attribute details.';
+            (!effectiveAttrResult?.Success ? effectiveAttrResult?.ErrorMessage : undefined) ||
+            (effectiveCompaniesResult && !effectiveCompaniesResult.Success
+              ? effectiveCompaniesResult.ErrorMessage
+              : undefined) ||
+            'Failed to load attribute or company details.';
           LogError(errMessage);
           this.LoadError = `Couldn't load production details: ${errMessage}`;
           this.AllProductions = [];
@@ -320,16 +354,8 @@ export class VideoStudioProductionsResourceComponent
           return;
         }
 
-        if (Array.isArray(versionsResult.Results)) {
-          for (const row of versionsResult.Results as SimpleArtifactVersionRow[]) {
-            if (row?.ID && row?.ArtifactID) {
-              versionByArtifactId.set(row.ArtifactID.toLowerCase(), row);
-            }
-          }
-        }
-
-        if (Array.isArray(attributesResult.Results)) {
-          for (const row of attributesResult.Results as SimpleArtifactVersionAttributeRow[]) {
+        if (Array.isArray(effectiveAttrResult.Results)) {
+          for (const row of effectiveAttrResult.Results as SimpleArtifactVersionAttributeRow[]) {
             if (!row?.ArtifactVersionID || !row.Name || row.Value == null) {
               continue;
             }
@@ -343,8 +369,8 @@ export class VideoStudioProductionsResourceComponent
           }
         }
 
-        if (companiesResult && Array.isArray(companiesResult.Results)) {
-          for (const row of companiesResult.Results as SimpleCompanyRow[]) {
+        if (effectiveCompaniesResult && Array.isArray(effectiveCompaniesResult.Results)) {
+          for (const row of effectiveCompaniesResult.Results as SimpleCompanyRow[]) {
             if (row?.ID && row?.Name) {
               this.companiesById.set(row.ID, row.Name);
             }
@@ -851,11 +877,29 @@ export class VideoStudioProductionsResourceComponent
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const escapedId = EscapeSQLString(trimmedId);
+      const versionsRes = await rv.RunView<{ ID?: string | null }>({
+        EntityName: 'MJ: Artifact Versions',
+        ExtraFilter: `ArtifactID = '${escapedId}'`,
+        Fields: ['ID'],
+        ResultType: 'simple',
+      });
+      const versionIds = Array.from(
+        new Set(
+          (versionsRes.Success && versionsRes.Results ? versionsRes.Results : [])
+            .map((v) => (v.ID ?? '').trim())
+            .filter((id) => id.length > 0),
+        ),
+      );
+      if (versionIds.length === 0) {
+        return null;
+      }
+
+      const quotedVersionIds = versionIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       const detailArtifactResult = await rv.RunView<{
         ConversationDetailID?: string | null;
       }>({
         EntityName: 'MJ: Conversation Detail Artifacts',
-        ExtraFilter: `ArtifactVersionID IN (SELECT ID FROM [__mj].[vwArtifactVersions] WHERE ArtifactID = '${escapedId}') AND Direction = 'Output'`,
+        ExtraFilter: `ArtifactVersionID IN (${quotedVersionIds}) AND Direction = 'Output'`,
         OrderBy: '__mj_CreatedAt DESC',
         Fields: ['ConversationDetailID'],
         MaxRows: 1,
@@ -1354,8 +1398,50 @@ export class VideoStudioProductionsResourceComponent
       this.AllProductions,
       this.currentFilterState(),
     );
+    WriteUserJsonSettingDebounced(VideoStudioProductionsResourceComponent.PREFS_SETTING, {
+      ArchetypeFilter: this.ArchetypeFilter,
+      StatusFilter: this.StatusFilter,
+      BrandKitFilter: this.BrandKitFilter,
+      CompanyFilter: this.CompanyFilter,
+    });
     this.syncAgentContext();
     this.cdr.markForCheck();
+  }
+
+  private loadPreferences(): void {
+    const prefs = ReadUserJsonSetting<{
+      ArchetypeFilter?: string;
+      StatusFilter?: string;
+      BrandKitFilter?: string;
+      CompanyFilter?: string;
+    }>(
+      VideoStudioProductionsResourceComponent.PREFS_SETTING,
+      {},
+      (obj) => {
+        return {
+          ...(typeof obj['ArchetypeFilter'] === 'string' ? { ArchetypeFilter: obj['ArchetypeFilter'] } : {}),
+          ...(typeof obj['StatusFilter'] === 'string' ? { StatusFilter: obj['StatusFilter'] } : {}),
+          ...(typeof obj['BrandKitFilter'] === 'string' ? { BrandKitFilter: obj['BrandKitFilter'] } : {}),
+          ...(typeof obj['CompanyFilter'] === 'string' ? { CompanyFilter: obj['CompanyFilter'] } : {}),
+        };
+      },
+    );
+    if (prefs.ArchetypeFilter) {
+      this.ArchetypeFilter = prefs.ArchetypeFilter;
+      this.FilterValues['archetype'] = prefs.ArchetypeFilter;
+    }
+    if (prefs.StatusFilter) {
+      this.StatusFilter = prefs.StatusFilter;
+      this.FilterValues['status'] = prefs.StatusFilter;
+    }
+    if (prefs.BrandKitFilter) {
+      this.BrandKitFilter = prefs.BrandKitFilter;
+      this.FilterValues['brandKitId'] = prefs.BrandKitFilter;
+    }
+    if (prefs.CompanyFilter) {
+      this.CompanyFilter = prefs.CompanyFilter;
+      this.FilterValues['companyId'] = prefs.CompanyFilter;
+    }
   }
 
   private buildProductionsContext(): Record<string, unknown> {

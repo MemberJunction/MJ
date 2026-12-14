@@ -1,0 +1,21 @@
+{
+  "fields": {
+    "Name": "Canon Metric Trigger",
+    "Description": "Sent to named recipients holding graph Read permission when an active Canon metric trigger crosses its threshold (Slice 4 / Decision Q7). Recipients without graph Read are skipped and recorded on the event.",
+    "DefaultInApp": true,
+    "DefaultEmail": false,
+    "DefaultSMS": false,
+    "AllowUserPreference": true,
+    "Icon": "fa-bell",
+    "Color": "#D97706",
+    "AutoExpireDays": 14,
+    "Priority": 10
+  },
+  "primaryKey": {
+    "ID": "91391951-34F0-4682-8257-51126816580F"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:04:36.991Z",
+    "checksum": "4c342ccd05b34d17f4eb27155712b418ef53fa907f037cc9af625e3b7a8df17c"
+  }
+}

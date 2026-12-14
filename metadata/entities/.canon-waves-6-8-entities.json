@@ -1,0 +1,132 @@
+[
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1 & Slice 3): GraphExtractionEvaluationRun is system-written graph-scoped evidence written directly inside server-only scopes; disable API create/update/delete and Record Changes tracking, and pin Description."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Extraction Evaluation Runs",
+      "Description": "Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.",
+      "AutoUpdateDescription": false,
+      "TrackRecordChanges": false,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Runs"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.868Z",
+      "checksum": "d2d694f9823ad1ceb00c91c97a6f43928110ae4ee7464d84207c467ad7de24b6"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1 & Slice 3): GraphExtractionEvaluationItem is system-written graph-scoped evidence written directly inside server-only scopes; disable API create/update/delete and Record Changes tracking, and pin Description."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Extraction Evaluation Items",
+      "Description": "Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.",
+      "AutoUpdateDescription": false,
+      "TrackRecordChanges": false,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Items"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.882Z",
+      "checksum": "7ed718e8f3a946ef6bc3de1a2019ea8f1797f01f550ab3fbd685b3fe300ce53c"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1 & Slice 3): GraphScorecardRun is system-written per-graph evidence written directly inside server-only scopes; disable API create/update/delete and Record Changes tracking, and pin Description."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Scorecard Runs",
+      "Description": "Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.",
+      "AutoUpdateDescription": false,
+      "TrackRecordChanges": false,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Runs"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.896Z",
+      "checksum": "14feaf3954be27270b7e6fcb942a760ef08a3462493649255540fbeec782cefc"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 & A57 (PR #7191 Findings S1 & S7 & Slice 3): GraphScorecardMeasure is system-written per-graph scorecard evidence written directly inside server-only scopes; disable API create/update/delete and Record Changes tracking, and pin Description."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Scorecard Measures",
+      "Description": "Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.",
+      "AutoUpdateDescription": false,
+      "TrackRecordChanges": false,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Measures"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.908Z",
+      "checksum": "cab7efd0ac20afad1ee5b8ce19809549ad842f7b14fa05df2edec39a438669fb"
+    }
+  },
+  {
+    "_comments": [
+      "Decision A55 (PR #7191 Finding S1): GraphMetricTriggerEvent is system-written graph-scoped trigger event evidence; disable API create/update/delete."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Metric Trigger Events",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Metric Trigger Events"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.933Z",
+      "checksum": "18d061949bb2c41d08b1ea893d838b0c786ebb303289d067ed2ac11c15daa0af"
+    }
+  },
+  {
+    "_comments": [
+      "Canon Slice 6 (Decision Q5 / A55 / A69 / Finding 1215): GraphContradictionSweepVerdict is system-written pair verdict storage keyed by (GraphID, ConceptAID, ConceptBID) and both concept fingerprints; AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI remain enabled so System BaseEntity.Save()/Delete() and nullable FK cascade-NULL updates (spDeleteAIPromptRun / spDeleteAIConfiguration) run through standard stored procedures, while read-only non-System EntityPermissions, AllowAllRowsAPI=false, AllowUserSearchAPI=false, AllowCaching=false, TrackRecordChanges=false, and MJGraphContradictionSweepVerdictEntityServer block all non-System writes and client CRUD."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Contradiction Sweep Verdicts",
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": true,
+      "AllowUpdateAPI": true,
+      "AllowDeleteAPI": true,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.959Z",
+      "checksum": "ea01ff7596f38a1dc4d91edd792cf24fec095ea632f505050ed88cb2d22d9054"
+    }
+  }
+]

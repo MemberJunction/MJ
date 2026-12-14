@@ -1,14 +1,4 @@
-<mj-slide-panel
-    [Mode]="'slide'"
-    [Title]="'Tags'"
-    [Visible]="true"
-    [Resizable]="true"
-    [MinWidthPx]="350"
-    [MaxWidthRatio]="0.5"
-    [WidthPx]="WidthPx"
-    (Closed)="OnClose()"
-    (WidthChanged)="OnWidthChanged($event)">
-
+<ng-template #recordTagsBody>
     @if (IsLoading) {
         <mj-loading text="Loading tags..."></mj-loading>
     } @else if (TaggedItems.length === 0) {
@@ -126,4 +116,23 @@
         </div>
     }
 
-</mj-slide-panel>
+</ng-template>
+
+@if (Embedded) {
+    <div class="mj-record-tags-embedded" data-embedded-tags="true">
+        <ng-container *ngTemplateOutlet="recordTagsBody"></ng-container>
+    </div>
+} @else {
+    <mj-slide-panel
+        [Mode]="'slide'"
+        [Title]="'Tags'"
+        [Visible]="true"
+        [Resizable]="true"
+        [MinWidthPx]="350"
+        [MaxWidthRatio]="0.5"
+        [WidthPx]="WidthPx"
+        (Closed)="OnClose()"
+        (WidthChanged)="OnWidthChanged($event)">
+        <ng-container *ngTemplateOutlet="recordTagsBody"></ng-container>
+    </mj-slide-panel>
+}

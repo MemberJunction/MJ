@@ -85,6 +85,7 @@ const result = await ai.ChatCompletion({
 ### Communication & Automation
 - **Multi-channel messaging** — Email (SendGrid, Gmail, MSGraph), SMS (Twilio)
 - **Actions framework** — Metadata-driven business logic for workflows and agents
+- **Durable work queues & isolated workflows** — [TaskGraph](./packages/TaskGraph/README.md) (`InProcess`/`Worker`/`Process`/`Container` isolation, queued dispatch, `Enqueue` fan-out) and [WorkQueue](./packages/WorkQueue/README.md) across Database, AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub
 - **Scheduled jobs** — Cron-based scheduling with distributed locking
 - **Template engine** — Nunjucks templates with AI-powered content generation
 
@@ -460,7 +461,6 @@ The MJExplorer application -- MemberJunction's primary Angular-based UI for brow
 | [explorer-core](./packages/Angular/Explorer/explorer-core/README.md) | `@memberjunction/ng-explorer-core` | Core Explorer framework: application shell, routing, resource containers, and navigation |
 | [explorer-modules](./packages/Angular/Explorer/explorer-modules/README.md) | `@memberjunction/ng-explorer-modules` | Consolidated Explorer NgModule bundle that re-exports all Explorer feature modules |
 | [base-application](./packages/Angular/Explorer/base-application/README.md) | `@memberjunction/ng-base-application` | BaseApplication class system for app-centric navigation |
-| [auth-services](./packages/Angular/Explorer/auth-services/README.md) | `@memberjunction/ng-auth-services` | Authentication services with Auth0, MSAL, Okta, Cognito, and WorkOS provider support |
 | [shared](./packages/Angular/Explorer/shared/README.md) | `@memberjunction/ng-shared` | Shared Explorer utilities, base components, services, and events used across Explorer packages |
 | [workspace-initializer](./packages/Angular/Explorer/workspace-initializer/README.md) | `@memberjunction/ng-workspace-initializer` | Workspace initialization service and components for bootstrapping the Explorer environment |
 
@@ -468,7 +468,7 @@ The MJExplorer application -- MemberJunction's primary Angular-based UI for brow
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, and validation framework |
+| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, validation framework, and tabbed record inspector drawer |
 | [core-entity-forms](./packages/Angular/Explorer/core-entity-forms/README.md) | `@memberjunction/ng-core-entity-forms` | Auto-generated and custom entity forms with dynamic form loading and registration |
 | [entity-form-dialog](./packages/Angular/Explorer/entity-form-dialog/README.md) | `@memberjunction/ng-entity-form-dialog` | Modal dialog for displaying and editing any entity record |
 **Data Grids & Lists**
@@ -519,7 +519,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data in multiple formats (grid, cards) with filtering, selection, and shared data management |
+| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data across pluggable view types (grid, cards, timeline, map, calendar, kanban, chart, pivot) with visual filter pills, AI filter preview, granular resource sharing, view categories, and columnar/keyset query planning |
 | [entity-communication](./packages/Angular/Generic/entity-communication/README.md) | `@memberjunction/ng-entity-communications` | Components to allow a user to select templates, preview messages, and send them |
 | [entity-relationship-diagram](./packages/Angular/Generic/entity-relationship-diagram/README.md) | `@memberjunction/ng-entity-relationship-diagram` | Entity Relationship Diagram (ERD) component for visualizing entity relationships using D3.js force-directed graphs |
 | [data-context](./packages/Angular/Generic/data-context/README.md) | `@memberjunction/ng-data-context` | Component and pop-up window to display and edit the contents of a data context |
@@ -560,6 +560,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 |---------|-----|-------------|
 | [credentials](./packages/Angular/Generic/credentials/README.md) | `@memberjunction/ng-credentials` | Components for credential management -- panels and dialogs for creating and editing credentials |
 | [resource-permissions](./packages/Angular/Generic/resource-permissions/README.md) | `@memberjunction/ng-resource-permissions` | Generic components for displaying/editing permissions for a resource |
+| [auth-services](./packages/Angular/Generic/auth-services/README.md) | `@memberjunction/ng-auth-services` | Authentication services with Auth0, MSAL, Okta, Cognito, WorkOS, Magic Link, and Local Dev provider support |
 
 **UI Utilities**
 
@@ -571,7 +572,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 | [file-storage](./packages/Angular/Generic/file-storage/README.md) | `@memberjunction/ng-file-storage` | Components for managing files and related operations |
 | [export-service](./packages/Angular/Generic/export-service/README.md) | `@memberjunction/ng-export-service` | Export service and dialog for exporting data to Excel, CSV, and JSON |
 | [list-management](./packages/Angular/Generic/list-management/README.md) | `@memberjunction/ng-list-management` | Components for managing entity list membership with responsive UI |
-| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components in MemberJunction applications |
+| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components with in-realm and opaque-origin sandboxed FLS data/view bridges |
 | [user-avatar](./packages/Angular/Generic/user-avatar/README.md) | `@memberjunction/ng-user-avatar` | User Avatar Service -- manages user avatar synchronization from auth providers and avatar operations |
 | [versions](./packages/Angular/Generic/versions/README.md) | `@memberjunction/ng-versions` | Version History Components -- label creation, detail viewing, and slide panel |
 
@@ -618,11 +619,12 @@ Secure credential management (1 package).
 
 ### [React](./packages/React/README.md)
 
-React component infrastructure for the MemberJunction platform (4 packages).
+React component infrastructure for the MemberJunction platform (3 packages).
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation, registry, and error boundaries |
+| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation (`jsx`, `tsx`, and pure-TS `ts` utility parts), `utilities.views`, registry, and error boundaries |
+| [linter](./packages/React/linter/README.md) | `@memberjunction/react-linter` | Static AST rules, `.d.ts` contract synthesis, and strict TypeScript checking for JSX, TSX, and TS utility parts |
 | [test-harness](./packages/React/test-harness/README.md) | `@memberjunction/react-test-harness` | Playwright-based test harness for validating React components |
 
 ### [Scheduling](./packages/Scheduling/README.md)
@@ -716,12 +718,14 @@ Packages at the top level of the `packages/` directory, not part of a multi-pack
 | [DocUtils](./packages/DocUtils/README.md) | `@memberjunction/doc-utils` | Dynamic retrieval and caching of MJ object model documentation |
 | [Encryption](./packages/Encryption/README.md) | `@memberjunction/encryption` | Field-level AES-256-GCM/CBC encryption with pluggable key sources |
 | [ExternalChangeDetection](./packages/ExternalChangeDetection/README.md) | `@memberjunction/external-change-detection` | Detection of entity changes made by external systems |
-| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components |
+| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components (`jsx`, `tsx`, and pure-TS `ts` utility parts, `utilities.views`, and data requirements) |
 | [MetadataSync](./packages/MetadataSync/README.md) | `@memberjunction/metadata-sync` | Metadata synchronization CLI tool |
 | [MJExportEngine](./packages/MJExportEngine/README.md) | `@memberjunction/export-engine` | Export engine for Excel, CSV, and JSON with sampling and formatting |
 | [MJQueue](./packages/MJQueue/README.md) | `@memberjunction/queue` | Server-side queue management |
 | [QueryGen](./packages/QueryGen/README.md) | `@memberjunction/query-gen` | AI-powered SQL query template generation with automatic testing and refinement |
+| [TaskGraph](./packages/TaskGraph/README.md) | `@memberjunction/task-graph` | DAG workflow orchestration with per-graph isolation runners, queued dispatch, and durable `Enqueue` steps |
 | [VersionHistory](./packages/VersionHistory/README.md) | `@memberjunction/version-history` | Label-based versioning, dependency-graph snapshots, cross-entity diffs, and point-in-time restore |
+| [WorkQueue](./packages/WorkQueue/README.md) | `@memberjunction/work-queue-engine` | Durable work queue across Database, AWS SNS/SQS (`work-queue-aws`), Azure Service Bus (`work-queue-azure`), and GCP Pub/Sub (`work-queue-gcp`) |
 
 ---
 

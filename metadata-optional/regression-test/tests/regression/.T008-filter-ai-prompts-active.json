@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T008 - Data Explorer Filter AI Prompts by Status",
+    "Description": "Verifies filtering the MJ: AI Prompts grid to Active status records.",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'MJ: AI Prompts' entity grid in Data Explorer (http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts). Wait for the grid to load. Use the grid filter input ('Filter records...') or column filter to filter by 'Active'. Success is reached when the grid is visibly filtered and displays matching Active AI Prompt rows with no errors.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The MJ: AI Prompts entity grid is open in Data Explorer\",\n    \"A filter for 'Active' has been applied to the grid\",\n    \"Visible rows reflect the applied filter with no error messages or blank screens\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 40,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 40
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t008-data-explorer-filter-ai-prompts-by-status.json"
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,filter",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "28ADC23A-8A75-4E40-8F09-4E041B1CE362"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T15:55:14.645Z",
+    "checksum": "5d3c57bc6ade8869890b4480f236d5075131d92dd4861cc3d449bfb44fdfa4e1"
+  }
+}

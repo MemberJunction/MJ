@@ -10,6 +10,7 @@
 import path from 'path';
 import { GraphQLServerGeneratorBase } from './Misc/graphql_server_codegen';
 import { SQLCodeGenBase, EntitiesNotInExcludedSchemas } from './Database/sql_codegen';
+import { SQLPassFailureSummary, UnhealedSQLPassFailures } from './Database/sqlPassFailures';
 import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';
 import { ApplyIncludeSchemaScope } from './Database/schema-scope';
@@ -27,12 +28,13 @@ import { CreateNewUserBase } from './Misc/createNewUser';
 import { MJGlobal } from '@memberjunction/global';
 import { ActionSubClassGeneratorBase } from './Misc/action_subclasses_codegen';
 import { RemoteOperationGeneratorBase, ResolveRemoteOperationSchema } from './Misc/remote_operations_codegen';
-import { TypedQueryGeneratorBase } from './Misc/typed_query_codegen';
-import { MJRemoteOperationEntity } from '@memberjunction/core-entities';
+import { TypedQueryCodeGenQueriesFromEngine, TypedQueryGeneratorBase } from './Misc/typed_query_codegen';
+import { MJRemoteOperationEntity, QueryEngine } from '@memberjunction/core-entities';
 import { SQLLogging } from './Misc/sql_logging';
 import { CodeGenConnection, CodeGenDatabaseProvider, DataSourceResult as ProviderDataSourceResult, ResolveCodeGenDatabaseProvider } from './Database/codeGenDatabaseProvider';
 import { SystemIntegrityBase } from './Misc/system_integrity';
 import { ReconcileFieldLevelSecurity } from './Database/reconcileFieldLevelSecurity';
+import { CheckDBLoginRLSExemption, ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
 import { RunQueryRebindPass } from './Database/queryRebindPass';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -54,7 +56,7 @@ type DataSourceResult = ProviderDataSourceResult;
 
 /**
  * Failure context for the SQL generation/execution pass. Named so the CRUD self-heal can clear
- * exactly this entry when it repairs what the pass left missing.
+ * exactly this entry when it repaired every failure the pass recorded.
  */
 const SQL_PASS_FAILURE_CONTEXT = 'SQL_PASS';
 
@@ -92,6 +94,13 @@ export class RunCodeGenBase {
     logError(`${context}: ${message}`);
     CodeGenReporter.Instance.note(`${context}: ${message}`);
   }
+
+  /**
+   * Where the CORE typed-query file imports `DefineTypedQuery` from. That file is generated into
+   * `@memberjunction/core-entities` (`src/generated/queries/`), which defines `DefineTypedQuery` in
+   * `src/custom/typedQuery.ts`; a package cannot import its own name, so the import is relative.
+   */
+  public static CoreTypedQueryDefinerModule = '../../custom/typedQuery.js';
 
   /**
    * True when a CORE file-generation pass has no in-scope entities, so it must not run (#3384). Those
@@ -320,6 +329,28 @@ export class RunCodeGenBase {
 
       const skipDB = skipDatabaseGeneration || GetSettingValue('skip_database_generation', false);
       if (!skipDB) {
+        // W2: Refuse running CodeGen against a database with active MJ RLS policies (or when
+        // rlsEnforcement is configured to enable policies) unless the connected database login is
+        // exempt (member of mj_rls_bypass or PG BYPASSRLS).
+        const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
+        const rlsEnabling =
+          (configInfo.rlsEnforcement?.mode ?? 'sensitive') !== 'off' ||
+          Object.values(configInfo.rlsEnforcement?.entityOverrides ?? {}).some((v) => v === 'on');
+        const rlsBypassCheck = await CheckDBLoginRLSExemption(
+          conn,
+          rlsPlatform,
+          configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass',
+          {
+            RequireExemptionEvenWithoutPolicies: rlsEnabling,
+            CoreSchemaName: configInfo.mjCoreSchema ?? '__mj',
+          }
+        );
+        if ((rlsBypassCheck.HasActivePolicies || rlsEnabling) && !rlsBypassCheck.IsLoginExempt) {
+          const msg = rlsBypassCheck.ErrorMessage ?? 'CodeGen DB login is not exempt from Row-Level Security policies.';
+          logError(`ERROR: ${msg}`);
+          this.RecordStepFailure('RLS_BYPASS_LOGIN_REQUIRED', msg);
+          return false;
+        }
         StartSpinner('Handling SQL Script Execution, Metadata Maintenance, and SQL Object Generation...');
         SQLLogging.initSQLLogging();
 
@@ -397,14 +428,44 @@ export class RunCodeGenBase {
           );
           if (!sqlSuccess) {
             FailSpinner('Error managing SQL scripts and execution');
-            this.RecordStepFailure(SQL_PASS_FAILURE_CONTEXT, 'SQL generation/execution reported a failure; see the errors logged above');
+            this.RecordStepFailure(SQL_PASS_FAILURE_CONTEXT, SQLPassFailureSummary(sqlCodeGenObject.SQLPassFailures));
             sqlGenerationSucceeded = false;
             pipelineSuccess = false;
           } else {
             SucceedSpinner('SQL scripts and execution completed');
+            // Row-level security deterministic filter classification + rollout-gated DDL emission/execution.
+            // Runs AFTER manageSQLScriptsAndExecution (so generated base views exist and are not overwritten)
+            // and BEFORE SyncEntityIndexes (so newly created RLS indexes are recorded in the same pass).
+            // Defaults to mode='sensitive' (67 core sensitive entities); explicit opt-out uses `mode: 'off'` + `mj rls reconcile --mode off`.
+            const rlsResult = await reporter.phase('reconcileRLSEnforcement', () =>
+              ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn, {
+                AllowDropPolicies: false,
+              }),
+            );
+            if (!rlsResult.Success) {
+              this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification/enforcement reconciliation failed');
+              pipelineSuccess = false;
+            }
+            // Re-sync EntityIndex rows after SQL execution so any newly created
+            // IDX_AUTO_MJ_FKEY_* and IDX_RLS_* indexes are recorded in the same CodeGen pass
+            // (preserving warm-twice idempotency).
+            const postSqlIndexSyncOk = await reporter.phase('syncEntityIndexesPostSql', () =>
+              manageMD.SyncEntityIndexes(conn),
+            );
+            if (!postSqlIndexSyncOk) {
+              this.RecordStepFailure('SYNC_ENTITY_INDEXES_POST_SQL', 'Post-SQL entity index sync failed');
+              pipelineSuccess = false;
+            }
           }
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');
+          const rlsClassifyOnly = await reporter.phase('reconcileRLSEnforcement', () =>
+            ReconcileRLSEnforcement(provider, currentUser, { ...configInfo.rlsEnforcement, mode: 'off' }, null, null),
+          );
+          if (!rlsClassifyOnly.Success) {
+            this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification failed');
+            pipelineSuccess = false;
+          }
         }
 
         // Saved queries that read an entity whose columns changed shape in this run are re-bound
@@ -463,9 +524,12 @@ export class RunCodeGenBase {
                 const e = md.EntityByName(m.entity);
                 if (e) missingByEntity.set(e.Name, e);
               }
+              const healedEntityNames: string[] = [];
               for (const entity of missingByEntity.values()) {
                 try {
-                  await sqlCodeGenObject.executeEntityInPhases(conn, entity, undefined);
+                  const heal = await sqlCodeGenObject.executeEntityInPhases(conn, entity, undefined);
+                  if (heal.success) healedEntityNames.push(entity.Name);
+                  else logStatus(`Self-heal phased re-emit for ${entity.Name} failed in phase "${heal.phase ?? 'unknown'}": ${heal.error?.message ?? '(no message)'}`);
                 } catch (heal) {
                   logStatus(
                     `Self-heal phased re-emit for ${entity.Name} threw: ${heal instanceof Error ? heal.message : String(heal)}`
@@ -477,19 +541,24 @@ export class RunCodeGenBase {
               missing = await sqlCodeGenObject.DBProvider.validateExpectedCRUDFunctions(conn, baseline);
               if (missing.length === 0) {
                 logStatus('Self-heal succeeded — all expected CRUD routines now exist');
-                this.commandFailures = this.commandFailures.filter((f) => f.context !== SQL_PASS_FAILURE_CONTEXT);
-                // Self-heal closed the runtime gap that the upstream batch
-                // failure left behind. Clear the upstream failure flag so
-                // codegen reports success: every entity that runtime needs
-                // is now in the database, even if a batch-level error during
-                // manageSQLScriptsAndExecution flagged the pipeline as
-                // failed. Without this reset, codegen would report
-                // success=False despite the DB being in a fully-working
-                // state — and the user would dutifully re-run codegen, see
-                // it converge on pass 2, and conclude that PG's codegen
-                // requires two passes. Pass 1 IS the converged state now.
-                sqlGenerationSucceeded = true;
-                pipelineSuccess = true;
+                if (!sqlGenerationSucceeded) {
+                  // The restored routines may be all the SQL pass got wrong — on a PostgreSQL first
+                  // run a view CASCADE-drop leaves them missing and nothing else — and then the pass's
+                  // failure is cleared, so pass 1 is the converged state instead of the user re-running
+                  // CodeGen to see it pass. Anything the self-heal did not re-run (a script, a
+                  // permissions file, another entity) keeps the failure, and the run exits non-zero.
+                  // A failed pass with nothing recorded is a failure nobody can attribute — keep it.
+                  const recorded = sqlCodeGenObject.SQLPassFailures;
+                  const unhealed = UnhealedSQLPassFailures(recorded, healedEntityNames);
+                  if (recorded.length > 0 && unhealed.length === 0) {
+                    this.commandFailures = this.commandFailures.filter((f) => f.context !== SQL_PASS_FAILURE_CONTEXT);
+                    sqlGenerationSucceeded = true;
+                    pipelineSuccess = this.commandFailures.length === 0;
+                  } else {
+                    const list = unhealed.map((f) => `  - [${f.Step}] ${f.Message}`).join('\n');
+                    logError(`The SQL pass also failed outside the restored CRUD routines, so its failure stands${list ? `:\n${list}` : '.'}`);
+                  }
+                }
               }
             }
 
@@ -1125,7 +1194,9 @@ export class RunCodeGenBase {
         (entitySubClassOutputDir ? path.join(entitySubClassOutputDir, 'queries') : undefined);
       if (coreTypedQueriesDir || nonCoreTypedQueriesDir) {
         const typedQueryGenerator = MJGlobal.Instance.ClassFactory.CreateInstance<TypedQueryGeneratorBase>(TypedQueryGeneratorBase)!;
-        const allQueries = md.Queries ?? [];
+        // Forced: earlier phases of this run may have rewritten query SQL.
+        await QueryEngine.Instance.Config(true, currentUser);
+        const allQueries = TypedQueryCodeGenQueriesFromEngine(QueryEngine.Instance.Queries);
         const platform = DbPlatform();
 
         if (coreTypedQueriesDir && !RunCodeGenBase.SkipEmptyCorePass('CORE Typed Queries', coreEntities)) {
@@ -1136,7 +1207,7 @@ export class RunCodeGenBase {
               md.Entities,
               coreTypedQueriesDir,
               [mjCoreSchema],
-              { platform },
+              { platform, definerModule: RunCodeGenBase.CoreTypedQueryDefinerModule },
             ),
           );
           if (!ok) {

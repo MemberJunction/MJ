@@ -1,0 +1,41 @@
+{
+  "fields": {
+    "Name": "Library",
+    "Path": "library",
+    "Description": "Create, organize, and collaborate on documents, spreadsheets, presentations, collections, and connected cloud drives",
+    "Icon": "fa-solid fa-book-open",
+    "DefaultForNewUser": true,
+    "Color": "#0284c7",
+    "DefaultSequence": 20,
+    "Status": "Active",
+    "NavigationStyle": "Both",
+    "HideNavBarIconWhenActive": true,
+    "TopNavLocation": "Left of User Menu",
+    "DefaultNavItems": [
+      {
+        "Label": "Library",
+        "Icon": "fa-solid fa-book-open",
+        "ResourceType": "Custom",
+        "DriverClass": "LibraryResource",
+        "isDefault": true
+      },
+      {
+        "Label": "File Browser",
+        "Icon": "fa-solid fa-folder-open",
+        "ResourceType": "Custom",
+        "DriverClass": "FileBrowserResource",
+        "isDefault": false
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "DB6B9D62-CB8E-417D-8A04-4CBC5F65CD9A"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:04:57.878Z",
+    "checksum": "845e0e5386bee2e568b824604634eb7f52ec6ea40d4376c5c31086455ee97a42"
+  }
+}

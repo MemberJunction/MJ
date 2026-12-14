@@ -19,7 +19,7 @@ vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMs
 
 import mssql from 'mssql';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
-import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, Metadata } from '@memberjunction/core';
+import { BaseEntity, EntityInfo as EntityInfoClass, EntitySaveOptions, EntityDeleteOptions, IsConstraintViolation, IsUniqueViolation, Metadata, TRANSACTION_ROLLED_BACK_MESSAGE } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { EntityActionEngineServer } from '@memberjunction/actions';
@@ -29,6 +29,7 @@ import { mssqlState, MockConnectionPool, RecordedInput, RecordedQuery } from './
 import type { ExecuteSQLOptions } from '../types';
 import {
   TEST_USER,
+  WIDGET_ENTITY_ID,
   TestEntity,
   makeWidgetEntityInfo,
   makeRecordChangesEntityInfo,
@@ -122,6 +123,21 @@ function extractSuffix(sql: string, codeName: string): string {
   const match = new RegExp(`@${codeName}(_[0-9a-f]{12}(?:_[0-9]+)?)`).exec(sql);
   expect(match, `expected a suffixed @${codeName} variable in:\n${sql}`).not.toBeNull();
   return (match as RegExpExecArray)[1];
+}
+
+const DUPLICATE_KEY_ERROR =
+  "Cannot insert duplicate key row in object 'dbo.Widget' with unique index 'UQ_Widget'. The duplicate key value is (Doomed, stored-secret).";
+
+/** A database error that is not a key violation and echoes a stored value (SQL Server 2628). */
+const TRUNCATION_ERROR =
+  "String or binary data would be truncated in table 'db.dbo.Widget', column 'Description'. Truncated value: 'stored-secret'.";
+
+/** A Widget entity on which the test user is denied reading one field. */
+function restrictedWidgetEntityInfo(options: Parameters<typeof makeWidgetEntityInfo>[0] = {}): EntityInfo {
+  const entityInfo = makeWidgetEntityInfo(options);
+  vi.spyOn(entityInfo, 'FieldLevelSecurityApplies', 'get').mockReturnValue(true);
+  vi.spyOn(entityInfo, 'GetDeniedReadFields').mockReturnValue(new Set(['description']));
+  return entityInfo;
 }
 
 describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → mssql request)', () => {
@@ -228,7 +244,7 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     const result = await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(inputWithValue(mssqlState.Queries[0], 'w-0001').type).toEqual(mssql.UniqueIdentifier());
+    expect(inputWithValue(mssqlState.Queries[0], 'b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.UniqueIdentifier());
     const sql = provider.LiteralSQL[0];
     const sfx = extractSuffix(sql, 'Name');
 
@@ -238,7 +254,7 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
 
     // PK is tail-appended by RenderSaveCallBinding from entity.PrimaryKey.KeyValuePairs
     expect(sql).toContain(`@ID${sfx} UNIQUEIDENTIFIER`);
-    expect(sql).toContain(`SET @ID${sfx} = 'w-0001'`);
+    expect(sql).toContain(`SET @ID${sfx} = 'b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain(`@ID=@ID${sfx}`);
 
     // Untouched nullable field is omitted on delta update (retains stored value via ISNULL in spUpdate)
@@ -267,10 +283,11 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     const executed = mssqlState.Queries[0];
     expect(executed.sql).toContain('@UserID=@p$');
     expect(executed.sql).toContain('@ChangesJSON=@p$');
-    expect(executed.sql).toContain('@FullRecordJSON=@p$');
     expect(inputWithValue(executed, TEST_USER.ID).type).toEqual(mssql.UniqueIdentifier());
-    const fullRecord = executed.inputs.find((i) => typeof i.value === 'string' && i.value.includes('"Tracked Widget"'));
-    expect(fullRecord?.type).toEqual(mssql.NVarChar(mssql.MAX));
+    // The snapshot is built in the batch from the row the procedure returned, not sent from memory.
+    expect(executed.sql).toContain('@FullRecordJSON=@__mj_FullRecordJSON');
+    expect(executed.sql).toContain('DECLARE @__mj_FullRecordJSON NVARCHAR(MAX) = (SELECT ');
+    expect(executed.sql).toContain('FROM @ResultTable FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES)');
 
     const sql = provider.LiteralSQL[0];
 
@@ -284,14 +301,16 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     expect(sql).toContain('INSERT INTO @ResultTable');
     expect(sql).toContain('EXEC [dbo].spCreateWidget');
 
-    // Composite-key-safe @ID extraction + inline record-change EXEC
+    // Composite-key-safe @ID extraction + inline record-change EXEC (with @SuppressReturn=1 so
+    // SQL Server skips the unused @ResultChangesTable and vwRecordChanges join readback)
     expect(sql).toContain('DECLARE @ID NVARCHAR(MAX)');
-    expect(sql).toContain('DECLARE @ResultChangesTable TABLE');
-    expect(sql).toContain('[RecordID] nvarchar(750) NOT NULL'); // record-changes entity columns
+    expect(sql).not.toContain('DECLARE @ResultChangesTable TABLE');
     expect(sql).toContain('spCreateRecordChange_Internal');
     expect(sql).toContain(`@EntityName=N'Widgets'`);
+    expect(sql).toContain(`@EntityID='${entityInfo.ID}'`);
     expect(sql).toContain(`@UserID='${TEST_USER.ID}'`);
     expect(sql).toContain(`@Type='Create'`);
+    expect(sql).toContain('@SuppressReturn=1');
 
     // Final result projection back to the caller
     expect(sql).toContain('SELECT * FROM @ResultTable');
@@ -333,6 +352,63 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
     expect(message).toMatch(/SET @Name_[0-9a-f]{12} = N'Doomed'/);
     expect(message).not.toContain('@p$');
     expect(message).toContain('Parameters: None');
+  });
+
+  it('a failed save gives a caller denied a field of the entity the message without the SQL or the quoted values', async () => {
+    const provider = makeProvider();
+    const entityInfo = makeWidgetEntityInfo();
+    vi.spyOn(entityInfo, 'FieldLevelSecurityApplies', 'get').mockReturnValue(true);
+    vi.spyOn(entityInfo, 'GetDeniedReadFields').mockReturnValue(new Set(['description']));
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toContain("column 'Description'");
+    expect(message).toContain('(values withheld)');
+    expect(message).not.toContain('stored-secret');
+    expect(message).not.toContain("N'Doomed'");
+  });
+
+  it('a save that returns no rows gives a caller denied a field of the entity the message without the inline SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Vanished');
+    mssqlState.QueueResult({ rows: [] });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toMatch(/Error updating record, no MATCHING rows found within the database:$/);
+    expect(message).not.toContain("N'Vanished'");
+    expect(message).not.toContain('spUpdateWidget');
+  });
+
+  it('a save in a transaction group gives a caller denied a field of the entity the redacted message', async () => {
+    const previousProvider = Metadata.Provider;
+    try {
+      const provider = makeProvider();
+      const info = restrictedWidgetEntityInfo();
+      provider.SetTestEntities([info]);
+      Metadata.Provider = provider as object as IMetadataProvider;
+      const group = new SQLServerTransactionGroup();
+      const entity = makeSavedWidgetEntity(info, TEST_USER);
+      entity.Set('Name', 'Doomed');
+      entity.TransactionGroup = group;
+      expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+      mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
+
+      expect(await group.Submit()).toBe(false);
+
+      const message = entity.LatestResult?.Message ?? '';
+      expect(message).toContain("column 'Description'");
+      expect(message).toContain('(values withheld)');
+      expect(message).not.toContain('stored-secret');
+    } finally {
+      Metadata.Provider = previousProvider as IMetadataProvider;
+    }
   });
 
   it('CREATE: throws when the proc returns no rows, including literal SQL instead of @p$ placeholders', async () => {
@@ -432,7 +508,7 @@ describe('SQLServerDataProvider replay form of a create (Metadata_Sync recording
     // Logged form: spUpdate with the changed field and the key, same suffix, nothing else
     expect(simpleSQL).toBe(
       `DECLARE @Name${sfx} NVARCHAR(100),\n        @ID${sfx} UNIQUEIDENTIFIER\n\n` +
-        `SET @Name${sfx} = N'Renamed'\nSET @ID${sfx} = 'w-0001'\n\n` +
+        `SET @Name${sfx} = N'Renamed'\nSET @ID${sfx} = 'b0000000-0000-4000-8000-000000000001'\n\n` +
         `EXEC [dbo].spUpdateWidget @Name=@Name${sfx},\n                @ID=@ID${sfx}`,
     );
     expect(simpleSQL).not.toContain('IF NOT EXISTS');
@@ -458,7 +534,7 @@ describe('SQLServerDataProvider replay form of a create (Metadata_Sync recording
     const { fullSQL, simpleSQL } = await provider.SaveSQLForTest(entity, false, TEST_USER);
 
     expect(fullSQL).toContain('EXEC [dbo].spUpdateWidget');
-    expect(simpleSQL).toMatch(/^-- Widgets \(.*w-0001.*\): saved with no field changes; nothing to replay$/);
+    expect(simpleSQL).toMatch(/^-- Widgets \(.*b0000000-0000-4000-8000-000000000001.*\): saved with no field changes; nothing to replay$/);
     expect(simpleSQL).not.toContain('EXEC');
   });
 
@@ -545,22 +621,22 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
   it('emits the bare EXEC spDeleteWidget call with quoted PK when record changes are off', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(true);
     expect(mssqlState.Queries).toHaveLength(1);
     expect(mssqlState.Queries[0].sql).toBe('EXEC [dbo].[spDeleteWidget] @ID=@p$0');
-    expect(mssqlState.Queries[0].inputs).toEqual([{ name: 'p$0', type: mssql.UniqueIdentifier(), value: 'w-0001' }]);
-    expect(provider.LiteralSQL[0]).toBe(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(mssqlState.Queries[0].inputs).toEqual([{ name: 'p$0', type: mssql.UniqueIdentifier(), value: 'b0000000-0000-4000-8000-000000000001' }]);
+    expect(provider.LiteralSQL[0]).toBe(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
   });
 
   it('with TrackRecordChanges: wraps the delete in @ResultTable capture + Delete record-change EXEC', async () => {
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
@@ -569,7 +645,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     expect(mssqlState.Queries[0].sql).toContain('@RecordID=@p$1');
     const sql = provider.LiteralSQL[0];
     expect(sql).toContain('DECLARE @ResultTable TABLE');
-    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain('spCreateRecordChange_Internal');
     expect(sql).toContain(`@Type='Delete'`);
     expect(sql).toContain(`@EntityName=N'Widgets'`);
@@ -582,7 +658,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true, cascadeDeletes: true }), TEST_USER);
     // Real shape: our key first, a cascaded spUpdate full row, the proc's own echo, our key last
     mssqlState.QueueResult({
-      recordsets: [[{ ID: 'w-0001' }], [{ ID: 'child-1', Name: 'Child', ParentID: null }], [{ ID: 'w-0001' }], [{ ID: 'w-0001' }]],
+      recordsets: [[{ ID: 'b0000000-0000-4000-8000-000000000001' }], [{ ID: 'child-1', Name: 'Child', ParentID: null }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }]],
     });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
@@ -591,7 +667,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     // Executed form: the key is bound once and that one parameter is reused by the EXEC, both
     // existence checks and both key selects
     const executed = mssqlState.Queries[0];
-    expect(executed.inputs[0]).toEqual({ name: 'p$0', type: mssql.UniqueIdentifier(), value: 'w-0001' });
+    expect(executed.inputs[0]).toEqual({ name: 'p$0', type: mssql.UniqueIdentifier(), value: 'b0000000-0000-4000-8000-000000000001' });
     expect(executed.sql.split('@p$0').length - 1).toBe(5);
     // "Deleted" requires that the row existed first: a key that was never there must not count as
     // a successful delete or write a Delete record change
@@ -600,10 +676,10 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     // Rendered (literal) form, the shape a transaction group runs
     const sql = provider.LiteralSQL[0];
     expect(sql).not.toContain('INSERT INTO @ResultTable');
-    const rowGone = `NOT EXISTS (SELECT 1 FROM [dbo].[vwWidgets] WHERE [ID]='w-0001')`;
-    const exec = `EXEC [dbo].[spDeleteWidget] @ID='w-0001'`;
-    const firstKey = `SELECT CASE WHEN @MJDeleteRowExisted = 1 THEN 'w-0001' END AS [ID]`;
-    const lastKey = `SELECT CASE WHEN @MJDeleteRowDeleted = 1 THEN 'w-0001' END AS [ID]`;
+    const rowGone = `NOT EXISTS (SELECT 1 FROM [dbo].[vwWidgets] WHERE [ID]='b0000000-0000-4000-8000-000000000001')`;
+    const exec = `EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`;
+    const firstKey = `SELECT CASE WHEN @MJDeleteRowExisted = 1 THEN 'b0000000-0000-4000-8000-000000000001' END AS [ID]`;
+    const lastKey = `SELECT CASE WHEN @MJDeleteRowDeleted = 1 THEN 'b0000000-0000-4000-8000-000000000001' END AS [ID]`;
     expect(sql).toContain(rowGone);
     expect(sql).toContain(`@Type='Delete'`);
     // Order: key for transaction groups (first result set) → proc → record change only if the row is gone → key last
@@ -644,7 +720,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
   });
 
   it('returns false when the proc echoes a different PK (delete validation)', async () => {
@@ -655,7 +731,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
   });
 
   it('returns false when the proc returns no rows', async () => {
@@ -669,12 +745,37 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     expect(entity.LatestResult?.Message).toBe('No result returned from SQL');
   });
 
+  it('a failed delete gives a caller denied a field of the entity the message without the SQL or the quoted values', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toContain("column 'Description'");
+    expect(message).toContain('(values withheld)');
+    expect(message).not.toContain('stored-secret');
+    expect(message).not.toContain('spCreateRecordChange_Internal');
+  });
+
+  it('a failed delete gives a caller with no denials the database message, values included, but not the SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    expect(entity.LatestResult?.Message).toBe(TRUNCATION_ERROR);
+  });
+
   it('validates against the LAST result set when CASCADE deletes return multiple result sets', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
     // First result set: cascade-deleted children; last result set: the record itself
     mssqlState.QueueResult({
-      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'w-0001' }]],
+      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }]],
     });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
@@ -712,7 +813,7 @@ describe('SQLServerDataProvider delete inside a TransactionGroup (result callbac
 
   it('CascadeDeletes: succeeds when the first result set carries the key', async () => {
     const info = makeWidgetEntityInfo({ trackRecordChanges: true, cascadeDeletes: true });
-    const entity = await deleteInGroup(info, [[{ ID: 'w-0001' }], [{ ID: 'child-1', Name: 'Child', ParentID: null }], [{ ID: 'w-0001' }]], true);
+    const entity = await deleteInGroup(info, [[{ ID: 'b0000000-0000-4000-8000-000000000001' }], [{ ID: 'child-1', Name: 'Child', ParentID: null }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }]], true);
 
     expect(mssqlState.Queries[0].sql).toContain('@MJDeleteRowExisted');
     expect(entity.LatestResult?.Success).toBe(true);
@@ -725,7 +826,25 @@ describe('SQLServerDataProvider delete inside a TransactionGroup (result callbac
     expect(mssqlState.EventKinds()).toContain('rollback');
     expect(mssqlState.EventKinds()).not.toContain('commit');
     expect(entity.LatestResult?.Success).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
+  });
+
+  it('a failed delete in a group gives a caller denied a field of the entity the redacted message', async () => {
+    const provider = makeProvider();
+    const info = restrictedWidgetEntityInfo();
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.TransactionGroup = group;
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued, not run
+    mssqlState.QueueResult({ error: new Error(TRUNCATION_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    const message = entity.LatestResult?.Message ?? '';
+    expect(message).toContain('(values withheld)');
+    expect(message).not.toContain('stored-secret');
   });
 
   it('fails and rolls back the group when the proc echoes a different key', async () => {
@@ -734,7 +853,7 @@ describe('SQLServerDataProvider delete inside a TransactionGroup (result callbac
     expect(mssqlState.EventKinds()).toContain('rollback');
     expect(mssqlState.EventKinds()).not.toContain('commit');
     expect(entity.LatestResult?.Success).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
   });
 });
 
@@ -759,7 +878,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
     expect(sfxA).toBe(sfxB);
     expect(sfxA).toMatch(/^_[0-9a-f]{12}$/);
     expect(sfxA).toBe(
-      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']),
+      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']),
     );
   });
 
@@ -838,7 +957,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
       expect(mssqlState.Queries[0].sql).not.toContain('@p$');
       expect(mssqlState.Queries[0].inputs).toEqual([]);
       const first = extractSuffix(mssqlState.Queries[0].sql, 'Name');
-      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']));
+      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']));
       expect(extractSuffix(mssqlState.Queries[1].sql, 'Name')).toBe(`${first}_2`);
     });
 
@@ -858,7 +977,11 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
       for (const e of [same1, same2, other]) e.TransactionGroup = group;
       same1.Set('Name', 'One');
       same2.Set('Name', 'Two');
-      const saves = [same1, same2, other].map((e) => provider.Save(e, TEST_USER, new EntitySaveOptions()));
+      const saves: Promise<unknown>[] = [];
+      for (const e of [same1, same2, other]) {
+        saves.push(provider.Save(e, TEST_USER, new EntitySaveOptions()));
+        await Promise.resolve();
+      }
       mssqlState.QueueResult({
         recordsets: [
           [{ __mj_batch_item: 0 }], [{ ...savedWidgetRow(), Name: 'One' }],
@@ -875,7 +998,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
       expect(names.length).toBeGreaterThan(3);
       expect(new Set(names).size).toBe(names.length);
       // The allocator's ordinal keeps the two same-record items apart …
-      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']);
+      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']);
       expect(names).toContain(`Name_${hash}_mjb0`);
       expect(names).toContain(`Name_${hash}_2_mjb1`);
       // … and scopeItemVariables scopes EVERY declared local of every item, not just the first.
@@ -905,18 +1028,19 @@ describe('SQLServerDataProvider Record Change text is sent as Unicode (N\'…\')
 
     await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
-    // What runs binds the text as NVARCHAR(MAX) inputs, so it reaches SQL Server as Unicode.
+    // What runs binds the record's text as NVARCHAR inputs, so it reaches SQL Server as Unicode; the
+    // snapshot is built in the batch from the stored row into an NVARCHAR(MAX) variable.
     const executed = mssqlState.Queries[0];
     expect(executed.sql).toContain(`@EntityName=N'Widgets'`);
-    const fullRecord = executed.inputs.find((i) => typeof i.value === 'string' && i.value.startsWith('{') && i.value.includes(UNICODE_NAME));
-    expect(fullRecord?.type).toEqual(mssql.NVarChar(mssql.MAX));
+    expect(inputWithValue(executed, UNICODE_NAME).type).toEqual(mssql.NVarChar(100));
+    expect(executed.sql).toContain('DECLARE @__mj_FullRecordJSON NVARCHAR(MAX)');
 
     // The literal form (SQL log, migration captures) writes N'…' literals.
     const sql = provider.LiteralSQL[0];
     expect(sql).toContain(`@EntityName=N'Widgets'`);
     expect(sql).toMatch(/@ChangesJSON=N'/);
     expect(sql).toMatch(/@ChangesDescription=N'/);
-    expect(sql).toMatch(/@FullRecordJSON=N'[^']*Zoë 😀 日本 Ωμέγα/);
+    expect(sql).toContain('@FullRecordJSON=@__mj_FullRecordJSON');
     expect(sql).not.toMatch(/@(EntityName|ChangesJSON|ChangesDescription|FullRecordJSON)='/);
   });
 
@@ -924,15 +1048,15 @@ describe('SQLServerDataProvider Record Change text is sent as Unicode (N\'…\')
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     // What runs binds the record id as an NVARCHAR input; the literal form writes N'…' literals.
-    expect(inputWithValue(mssqlState.Queries[0], 'ID|w-0001').type).toEqual(mssql.NVarChar(750));
+    expect(inputWithValue(mssqlState.Queries[0], 'ID|b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.NVarChar(750));
     const sql = provider.LiteralSQL[0];
     expect(sql).toContain(`@EntityName=N'Widgets'`);
-    expect(sql).toMatch(/@RecordID=N'ID\|w-0001'/);
+    expect(sql).toMatch(/@RecordID=N'ID\|b0000000-0000-4000-8000-000000000001'/);
     expect(sql).toMatch(/@ChangesJSON=N'/);
     expect(sql).toMatch(/@ChangesDescription=N'/);
     expect(sql).toMatch(/@FullRecordJSON=N'/);
@@ -944,10 +1068,10 @@ describe('SQLServerDataProvider Record Change text is sent as Unicode (N\'…\')
     const sibling = provider as unknown as {
       BuildSiblingRecordChangeSQL: (varName: string, entityInfo: EntityInfo, changesJSON: string, changesDesc: string, pkValue: string, userId: string) => string;
     };
-    const sql = sibling.BuildSiblingRecordChangeSQL('@_rc_prop_0', makeWidgetEntityInfo(), `{"Name":"${UNICODE_NAME}"}`, `Name changed to ${UNICODE_NAME}`, 'w-0001', TEST_USER.ID);
+    const sql = sibling.BuildSiblingRecordChangeSQL('@_rc_prop_0', makeWidgetEntityInfo(), `{"Name":"${UNICODE_NAME}"}`, `Name changed to ${UNICODE_NAME}`, 'b0000000-0000-4000-8000-000000000001', TEST_USER.ID);
 
     expect(sql).toContain(`@EntityName=N'Widgets'`);
-    expect(sql).toContain(`@RecordID=N'ID|w-0001'`);
+    expect(sql).toContain(`@RecordID=N'ID|b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain(`@ChangesJSON=N'{"Name":"${UNICODE_NAME}"}'`);
     expect(sql).toContain(`@ChangesDescription=N'Name changed to ${UNICODE_NAME}'`);
   });
@@ -1167,7 +1291,7 @@ describe("SQLServerDataProvider SaveReturnMode ('datestamps_only')", () => {
     const createdAt = new Date('2025-01-01T00:00:00.000Z');
     const updatedAt = new Date('2026-04-17T11:30:00.000Z');
     mssqlState.QueueResult({
-      rows: [{ ID: 'w-0001', __mj_CreatedAt: createdAt, __mj_UpdatedAt: updatedAt }],
+      rows: [{ ID: 'b0000000-0000-4000-8000-000000000001', __mj_CreatedAt: createdAt, __mj_UpdatedAt: updatedAt }],
     });
 
     const saveOpts = new EntitySaveOptions();
@@ -1180,7 +1304,7 @@ describe("SQLServerDataProvider SaveReturnMode ('datestamps_only')", () => {
     expect(sql).toContain('[Name] nvarchar(100) NOT NULL');
     expect(sql).toContain('SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM @ResultTable;');
     expect(result).toMatchObject({
-      ID: 'w-0001',
+      ID: 'b0000000-0000-4000-8000-000000000001',
       Name: 'Delta Updated Name',
       __mj_CreatedAt: createdAt,
       __mj_UpdatedAt: updatedAt,
@@ -1196,7 +1320,7 @@ describe("SQLServerDataProvider SaveReturnMode ('datestamps_only')", () => {
     const createdAt = new Date('2025-01-01T00:00:00.000Z');
     const updatedAt = new Date('2026-04-17T11:45:00.000Z');
     mssqlState.QueueResult({
-      rows: [{ ID: 'w-0001', __mj_CreatedAt: createdAt, __mj_UpdatedAt: updatedAt }],
+      rows: [{ ID: 'b0000000-0000-4000-8000-000000000001', __mj_CreatedAt: createdAt, __mj_UpdatedAt: updatedAt }],
     });
 
     const saveOpts = new EntitySaveOptions();
@@ -1208,7 +1332,7 @@ describe("SQLServerDataProvider SaveReturnMode ('datestamps_only')", () => {
     expect(sql).toContain('[Name] nvarchar(100) NOT NULL');
     expect(sql).toContain('SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM @ResultTable;');
     expect(result).toMatchObject({
-      ID: 'w-0001',
+      ID: 'b0000000-0000-4000-8000-000000000001',
       Name: 'High-Write Step Update',
       __mj_CreatedAt: createdAt,
       __mj_UpdatedAt: updatedAt,
@@ -1250,25 +1374,51 @@ describe('SQLServerDataProvider Record Change snapshot of a narrowed object', ()
     return JSON.parse(String(input?.value)) as Record<string, unknown>;
   }
 
-  it('UPDATE: FullRecordJSON carries the stored value the object never held; ChangesJSON only the change', async () => {
+  /** The batch builds FullRecordJSON from the row the procedure returned. */
+  function expectSnapshotFromResultRow(query: RecordedQuery): void {
+    expect(query.sql).toContain('@FullRecordJSON=@__mj_FullRecordJSON');
+    expect(query.inputs.some((i) => typeof i.value === 'string' && i.value.startsWith('{"ID"'))).toBe(false);
+  }
+
+  function changesJSONInput(query: RecordedQuery): Record<string, { oldValue: unknown; newValue: unknown }> {
+    const input = query.inputs.find((i) => typeof i.value === 'string' && /^\{"(Description|Quantity)"/.test(i.value));
+    expect(input, 'expected a ChangesJSON input').toBeDefined();
+    return JSON.parse(String(input?.value)) as Record<string, { oldValue: unknown; newValue: unknown }>;
+  }
+
+  it('UPDATE: no stored-row read for a field the object never held; FullRecordJSON comes from the returned row', async () => {
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeNarrowedWidget();
     entity.Set('Description', 'Second run');
-    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 77 }] }); // the stored row
     mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 77, Description: 'Second run' }] }); // the save
 
     await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
+    expect(mssqlState.Queries).toHaveLength(1);
+    const save = mssqlState.Queries[0];
+    expectSnapshotFromResultRow(save);
+    expect(Object.keys(changesJSONInput(save))).toEqual(['Description']);
+  });
+
+  it('UPDATE that writes a field the object never held: reads its stored value so the diff shows the real old value', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entity = makeNarrowedWidget();
+    entity.SetMany({ Quantity: 5 }); // write-only (the resolver-apply path): the saver never saw the stored 77
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 77 }] }); // the stored row
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 5 }] }); // the save
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Quantity] FROM [dbo].[vwWidgets] WHERE [ID]='w-0001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Quantity] FROM [dbo].[vwWidgets] WHERE [ID]=@mj_p0`);
+    expect(inputWithValue(mssqlState.Queries[0], 'b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.UniqueIdentifier());
     const save = mssqlState.Queries[1];
-    const full = fullRecordJSONInput(save);
-    expect(full.Quantity).toBe(77);
-    expect(full.Description).toBe('Second run');
-    const changes = save.inputs.find((i) => typeof i.value === 'string' && i.value.startsWith('{"Description"'));
-    expect(changes, 'expected a ChangesJSON input naming only Description').toBeDefined();
-    expect(Object.keys(JSON.parse(String(changes?.value)))).toEqual(['Description']);
+    expectSnapshotFromResultRow(save);
+    const changes = changesJSONInput(save);
+    expect(changes.Quantity.oldValue).toBe(77);
+    expect(changes.Quantity.newValue).toBe(5);
   });
 
   it('UPDATE by a user denied nothing, of an object loaded without a column: one statement, no stored-row read', async () => {
@@ -1285,7 +1435,7 @@ describe('SQLServerDataProvider Record Change snapshot of a narrowed object', ()
     await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(fullRecordJSONInput(mssqlState.Queries[0])).not.toHaveProperty('Quantity');
+    expectSnapshotFromResultRow(mssqlState.Queries[0]);
   });
 
   it('UPDATE of a full-width object: one statement, no stored-row read', async () => {
@@ -1298,7 +1448,32 @@ describe('SQLServerDataProvider Record Change snapshot of a narrowed object', ()
     await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(fullRecordJSONInput(mssqlState.Queries[0]).Quantity).toBe(3);
+    expectSnapshotFromResultRow(mssqlState.Queries[0]);
+  });
+
+  it('UPDATE of an entity whose procedure returns datestamps only: FullRecordJSON is the object snapshot, widened as before', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entityInfo = makeWidgetEntityInfo({ trackRecordChanges: true, saveReturnMode: 'datestamps_only' });
+    vi.spyOn(entityInfo, 'FieldLevelSecurityApplies', 'get').mockReturnValue(true);
+    vi.spyOn(entityInfo, 'GetDeniedReadFields').mockReturnValue(new Set(['quantity']));
+    const entity = new TestEntity(entityInfo);
+    entity.ContextCurrentUser = TEST_USER;
+    const row = savedWidgetRow();
+    delete row.Quantity;
+    entity.Hydrate(row);
+    entity.Set('Description', 'Second run');
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 77 }] }); // the stored row
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001', __mj_CreatedAt: new Date(), __mj_UpdatedAt: new Date() }] }); // the save
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+
+    expect(mssqlState.Queries).toHaveLength(2);
+    const save = mssqlState.Queries[1];
+    expect(save.sql).not.toContain('@__mj_FullRecordJSON');
+    const full = fullRecordJSONInput(save);
+    expect(full.Quantity).toBe(77);
+    expect(full.Description).toBe('Second run');
   });
 
   it('DELETE: the delete snapshot (what a restore brings back) carries the stored value', async () => {
@@ -1306,7 +1481,7 @@ describe('SQLServerDataProvider Record Change snapshot of a narrowed object', ()
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeNarrowedWidget();
     mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Quantity: 77 }] }); // the stored row
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] }); // the delete
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] }); // the delete
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
@@ -1532,7 +1707,8 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
     const saved = await provider.Save(entity, TEST_USER, opts);
     expect(saved).toEqual(updatedRow);
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK) WHERE [ID]='w-0001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK) WHERE [ID]=@mj_p0`);
+    expect(inputWithValue(mssqlState.Queries[0], 'b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.UniqueIdentifier());
   });
 
   it('emits encrypted ciphertext (never plaintext) in simpleSQL (RenderReplayUpdateSQL) on delta updates', async () => {
@@ -1566,5 +1742,422 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
     expect(saveSQL.simpleSQL).toContain('$ENC$v1$AES256GCM$ciphertext-payload');
     expect(saveSQL.simpleSQL).not.toContain('top-secret-plaintext-token');
     encryptSpy.mockRestore();
+  });
+
+  it('passes the primary key to spUpdate when the only changed field holds the masked placeholder', async () => {
+    const provider = makeProvider();
+    const entityInfo = makeWidgetEntityInfo();
+    const descField = entityInfo.Fields.find((f) => f.Name === 'Description')!;
+    Object.defineProperty(descField, 'Encrypt', { value: true, configurable: true });
+    Object.defineProperty(descField, 'EncryptionKeyID', { value: 'K0000000-0000-0000-0000-000000000001', configurable: true });
+
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.Set('Description', '[!ENCRYPTED$]');
+
+    const { fullSQL } = await provider.SaveSQLForTest(entity, false, TEST_USER, new EntitySaveOptions());
+    expect(fullSQL).toMatch(/EXEC \[dbo\]\.\[?spUpdateWidget\]?\s+@ID=@ID/);
+    expect(fullSQL).not.toContain('[!ENCRYPTED$]');
+  });
+});
+
+describe('SQLServerDataProvider Record Change snapshot built from the returned row', () => {
+  beforeEach(() => {
+    mssqlState.Reset();
+  });
+
+  /** A Widget field init row of the given SQL type, appended after the standard fields. */
+  function extraField(sequence: number, name: string, type: string, length: number): Record<string, unknown> {
+    return {
+      ID: `F0000000-0000-0000-0000-0000000001${String(sequence).padStart(2, '0')}`,
+      EntityID: WIDGET_ENTITY_ID, Sequence: 100 + sequence, Name: name, Type: type, Length: length,
+      Precision: 0, Scale: 0, AllowsNull: true, DefaultValue: null, AutoIncrement: false, IsVirtual: false,
+      IsPrimaryKey: false, IsUnique: false, AllowUpdateAPI: true, IsComputed: false, Status: 'Active',
+    };
+  }
+
+  async function snapshotSelectFor(extraFields: Record<string, unknown>[]): Promise<string> {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true, extraFields }), TEST_USER);
+    entity.Set('Description', 'Second run');
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Description: 'Second run' }] });
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+    const sql = mssqlState.Queries[0].sql;
+    const start = sql.indexOf('DECLARE @__mj_FullRecordJSON');
+    expect(start, 'expected the snapshot to be built in the batch').toBeGreaterThanOrEqual(0);
+    return sql.slice(start, sql.indexOf('INCLUDE_NULL_VALUES)', start));
+  }
+
+  it('writes date-times as UTC ISO-8601 with milliseconds and Z, as a loaded entity serializes them', async () => {
+    const select = await snapshotSelectFor([
+      extraField(1, 'RunAt', 'datetime2', 8),
+      extraField(2, 'LegacyAt', 'datetime', 8),
+      extraField(3, 'DueDate', 'date', 3),
+      extraField(4, 'StartsAt', 'time', 5),
+    ]);
+    expect(select).toContain(
+      `CONVERT(nvarchar(19), CAST([RunAt] AS datetime2(7)), 126) + '.' + RIGHT('00' + CONVERT(nvarchar(3), DATEPART(millisecond, CAST([RunAt] AS datetime2(7)))), 3) + 'Z' AS [RunAt]`,
+    );
+    expect(select).toContain(`CAST([LegacyAt] AS datetime2(3))`);
+    expect(select).toContain(`CAST(SWITCHOFFSET([LaunchedAt], '+00:00') AS datetime2(7))`);
+    expect(select).toContain(`CONVERT(nvarchar(10), [DueDate], 23) + 'T00:00:00.000Z' AS [DueDate]`);
+    expect(select).toContain(`'1970-01-01T' + CONVERT(nvarchar(8), [StartsAt], 108)`);
+  });
+
+  it('casts the types FOR JSON cannot serialize, and keeps bigint a string', async () => {
+    const select = await snapshotSelectFor([
+      extraField(1, 'Location', 'geography', -1),
+      extraField(2, 'Node', 'hierarchyid', 892),
+      extraField(3, 'Payload', 'xml', -1),
+      extraField(4, 'Big', 'bigint', 8),
+      extraField(5, 'Blob', 'varbinary', -1),
+    ]);
+    expect(select).toContain('[Location].ToString() AS [Location]');
+    expect(select).toContain('[Node].ToString() AS [Node]');
+    expect(select).toContain('CONVERT(nvarchar(max), [Payload]) AS [Payload]');
+    expect(select).toContain('CONVERT(nvarchar(20), [Big]) AS [Big]');
+    expect(select).toContain('CAST([Blob] AS varbinary(max)) AS [Blob]');
+    expect(select).toContain('[Name] AS [Name]');
+    expect(select).toContain('[IsActive] AS [IsActive]');
+  });
+
+  it('falls back to the object snapshot when a column name contains a dot, which FOR JSON PATH would nest', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true, extraFields: [extraField(1, 'Geo.Lat', 'decimal', 9)] }), TEST_USER);
+    entity.Set('Description', 'Second run');
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Description: 'Second run' }] });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+
+    const save = mssqlState.Queries[0];
+    expect(save.sql).not.toContain('@__mj_FullRecordJSON');
+    expect(save.sql).toContain('@FullRecordJSON=@p$');
+  });
+});
+
+describe('SQLServerDataProvider concurrency check inside a TransactionGroup', () => {
+  let previousProvider: IMetadataProvider | undefined;
+  beforeEach(() => {
+    mssqlState.Reset();
+    previousProvider = Metadata.Provider;
+  });
+  afterEach(() => {
+    Metadata.Provider = previousProvider as IMetadataProvider;
+  });
+
+  /** A provider in `mode`, set as the metadata provider the group's submit resolves. */
+  function groupProvider(mode: 'off' | 'log' | 'enforce', info: EntityInfo): SaveDeleteTestProvider {
+    const provider = makeProvider();
+    provider.ConcurrencyCheck = mode;
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as unknown as IMetadataProvider;
+    return provider;
+  }
+
+  /** Queues a rename of a saved widget and a new widget into `group`. */
+  async function queueRenameAndCreate(provider: SaveDeleteTestProvider, info: EntityInfo, group: SQLServerTransactionGroup) {
+    const renamed = makeSavedWidgetEntity(info, TEST_USER);
+    renamed.TransactionGroup = group;
+    renamed.Set('Name', 'Writer A Rename');
+    const created = makeNewWidgetEntity(info, TEST_USER);
+    created.TransactionGroup = group;
+    created.Set('ID', 'w-9999');
+    created.Set('Name', 'Created');
+    created.Set('IsActive', true);
+    expect(await provider.Save(renamed, TEST_USER, new EntitySaveOptions())).toBe(true);
+    expect(await provider.Save(created, TEST_USER, new EntitySaveOptions())).toBe(true);
+    return { renamed, created };
+  }
+
+  it('enforce: a conflicting update rejects the whole group after only the locked read, inside the group transaction', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('enforce', info);
+    const group = new SQLServerTransactionGroup();
+    const { renamed, created } = await queueRenameAndCreate(provider, info, group);
+    mssqlState.QueueResult({ rows: [{ Name: 'Writer B Rename' }] });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'rollback']);
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[0].viaTransaction).toBe(true);
+    expect(renamed.LatestResult?.Success).toBe(false);
+    expect(renamed.LatestResult?.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
+    expect(renamed.LatestResult?.Message).toContain('Concurrent modification conflict on Widgets for field(s): Name');
+    expect(created.LatestResult?.Success).toBe(false);
+  });
+
+  it('enforce: with no conflict, the locked read runs first and the writes still go as one batch', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('enforce', info);
+    const group = new SQLServerTransactionGroup();
+    group.BatchedSubmit = true;
+    await queueRenameAndCreate(provider, info, group);
+    mssqlState.QueueResult({ rows: [{ Name: 'Widget One' }] });
+    mssqlState.QueueResult({
+      recordsets: [
+        [{ __mj_batch_item: 0 }], [{ ...savedWidgetRow(), Name: 'Writer A Rename' }],
+        [{ __mj_batch_item: 1 }], [{ ...savedWidgetRow(), ID: 'w-9999', Name: 'Created' }],
+      ],
+    });
+
+    expect(await group.Submit()).toBe(true);
+
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'commit']);
+    expect(mssqlState.Queries[0].sql).toContain('WITH (UPDLOCK, ROWLOCK)');
+    expect(mssqlState.Queries[1].sql).toContain('spUpdateWidget');
+    expect(mssqlState.Queries[1].sql).toContain('spCreateWidget');
+    expect(mssqlState.Queries.every((q) => q.viaTransaction)).toBe(true);
+  });
+
+  it('log: a conflict is logged and the group still commits', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('log', info);
+    const group = new SQLServerTransactionGroup();
+    await queueRenameAndCreate(provider, info, group);
+    mssqlState.QueueResult({ rows: [{ Name: 'Writer B Rename' }] });
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Name: 'Writer A Rename' }] });
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), ID: 'w-9999', Name: 'Created' }] });
+
+    expect(await group.Submit()).toBe(true);
+
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'query', 'commit']);
+    expect(mssqlState.Queries[0].sql).toContain('WITH (UPDLOCK, ROWLOCK)');
+  });
+
+  it('per-save enforce on a provider that defaults to off is honored for a queued update', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('off', info);
+    const group = new SQLServerTransactionGroup();
+    const renamed = makeSavedWidgetEntity(info, TEST_USER);
+    renamed.TransactionGroup = group;
+    renamed.Set('Name', 'Writer A Rename');
+    const opts = new EntitySaveOptions();
+    opts.ConcurrencyCheck = 'enforce';
+    await provider.Save(renamed, TEST_USER, opts);
+    mssqlState.QueueResult({ rows: [{ Name: 'Writer B Rename' }] });
+
+    expect(await group.Submit()).toBe(false);
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'rollback']);
+    expect(renamed.LatestResult?.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
+  });
+
+  it('off: no locked read is added to the group', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('off', info);
+    const group = new SQLServerTransactionGroup();
+    await queueRenameAndCreate(provider, info, group);
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Name: 'Writer A Rename' }] });
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), ID: 'w-9999', Name: 'Created' }] });
+
+    expect(await group.Submit()).toBe(true);
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'commit']);
+    expect(mssqlState.Queries.some((q) => q.sql.includes('UPDLOCK'))).toBe(false);
+  });
+
+  it('compares the values captured when the update was queued, not later edits to the object', async () => {
+    const info = makeWidgetEntityInfo();
+    const provider = groupProvider('enforce', info);
+    const group = new SQLServerTransactionGroup();
+    const renamed = makeSavedWidgetEntity(info, TEST_USER);
+    renamed.TransactionGroup = group;
+    renamed.Set('Name', 'Writer A Rename');
+    await provider.Save(renamed, TEST_USER, new EntitySaveOptions());
+    renamed.Set('Description', 'edited after queueing');
+    mssqlState.QueueResult({ rows: [{ Name: 'Widget One' }] });
+    mssqlState.QueueResult({ rows: [{ ...savedWidgetRow(), Name: 'Writer A Rename' }] });
+
+    expect(await group.Submit()).toBe(true);
+    expect(mssqlState.Queries[0].sql).toContain('SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK)');
+  });
+});
+
+describe('SQLServerDataProvider failed writes: what the caller sees', () => {
+  const GADGETS_ENTITY_ID = 'A3000000-0000-0000-0000-000000000003';
+  const DUPLICATE_NAME_ERROR =
+    "Violation of UNIQUE KEY constraint 'UQ_Widget_Name'. Cannot insert duplicate key in object 'dbo.Widget'. The duplicate key value is (Doomed).";
+  const WIDGET_IN_USE_ERROR =
+    'The DELETE statement conflicted with the REFERENCE constraint "FK_Gadget_Widget". The conflict occurred in database "MJ", table "dbo.Gadget", column \'WidgetID\'.';
+  const CHECK_ERROR = 'The UPDATE statement conflicted with the CHECK constraint "CK_Widget_Quantity". The conflict occurred in database "MJ", table "dbo.Widget", column \'Quantity\'.';
+
+  let previousProvider: IMetadataProvider | undefined;
+  let consoleError: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    mssqlState.Reset();
+    previousProvider = Metadata.Provider;
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    Metadata.Provider = previousProvider as IMetadataProvider;
+    consoleError.mockRestore();
+  });
+
+  /** Gadgets hold a foreign key (WidgetID, displayed "Widget") to Widgets. */
+  function gadgetsEntityInfo(): EntityInfo {
+    const fieldBase = { EntityID: GADGETS_ENTITY_ID, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, Status: 'Active' };
+    return new EntityInfoClass({
+      ID: GADGETS_ENTITY_ID, Name: 'Gadgets', Status: 'Active', SchemaName: 'dbo', BaseTable: 'Gadget', BaseTableCodeName: 'Gadget', BaseView: 'vwGadgets',
+      AllowDeleteAPI: true,
+      EntityFields: [
+        { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000001', Sequence: 1, Name: 'ID', IsPrimaryKey: true, IsUnique: true },
+        { ...fieldBase, ID: 'F3000000-0000-0000-0000-000000000002', Sequence: 2, Name: 'WidgetID', DisplayName: 'Widget', RelatedEntityID: WIDGET_ENTITY_ID },
+      ],
+      EntityPermissions: [],
+    });
+  }
+
+  /** A saved Gadget (deletable) pointing at the saved Widget. */
+  function savedGadget(): TestEntity {
+    const gadget = new TestEntity(gadgetsEntityInfo());
+    gadget.ContextCurrentUser = TEST_USER;
+    gadget.SetMany({ ID: 'G3000000-0000-0000-0000-000000000001', WidgetID: 'w-0001' }, false, true, true);
+    return gadget;
+  }
+
+  function widgetWithNameKey(): EntityInfo {
+    return makeWidgetEntityInfo({ uniqueKeys: [{ Name: 'UQ_Widget_Name', FieldNames: 'Name' }] });
+  }
+
+  /** Everything the server logged through console.error, as one string. */
+  function loggedErrors(): string {
+    return consoleError.mock.calls.map((args) => args.map((a) => (a instanceof Error ? a.message : String(a))).join(' ')).join('\n');
+  }
+
+  it('a duplicate key on a save tells a caller with no denials which field, without the SQL; the log keeps the SQL', async () => {
+    const provider = makeProvider();
+    const info = widgetWithNameKey();
+    provider.SetTestEntities([info]);
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_NAME_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    const result = entity.LatestResult;
+    expect(result?.Message).toBe('A Widget with this Name already exists.');
+    expect(result?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    expect(result?.ConstraintViolation).toEqual({ Kind: 'unique', EntityName: 'Widgets', FieldNames: ['Name'], RelatedEntityName: null });
+    expect(result?.Errors?.map((e: { Source: string }) => e.Source)).toEqual(['Name']);
+    expect(result?.CompleteMessage).not.toMatch(/Query:|DECLARE|spUpdateWidget|Doomed|UQ_Widget_Name/);
+    expect(loggedErrors()).toContain('Query:');
+    expect(loggedErrors()).toContain('UQ_Widget_Name');
+  });
+
+  it('any other database error on a save reaches a caller with no denials without the SQL', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(CHECK_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe(CHECK_ERROR);
+    expect(entity.LatestResult?.ConstraintViolation).toBeNull();
+  });
+
+  it('a duplicate key on a save gives a caller denied a field of the entity a generic sentence', async () => {
+    const provider = makeProvider();
+    const entity = makeSavedWidgetEntity(restrictedWidgetEntityInfo(), TEST_USER);
+    entity.Set('Name', 'Doomed');
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_KEY_ERROR) });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions()).catch(() => undefined);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe('A record with these values already exists.');
+  });
+
+  it('deleting a referenced record says what still references it, without the SQL; the log keeps the SQL', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo({ trackRecordChanges: true });
+    provider.SetTestEntities([info, gadgetsEntityInfo(), makeRecordChangesEntityInfo()]);
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(false);
+
+    const message = entity.LatestResult?.CompleteMessage ?? '';
+    expect(message).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(entity.LatestResult?.ConstraintViolation).toEqual({ Kind: 'referenced', EntityName: 'Widgets', FieldNames: [], RelatedEntityName: 'Gadgets' });
+    expect(loggedErrors()).toContain('Query:');
+    expect(loggedErrors()).toContain('spCreateRecordChange_Internal');
+  });
+
+  it('a duplicate key on a save inside a transaction group gets the same sentence', async () => {
+    const provider = makeProvider();
+    const info = widgetWithNameKey();
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    entity.TransactionGroup = group;
+    expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+    mssqlState.QueueResult({ error: new Error(DUPLICATE_NAME_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe('A Widget with this Name already exists.');
+    expect(IsUniqueViolation(entity.LatestResult)).toBe(true);
+    // The group runs its statements itself, so the driver's message (not wrapped with the SQL) is what it logs.
+    expect(loggedErrors()).toContain('UQ_Widget_Name');
+  });
+
+  it('deleting a referenced record inside a transaction group gets the same sentence', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo();
+    provider.SetTestEntities([info, gadgetsEntityInfo()]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.TransactionGroup = group;
+    expect(await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued, not run
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(entity.LatestResult?.CompleteMessage).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(IsConstraintViolation(entity.LatestResult, 'referenced')).toBe(true);
+  });
+
+  it("in a transaction group, only the item the violation concerns is told about it; the other was rolled back", async () => {
+    const provider = makeProvider();
+    const widgetInfo = makeWidgetEntityInfo();
+    provider.SetTestEntities([widgetInfo, gadgetsEntityInfo()]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const widget = makeSavedWidgetEntity(widgetInfo, TEST_USER);
+    widget.TransactionGroup = group;
+    const gadget = savedGadget();
+    gadget.TransactionGroup = group;
+    expect(await provider.Delete(widget, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued
+    expect(await provider.Delete(gadget, new EntityDeleteOptions(), TEST_USER)).toBe(true); // queued
+    mssqlState.QueueResult({ error: new Error(WIDGET_IN_USE_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    expect(widget.LatestResult?.CompleteMessage).toBe("This Widget can't be deleted because other records still reference it (Gadgets via Widget).");
+    expect(IsConstraintViolation(widget.LatestResult, 'referenced')).toBe(true);
+    expect(gadget.LatestResult?.CompleteMessage).toBe(TRANSACTION_ROLLED_BACK_MESSAGE);
+    expect(gadget.LatestResult?.ConstraintViolation).toBeNull();
+  });
+
+  it('any other database error inside a transaction group reaches the caller without the SQL', async () => {
+    const provider = makeProvider();
+    const info = makeWidgetEntityInfo();
+    provider.SetTestEntities([info]);
+    Metadata.Provider = provider as object as IMetadataProvider;
+    const group = new SQLServerTransactionGroup();
+    const entity = makeSavedWidgetEntity(info, TEST_USER);
+    entity.Set('Name', 'Doomed');
+    entity.TransactionGroup = group;
+    expect(await provider.Save(entity, TEST_USER, new EntitySaveOptions())).toBeTruthy(); // queued, not run
+    mssqlState.QueueResult({ error: new Error(CHECK_ERROR) });
+
+    expect(await group.Submit()).toBe(false);
+
+    const message = entity.LatestResult?.CompleteMessage ?? '';
+    expect(message).toContain(CHECK_ERROR);
+    expect(message).not.toMatch(/Query:|Parameters:|spUpdateWidget|Doomed/);
   });
 });

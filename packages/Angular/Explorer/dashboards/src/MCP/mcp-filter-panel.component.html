@@ -2,14 +2,14 @@
   <div class="filter-panel-header">
     <h3>MCP Filters
       @if (activeFilterCount > 0) {
-        <span style="margin-left:6px;padding:2px 8px;background:var(--mj-brand-primary,#264FAF);color:#fff;border-radius:10px;font-size:0.7rem;font-weight:600">{{ activeFilterCount }}</span>
+        <span style="margin-left:6px;padding:2px 8px;background:var(--mj-brand-primary,#264FAF);color:var(--mj-brand-on-primary);border-radius:10px;font-size:0.7rem;font-weight:600">{{ activeFilterCount }}</span>
       }
     </h3>
     <div class="filter-summary-inline">
       <span class="summary-value">{{ filteredCount }}</span>
       <span class="summary-label">of {{ totalCount }}</span>
     </div>
-    <button class="close-btn" (click)="toggleFilterPanel()">
+    <button type="button" mjButton variant="icon" size="sm" class="close-btn" (click)="toggleFilterPanel()" title="Close" aria-label="Close">
       <span class="fa-solid fa-times"></span>
     </button>
   </div>
@@ -112,6 +112,10 @@
     <!-- Reset Button -->
     <div class="filter-actions">
       <button
+        type="button"
+        mjButton
+        variant="outline"
+        size="sm"
         class="reset-btn"
         (click)="resetAllFilters()"
         title="Reset all filters"

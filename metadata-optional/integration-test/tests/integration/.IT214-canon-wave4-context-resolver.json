@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT214 - Canon Wave 4: CanonContextResolver, Citations, Context Items, D44 Answerability and Frozen Test #7 (Slice 4.3)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 4 Slice 4.3 (U5), D9, D10, D11, D13, D37, D44, D47, D63, D64, and Frozen Test #7: unified CanonContextResolver deduplicates concepts across routes, enforces precedence and run budget, resolves paraphrased questions by meaning, fails closed without a semantic provider, writes Injected/Withheld/Cited rows to MJ: AI Agent Context Items, reports unknown and hidden-only terms in Answerability with 1 gap alert per unknown term, and never leaks hidden concept text or Withheld telemetry rows to restricted readers.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W4C1, W4C2, and W4C3 pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave4-context-resolver"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "35420B75-C4BA-496B-9DC8-BB83CBB1B887"
+  }
+}

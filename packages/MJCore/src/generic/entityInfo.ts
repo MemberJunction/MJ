@@ -4,7 +4,8 @@ import { IMetadataProvider } from "./interfaces"
 import { MetadataProviderFor } from "./infoProviderResolution"
 import { RunViewParams } from "../views/runView"
 import { BaseEntity } from "./baseEntity"
-import { RowLevelSecurityFilterInfo, UserInfo, UserRoleInfo } from "./securityInfo"
+import { MarkupFilterOptions, RowFilterParameterBinder, RowLevelSecurityFilterInfo, UserInfo, UserRoleInfo } from "./securityInfo"
+import type { DatabasePlatform } from "./platformSQL"
 import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength, FormatValue, CodeNameFromString, CanonicalPrimaryKeyValue } from "./util"
 import { IsFixedWidthStringSQLType } from "@memberjunction/sql-dialect"
 import { LogError } from "./logging"
@@ -24,10 +25,16 @@ import {
     type ICloneRelationshipPolicy,
     type IEntityFieldCloneConfiguration,
 } from "./entityConfiguration"
-import type { IEntitySubtypeSelectorConfig } from "./JSONType-interfaces/IEntitySubtypeSelectorConfig"
+import type {
+    IEntitySubtypeSelectorConfig,
+    IEntitySubtypeDriverConfig,
+    IEntitySubtypeUIDriverConfig,
+    SubtypeSelectorChangeBehavior,
+} from "./JSONType-interfaces/IEntitySubtypeSelectorConfig"
 import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./entityLifecyclePolicy"
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
+import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -373,6 +380,196 @@ export class EntityOrganicKeyRelatedEntityInfo extends BaseInfo {
 }
 
 /**
+ * A unique index or unique constraint on an entity's base table, as a set of columns. CodeGen
+ * keeps these in step with the database catalog; primary keys are not included (see
+ * {@link EntityFieldInfo.IsPrimaryKey}).
+ *
+ * {@link EntityFieldInfo.IsUnique} is true only for a column that is a key on its own. A composite
+ * key — for example Action Params' (ActionID, Name) — appears here and not on its columns.
+ * Maps to the MJ: Entity Unique Keys metadata entity.
+ */
+export class EntityUniqueKeyInfo extends BaseInfo {
+    ID: string = null
+    EntityID: string = null
+    /** Name of the unique index or constraint in the database. */
+    Name: string = null
+    /** Comma-separated key column names, in key order. Use {@link FieldNamesArray}. */
+    FieldNames: string = null
+    /** Predicate of a filtered (SQL Server) or partial (PostgreSQL) index; null when the key covers every row. */
+    FilterDefinition: string | null = null
+    __mj_CreatedAt: Date = null
+    __mj_UpdatedAt: Date = null
+
+    // virtual fields from the database view
+    Entity: string = null
+
+    /** The key's field names, in key order. */
+    get FieldNamesArray(): string[] {
+        return this.FieldNames ? this.FieldNames.split(',').map(f => f.trim()).filter(f => f.length > 0) : [];
+    }
+
+    /**
+     * True when the key only applies to rows matching {@link FilterDefinition}. Such a key does not
+     * make its columns unique across the whole table.
+     */
+    get IsFiltered(): boolean {
+        return this.FilterDefinition != null && this.FilterDefinition.trim().length > 0;
+    }
+
+    constructor(initData: Record<string, unknown> = null) {
+        super();
+        if (initData) {
+            this.copyInitData(initData);
+        }
+    }
+}
+
+/** Normalized cross-database index type (matches `EntityIndex.IndexType` CHECK constraint). */
+export type EntityIndexType =
+    | 'BTree'
+    | 'Hash'
+    | 'FullText'
+    | 'Columnstore'
+    | 'GIN'
+    | 'GiST'
+    | 'BRIN'
+    | 'Spatial'
+    | 'XML'
+    | 'Other';
+
+/** Origin of an entity index row (matches `EntityIndex.Source` CHECK constraint). */
+export type EntityIndexSource = 'Database' | 'CodeGen' | 'DBAutoDoc';
+
+/** Lifecycle status of an entity index row (matches `EntityIndex.Status` CHECK constraint). */
+export type EntityIndexStatus = 'Active' | 'Proposed' | 'Rejected';
+
+/** Role of a column/expression within an index (matches `EntityIndexField.Role` CHECK constraint). */
+export type EntityIndexFieldRole = 'Key' | 'Include';
+
+/** Sort direction of an index key field (matches `EntityIndexField.SortDirection` CHECK constraint). */
+export type EntityIndexSortDirection = 'ASC' | 'DESC';
+
+/**
+ * One ordered column or expression entry belonging to an {@link EntityIndexInfo}.
+ * Maps to the `MJ: Entity Index Fields` metadata entity.
+ */
+export class EntityIndexFieldInfo extends BaseInfo {
+    ID: string = null;
+    EntityIndexID: string = null;
+    /** Foreign key to `MJ: Entity Fields`, or null when this key position is an expression. */
+    EntityFieldID: string | null = null;
+    /** Expression text when `EntityFieldID` is null (for example `lower(email)`). */
+    Expression: string | null = null;
+    /** 1-based ordinal position within the index (key parts first, then INCLUDE columns). */
+    Sequence: number = 0;
+    /** Whether this entry is a key column/expression or a non-key INCLUDE column. */
+    Role: EntityIndexFieldRole = 'Key';
+    /** Sort direction (`ASC` or `DESC`). INCLUDE columns default to `ASC`. */
+    SortDirection: EntityIndexSortDirection = 'ASC';
+    __mj_CreatedAt: Date = null;
+    __mj_UpdatedAt: Date = null;
+
+    // Virtual fields from vwEntityIndexFields
+    EntityIndex: string | null = null;
+    EntityField: string | null = null;
+
+    /** True when this key position is an expression rather than a plain base-table column. */
+    get IsExpression(): boolean {
+        return this.EntityFieldID == null;
+    }
+
+    /** True when this entry is a key part (not an INCLUDE column). */
+    get IsKey(): boolean {
+        return this.Role === 'Key';
+    }
+
+    /** True when this entry is a non-key INCLUDE column. */
+    get IsInclude(): boolean {
+        return this.Role === 'Include';
+    }
+
+    constructor(initData: Record<string, unknown> | null = null) {
+        super();
+        if (initData) {
+            this.copyInitData(initData);
+        }
+    }
+}
+
+/**
+ * A database index (or advisor proposal) on an entity's base table.
+ * CodeGen keeps `Active` rows in sync with the database catalog while preserving
+ * `Proposed` and `Rejected` rows from advisors such as DBAutoDoc.
+ * Maps to the `MJ: Entity Indices` metadata entity.
+ */
+export class EntityIndexInfo extends BaseInfo {
+    ID: string = null;
+    EntityID: string = null;
+    Name: string = null;
+    IndexType: EntityIndexType = 'BTree';
+    NativeType: string = '';
+    IsUnique: boolean = false;
+    IsPrimaryKey: boolean = false;
+    IsClustered: boolean = false;
+    FilterDefinition: string | null = null;
+    HasExpressions: boolean = false;
+    Source: EntityIndexSource = 'Database';
+    Status: EntityIndexStatus = 'Active';
+    Description: string | null = null;
+    __mj_CreatedAt: Date = null;
+    __mj_UpdatedAt: Date = null;
+
+    // Virtual field from vwEntityIndices
+    Entity: string | null = null;
+
+    private _fields: EntityIndexFieldInfo[] = [];
+
+    private static readonly CHILD_INIT_KEYS: ReadonlySet<string> = new Set([
+        'EntityIndexFields', '_Fields', 'Fields',
+    ]);
+
+    /** All key and INCLUDE entries of this index, sorted by `Sequence`. */
+    get Fields(): EntityIndexFieldInfo[] {
+        return this._fields;
+    }
+
+    /** Ordered key entries of this index (including expression key parts), sorted by `Sequence`. */
+    get KeyFields(): EntityIndexFieldInfo[] {
+        return this._fields.filter(f => f.Role === 'Key');
+    }
+
+    /** Ordered non-key INCLUDE entries of this index, sorted by `Sequence`. */
+    get IncludeFields(): EntityIndexFieldInfo[] {
+        return this._fields.filter(f => f.Role === 'Include');
+    }
+
+    /** True when the index has a non-empty filter/partial predicate. */
+    get IsFiltered(): boolean {
+        return this.FilterDefinition != null && this.FilterDefinition.trim().length > 0;
+    }
+
+    /** True when the index exists in the database (`Status === 'Active'`). */
+    get IsActive(): boolean {
+        return this.Status === 'Active';
+    }
+
+    constructor(initData: Record<string, unknown> | null = null) {
+        super();
+        if (initData) {
+            this.copyInitData(initData, EntityIndexInfo.CHILD_INIT_KEYS);
+            const rawFields = initData.EntityIndexFields || initData._Fields || initData.Fields;
+            if (Array.isArray(rawFields)) {
+                this._fields = rawFields
+                    .map(item => item instanceof EntityIndexFieldInfo
+                        ? item
+                        : new EntityIndexFieldInfo(item as Record<string, unknown>))
+                    .sort((a, b) => (a.Sequence - b.Sequence) || ordinalCompare(a.ID, b.ID));
+            }
+        }
+    }
+}
+
+/**
  * Metadata describing a governed alternate SQL view on an entity that maintains 100% column
  * parity with the entity's canonical `BaseView` while applying a curated canonical filter
  * or join (for example, `Active` members or `Open` orders).
@@ -620,6 +817,11 @@ export class EntityPermissionInfo extends BaseInfo{
      */
     Type: string = 'Allow'
 
+    private _isDenyCache: boolean = false;
+    private _isDenySource: string | null | undefined = undefined;
+    private _normalizedRoleIdCache: string | null = null;
+    private _normalizedRoleIdSource: string | null | undefined = undefined;
+
     /**
      * True when this row is a Deny row (`Type = 'Deny'`, compared case- and whitespace-insensitively;
      * a null/blank Type — rows created before the column existed — is Allow). On a Deny row a set
@@ -627,7 +829,23 @@ export class EntityPermissionInfo extends BaseInfo{
      * look at a Deny row: `GetUserPermisions` subtracts these, and the RLS readers skip them.
      */
     public get IsDeny(): boolean {
-        return (this.Type || 'Allow').trim().toLowerCase() === 'deny';
+        if (this._isDenySource !== this.Type) {
+            this._isDenySource = this.Type;
+            this._isDenyCache = (this.Type || 'Allow').trim().toLowerCase() === 'deny';
+        }
+        return this._isDenyCache;
+    }
+
+    /**
+     * Trimmed, lowercased `RoleID` cached against the current `RoleID` value so hot permission
+     * and RLS checks avoid per-call string allocations.
+     */
+    public get NormalizedRoleID(): string | null {
+        if (this._normalizedRoleIdSource !== this.RoleID) {
+            this._normalizedRoleIdSource = this.RoleID;
+            this._normalizedRoleIdCache = this.RoleID ? this.RoleID.trim().toLowerCase() : null;
+        }
+        return this._normalizedRoleIdCache;
     }
     CanCreate: boolean = null
     CanRead: boolean = null
@@ -1099,7 +1317,10 @@ export class EntityFieldInfo extends BaseInfo {
      */
     IsSoftForeignKey: boolean = null
     /**
-     * If true, the field is a unique key for the entity. There can be zero to many unique key fields per entity.
+     * True only when this column alone is a key: the sole key column of an unfiltered unique index or
+     * unique constraint, or the sole column of the primary key. Columns of a composite unique key, of a
+     * composite primary key, or of a filtered (partial) unique index are false; unique keys are
+     * recorded as column sets in {@link EntityInfo.UniqueKeySets}.
      */
     IsUnique: boolean = null
     Category: string = null
@@ -1496,8 +1717,8 @@ export class EntityFieldInfo extends BaseInfo {
 
 
     // These are not in the database view and are added in code
-    IsFloat: boolean
-    RelatedEntityTableAlias: string
+    IsFloat: boolean = false
+    RelatedEntityTableAlias: string = null
 
     /** @deprecated Use {@link RelatedEntityTableAlias}. */
     get _RelatedEntityTableAlias(): string {
@@ -1701,7 +1922,13 @@ export class EntityFieldInfo extends BaseInfo {
 
     /**
      * True for fields that must remain readable regardless of any permission record:
-     * primary keys (hard or soft) and `__mj_` system columns.
+     * primary keys (hard or soft) and infrastructure `__mj_` system columns (such as
+     * `__mj_CreatedAt`, `__mj_UpdatedAt`, and `__mj_DeletedAt`).
+     *
+     * CodeGen-managed user-audit columns (`__mj_CreatedByUserID`, `__mj_UpdatedByUserID`) and
+     * their base-view joined name columns (`__mj_CreatedByUser`, `__mj_UpdatedByUser`) are
+     * explicitly EXCLUDED so administrators can restrict actor visibility via field-level
+     * security — save/cache plumbing does not depend on them.
      *
      * Stripping a primary key from a result breaks entity load, {@link CompositeKey}
      * construction, relationship resolution, and cache fingerprinting — the failure surfaces
@@ -1710,7 +1937,22 @@ export class EntityFieldInfo extends BaseInfo {
      * a primary key out of a result set.
      */
     public get IsUnrestrictableField(): boolean {
-        return this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true || (this.Name ?? '').startsWith('__mj_');
+        if (this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true) {
+            return true;
+        }
+        const normalized = (this.Name ?? '').trim().toLowerCase();
+        if (!normalized.startsWith('__mj_')) {
+            return false;
+        }
+        if (
+            normalized === EntityInfo.CreatedByUserIDFieldName.toLowerCase() ||
+            normalized === EntityInfo.UpdatedByUserIDFieldName.toLowerCase() ||
+            normalized === EntityInfo.CreatedByUserFieldName.toLowerCase() ||
+            normalized === EntityInfo.UpdatedByUserFieldName.toLowerCase()
+        ) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -2358,7 +2600,8 @@ export class EntityFieldInfo extends BaseInfo {
         // truly read-only virtual fields like joined display names (AllowUpdateAPI=0).
         return !this.AllowUpdateAPI ||
                this.IsPrimaryKey ||
-               this.IsSpecialDateField;
+               this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField;
     }
 
     /**
@@ -2408,8 +2651,39 @@ export class EntityFieldInfo extends BaseInfo {
     private _isCreatedAtFieldCache: boolean | undefined = undefined;
     private _isUpdatedAtFieldCache: boolean | undefined = undefined;
     private _isDeletedAtFieldCache: boolean | undefined = undefined;
+    private _isCreatedByUserIDFieldCache: boolean | undefined = undefined;
+    private _isUpdatedByUserIDFieldCache: boolean | undefined = undefined;
     private _isUniqueIdentifierCache: boolean | undefined = undefined;
     private _fixedWidthColumnCache: boolean | undefined = undefined;
+
+    /**
+     * Returns true if the field is one of the special reserved MJ user-audit fields
+     * (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) managed by CodeGen and populated
+     * from the database session context (`mj.user_id`).
+     */
+    get IsSpecialUserAuditField(): boolean {
+        return this.IsCreatedByUserIDField || this.IsUpdatedByUserIDField;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_CreatedByUserID` field populated from
+     * database session context on record creation.
+     */
+    get IsCreatedByUserIDField(): boolean {
+        if (this._isCreatedByUserIDFieldCache !== undefined) return this._isCreatedByUserIDFieldCache;
+        this._isCreatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase();
+        return this._isCreatedByUserIDFieldCache;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_UpdatedByUserID` field populated from
+     * database session context on record creation and update.
+     */
+    get IsUpdatedByUserIDField(): boolean {
+        if (this._isUpdatedByUserIDFieldCache !== undefined) return this._isUpdatedByUserIDFieldCache;
+        this._isUpdatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase();
+        return this._isUpdatedByUserIDFieldCache;
+    }
 
     /**
      * Returns true if the field is the CreatedAt field, a special field that is used to track the creation date of a record. This is only used when the entity has TrackRecordChanges=1
@@ -2473,6 +2747,54 @@ export class EntityFieldInfo extends BaseInfo {
         if (this._fixedWidthColumnCache !== undefined) return this._fixedWidthColumnCache;
         this._fixedWidthColumnCache = IsFixedWidthStringSQLType(this.Type);
         return this._fixedWidthColumnCache;
+    }
+
+    private _owningEntity: EntityInfo | null = null;
+
+    /**
+     * Records the owning {@link EntityInfo} so field-level index helpers
+     * ({@link IsIndexed}, {@link IsLeadingIndexColumn}) can inspect `EntityInfo.Indexes`
+     * without consulting a global provider.
+     */
+    public SetOwningEntity(entity: EntityInfo): void {
+        this._owningEntity = entity;
+    }
+
+    private matchesIndexField(indexField: EntityIndexFieldInfo): boolean {
+        if (indexField.IsExpression) {
+            return false;
+        }
+        if (this.ID && indexField.EntityFieldID) {
+            return UUIDsEqual(this.ID, indexField.EntityFieldID);
+        }
+        if (this.Name && indexField.EntityField) {
+            return this.Name.trim().toLowerCase() === indexField.EntityField.trim().toLowerCase();
+        }
+        return false;
+    }
+
+    /**
+     * True when this field appears as a `Key` column in at least one `Active` database index
+     * on the owning entity. `Include`-only columns, `Proposed`/`Rejected` indexes, and
+     * expression key parts do not count.
+     */
+    get IsIndexed(): boolean {
+        if (!this._owningEntity) {
+            return false;
+        }
+        return this._owningEntity.IsFieldIndexed(this);
+    }
+
+    /**
+     * True when this field is the leading (first `Key`) column of at least one `Active`
+     * database index on the owning entity. An index whose first key part is an expression
+     * does not make a subsequent column the leading column.
+     */
+    get IsLeadingIndexColumn(): boolean {
+        if (!this._owningEntity) {
+            return false;
+        }
+        return this._owningEntity.IsFieldLeadingIndexColumn(this);
     }
 
     /**
@@ -2562,6 +2884,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (this.IsVirtual) return false;
         if (this.IsComputed) return false;
         if (this.IsSpecialDateField) return false;
+        if (this.IsSpecialUserAuditField) return false;
         if (this.IsPrimaryKey) {
             return isUpdate || !this.AutoIncrement;
         }
@@ -2581,6 +2904,7 @@ export class EntityFieldInfo extends BaseInfo {
         const name: string = this.Name.toLowerCase().trim(); 
 
         return this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField ||
                this.IsPrimaryKey ||
                this.AutoIncrement === true ||
                this.IsVirtual === true ||
@@ -2806,6 +3130,8 @@ const _userRoleIdSetCache = new WeakMap<UserInfo, {
     rolesRef: UserRoleInfo[] | undefined;
     rolesLen: number;
     firstRoleId: string | undefined;
+    lastRoleId: string | undefined;
+    rolesKey: string;
     roleIds: Set<string>;
 }>();
 
@@ -2816,18 +3142,27 @@ function getUserRoleIdSet(user: UserInfo | null | undefined): Set<string> {
     const roles = user.UserRoles;
     const len = roles.length;
     const firstId = roles[0]?.RoleID;
+    const lastId = roles[len - 1]?.RoleID;
     const cached = _userRoleIdSetCache.get(user);
-    if (cached && cached.rolesRef === roles && cached.rolesLen === len && cached.firstRoleId === firstId) {
+    if (
+        cached &&
+        cached.rolesRef === roles &&
+        cached.rolesLen === len &&
+        cached.firstRoleId === firstId &&
+        cached.lastRoleId === lastId
+    ) {
         return cached.roleIds;
     }
     const roleIds = new Set<string>();
+    let rolesKey = '';
     for (let i = 0; i < len; i++) {
         const rid = roles[i]?.RoleID;
+        rolesKey += `${rid ?? ''}|`;
         if (rid) {
             roleIds.add(rid.trim().toLowerCase());
         }
     }
-    _userRoleIdSetCache.set(user, { rolesRef: roles, rolesLen: len, firstRoleId: firstId, roleIds });
+    _userRoleIdSetCache.set(user, { rolesRef: roles, rolesLen: len, firstRoleId: firstId, lastRoleId: lastId, rolesKey, roleIds });
     return roleIds;
 }
 
@@ -2852,6 +3187,20 @@ type DeniedFieldsMemoEntry = {
     update?: Set<string>;
     create?: Set<string>;
 };
+
+type EntityUserPermissionsMemoEntry = {
+    generation: number;
+    permissionsRef: EntityPermissionInfo[];
+    permissionsLen: number;
+    permissionsStamp: number;
+    firstPermRoleId: string | null | undefined;
+    lastPermRoleId: string | null | undefined;
+    roleIdsRef: Set<string>;
+    apiFlags: number;
+    result: EntityUserPermissionInfo;
+};
+
+const _entityUserPermissionsCache = new WeakMap<EntityInfo, WeakMap<UserInfo, EntityUserPermissionsMemoEntry>>();
 
 const _entityDeniedFieldsCache = new WeakMap<EntityInfo, WeakMap<UserInfo, DeniedFieldsMemoEntry>>();
 
@@ -2927,11 +3276,21 @@ function userRolesKey(user: UserInfo): string {
     if (!roles || roles.length === 0) {
         return '';
     }
-    let key = '';
-    for (let i = 0; i < roles.length; i++) {
-        key += `${roles[i]?.RoleID ?? ''}|`;
+    const len = roles.length;
+    const firstId = roles[0]?.RoleID;
+    const lastId = roles[len - 1]?.RoleID;
+    const cached = _userRoleIdSetCache.get(user);
+    if (
+        cached &&
+        cached.rolesRef === roles &&
+        cached.rolesLen === len &&
+        cached.firstRoleId === firstId &&
+        cached.lastRoleId === lastId
+    ) {
+        return cached.rolesKey;
     }
-    return key;
+    getUserRoleIdSet(user);
+    return _userRoleIdSetCache.get(user)?.rolesKey ?? '';
 }
 
 const _entityChildEntitiesCache = new WeakMap<EntityInfo, {
@@ -3016,6 +3375,14 @@ const ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES = [
 
 /** One of the entity flags in {@link EntityInfo.ConfigurableAtCreationAttributes}. */
 export type EntityConfigurableAtCreationAttribute = typeof ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES[number];
+
+/**
+ * Record access governance model declared on `MJ: Entities.RecordAccessModel`.
+ * - `'Catalog'`: zero `ReadRLSFilterID` rows on active `Allow` `EntityPermission`s; governed by entity-level RBAC.
+ * - `'LegacyRowFilter'`: has at least one `ReadRLSFilterID` on an `Allow` `EntityPermission` without adopting `RecordAccessGrant`.
+ * - `'RecordGrant'`: governs record access natively via `__mj.RecordAccessGrant` (+ optional `Containment` closure).
+ */
+export type EntityRecordAccessModel = 'Catalog' | 'LegacyRowFilter' | 'RecordGrant';
 
 export class EntityInfo extends BaseInfo {
     /**
@@ -3169,20 +3536,44 @@ export class EntityInfo extends BaseInfo {
     SubtypeSelector: string = null
 
     private _subtypeSelectorConfig: IEntitySubtypeSelectorConfig | null | undefined = undefined;
+    private _subtypeSelectorRaw: string | null | undefined = undefined;
 
     /**
      * Parsed SubtypeSelector configuration, if configured.
      */
     get SubtypeSelectorConfig(): IEntitySubtypeSelectorConfig | null {
-        if (this._subtypeSelectorConfig === undefined) {
+        if (this._subtypeSelectorConfig === undefined || this._subtypeSelectorRaw !== this.SubtypeSelector) {
+            this._subtypeSelectorRaw = this.SubtypeSelector;
             if (this.SubtypeSelector && typeof this.SubtypeSelector === 'string') {
                 try {
                     const parsed = JSON.parse(this.SubtypeSelector) as Record<string, unknown>;
                     if (parsed && typeof parsed['Path'] === 'string' && parsed['Path'].trim().length > 0) {
-                        this._subtypeSelectorConfig = {
+                        const config: IEntitySubtypeSelectorConfig = {
                             Path: parsed['Path'].trim(),
                             UseForLoadedRecords: this.parseSubtypeSelectorUseForLoadedRecords(parsed),
                         };
+                        if (parsed['AutoEnsureOnSave'] !== undefined && parsed['AutoEnsureOnSave'] !== null) {
+                            config.AutoEnsureOnSave = this.parseSubtypeSelectorBooleanFlag(parsed, 'AutoEnsureOnSave');
+                        }
+                        if (parsed['OnSubtypeChange'] !== undefined && parsed['OnSubtypeChange'] !== null) {
+                            config.OnSubtypeChange = this.parseSubtypeSelectorChangeBehavior(parsed);
+                        }
+                        if (parsed['Driver'] !== undefined && parsed['Driver'] !== null) {
+                            const driver = this.parseSubtypeSelectorDriver(parsed);
+                            if (driver) {
+                                config.Driver = driver;
+                            }
+                        }
+                        if (parsed['FoldIntoForm'] !== undefined && parsed['FoldIntoForm'] !== null) {
+                            config.FoldIntoForm = this.parseSubtypeSelectorBooleanFlag(parsed, 'FoldIntoForm');
+                        }
+                        if (parsed['UIDriver'] !== undefined && parsed['UIDriver'] !== null) {
+                            const uiDriver = this.parseSubtypeSelectorUIDriver(parsed);
+                            if (uiDriver) {
+                                config.UIDriver = uiDriver;
+                            }
+                        }
+                        this._subtypeSelectorConfig = config;
                     } else {
                         LogError(`EntityInfo '${this.Name}': SubtypeSelector JSON must contain a non-empty 'Path' string property. Found: ${this.SubtypeSelector}`);
                         this._subtypeSelectorConfig = null;
@@ -3210,6 +3601,59 @@ export class EntityInfo extends BaseInfo {
         }
         LogError(`EntityInfo '${this.Name}': SubtypeSelector 'UseForLoadedRecords' must be true or false, but is ${JSON.stringify(value)}. Loads of this entity won't use the selector.`);
         return false;
+    }
+
+    private parseSubtypeSelectorBooleanFlag(parsed: Record<string, unknown>, key: string): boolean {
+        const value = parsed[key];
+        if (typeof value === 'boolean') {
+            return value;
+        }
+        LogError(`EntityInfo '${this.Name}': SubtypeSelector '${key}' must be true or false, but is ${JSON.stringify(value)}. Defaulting to false.`);
+        return false;
+    }
+
+    private parseSubtypeSelectorChangeBehavior(parsed: Record<string, unknown>): SubtypeSelectorChangeBehavior {
+        const value = parsed['OnSubtypeChange'];
+        if (value === 'Refuse' || value === 'Replace') {
+            return value;
+        }
+        LogError(`EntityInfo '${this.Name}': SubtypeSelector 'OnSubtypeChange' must be 'Refuse' or 'Replace', but is ${JSON.stringify(value)}. Defaulting to 'Refuse'.`);
+        return 'Refuse';
+    }
+
+    private parseSubtypeSelectorDriver(parsed: Record<string, unknown>): IEntitySubtypeDriverConfig | null {
+        const raw = parsed['Driver'];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const driverObj = raw as Record<string, unknown>;
+            const path = driverObj['Path'];
+            if (typeof path === 'string' && path.trim().length > 0) {
+                const driver: IEntitySubtypeDriverConfig = { Path: path.trim() };
+                const baseClass = driverObj['BaseClass'];
+                if (baseClass !== undefined && baseClass !== null) {
+                    if (typeof baseClass === 'string' && baseClass.trim().length > 0) {
+                        driver.BaseClass = baseClass.trim();
+                    } else {
+                        LogError(`EntityInfo '${this.Name}': SubtypeSelector 'Driver.BaseClass' must be a non-empty string when provided, but is ${JSON.stringify(baseClass)}.`);
+                    }
+                }
+                return driver;
+            }
+        }
+        LogError(`EntityInfo '${this.Name}': SubtypeSelector 'Driver' must be an object with a non-empty 'Path' string, but is ${JSON.stringify(raw)}.`);
+        return null;
+    }
+
+    private parseSubtypeSelectorUIDriver(parsed: Record<string, unknown>): IEntitySubtypeUIDriverConfig | null {
+        const raw = parsed['UIDriver'];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const uiDriverObj = raw as Record<string, unknown>;
+            const path = uiDriverObj['Path'];
+            if (typeof path === 'string' && path.trim().length > 0) {
+                return { Path: path.trim() };
+            }
+        }
+        LogError(`EntityInfo '${this.Name}': SubtypeSelector 'UIDriver' must be an object with a non-empty 'Path' string, but is ${JSON.stringify(raw)}.`);
+        return null;
     }
     /**
      * Whether to audit when users access records from this entity
@@ -3329,6 +3773,16 @@ export class EntityInfo extends BaseInfo {
      * quietly defeat soft delete. A database CHECK refuses the combination.
      */
     AllowDirectSQLDelete: boolean = false
+    /**
+     * Default-OFF opt-in flag indicating whether this entity's fields may be targeted by
+     * install-wide or Open App records in `MJ: Metadata Overrides`.
+     *
+     * Always defaults to `false` (fail-closed) on every existing and newly created entity.
+     * Even when `true`, the compiled server-side security backstop
+     * (`METADATA_OVERRIDE_DENYLISTED_ENTITIES` and `METADATA_OVERRIDE_EXCLUDED_FIELDS`)
+     * always takes precedence.
+     */
+    AllowMetadataOverrides: boolean = false
     /**
      * If true, uses a custom resolver for GraphQL operations instead of standard CRUD
      */
@@ -3602,16 +4056,34 @@ export class EntityInfo extends BaseInfo {
     /**
      * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database
      * for this entity. Defaults to `'full'` when `Configuration.SaveReturnMode` is omitted or not
-     * `'datestamps_only'`.
+     * `'datestamps_only'` / `'datestamps_only_on_update'`.
      */
     get SaveReturnMode(): EntitySaveReturnMode {
-        return this.ConfigurationObject?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+        const mode = this.ConfigurationObject?.SaveReturnMode;
+        if (mode === 'datestamps_only' || mode === 'datestamps_only_on_update') {
+            return mode;
+        }
+        return 'full';
+    }
+
+    /**
+     * Returns true when this entity's base table includes active CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and/or `__mj_UpdatedByUserID`). Returns `false` when the entity
+     * explicitly opts out via `Entity.Configuration.TrackUserAuditColumns === false` even if
+     * historical columns remain on the table.
+     */
+    get HasUserAuditFields(): boolean {
+        if (this.ConfigurationObject?.TrackUserAuditColumns === false) {
+            return false;
+        }
+        return this.Fields.some(f => !f.IsVirtual && f.IsSpecialUserAuditField);
     }
 
     /**
      * Returns the ordered list of base-table fields returned by a `'datestamps_only'` save:
-     * the entity's primary key field(s), followed by `__mj_CreatedAt` and `__mj_UpdatedAt`
-     * when those columns exist on the entity's base table.
+     * the entity's primary key field(s), followed by `__mj_CreatedAt`, `__mj_UpdatedAt`,
+     * `__mj_CreatedByUserID`, and `__mj_UpdatedByUserID` when those columns exist on the
+     * entity's base table.
      */
     get DatestampReturnFields(): EntityFieldInfo[] {
         const result: EntityFieldInfo[] = [...this.PrimaryKeys];
@@ -3624,6 +4096,14 @@ export class EntityInfo extends BaseInfo {
             f => !f.IsVirtual && f.IsUpdatedAtField && !pkNames.has(f.Name.trim().toLowerCase()),
         );
         if (updatedAt) result.push(updatedAt);
+        const createdByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsCreatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (createdByUserID) result.push(createdByUserID);
+        const updatedByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsUpdatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (updatedByUserID) result.push(updatedByUserID);
         return result;
     }
 
@@ -3699,6 +4179,43 @@ export class EntityInfo extends BaseInfo {
             }
         }
         return true;
+    }
+
+    /**
+     * Returns true when a comment of the specified `MJ: Comment Types` code or name is permitted
+     * on records of this entity according to `Configuration.Comments.AllowedCommentTypes`.
+     *
+     * - Returns `false` whenever {@link AllowRecordComments} is `false`.
+     * - When `AllowedCommentTypes` is omitted, plain comments (`'COMMENT'` / `'Comment'`) are
+     *   allowed by default while specialized comment types (such as `'FIELD_SUGGESTION'`) must be
+     *   explicitly enabled by the entity.
+     * - When `AllowedCommentTypes` includes `'*'`, every comment type is permitted.
+     */
+    public IsCommentTypeAllowed(codeOrName: string | null | undefined, alternateName?: string | null): boolean {
+        if (!this.AllowRecordComments) {
+            return false;
+        }
+        const primary = (codeOrName ?? '').trim().toLowerCase();
+        const secondary = (alternateName ?? '').trim().toLowerCase();
+        if (!primary && !secondary) {
+            return true;
+        }
+
+        const configured = this.CommentsConfig?.AllowedCommentTypes;
+        if (!Array.isArray(configured)) {
+            return primary === 'comment' || secondary === 'comment';
+        }
+
+        const allowed = new Set(
+            configured.map((entry) => (entry ?? '').trim().toLowerCase()).filter(Boolean),
+        );
+        if (allowed.has('*')) {
+            return true;
+        }
+        return (
+            (primary.length > 0 && allowed.has(primary)) ||
+            (secondary.length > 0 && allowed.has(secondary))
+        );
     }
     /**
      * Date and time when this entity was created
@@ -3796,6 +4313,17 @@ export class EntityInfo extends BaseInfo {
     */
     Status: 'Active' | 'Deprecated' | 'Disabled' = 'Active';
 
+    /**
+     * Three-state record-level access governance model (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`).
+     * Invariant: an entity with any active `ReadRLSFilterID` is never `'Catalog'`.
+     */
+    RecordAccessModel: EntityRecordAccessModel = 'Catalog';
+
+    /**
+     * When `true`, same-entity `Containment` edges exist in `__mj.RecordHierarchyClosure` for this entity.
+     */
+    HasContainmentClosure: boolean = false;
+
 
 
     // virtual fields - returned by the database VIEW
@@ -3810,14 +4338,118 @@ export class EntityInfo extends BaseInfo {
     ParentBaseView: string = null 
 
     // These are not in the database view and are added in code
-    private _fields: EntityFieldInfo[]
+    private _fields: EntityFieldInfo[] = []
+    private _fieldsLoaded: boolean = false
+    private _rawFields: ReadonlyArray<Record<string, unknown> | EntityFieldInfo> | null = null
     private _relatedEntities: EntityRelationshipInfo[]
     private _permissions: EntityPermissionInfo[]
     private _settings: EntitySettingInfo[]
     private _fieldCategories: Record<string, FieldCategoryInfo> | null = null
     private _organicKeys: EntityOrganicKeyInfo[] = []
+    private _uniqueKeySets: EntityUniqueKeyInfo[] = []
+    // Named without matching `Indexes` getter name so `BaseInfo.toJSON()` does NOT serialize
+    // lazily-loaded index metadata into browser local metadata snapshots (#7118 Item 8).
+    private _loadedIndexes: EntityIndexInfo[] = []
+    private _activeIndexFieldLookup: {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } | null = null;
     private _alternateBaseViews: EntityAlternateBaseViewInfo[] = []
-    HasIdField: boolean = false
+
+    /**
+     * Whether EntityFieldInfo instances have been materialized for this entity.
+     * True if .Fields or any field-derived getter has been accessed; false if still deferred.
+     */
+    public get IsFieldsLoaded(): boolean {
+        return this._fieldsLoaded;
+    }
+
+    /**
+     * Serializes EntityInfo to a plain object without forcing lazy EntityFieldInfo
+     * materialization when fields are still deferred.
+     */
+    public override toJSON(): Record<string, unknown> {
+        if (this._fieldsLoaded) {
+            return super.toJSON();
+        }
+        const savedRaw = this._rawFields;
+        this._fieldsLoaded = true;
+        this._fields = [];
+        let result: Record<string, unknown>;
+        try {
+            result = super.toJSON();
+        } finally {
+            this._fieldsLoaded = false;
+            this._rawFields = savedRaw;
+        }
+        result['Fields'] = savedRaw
+            ? savedRaw.map((item) => (item instanceof EntityFieldInfo ? item.toJSON() : item))
+            : [];
+        return result;
+    }
+
+    /**
+     * Ensures EntityFieldInfo instances are created for this entity.
+     * Deferring creation until .Fields or a field-derived getter is accessed
+     * saves allocating thousands of EntityFieldInfo objects at startup.
+     */
+    public EnsureFieldsLoaded(): void {
+        if (this._fieldsLoaded) {
+            return;
+        }
+        this._fieldsLoaded = true;
+        if (this._rawFields && this._rawFields.length > 0) {
+            const md = this.OwningProvider;
+            const fields: EntityFieldInfo[] = [];
+            for (let j = 0; j < this._rawFields.length; j++) {
+                const item = this._rawFields[j];
+                const field = item instanceof EntityFieldInfo ? item : new EntityFieldInfo(item);
+                if (md) {
+                    field.SetOwningProvider(md);
+                }
+                field.SetOwningEntity(this);
+                fields.push(field);
+            }
+            this._fields = fields;
+            this._rawFields = null;
+        } else if (!this._fields) {
+            this._fields = [];
+        }
+
+        let virtualCount: number = 0;
+        let floatCount: number = 0;
+        let hasIdField: boolean = false;
+
+        for (let j = 0; j < this._fields.length; ++j) {
+            const f = this._fields[j];
+            if (f.Name && f.Name.trim().toUpperCase() === 'ID') {
+                hasIdField = true;
+            }
+            virtualCount += f.IsVirtual ? 1 : 0;
+            floatCount += f.IsFloat ? 1 : 0;
+        }
+
+        if (this._lazyHasIdField === undefined) {
+            this._lazyHasIdField = hasIdField;
+        }
+        if (this._lazyVirtualCount === undefined) {
+            this._lazyVirtualCount = virtualCount;
+        }
+        if (this._lazyFloatCount === undefined) {
+            this._lazyFloatCount = floatCount;
+        }
+    }
+
+    private _lazyHasIdField: boolean | undefined = undefined;
+    get HasIdField(): boolean {
+        this.EnsureFieldsLoaded();
+        return this._lazyHasIdField ?? false;
+    }
+    set HasIdField(value: boolean) {
+        this._lazyHasIdField = value;
+    }
 
     /** @deprecated Use {@link HasIdField}. */
     get _hasIdField(): boolean {
@@ -3827,7 +4459,15 @@ export class EntityInfo extends BaseInfo {
     set _hasIdField(value: boolean) {
         this.HasIdField = value;
     }
-    VirtualCount: number = 0
+
+    private _lazyVirtualCount: number | undefined = undefined;
+    get VirtualCount(): number {
+        this.EnsureFieldsLoaded();
+        return this._lazyVirtualCount ?? 0;
+    }
+    set VirtualCount(value: number) {
+        this._lazyVirtualCount = value;
+    }
 
     /** @deprecated Use {@link VirtualCount}. */
     get _virtualCount(): number {
@@ -3857,7 +4497,15 @@ export class EntityInfo extends BaseInfo {
     set _oneToManyCount(value: number) {
         this.OneToManyCount = value;
     }
-    FloatCount: number = 0
+
+    private _lazyFloatCount: number | undefined = undefined;
+    get FloatCount(): number {
+        this.EnsureFieldsLoaded();
+        return this._lazyFloatCount ?? 0;
+    }
+    set FloatCount(value: number) {
+        this._lazyFloatCount = value;
+    }
 
     /** @deprecated Use {@link FloatCount}. */
     get _floatCount(): number {
@@ -4129,9 +4777,10 @@ export class EntityInfo extends BaseInfo {
             _entityDeniedFieldsCache.set(this, byUser);
         }
         let entry = byUser.get(user);
-        if (!entry || entry.fieldsRef !== this._fields || entry.generation !== generation
+        const fields = this.Fields;
+        if (!entry || entry.fieldsRef !== fields || entry.generation !== generation
             || !sameAncestors(entry.ancestors, ancestors) || entry.rolesKey !== rolesKey) {
-            entry = { fieldsRef: this._fields, generation, ancestors, rolesKey };
+            entry = { fieldsRef: fields, generation, ancestors, rolesKey };
             byUser.set(user, entry);
         }
         return entry;
@@ -4171,7 +4820,7 @@ export class EntityInfo extends BaseInfo {
     ): Set<string> {
         const denied = new Set<string>();
         if (this.EnableFieldLevelSecurity) {
-            for (const field of this._fields) {
+            for (const field of this.Fields) {
                 if (isDenied(field.GetUserFieldPermissions(user, true))) {
                     this.addDeniedField(denied, field);
                 }
@@ -4211,7 +4860,7 @@ export class EntityInfo extends BaseInfo {
         if (parentDenied.size === 0) {
             return;
         }
-        for (const field of this._fields) {
+        for (const field of this.Fields) {
             const parentField = parent.FieldByName(field.Name);
             if (parentField && parentDenied.has(parentField.Name.trim().toLowerCase())) {
                 this.addDeniedField(denied, field);
@@ -4239,7 +4888,7 @@ export class EntityInfo extends BaseInfo {
     public FieldByName(name: string): EntityFieldInfo | undefined {
         if (name == null) return undefined;
         if (this._fieldByNameMap === null) {
-            const fields = this._fields ?? this.Fields ?? [];
+            const fields = this.Fields ?? [];
             const map = new Map<string, EntityFieldInfo>();
             for (const f of fields) {
                 if (f.Name != null) map.set(f.Name.trim().toLowerCase(), f);
@@ -4250,7 +4899,7 @@ export class EntityInfo extends BaseInfo {
     }
 
     private ensureFieldIndexEntry(): { byName: Map<string, number>; byCodeName: Map<string, number> } {
-        const fields = this._fields ?? this.Fields ?? [];
+        const fields = this.Fields ?? [];
         let entry = _entityFieldIndexCache.get(this);
         if (!entry || entry.fieldsRef !== fields || entry.fieldsLen !== fields.length) {
             const byName = new Map<string, number>();
@@ -4303,7 +4952,7 @@ export class EntityInfo extends BaseInfo {
      */
     public FieldByCodeName(codeName: string): EntityFieldInfo | undefined {
         const idx = this.FieldIndexByCodeName(codeName);
-        const fields = this._fields ?? this.Fields;
+        const fields = this.Fields;
         return idx >= 0 && fields ? fields[idx] : undefined;
     }
 
@@ -4335,8 +4984,11 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
-     * Returns an array of all fields that have unique constraints on them.
-     * @returns {EntityFieldInfo[]} Array of fields with unique constraints
+     * Returns the fields that are unique on their own ({@link EntityFieldInfo.IsUnique}): a
+     * single-column primary key, or the only key column of an unfiltered unique index or
+     * constraint. Columns of a composite unique key are not included; use {@link UniqueKeySets}
+     * or {@link IsUniqueFieldSet} for those.
+     * @returns {EntityFieldInfo[]} Array of fields that are unique on their own
      */
     get UniqueKeys(): EntityFieldInfo[] {
         if (this._uniqueKeysCache === null) {
@@ -4410,6 +5062,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityFieldInfo[]} Array of all entity fields
      */
     get Fields(): EntityFieldInfo[] {
+        this.EnsureFieldsLoaded();
         return this._fields;
     }
 
@@ -4428,7 +5081,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasInactiveFields(): boolean {
         if (this._hasInactiveFields === undefined) {
-            this._hasInactiveFields = this._fields.some(f => f.Status === 'Deprecated' || f.Status === 'Disabled');
+            this._hasInactiveFields = this.Fields.some(f => f.Status === 'Deprecated' || f.Status === 'Disabled');
         }
         return this._hasInactiveFields;
     }
@@ -4455,7 +5108,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasSearchFields(): boolean {
         if (this._hasSearchFields === undefined) {
-            this._hasSearchFields = this._fields.some(f => f.IncludeInUserSearchAPI);
+            this._hasSearchFields = this.Fields.some(f => f.IncludeInUserSearchAPI);
         }
         return this._hasSearchFields;
     }
@@ -4498,6 +5151,141 @@ export class EntityInfo extends BaseInfo {
      */
     get OrganicKeys(): EntityOrganicKeyInfo[] {
         return this._organicKeys;
+    }
+
+    /**
+     * The unique indexes and unique constraints on this entity's base table, each as a set of
+     * columns, sorted by name. Primary keys are not included. Maintained by CodeGen from the
+     * database catalog.
+     * @returns {EntityUniqueKeyInfo[]} Array of unique key definitions
+     */
+    get UniqueKeySets(): EntityUniqueKeyInfo[] {
+        return this._uniqueKeySets;
+    }
+
+    /**
+     * All database indexes and advisor proposals registered for this entity's base table,
+     * sorted by name. Maintained by CodeGen from the database catalog.
+     * @returns {EntityIndexInfo[]} Array of index definitions
+     */
+    get Indexes(): EntityIndexInfo[] {
+        return this._loadedIndexes;
+    }
+
+    /**
+     * Active database indexes currently present on this entity's base table (`Status === 'Active'`).
+     * @returns {EntityIndexInfo[]} Array of active index definitions
+     */
+    get ActiveIndexes(): EntityIndexInfo[] {
+        return this._loadedIndexes.filter(idx => idx.IsActive);
+    }
+
+    /**
+     * Replaces the entity's loaded index metadata (sorted deterministically by Name, ID). Used by
+     * `ProviderBase.EnsureEntityIndexesLoaded` to hydrate indexes lazily after initial metadata boot.
+     */
+    public SetIndexes(indexes: EntityIndexInfo[]): void {
+        this._loadedIndexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._activeIndexFieldLookup = null;
+    }
+
+    /**
+     * Lazily builds and caches O(1) lookup sets of indexed / leading-index columns across
+     * all Active indexes on this entity (#7118 Item 11). Invalidated by {@link SetIndexes}.
+     */
+    private getActiveIndexFieldLookup(): {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } {
+        if (this._activeIndexFieldLookup) {
+            return this._activeIndexFieldLookup;
+        }
+        const indexedIds = new Set<string>();
+        const indexedNames = new Set<string>();
+        const leadingIds = new Set<string>();
+        const leadingNames = new Set<string>();
+
+        for (const idx of this._loadedIndexes) {
+            if (!idx.IsActive) {
+                continue;
+            }
+            const keyFields = idx.KeyFields;
+            for (let i = 0; i < keyFields.length; i++) {
+                const kf = keyFields[i];
+                if (kf.IsExpression) {
+                    continue;
+                }
+                const normId = kf.EntityFieldID ? NormalizeUUID(kf.EntityFieldID) : null;
+                const normName = kf.EntityField ? kf.EntityField.trim().toLowerCase() : null;
+                if (normId) {
+                    indexedIds.add(normId);
+                    if (i === 0) leadingIds.add(normId);
+                }
+                if (normName) {
+                    indexedNames.add(normName);
+                    if (i === 0) leadingNames.add(normName);
+                }
+            }
+        }
+        this._activeIndexFieldLookup = { indexedIds, indexedNames, leadingIds, leadingNames };
+        return this._activeIndexFieldLookup;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsIndexed}. */
+    public IsFieldIndexed(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.indexedIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.indexedNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsLeadingIndexColumn}. */
+    public IsFieldLeadingIndexColumn(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.leadingIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.leadingNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a row is identified by its values in `fieldNames`: true when the names include every
+     * primary key field, a field that is unique on its own ({@link EntityFieldInfo.IsUnique}, which
+     * also covers uniqueness declared by configuration on a view), or every field of an unfiltered
+     * unique key ({@link UniqueKeySets}). Matching is case-insensitive. A filtered key does not
+     * count, since rows outside its filter can repeat its values.
+     *
+     * `IsUniqueFieldSet(['ActionID'])` asks whether that column alone is unique — for a foreign key,
+     * whether the relationship is one-to-one.
+     */
+    public IsUniqueFieldSet(fieldNames: string[]): boolean {
+        return EntityInfo.IsUniqueFieldSetOf(this, fieldNames);
+    }
+
+    /**
+     * {@link IsUniqueFieldSet} over any object carrying an entity's `Fields` and `UniqueKeySets`,
+     * for callers that hold entity metadata in a plain shape. Missing collections count as empty.
+     */
+    public static IsUniqueFieldSetOf(entity: Pick<EntityInfo, 'Fields' | 'UniqueKeySets'>, fieldNames: string[]): boolean {
+        const names = new Set(fieldNames.map(n => n.trim().toLowerCase()));
+        if (names.size === 0) {
+            return false;
+        }
+        const covers = (keyFields: string[]) => keyFields.length > 0 && keyFields.every(f => names.has(f.toLowerCase()));
+        const fields = entity.Fields ?? [];
+        if (covers(fields.filter(f => f.IsPrimaryKey).map(f => f.Name)) || fields.some(f => f.IsUnique && names.has(f.Name.toLowerCase()))) {
+            return true;
+        }
+        return (entity.UniqueKeySets ?? []).some(k => !k.IsFiltered && covers(k.FieldNamesArray));
     }
 
     /**
@@ -4556,6 +5344,10 @@ export class EntityInfo extends BaseInfo {
     private static __createdAtFieldName = '__mj_CreatedAt';
     private static __updatedAtFieldName = '__mj_UpdatedAt';
     private static __deletedAtFieldName = '__mj_DeletedAt';
+    private static __createdByUserIDFieldName = '__mj_CreatedByUserID';
+    private static __updatedByUserIDFieldName = '__mj_UpdatedByUserID';
+    private static __createdByUserFieldName = '__mj_CreatedByUser';
+    private static __updatedByUserFieldName = '__mj_UpdatedByUser';
     /**
      * Returns the name of the special reserved field that is used to store the CreatedAt timestamp across all of MJ. This is only used when an entity has TrackRecordChanges turned on
      */
@@ -4573,6 +5365,30 @@ export class EntityInfo extends BaseInfo {
      */
     public static get DeletedAtFieldName(): string {
         return EntityInfo.__deletedAtFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the creating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get CreatedByUserIDFieldName(): string {
+        return EntityInfo.__createdByUserIDFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the last-updating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get UpdatedByUserIDFieldName(): string {
+        return EntityInfo.__updatedByUserIDFieldName;
+    }
+    /**
+     * Returns the base-view joined display-name field name paired with `__mj_CreatedByUserID`.
+     */
+    public static get CreatedByUserFieldName(): string {
+        return EntityInfo.__createdByUserFieldName;
+    }
+    /**
+     * Returns the base-view joined display-name field name paired with `__mj_UpdatedByUserID`.
+     */
+    public static get UpdatedByUserFieldName(): string {
+        return EntityInfo.__updatedByUserFieldName;
     }
 
     /**
@@ -4944,13 +5760,51 @@ export class EntityInfo extends BaseInfo {
         try {
             const _ = user.UserRoles; // preserve throw-on-null behavior
             const userRoleIds = getUserRoleIdSet(user);
+            const perms = this.Permissions;
+            const permsLen = perms.length;
+            const apiFlags =
+                (this.AllowCreateAPI ? 1 : 0) |
+                (this.AllowUpdateAPI ? 2 : 0) |
+                (this.AllowDeleteAPI ? 4 : 0);
+
+            let permsStamp = permsLen;
+            for (let k = 0; k < permsLen; k++) {
+                const p = perms[k];
+                const mask =
+                    (p.CanCreate ? 1 : 0) |
+                    (p.CanRead ? 2 : 0) |
+                    (p.CanUpdate ? 4 : 0) |
+                    (p.CanDelete ? 8 : 0) |
+                    (p.IsDeny ? 16 : 0);
+                permsStamp = ((permsStamp * 31) + mask) | 0;
+            }
+            const firstPermRoleId = permsLen > 0 ? perms[0].RoleID : undefined;
+            const lastPermRoleId = permsLen > 0 ? perms[permsLen - 1].RoleID : undefined;
+
+            let byUser = _entityUserPermissionsCache.get(this);
+            const cached = byUser?.get(user);
+            if (
+                cached &&
+                cached.generation === _fieldSecurityGeneration &&
+                cached.permissionsRef === perms &&
+                cached.permissionsLen === permsLen &&
+                cached.permissionsStamp === permsStamp &&
+                cached.firstPermRoleId === firstPermRoleId &&
+                cached.lastPermRoleId === lastPermRoleId &&
+                cached.roleIdsRef === userRoleIds &&
+                cached.apiFlags === apiFlags
+            ) {
+                return cached.result;
+            }
+
             const allow = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
             const deny = { CanCreate: false, CanRead: false, CanUpdate: false, CanDelete: false };
 
             if (userRoleIds.size > 0) {
-                for (let j: number = 0; j < this.Permissions.length; j++) {
-                    const ep: EntityPermissionInfo = this.Permissions[j];
-                    if (ep.RoleID && userRoleIds.has(ep.RoleID.trim().toLowerCase())) {
+                for (let j: number = 0; j < permsLen; j++) {
+                    const ep: EntityPermissionInfo = perms[j];
+                    const normRoleId = ep.NormalizedRoleID;
+                    if (normRoleId && userRoleIds.has(normRoleId)) {
                         const bucket = ep.IsDeny ? deny : allow;
                         bucket.CanCreate = bucket.CanCreate || !!ep.CanCreate;
                         bucket.CanRead   = bucket.CanRead   || !!ep.CanRead;
@@ -4965,12 +5819,28 @@ export class EntityInfo extends BaseInfo {
             // corresponding API is disabled — so fold the entity-level flag into the result.
             // (Read has no `Allow*API` flag; it's governed by the entity view, so it's unchanged.)
             const userPermission: EntityUserPermissionInfo = new EntityUserPermissionInfo();
-            userPermission.CanCreate = this.AllowCreateAPI && allow.CanCreate && !deny.CanCreate;
-            userPermission.CanRead   = allow.CanRead   && !deny.CanRead;
-            userPermission.CanUpdate = this.AllowUpdateAPI && allow.CanUpdate && !deny.CanUpdate;
-            userPermission.CanDelete = this.AllowDeleteAPI && allow.CanDelete && !deny.CanDelete;
+            userPermission.CanCreate = Boolean(this.AllowCreateAPI && allow.CanCreate && !deny.CanCreate);
+            userPermission.CanRead   = Boolean(allow.CanRead && !deny.CanRead);
+            userPermission.CanUpdate = Boolean(this.AllowUpdateAPI && allow.CanUpdate && !deny.CanUpdate);
+            userPermission.CanDelete = Boolean(this.AllowDeleteAPI && allow.CanDelete && !deny.CanDelete);
             userPermission.Entity = this;
             userPermission.User = user;
+
+            if (!byUser) {
+                byUser = new WeakMap<UserInfo, EntityUserPermissionsMemoEntry>();
+                _entityUserPermissionsCache.set(this, byUser);
+            }
+            byUser.set(user, {
+                generation: _fieldSecurityGeneration,
+                permissionsRef: perms,
+                permissionsLen: permsLen,
+                permissionsStamp: permsStamp,
+                firstPermRoleId,
+                lastPermRoleId,
+                roleIdsRef: userRoleIds,
+                apiFlags,
+                result: userPermission,
+            });
 
             return userPermission;
         }
@@ -5036,6 +5906,9 @@ export class EntityInfo extends BaseInfo {
      */
     public UserExemptFromRowLevelSecurity(user: UserInfo, type: EntityPermissionType): boolean {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
+        if (this.hasMatchingDenyPermission(user, type)) {
+            return false;
+        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return false;
@@ -5045,7 +5918,8 @@ export class EntityInfo extends BaseInfo {
             if (ep.IsDeny) {
                 continue; // a Deny row's Can* flags are denials, never grants — it cannot exempt anyone
             }
-            if (ep.RoleID && userRoleIds.has(ep.RoleID.trim().toLowerCase())) { // user has this role 
+            const normRoleId = ep.NormalizedRoleID;
+            if (normRoleId && userRoleIds.has(normRoleId)) { // user has this role 
                 switch (type) {
                     case EntityPermissionType.Create:
                         if (ep.CanCreate && !ep.CreateRLSFilterID)
@@ -5068,6 +5942,41 @@ export class EntityInfo extends BaseInfo {
             }
         }
         return false; // if we get here, the user is NOT exempt from RLS for this Permission Type
+    }
+
+    /**
+     * Returns true if the user holds an explicit Deny permission row targeting `type`.
+     */
+    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
+        const userRoleIds = getUserRoleIdSet(user);
+        if (userRoleIds.size === 0) {
+            return false;
+        }
+        for (let j: number = 0; j < this.Permissions.length; j++) {
+            const ep: EntityPermissionInfo = this.Permissions[j];
+            if (!ep.IsDeny) {
+                continue;
+            }
+            const normRoleId = ep.NormalizedRoleID;
+            if (!normRoleId || !userRoleIds.has(normRoleId)) {
+                continue;
+            }
+            switch (type) {
+                case EntityPermissionType.Create:
+                    if (ep.CanCreate) return true;
+                    break;
+                case EntityPermissionType.Read:
+                    if (ep.CanRead) return true;
+                    break;
+                case EntityPermissionType.Update:
+                    if (ep.CanUpdate) return true;
+                    break;
+                case EntityPermissionType.Delete:
+                    if (ep.CanDelete) return true;
+                    break;
+            }
+        }
+        return false;
     }
     
     /**
@@ -5099,7 +6008,8 @@ export class EntityInfo extends BaseInfo {
             if (ep.IsDeny) {
                 continue; // never a grant — see the doc comment
             }
-            if (ep.RoleID && userRoleIds.has(ep.RoleID.trim().toLowerCase())) { // user has this role
+            const normRoleId = ep.NormalizedRoleID;
+            if (normRoleId && userRoleIds.has(normRoleId)) { // user has this role
                 let matchObject: RowLevelSecurityFilterInfo = null;
                 switch (type) {
                     case EntityPermissionType.Create:
@@ -5143,24 +6053,56 @@ export class EntityInfo extends BaseInfo {
      * @param returnPrefix
      * @returns
      */
-    public GetUserRowLevelSecurityWhereClause(user: UserInfo, type: EntityPermissionType, returnPrefix: string): string {
+    public GetUserRowLevelSecurityWhereClause(user: UserInfo, type: EntityPermissionType, returnPrefix: string, platform?: DatabasePlatform): string {
         // Central exemption check: if the user holds any role that grants this
         // permission without an RLS filter, they are exempt — return no filter.
         if (this.UserExemptFromRowLevelSecurity(user, type)) {
             return '';
         }
 
+        const sRLSSQL = this.roleRowFilterClause(user, type, null, platform);
+        if (sRLSSQL.length === 0) {
+            return '';
+        }
+        return `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${sRLSSQL}`;
+    }
+
+    /**
+     * Resolves the database platform for RLS filter variant selection: uses an explicit
+     * caller-supplied platform when provided, otherwise reads `PlatformKey` from the
+     * entity's owning metadata provider when available.
+     */
+    private resolveRLSPlatform(explicitPlatform?: DatabasePlatform): DatabasePlatform | undefined {
+        if (explicitPlatform) {
+            return explicitPlatform;
+        }
+        const provider = MetadataProviderFor(this) as { PlatformKey?: DatabasePlatform } | undefined;
+        return provider?.PlatformKey;
+    }
+
+    /**
+     * The role layer of the row filter, '' when no role filter applies. Callers check the
+     * role-RLS exemption first. With a `binder`, user values bind as parameters
+     * ({@link RowLevelSecurityFilterInfo.MarkupFilterParameterized}).
+     */
+    private roleRowFilterClause(user: UserInfo, type: EntityPermissionType, binder: RowFilterParameterBinder | null, platform?: DatabasePlatform): string {
         const userRLS = this.GetUserRowLevelSecurityInfo(user, type);
         if (!userRLS || userRLS.length === 0) {
             return '';
         }
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            // An unscoped anonymous magic-link user subject to a row filter on this entity fails
+            // closed cleanly rather than risking partial evaluation against SHARED_ANONYMOUS_USER_ID.
+            return '(1=0)';
+        }
+        const resolvedPlatform = this.resolveRLSPlatform(platform);
+        const options: MarkupFilterOptions | undefined = resolvedPlatform ? { platform: resolvedPlatform } : undefined;
         // The user is NOT exempt, so every filter that applies is OR'd together. Each filter is
         // parenthesized, and a group of two or more is parenthesized as a whole, so a predicate the
         // caller ANDs beside the clause (`WHERE ID = @p0 AND <clause>`) applies to every filter rather
         // than binding to the first one only. A single filter keeps its one pair of parentheses.
-        const terms = userRLS.map((rls) => `(${rls.MarkupFilterText(user)})`);
-        const sRLSSQL = terms.length > 1 ? `(${terms.join(' OR ')})` : terms[0];
-        return `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${sRLSSQL}`;
+        const terms = userRLS.map((rls) => `(${binder ? rls.MarkupFilterParameterized(user, binder, options) : rls.MarkupFilterText(user, options)})`);
+        return terms.length > 1 ? `(${terms.join(' OR ')})` : terms[0];
     }
 
     /**
@@ -5179,22 +6121,66 @@ export class EntityInfo extends BaseInfo {
      *
      * The application-ceiling layer (APIApplicationScope.RowFilterID) is deferred to v2 by
      * design decision; the column ships unused and the term composes here when it lands.
+     *
+     * With a `binder`, the user's values bind as query parameters (#5713): same layers, same
+     * order, same composition, but each token that is a whole quoted literal is replaced by the
+     * placeholder `binder` returns, so the clause text is the same for every user and the
+     * database reuses one plan per query shape. The binder collects the parameters in
+     * placeholder order, and binds nothing when no layer contributes. The binder is an optional
+     * argument of this method rather than a separate one so that every implementation of the
+     * method, test doubles included, keeps answering the call. The RunView cache fingerprint
+     * must call this without a binder: the literal clause is what keeps two users from sharing
+     * a cached result.
      */
-    public GetEffectiveRowFilterWhereClause(user: UserInfo, type: EntityPermissionType, returnPrefix: string): string {
-        const layers: string[] = [];
-        const roleClause = this.GetUserRowLevelSecurityWhereClause(user, type, '');
-        if (roleClause && roleClause.length > 0) {
-            layers.push(`(${roleClause})`);
+    public GetEffectiveRowFilterWhereClause(
+        user: UserInfo,
+        type: EntityPermissionType,
+        returnPrefix: string,
+        binder?: RowFilterParameterBinder,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
+    ): string {
+        const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform, options);
+        if (sql.length === 0) {
+            return '';
         }
-        const keyClause = this.getAPIKeyRowFilterClause(user, type);
+        return `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${sql}`;
+    }
+
+    /** The composed row-filter clause without a prefix; literal when `binder` is null. */
+    private effectiveRowFilterClause(
+        user: UserInfo,
+        type: EntityPermissionType,
+        binder: RowFilterParameterBinder | null,
+        platform?: DatabasePlatform,
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
+    ): string {
+        if (options?.HasNativePolicy && IsUnscopedAnonymousMagicLinkUser(user)) {
+            return '(1=0)';
+        }
+        const layers: string[] = [];
+        if (!options?.SkipRoleClause) {
+            if (user && this.hasMatchingDenyPermission(user, type)) {
+                return '(1=0)';
+            }
+            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption
+            // itself (and respects test spies); roleRowFilterClause fails closed to (1=0) when an unscoped
+            // anonymous magic-link caller has an applicable row filter on this entity.
+            const roleClause = binder === null
+                ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
+                : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
+            if (roleClause === '(1=0)') {
+                return '(1=0)';
+            }
+            if (roleClause && roleClause.length > 0) {
+                layers.push(`(${roleClause})`);
+            }
+        }
+        const keyClause = this.getAPIKeyRowFilterClause(user, type, binder, platform);
         if (keyClause && keyClause.length > 0) {
             layers.push(`(${keyClause})`);
         }
-        if (layers.length === 0) {
-            return '';
-        }
-        const sql = layers.join(' AND ');
-        return `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${sql}`;
+        return layers.join(' AND ');
     }
 
     /**
@@ -5205,7 +6191,7 @@ export class EntityInfo extends BaseInfo {
      * or unloaded) contributes `(1=0)`, and unresolved tokens inside a filter collapse it
      * to `(1=0)` via the match-nothing markup mode.
      */
-    private getAPIKeyRowFilterClause(user: UserInfo, type: EntityPermissionType): string {
+    private getAPIKeyRowFilterClause(user: UserInfo, type: EntityPermissionType, binder: RowFilterParameterBinder | null, platform?: DatabasePlatform): string {
         const bindings = user?.APIKeyRowFilters;
         if (!bindings || bindings.length === 0) {
             return '';
@@ -5214,6 +6200,7 @@ export class EntityInfo extends BaseInfo {
         if (mine.length === 0) {
             return '';
         }
+        const resolvedPlatform = this.resolveRLSPlatform(platform);
         const clauses = [...mine]
             .sort((a, b) => a.FilterID.localeCompare(b.FilterID)) // deterministic order for the cache fingerprint (INV-2)
             .map(b => {
@@ -5222,7 +6209,11 @@ export class EntityInfo extends BaseInfo {
                     LogError(`API-key row filter ${b.FilterID} for entity ${this.Name} not found in metadata — resolving to (1=0)`);
                     return '(1=0)';
                 }
-                return `(${filter.MarkupFilterText(user, { unresolvedBehavior: 'match-nothing' })})`;
+                const options: MarkupFilterOptions = {
+                    unresolvedBehavior: 'match-nothing',
+                    ...(resolvedPlatform ? { platform: resolvedPlatform } : {}),
+                };
+                return `(${binder ? filter.MarkupFilterParameterized(user, binder, options) : filter.MarkupFilterText(user, options)})`;
             });
         return clauses.join(' AND ');
     }
@@ -5585,6 +6576,8 @@ export class EntityInfo extends BaseInfo {
         'EntitySettings', '_Settings', 'Settings',
         'EntityRelationships', '_RelatedEntities', 'RelatedEntities',
         'EntityOrganicKeys', '_OrganicKeys', 'OrganicKeys',
+        'EntityUniqueKeys', '_UniqueKeySets', 'UniqueKeySets',
+        'EntityIndexes', '_Indexes', 'Indexes',
         'EntityAlternateBaseViews', '_AlternateBaseViews', 'AlternateBaseViews',
     ]);
 
@@ -5606,6 +6599,7 @@ export class EntityInfo extends BaseInfo {
             // do some special handling to create class instances instead of just data objects
             // copy the Entity Fields (accept EntityFields, _Fields, or Fields as input names)
             this._fields = [];
+            this._fieldsLoaded = false;
 
             // Reset every lazy field-derived memo cache whenever _Fields is (re)assigned.
             // `entityInfo.cacheReset.test.ts` mirrors this list in `runProductionCacheReset`;
@@ -5631,13 +6625,16 @@ export class EntityInfo extends BaseInfo {
             // Added late: HasInactiveFields (Jun 18) post-dates this block (Jun 15) and was never
             // listed here, so it carried exactly the staleness the block exists to prevent.
             this._hasInactiveFields = undefined;
+            this._lazyHasIdField = undefined;
+            this._lazyVirtualCount = undefined;
+            this._lazyFloatCount = undefined;
+
             const ef = initData.EntityFields || initData._Fields || initData.Fields;
-            if (ef) {
-                for (let j = 0; j < ef.length; j++) {
-                    const field = new EntityFieldInfo(ef[j]);
-                    field.SetOwningProvider(md);
-                    this._fields.push(field);
-                }
+            if (ef && ef.length > 0) {
+                this._rawFields = ef;
+            } else {
+                this._rawFields = null;
+                this._fieldsLoaded = true;
             }
 
             // copy the Entity Permissions
@@ -5697,6 +6694,29 @@ export class EntityInfo extends BaseInfo {
                 }
             }
 
+            // copy the Unique Key Sets, sorted by name so consumers see a stable order
+            this._uniqueKeySets = [];
+            const uk = initData.EntityUniqueKeys || initData._UniqueKeySets || initData.UniqueKeySets;
+            if (uk && Array.isArray(uk)) {
+                for (const item of uk) {
+                    this._uniqueKeySets.push(new EntityUniqueKeyInfo(item as Record<string, unknown>));
+                }
+                this._uniqueKeySets.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+            }
+
+            // copy the Entity Indexes, sorted by name so consumers see a stable order
+            this._loadedIndexes = [];
+            this._activeIndexFieldLookup = null;
+            const idx = initData.EntityIndexes || initData._Indexes || initData.Indexes;
+            if (idx && Array.isArray(idx)) {
+                for (const item of idx) {
+                    this._loadedIndexes.push(item instanceof EntityIndexInfo
+                        ? item
+                        : new EntityIndexInfo(item as Record<string, unknown>));
+                }
+                this._loadedIndexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+            }
+
             // copy the Alternate Base Views (sorted by Sequence, Name, ID, then linked via ParentID)
             this._alternateBaseViews = [];
             const abv = initData.EntityAlternateBaseViews || initData._AlternateBaseViews || initData.AlternateBaseViews;
@@ -5714,46 +6734,35 @@ export class EntityInfo extends BaseInfo {
                 EntityAlternateBaseViewInfo.LinkHierarchy(this._alternateBaseViews, this.SchemaName);
             }
 
-            this.prepareSpecialFields();
+            this.prepareRelationshipCounts();
         }
     }
 
-    private prepareSpecialFields() {
+    private prepareRelationshipCounts(): void {
         try {
-            let virtualCount: number = 0;
             let manyToManyCount: number = 0;
             let oneToManyCount: number = 0;
-            let floatCount: number = 0;
-            let hasIdField: boolean = false;
-            
-            for (let j:number = 0; j < this.Fields.length; ++j) {
-                const f = this.Fields[j]
-                if (f.Name.trim().toUpperCase() === 'ID')
-                    hasIdField = true;
-    
-                virtualCount += f.IsVirtual ? 1 : 0;
-                floatCount += f.IsFloat ? 1 : 0;
-            }
-            this.HasIdField = hasIdField
-            this.FloatCount = floatCount;
-            this.VirtualCount = virtualCount;
-    
-            // now see if there are any relationships and count the one to many and many to many
-            for (let j:number = 0; j < this.RelatedEntities.length; ++j) {
+
+            for (let j: number = 0; j < this.RelatedEntities.length; ++j) {
                 const r = this.RelatedEntities[j];
-                                   
-                if (r.Type.trim().toUpperCase() === 'ONE TO MANY')
+
+                if (r.Type && r.Type.trim().toUpperCase() === 'ONE TO MANY')
                     oneToManyCount++;
                 else    
                     manyToManyCount++;
             }
-                
+
             this.ManyToManyCount = manyToManyCount;
             this.OneToManyCount = oneToManyCount;
         }
         catch (e) {
             LogError(e);
         }
+    }
+
+    private prepareSpecialFields(): void {
+        this.prepareRelationshipCounts();
+        this.EnsureFieldsLoaded();
     }
 
     /**
@@ -5860,6 +6869,20 @@ export class RecordDependency {
 }
 
 /**
+ * Field overrides targeting a specific IS-A subtype entity during a record merge.
+ */
+export class RecordMergeSubtypeFieldMap {
+    /**
+     * The name of the IS-A subtype entity whose fields are being overridden
+     */
+    EntityName: string
+    /**
+     * Field name/value overrides to apply to the surviving record's row in this subtype
+     */
+    FieldMap: {FieldName: string, Value: unknown}[]
+}
+
+/**
  * Information about a merge request including the entity, the surviving record and the records to merge into the surviving record. Additionally, there is an optional field map that can be used to override field values in the surviving record to values specified.
  */
 export class RecordMergeRequest {
@@ -5879,6 +6902,12 @@ export class RecordMergeRequest {
      * If you want to keep the values in the fields of the surviving record as they are, leave this blank. If you want to override the values in the surviving record with other values, specify the values you would like for each field in this array of objects. Each object has two properties, FieldName and Value. The FieldName is the name of the field to set and the Value is the value to set in it.
      */
     FieldMap?: {FieldName: string, Value: any}[]
+    /**
+     * Optional per-subtype field overrides for IS-A hierarchies. When merging records that have
+     * active IS-A subtype rows (either colliding subtypes or transferred subtypes), overrides here
+     * are applied to the surviving record's row in each named subtype entity.
+     */
+    SubtypeFieldMaps?: RecordMergeSubtypeFieldMap[]
 }
 
 /**

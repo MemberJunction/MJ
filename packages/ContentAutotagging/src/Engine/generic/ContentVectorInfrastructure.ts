@@ -11,12 +11,15 @@
 
 import { BaseEntity, FieldValueCollection, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
+    ApplicationSettingEngine,
+    IsGraphBuildingEnabled,
     KnowledgeHubMetadataEngine,
     MJContentItemEntity,
+    MJContentSourceEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
 } from '@memberjunction/core-entities';
-import { MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseEmbeddings, GetAIAPIKey } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { CredentialEngine } from '@memberjunction/credentials';
@@ -69,6 +72,12 @@ const DEFAULT_PART = 'default';
 const UPSERT_BATCH_SIZE = 50;
 /** Parameter name on the active default `MJ: AI Configurations` row naming the fallback vector index. */
 const DEFAULT_VECTOR_INDEX_PARAM = 'contentpipeline.defaultvectorindexid';
+/** Knowledge Hub Application Setting key naming Canon's single shared vector index (Slice 6.1 / D65). */
+const CANON_VECTOR_INDEX_SETTING_KEY = 'canon.embedding.vectorIndexId';
+/** Application name scoping Canon's install-wide vector settings. */
+const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
+/** Group-key prefix used when a Graph-enabled Content Source specifies a different VectorIndexID to validate compatibility. */
+const CANON_COMPAT_PREFIX = 'canon-compat';
 
 /**
  * Resolves and caches vector infrastructure for content items.
@@ -91,9 +100,13 @@ export class ContentVectorInfrastructure {
     /** Items grouped by their (embedding model, vector index) key. */
     public async GroupByInfrastructure(items: MJContentItemEntity[]): Promise<Map<string, MJContentItemEntity[]>> {
         await EnsureContentMetadataCached(items, this.contextUser, this.provider);
+        const kh = KnowledgeHubMetadataEngine.Instance;
+        const hasGraphEnabledSource = items.some((item) => isGraphOverlayEnabledForSource(kh.GetContentSourceByID(item.ContentSourceID)));
+        const canonVectorIndexID = hasGraphEnabledSource ? await this.readCanonVectorIndexID() : null;
+
         const groups = new Map<string, MJContentItemEntity[]>();
         for (const item of items) {
-            const key = this.groupKeyFor(item);
+            const key = this.groupKeyFor(item, canonVectorIndexID);
             groups.set(key, [...(groups.get(key) ?? []), item]);
         }
         return groups;
@@ -128,13 +141,38 @@ export class ContentVectorInfrastructure {
         ID: string;
         ContentTypeID?: string | null;
         VectorIndexID?: string | null;
+        GraphID?: string | null;
+        Configuration?: string | null;
     }): Promise<string | null> {
-        if (source.VectorIndexID) {
-            return source.VectorIndexID;
-        }
         const kh = KnowledgeHubMetadataEngine.Instance;
         await kh.Config(false, this.contextUser, this.provider);
         const cachedSource = kh.GetContentSourceByID(source.ID);
+        const effectiveSource = cachedSource ?? source;
+        if (isGraphOverlayEnabledForSource(effectiveSource)) {
+            const canonIndexID = await this.readCanonVectorIndexID();
+            if (canonIndexID) {
+                const explicitID = source.VectorIndexID ?? cachedSource?.VectorIndexID ?? null;
+                if (explicitID && !UUIDsEqual(explicitID, canonIndexID)) {
+                    await AIEngine.Instance.Config(false, this.contextUser, this.provider);
+                    const [explicitIndex, canonIndex] = await Promise.all([
+                        this.cachedOrLoaded(AIEngine.Instance.VectorIndexes, 'MJ: Vector Indexes', explicitID),
+                        this.cachedOrLoaded(AIEngine.Instance.VectorIndexes, 'MJ: Vector Indexes', canonIndexID),
+                    ]);
+                    if (!explicitIndex || !canonIndex || !areVectorSpacesCompatible(explicitIndex, canonIndex)) {
+                        throw new Error(
+                            `Content Source '${source.ID}' has Graph overlay enabled and specifies VectorIndexID '${explicitID}', ` +
+                                `which is incompatible with Canon's configured vector index '${canonIndexID}'. ` +
+                                `Remove the source override or align it with Canon's vector space.`,
+                        );
+                    }
+                    return explicitID;
+                }
+                return canonIndexID;
+            }
+        }
+        if (source.VectorIndexID) {
+            return source.VectorIndexID;
+        }
         if (cachedSource?.VectorIndexID) {
             return cachedSource.VectorIndexID;
         }
@@ -194,12 +232,21 @@ export class ContentVectorInfrastructure {
     }
 
     /**
-     * `<embeddingModelID>|<vectorIndexID>`: the source's index, else the content type's, else the default index.
-     * An index named without a model uses the index's own model — it is never skipped for another index.
+     * `<embeddingModelID>|<vectorIndexID>`: for a Graph-enabled Content Source when Canon's shared
+     * vector index is configured, routes to Canon's vector index (validating space compatibility if
+     * the source specifies a different override). Otherwise: source index, else content type index,
+     * else default index.
      */
-    private groupKeyFor(item: MJContentItemEntity): string {
+    private groupKeyFor(item: MJContentItemEntity, canonVectorIndexID: string | null): string {
         const kh = KnowledgeHubMetadataEngine.Instance;
         const source = kh.GetContentSourceByID(item.ContentSourceID);
+        if (isGraphOverlayEnabledForSource(source) && canonVectorIndexID) {
+            if (source?.VectorIndexID && !UUIDsEqual(source.VectorIndexID, canonVectorIndexID)) {
+                const model = source.EmbeddingModelID ? NormalizeUUID(source.EmbeddingModelID) : DEFAULT_PART;
+                return `${CANON_COMPAT_PREFIX}|${model}|${NormalizeUUID(source.VectorIndexID)}|${NormalizeUUID(canonVectorIndexID)}`;
+            }
+            return `${DEFAULT_PART}|${NormalizeUUID(canonVectorIndexID)}`;
+        }
         const contentType = kh.GetContentTypeByID(item.ContentTypeID);
         for (const level of [source, contentType]) {
             if (level?.VectorIndexID) {
@@ -212,6 +259,28 @@ export class ContentVectorInfrastructure {
 
     private async build(groupKey: string): Promise<ResolvedVectorInfrastructure> {
         await AIEngine.Instance.Config(false, this.contextUser, this.provider);
+        if (groupKey.startsWith(`${CANON_COMPAT_PREFIX}|`)) {
+            const [, embeddingPart, sourceIndexID, canonIndexID] = groupKey.split('|');
+            const [sourceIndex, canonIndex] = await Promise.all([
+                this.cachedOrLoaded(AIEngine.Instance.VectorIndexes, 'MJ: Vector Indexes', sourceIndexID),
+                this.cachedOrLoaded(AIEngine.Instance.VectorIndexes, 'MJ: Vector Indexes', canonIndexID),
+            ]);
+            if (!sourceIndex) {
+                throw new Error(`Vector index ${sourceIndexID} not found`);
+            }
+            if (!canonIndex) {
+                throw new Error(`Canon vector index ${canonIndexID} configured in '${CANON_VECTOR_INDEX_SETTING_KEY}' not found`);
+            }
+            const effectiveModelID = embeddingPart === DEFAULT_PART ? sourceIndex.EmbeddingModelID : embeddingPart;
+            if (!UUIDsEqual(effectiveModelID, canonIndex.EmbeddingModelID) || !areVectorSpacesCompatible(sourceIndex, canonIndex)) {
+                throw new Error(
+                    `Graph-enabled Content Source specifies VectorIndexID '${sourceIndex.Name}' (${sourceIndexID}), ` +
+                        `which is incompatible with Canon's shared vector index '${canonIndex.Name}' (${canonIndexID}) ` +
+                        `(EmbeddingModelID or Dimensions differ). Remove the source override or align it with Canon's vector space.`,
+                );
+            }
+            return this.fromIndex(sourceIndex, effectiveModelID);
+        }
         const [embeddingPart, indexPart] = groupKey.split('|');
         if (indexPart === DEFAULT_PART) {
             const defaultIndex = await this.resolveDefaultVectorIndex();
@@ -222,6 +291,21 @@ export class ContentVectorInfrastructure {
             throw new Error(`Vector index ${indexPart} not found`);
         }
         return this.fromIndex(index, embeddingPart === DEFAULT_PART ? index.EmbeddingModelID : embeddingPart);
+    }
+
+    /** Reads `canon.embedding.vectorIndexId` from Knowledge Hub Application Settings (or null if unset). */
+    private async readCanonVectorIndexID(): Promise<string | null> {
+        try {
+            await ApplicationSettingEngine.Instance.Config(false, this.contextUser, this.provider);
+            const khAppID = (this.provider.Applications ?? []).find(
+                (a) => a.Name?.trim().toLowerCase() === KNOWLEDGE_HUB_APP_NAME.toLowerCase(),
+            )?.ID;
+            const raw = ApplicationSettingEngine.Instance.GetSetting(CANON_VECTOR_INDEX_SETTING_KEY, khAppID);
+            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+            return trimmed.length > 0 ? trimmed : null;
+        } catch {
+            return null;
+        }
     }
 
     /**
@@ -498,4 +582,22 @@ function legacyEmbeddingAccessor(driverClass: string): () => BaseEmbeddings | un
         driver ??= MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(BaseEmbeddings, driverClass, GetAIAPIKey(driverClass) || '') ?? undefined;
         return driver;
     };
+}
+
+/**
+ * True when a Content Source has Graph building enabled under the canonical rule
+ * (`Configuration.GraphOverlay.Enabled === true`, Finding 141).
+ */
+function isGraphOverlayEnabledForSource(
+    source: Partial<Pick<MJContentSourceEntity, 'GraphID' | 'Configuration'>> | undefined | null,
+): boolean {
+    return IsGraphBuildingEnabled(source?.Configuration);
+}
+
+/** True when two vector indexes share the same embedding model and reduced dimension setting. */
+function areVectorSpacesCompatible(a: MJVectorIndexEntity, b: MJVectorIndexEntity): boolean {
+    if (!UUIDsEqual(a.EmbeddingModelID, b.EmbeddingModelID)) {
+        return false;
+    }
+    return (a.Dimensions ?? null) === (b.Dimensions ?? null);
 }

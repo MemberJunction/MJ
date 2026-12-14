@@ -7,6 +7,8 @@
 export * from './WorkingRecord.types.js';
 export * from './WorkingRecord.js';
 export * from './Stage.types.js';
+export * from './ResolveRegistered.js';
+export * from './ConfigurationLayers.js';
 export * from './BasePipelineStage.js';
 export * from './ConfidenceScale.js';
 export * from './PipelineTuning.js';
@@ -15,3 +17,4 @@ export * from './discover/index.js';
 export * from './extract/index.js';
 export * from './tag/index.js';
 export * from './graph/index.js';
+export * from './render/index.js';

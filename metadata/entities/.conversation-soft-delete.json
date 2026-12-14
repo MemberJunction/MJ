@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: Conversations",
+      "DeleteType": "Soft",
+      "CascadeDeletes": false,
+      "AllowRecordMerge": true
+    },
+    "primaryKey": {
+      "ID": "13248F34-2837-EF11-86D4-6045BDEE16E6"
+    }
+  }
+]

@@ -1,0 +1,119 @@
+:host {
+  display: block;
+  height: 100%;
+}
+
+.aa-widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3);
+  height: 100%;
+  overflow-y: auto;
+  color: var(--mj-text-primary);
+}
+
+.aa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--mj-space-2);
+}
+
+.aa-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+}
+
+.aa-filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-card);
+}
+
+.aa-filter-btn {
+  border: 0;
+  border-radius: var(--mj-radius-sm);
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font: inherit;
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  padding: 3px var(--mj-space-2);
+  cursor: pointer;
+}
+
+.aa-filter-btn:hover {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.aa-filter-btn.active {
+  background: var(--mj-brand-primary);
+  color: var(--mj-text-inverse);
+}
+
+.aa-filter-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+.aa-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--mj-space-2);
+}
+
+.aa-stat-tile,
+.aa-token-card {
+  min-width: 0;
+}
+
+.aa-run-list {
+  min-height: 0;
+  flex: 0 0 auto;
+}
+
+.aa-run-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.aa-run-name {
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aa-run-preview {
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aa-status-badge {
+  flex-shrink: 0;
+}
+
+.aa-empty {
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}
+
+@media (max-width: 520px) {
+  .aa-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

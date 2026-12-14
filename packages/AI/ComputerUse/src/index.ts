@@ -23,6 +23,7 @@ export * from './browser/NavigationGuard.js';
 export * from './browser/selector-resolution.js';
 export * from './browser/connect-endpoint.js';
 export {
+    ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,
     INTERACTIVITY_PROBE,
     MapRawToInteractiveElement,

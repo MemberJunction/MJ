@@ -19,7 +19,11 @@ type ChatInternals = {
   annotateManifestForUnsupportedMedia(text: string, caps: FileCaps, modelName: string): string;
   stripUnsupportedMediaBlocks(llm: unknown, chatParams: unknown, model: unknown, verbose: boolean, params: unknown): void;
   injectNativeFileInputs(params: unknown, llm: unknown, chatParams: unknown, verbose: boolean): void;
-  resolveEffectiveResponseFormat(promptResponseFormat: string | null | undefined, additionalParameters: Record<string, unknown> | undefined): string | undefined;
+  resolveEffectiveResponseFormat(
+    promptResponseFormat: string | null | undefined,
+    additionalParameters: Record<string, unknown> | undefined,
+    modelSelectionPromptResponseFormat?: string | null,
+  ): string | undefined;
 };
 function priv(r: AIPromptRunner): ChatInternals { return r as unknown as ChatInternals; }
 
@@ -151,19 +155,25 @@ describe('injectNativeFileInputs', () => {
   });
 });
 
-describe('resolveEffectiveResponseFormat (ScopedPromptConfig override)', () => {
-  it('additionalParameters.responseFormat overrides the prompt default', () => {
-    expect(priv(runner).resolveEffectiveResponseFormat('Text', { responseFormat: 'JSON' })).toBe('JSON');
+describe('resolveEffectiveResponseFormat (ScopedPromptConfig override + modelSelectionPrompt fallback)', () => {
+  it('additionalParameters.responseFormat overrides both prompt and modelSelectionPrompt defaults', () => {
+    expect(priv(runner).resolveEffectiveResponseFormat('Text', { responseFormat: 'JSON' }, 'Markdown')).toBe('JSON');
   });
-  it("an 'Any' override stays silent (undefined) even when the prompt sets a concrete format", () => {
-    expect(priv(runner).resolveEffectiveResponseFormat('JSON', { responseFormat: 'Any' })).toBeUndefined();
+  it("an 'Any' override stays silent (undefined) even when the prompt or modelSelectionPrompt sets a concrete format", () => {
+    expect(priv(runner).resolveEffectiveResponseFormat('JSON', { responseFormat: 'Any' }, 'JSON')).toBeUndefined();
+    expect(priv(runner).resolveEffectiveResponseFormat('Any', { responseFormat: 'Any' }, 'JSON')).toBeUndefined();
   });
   it('falls back to the prompt format when there is no override', () => {
     expect(priv(runner).resolveEffectiveResponseFormat('JSON', undefined)).toBe('JSON');
-    expect(priv(runner).resolveEffectiveResponseFormat('Markdown', {})).toBe('Markdown');
+    expect(priv(runner).resolveEffectiveResponseFormat('Markdown', {}, 'JSON')).toBe('Markdown');
   });
-  it("prompt 'Any' with no override stays silent", () => {
-    expect(priv(runner).resolveEffectiveResponseFormat('Any', undefined)).toBeUndefined();
+  it("inherits modelSelectionPrompt.ResponseFormat when the executing prompt uses 'Any' (e.g. Loop Agent Type + Chief of Staff)", () => {
+    expect(priv(runner).resolveEffectiveResponseFormat('Any', undefined, 'JSON')).toBe('JSON');
+    expect(priv(runner).resolveEffectiveResponseFormat(null, undefined, 'JSON')).toBe('JSON');
+  });
+  it("stays silent when both executing prompt and modelSelectionPrompt use 'Any' or null", () => {
+    expect(priv(runner).resolveEffectiveResponseFormat('Any', undefined, 'Any')).toBeUndefined();
+    expect(priv(runner).resolveEffectiveResponseFormat('Any', undefined, null)).toBeUndefined();
     expect(priv(runner).resolveEffectiveResponseFormat(null, undefined)).toBeUndefined();
   });
 });

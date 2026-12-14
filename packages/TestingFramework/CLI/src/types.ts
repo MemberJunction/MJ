@@ -107,6 +107,10 @@ export interface SuiteFlags extends CommonFlags {
      * Filter tests in the suite by transport layer (`'server'` | `'client'` | `'all'`).
      */
     transport?: 'server' | 'client' | 'all';
+    /** Run only these suite tests, by exact name. */
+    test?: string[];
+    /** Exclude these suite tests from execution, by exact name. */
+    excludeTest?: string[];
 }
 
 /**
@@ -185,4 +189,45 @@ export interface CompareFlags extends CommonFlags {
      * because `results.json` does not currently emit the Tags field.
      */
     tag?: string;
+}
+
+/**
+ * Flags for `mj test benchmark` — executes tests/suites through TestEngine with automatic
+ * machine capability fingerprinting and multi-profile baseline comparison.
+ */
+export interface BenchmarkFlags extends CommonFlags {
+    /** Test suite ID or name to benchmark. */
+    Suite?: string;
+    /** Single test ID or name to benchmark. */
+    Test?: string;
+    /** Compare run metrics against the matching `MachineProfileKey` baseline (default: true). */
+    Compare?: boolean;
+    /** Update `baselines.json` for the current `MachineProfileKey` after execution. */
+    UpdateBaseline?: boolean;
+    /** Path to multi-profile `baselines.json` (default: `./benchmark-logs/baselines.json`). */
+    BaselineFile?: string;
+    /** Path to append-only `history.jsonl` (default: `./benchmark-logs/history.jsonl`). */
+    HistoryFile?: string;
+    /** Optional directory to write `latest.json` and `latest.md` artifacts. */
+    ArtifactsDir?: string;
+    /** Promote WARN calibrated latency regressions to FAIL. */
+    StrictTiming?: boolean;
+    /** Optional git commit SHA override recorded in baseline/history entries. */
+    Commit?: string;
+    /** Explicit database engine override (`sqlserver` or `postgresql`). */
+    DbEngine?: 'sqlserver' | 'postgresql';
+    /** Explicit database host topology override. */
+    DbHostType?: 'local-docker' | 'ci-container' | 'local-native' | 'remote';
+    /** Skip the `SELECT 1` DB roundtrip calibration probe. */
+    SkipDbCalibration?: boolean;
+    /** Environment context (dev, staging, prod). */
+    Environment?: string;
+    /** Variable values to pass to the test/suite (format: name=value). */
+    Var?: string[];
+    /** Filter suite tests by transport layer (`server`, `client`, or `all`). */
+    Transport?: 'server' | 'client' | 'all';
+    /** Run only these suite tests, by exact name. */
+    FilterTests?: string[];
+    /** Exclude these suite tests from execution, by exact name. */
+    ExcludeTests?: string[];
 }

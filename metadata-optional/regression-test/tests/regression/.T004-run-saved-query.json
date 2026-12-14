@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t004-run-a-saved-query.json"
     },
     "Status": "Active",
     "Tags": "P1,regression",
@@ -44,9 +45,14 @@
     "RepeatCount": null,
     "MaxExecutionTimeMS": null,
     "Variables": null,
-    "SkipEmbeddings": false
+    "SkipEmbeddings": false,
+    "RubricID": null
   },
   "primaryKey": {
     "ID": "4BD5FB9B-FC4D-4FEA-9427-0132FF42D1A2"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T16:46:14.093Z",
+    "checksum": "8fcf270382e7cf4b12ec319ef5a636eab7468f31ac047c5f1b16c12eb9a1b78a"
   }
 }

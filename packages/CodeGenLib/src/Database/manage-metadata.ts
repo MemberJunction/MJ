@@ -1,5 +1,6 @@
 import { SQLDialect, SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
-import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, EXCLUDED_USER_AUDIT_ENTITIES, IsExcludedFromUserAuditColumns, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
+import { ExcludeTableEntry, IsTableExcludedByConfig } from './exclude-tables';
 import { AnalyzeQueryForMaterialization, ChooseMaterializationRefreshStrategy, DetectAggregationKeyColumns, MATERIALIZATION_SURROGATE_COLUMN, type ReadFilterSpecEntry } from './materializationAnalysis';
 import { EvaluateMaterializationDrift, type MaterializationDriftFacts } from './materializationDrift';
 import { ClassifyQueryParameters, BuildHeldValues, type QueryParamDef, type VariantRenderer } from './materializationParamClassifier';
@@ -11,7 +12,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
 import { configInfo, DbPlatform, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
-import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, RunQuerySQLFilterManager, SeverityType, UserInfo } from "@memberjunction/core";
+import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
@@ -42,8 +43,34 @@ import path from 'path';
 import { CanonicalJSONStringify, DeepEqualJSON } from "../Misc/util";
 import { TrimTrailingStatementTerminators } from "../Misc/sql_text";
 import { SQLLogging } from "../Misc/sql_logging";
+import { ConfigEntityIndex, DedupeRelatedEntities, DesiredOrganicKey, OrganicKeyNeedsUpdate, OrganicKeyRelatedRowKey, OrganicKeyRelatedRowNeedsUpdate, OrganicKeyRelatedRowValues, OrganicKeyRowKey, OrganicKeyRowValues } from "./organic-key-sync";
 import { AIEngine } from "@memberjunction/aiengine";
 import { ComputeFieldMetadataUpdate, FieldLockContext } from "./field-metadata-lock";
+import { BuildCatalogUniqueKeyColumnsSQL, BuildStoredUniqueKeySetsSQL, BuildUniqueKeySetSyncSQL, DiffUniqueKeySets, GroupUniqueKeyColumns, StoredUniqueKeySet } from "./unique-key-sets";
+import {
+   BuildEntitiesForIndexSyncSQL,
+   BuildEntityFieldsForIndexSyncSQL,
+   BuildEntityIndexSyncSQL,
+   BuildStoredEntityIndexFieldsSQL,
+   BuildStoredEntityIndexesSQL,
+   DiffEntityIndexes,
+   ResolveDesiredEntityIndexes,
+   ResolveProposedEntityIndexes,
+   type IndexSyncEntityFieldRef,
+   type IndexSyncEntityRef,
+   type ProposedIndexInput,
+   type StoredEntityIndex,
+   type StoredEntityIndexField,
+} from "./entity-index-sync";
+import {
+   BuildPostgreSQLIndexCatalogQuery,
+   BuildSQLServerIndexCatalogQuery,
+   MapPostgreSQLIndexCatalogRows,
+   MapSQLServerIndexCatalogRows,
+   type CatalogIndex,
+   type PostgreSQLIndexCatalogRow,
+   type SQLServerIndexCatalogRow,
+} from "@memberjunction/sql-dialect";
 import {
    ConfigEntityRef,
    DecideConfigValueListAction,
@@ -442,6 +469,16 @@ export interface OrganicKeyConfig {
    RelatedEntities: OrganicKeyRelatedEntityConfig[];
 }
 
+/** What the organic-key config pass did, per key. A key is `updated` when it or any of its related rows was written. */
+export interface OrganicKeyConfigResult {
+   success: boolean;
+   createdCount: number;
+   updatedCount: number;
+   /** Keys whose row and related rows already matched the file: nothing written. */
+   unchangedCount: number;
+   failedCount: number;
+}
+
 /**
  * Base class for managing metadata within the CodeGen system. This class can be sub-classed to extend/override base class functionality. Make sure to use the RegisterClass decorator from the @memberjunction/global package
  * to properly register your subclass with a priority of 1+ to ensure it gets instantiated.
@@ -467,6 +504,18 @@ export type ViewRegenReason = 'Geocoding';
 export interface ViewRegenEntry {
    EntityName: string;
    Reason: ViewRegenReason;
+}
+
+/**
+ * The schemas the search-flag hygiene pass may touch (#6384). Only what the config authored:
+ * `IncludeSchemas` (the run's allow-list, when set) and the authored `excludeSchemas`, never the
+ * exclude list compiled from `includeSchemas`, which names every other schema on the database.
+ */
+export interface SearchFlagHygieneScope {
+   /** The run's `includeSchemas`; when non-empty, only these schemas are touched. */
+   IncludeSchemas?: string[];
+   /** The authored `excludeSchemas` from the config (see `GetAuthoredExcludeSchemas`). */
+   AuthoredExclude: string[];
 }
 
 export class ManageMetadataBase {
@@ -534,11 +583,11 @@ export class ManageMetadataBase {
    }
 
    /**
-    * Returns the current UTC timestamp expression.
-    * SQL Server: GETUTCDATE(), PostgreSQL: NOW() AT TIME ZONE 'UTC'
+    * Returns the current UTC timestamp expression for `TIMESTAMPTZ` / `DATETIMEOFFSET` columns.
+    * SQL Server: GETUTCDATE(), PostgreSQL: NOW()
     */
    protected utcNow(): string {
-      return this.dialect.CurrentTimestampUTC();
+      return this.dbProvider.SpecialDateTimestampUTC;
    }
 
    /**
@@ -1173,9 +1222,13 @@ export class ManageMetadataBase {
    /**
     * Extracts organic key configurations from the additionalSchemaInfo config file.
     * Walks all schema-keyed table arrays and collects OrganicKeys arrays with their
-    * owning schema and table name.
+    * owning schema and table name. A related entity listed twice under one key (same schema and
+    * table) keeps only its last entry, which is what each duplicate overwriting the stored row left
+    * behind (#3815).
+    * @param warnOnDuplicates log one warning per dropped duplicate (the writing pass sets it; the
+    * retraction pass reads the same file and would repeat them)
     */
-   protected extractOrganicKeysFromConfig(config: Record<string, unknown>): { SchemaName: string; TableName: string; OrganicKeys: OrganicKeyConfig[] }[] {
+   protected extractOrganicKeysFromConfig(config: Record<string, unknown>, warnOnDuplicates: boolean = false): { SchemaName: string; TableName: string; OrganicKeys: OrganicKeyConfig[] }[] {
       const results: { SchemaName: string; TableName: string; OrganicKeys: OrganicKeyConfig[] }[] = [];
 
       for (const [key, value] of Object.entries(config)) {
@@ -1210,6 +1263,16 @@ export class ManageMetadataBase {
                   }))
                   : [],
             }));
+
+            for (const ok of organicKeys) {
+               const { Kept, Dropped } = DedupeRelatedEntities(ok.RelatedEntities);
+               ok.RelatedEntities = Kept;
+               if (warnOnDuplicates) {
+                  for (const dup of Dropped) {
+                     LogWarning(`    > Organic key "${ok.Name}" on ${schemaName}.${tableConfig.TableName}: related entity "${dup.SchemaName}.${dup.TableName}" is listed more than once — using its last entry`);
+                  }
+               }
+            }
 
             results.push({ SchemaName: schemaName, TableName: tableConfig.TableName as string, OrganicKeys: organicKeys });
          }
@@ -1284,190 +1347,245 @@ export class ManageMetadataBase {
     *    the file now owns a key it declares, which is what lets a later run retract it (#4535)
     * 3. Upserts EntityOrganicKeyRelatedEntity records (matched on EntityOrganicKeyID + RelatedEntityID)
     *
+    * Entities and existing rows are read once up front, and a row is written only when it differs
+    * from the file, so a run over unchanged config issues three reads and no writes (#3815).
     * All SQL is executed AND logged via LogSQLAndExecute for complete CI/CD traceability.
     * Must run AFTER entities are created.
     */
-   protected async processOrganicKeyConfig(pool: CodeGenConnection): Promise<{ success: boolean; createdCount: number; updatedCount: number; failedCount: number }> {
+   protected async processOrganicKeyConfig(pool: CodeGenConnection): Promise<OrganicKeyConfigResult> {
+      const result: OrganicKeyConfigResult = { success: true, createdCount: 0, updatedCount: 0, unchangedCount: 0, failedCount: 0 };
       const config = ManageMetadataBase.getSoftPKFKConfig();
-      if (!config) return { success: true, createdCount: 0, updatedCount: 0, failedCount: 0 };
+      if (!config) return result;
 
-      const allOrganicKeys = this.extractOrganicKeysFromConfig(config as Record<string, unknown>);
-      if (allOrganicKeys.length === 0) return { success: true, createdCount: 0, updatedCount: 0, failedCount: 0 };
+      const allOrganicKeys = this.extractOrganicKeysFromConfig(config as Record<string, unknown>, true);
+      if (allOrganicKeys.length === 0) return result;
 
-      const schema = MjCoreSchema();
-      let createdCount = 0;
-      let updatedCount = 0;
-      let failedCount = 0;
+      const entities = new ConfigEntityIndex(await this.loadEntityRefsForRetraction(pool));
+      const existingKeys = await this.loadOrganicKeyRows(pool);
+      const existingRelated = await this.loadOrganicKeyRelatedRows(pool);
+
+      const progress = this.organicKeyProgressReporter(allOrganicKeys);
 
       for (const tableConfig of allOrganicKeys) {
-         // Resolve the owning entity
-         const owner = await this.findOrganicKeyEntity(pool, tableConfig.SchemaName, tableConfig.TableName);
+         const owner = entities.Resolve(tableConfig.SchemaName, tableConfig.TableName);
          if (!owner) {
             // Every key declared on this table goes unapplied, so each one counts as a failure.
-            failedCount += tableConfig.OrganicKeys.length;
+            result.failedCount += tableConfig.OrganicKeys.length;
             logError(`    > Organic keys config: entity "${tableConfig.SchemaName}.${tableConfig.TableName}" not found — skipping its ${tableConfig.OrganicKeys.length} organic key(s)`);
+            for (const okConfig of tableConfig.OrganicKeys) {
+               progress(okConfig.RelatedEntities.length);
+            }
             continue;
          }
 
-         const ownerEntityId = owner.ID;
-         const ownerEntityName = owner.Name;
-
          for (const okConfig of tableConfig.OrganicKeys) {
             try {
-               // Resolve every related entity BEFORE writing anything for this key. Step 1 creates
-               // bridge views (in the database and the migration log) and step 2 records the key, so
-               // discovering a missing related entity in step 3 would leave an orphan view and a key
-               // with a mapping missing.
-               const relatedEntities = await this.resolveOrganicKeyRelatedEntities(pool, okConfig);
-               if (!relatedEntities) {
-                  failedCount++;
-                  continue;
-               }
-
-               // Step 1: Create transitive views if defined
-               for (const re of okConfig.RelatedEntities) {
-                  if (re.TransitiveView) {
-                     const viewSchema = re.TransitiveView.SchemaName || re.SchemaName;
-                     const viewFullName = `${viewSchema}.${re.TransitiveView.Name}`;
-
-                     const viewSQL = this.dbProvider.generateCreateOrReplaceViewSQL(viewSchema, re.TransitiveView.Name, re.TransitiveView.SQL);
-                     // T-SQL requires CREATE [OR ALTER] VIEW to be the ONLY statement in its batch — first as
-                     // well as last — and the metadata DML logged just before it (entity-config UPDATEs, the
-                     // previous key's INSERTs) has no trailing GO. requiresOwnBatch puts the provider's
-                     // separator on both sides in the migration file ('' on PostgreSQL: nothing is added).
-                     await this.logSQLAndExecute(pool, viewSQL,
-                        `Create transitive bridge view ${viewFullName} for organic key "${okConfig.Name}" on ${ownerEntityName}`,
-                        false, true, this.dbProvider.BatchSeparator, true);
-
-                     // Auto-populate TransitiveObject from the view definition
-                     re.TransitiveObject = viewFullName;
-                  }
-               }
-
-               // Step 2: Upsert EntityOrganicKey (match on EntityID + Name)
-               const existingKey = await this.runQueryWithParams(pool,
-                  `SELECT ID FROM ${this.qs(schema, 'EntityOrganicKey')} WHERE EntityID = @EntityID AND Name = @Name`,
-                  { 'EntityID': ownerEntityId, 'Name': okConfig.Name });
-
-               let organicKeyId: string;
-               const matchFieldNames = okConfig.MatchFieldNames.join(',');
-
-               if (existingKey.recordset.length > 0) {
-                  // Update existing
-                  organicKeyId = existingKey.recordset[0].ID;
-                  const updateSQL = `UPDATE ${this.qs(schema, 'EntityOrganicKey')} SET
-                     MatchFieldNames = '${matchFieldNames}',
-                     NormalizationStrategy = '${okConfig.NormalizationStrategy || 'LowerCaseTrim'}',
-                     ${okConfig.CustomNormalizationExpression ? `CustomNormalizationExpression = '${okConfig.CustomNormalizationExpression.replace(/'/g, "''")}',` : ''}
-                     ${okConfig.Description ? `Description = '${okConfig.Description.replace(/'/g, "''")}',` : ''}
-                     Sequence = ${okConfig.Sequence ?? 0},
-                     Status = 'Active',
-                     Source = 'Config'
-                     WHERE ID = '${organicKeyId}'`;
-                  await this.logSQLAndExecute(pool, updateSQL,
-                     `Update organic key "${okConfig.Name}" on ${ownerEntityName}`);
-                  updatedCount++;
-                  logStatus(`    > Organic key: Updated "${okConfig.Name}" on ${ownerEntityName}`);
-               } else {
-                  // Insert new — use entity-lookup subquery so the logged SQL is portable across databases
-                  const ownerSubquery = this.entityIdSubquery(tableConfig.TableName, tableConfig.SchemaName);
-                  const insertSQL = `INSERT INTO ${this.qs(schema, 'EntityOrganicKey')}
-                     (EntityID, Name, ${okConfig.Description ? 'Description, ' : ''}MatchFieldNames, NormalizationStrategy, ${okConfig.CustomNormalizationExpression ? 'CustomNormalizationExpression, ' : ''}Sequence, Status, Source)
-                     VALUES (${ownerSubquery}, '${okConfig.Name}', ${okConfig.Description ? `'${okConfig.Description.replace(/'/g, "''")}', ` : ''}'${matchFieldNames}', '${okConfig.NormalizationStrategy || 'LowerCaseTrim'}', ${okConfig.CustomNormalizationExpression ? `'${okConfig.CustomNormalizationExpression.replace(/'/g, "''")}', ` : ''}${okConfig.Sequence ?? 0}, 'Active', 'Config')`;
-                  await this.logSQLAndExecute(pool, insertSQL,
-                     `Insert organic key "${okConfig.Name}" on ${ownerEntityName}`);
-                  createdCount++;
-                  logStatus(`    > Organic key: Created "${okConfig.Name}" on ${ownerEntityName}`);
-
-                  // Fetch the new ID
-                  const newKey = await this.runQueryWithParams(pool,
-                     `SELECT ID FROM ${this.qs(schema, 'EntityOrganicKey')} WHERE EntityID = @EntityID AND Name = @Name`,
-                     { 'EntityID': ownerEntityId, 'Name': okConfig.Name });
-                  organicKeyId = newKey.recordset[0].ID;
-               }
-
-               // Step 3: Upsert EntityOrganicKeyRelatedEntity for each related entity
-               for (const { config: reConfig, entity: relEntity } of relatedEntities) {
-                  const relEntityId = relEntity.ID;
-                  const relEntityName = relEntity.Name;
-
-                  // Check if this related entity mapping already exists
-                  const existingRel = await this.runQueryWithParams(pool,
-                     `SELECT ID FROM ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')} WHERE EntityOrganicKeyID = @KeyID AND RelatedEntityID = @RelEntityID`,
-                     { 'KeyID': organicKeyId, 'RelEntityID': relEntityId });
-
-                  // Build field values
-                  const isDirect = reConfig.RelatedFieldNames && reConfig.RelatedFieldNames.length > 0;
-                  const relFieldNames = isDirect ? reConfig.RelatedFieldNames!.join(',') : null;
-                  const transitiveObject = reConfig.TransitiveObject || null;
-                  const transitiveMatchFields = reConfig.TransitiveMatchFieldNames ? reConfig.TransitiveMatchFieldNames.join(',') : null;
-
-                  if (existingRel.recordset.length > 0) {
-                     const relId = existingRel.recordset[0].ID;
-                     const updateRelSQL = `UPDATE ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')} SET
-                        RelatedEntityFieldNames = ${relFieldNames ? `'${relFieldNames}'` : 'NULL'},
-                        TransitiveObjectName = ${transitiveObject ? `'${transitiveObject}'` : 'NULL'},
-                        TransitiveObjectMatchFieldNames = ${transitiveMatchFields ? `'${transitiveMatchFields}'` : 'NULL'},
-                        TransitiveObjectOutputFieldName = ${reConfig.TransitiveOutputFieldName ? `'${reConfig.TransitiveOutputFieldName}'` : 'NULL'},
-                        RelatedEntityJoinFieldName = ${reConfig.RelatedEntityJoinFieldName ? `'${reConfig.RelatedEntityJoinFieldName}'` : 'NULL'},
-                        DisplayName = ${reConfig.DisplayName ? `'${reConfig.DisplayName.replace(/'/g, "''")}'` : 'NULL'},
-                        DisplayLocation = '${reConfig.DisplayLocation || 'After Field Tabs'}',
-                        Sequence = ${reConfig.Sequence ?? 0}
-                        WHERE ID = '${relId}'`;
-                     await this.logSQLAndExecute(pool, updateRelSQL,
-                        `Update organic key related entity: "${okConfig.Name}" → ${relEntityName}`);
-                  } else {
-                     // Use subqueries for FK references so the logged SQL is portable across databases
-                     const ownerSubquery = this.entityIdSubquery(tableConfig.TableName, tableConfig.SchemaName);
-                     const organicKeySubquery = `(SELECT ID FROM ${this.qs(schema, 'EntityOrganicKey')} WHERE EntityID = ${ownerSubquery} AND Name = '${okConfig.Name}')`;
-                     const relEntitySubquery = this.entityIdSubquery(reConfig.TableName, reConfig.SchemaName);
-                     const insertRelSQL = `INSERT INTO ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')}
-                        (EntityOrganicKeyID, RelatedEntityID, RelatedEntityFieldNames,
-                         TransitiveObjectName, TransitiveObjectMatchFieldNames, TransitiveObjectOutputFieldName, RelatedEntityJoinFieldName,
-                         DisplayName, DisplayLocation, Sequence)
-                        VALUES (${organicKeySubquery}, ${relEntitySubquery},
-                         ${relFieldNames ? `'${relFieldNames}'` : 'NULL'},
-                         ${transitiveObject ? `'${transitiveObject}'` : 'NULL'},
-                         ${transitiveMatchFields ? `'${transitiveMatchFields}'` : 'NULL'},
-                         ${reConfig.TransitiveOutputFieldName ? `'${reConfig.TransitiveOutputFieldName}'` : 'NULL'},
-                         ${reConfig.RelatedEntityJoinFieldName ? `'${reConfig.RelatedEntityJoinFieldName}'` : 'NULL'},
-                         ${reConfig.DisplayName ? `'${reConfig.DisplayName.replace(/'/g, "''")}'` : 'NULL'},
-                         '${reConfig.DisplayLocation || 'After Field Tabs'}',
-                         ${reConfig.Sequence ?? 0})`;
-                     await this.logSQLAndExecute(pool, insertRelSQL,
-                        `Insert organic key related entity: "${okConfig.Name}" → ${relEntityName}`);
-                  }
-
-                  logStatus(`    > Organic key "${okConfig.Name}": ${existingRel.recordset.length > 0 ? 'updated' : 'created'} → ${relEntityName} (${isDirect ? 'direct' : 'transitive'})`);
-               }
+               const outcome = await this.applyOrganicKey(pool, entities, tableConfig, owner, okConfig, existingKeys, existingRelated);
+               if (outcome === 'failed') result.failedCount++;
+               else if (outcome === 'created') result.createdCount++;
+               else if (outcome === 'updated') result.updatedCount++;
+               else result.unchangedCount++;
             } catch (err) {
                // Keep going so one bad key doesn't block the others — but count it: a key that failed
                // here (bridge-view DDL the database rejected, a refused view drop, …) is missing from
                // the database, and the run must not report success for it.
-               failedCount++;
+               result.failedCount++;
                const errMessage = err instanceof Error ? err.message : String(err);
-               logError(`    > Organic key config: Failed to process "${okConfig.Name}" on ${ownerEntityName}: ${errMessage}`);
+               logError(`    > Organic key config: Failed to process "${okConfig.Name}" on ${owner.Name}: ${errMessage}`);
             }
+            progress(okConfig.RelatedEntities.length);
          }
       }
 
-      return { success: failedCount === 0, createdCount, updatedCount, failedCount };
+      result.success = result.failedCount === 0;
+      return result;
+   }
+
+   /** Every this many (key, related entity) pairs, the organic-key pass logs one progress line. */
+   private static readonly organicKeyProgressInterval = 250;
+
+   /** Returns a callback that counts processed pairs and logs a line each time a multiple of the interval is crossed. */
+   private organicKeyProgressReporter(allOrganicKeys: { OrganicKeys: OrganicKeyConfig[] }[]): (pairs: number) => void {
+      const total = allOrganicKeys.reduce((sum, t) => sum + t.OrganicKeys.reduce((s, ok) => s + ok.RelatedEntities.length, 0), 0);
+      const interval = ManageMetadataBase.organicKeyProgressInterval;
+      let processed = 0;
+      return (pairs: number) => {
+         const before = processed;
+         processed += pairs;
+         if (Math.floor(processed / interval) > Math.floor(before / interval)) {
+            logStatus(`    > Organic keys: processed ${processed}/${total} organic key relationships`);
+         }
+      };
    }
 
    /**
-    * Finds the entity an organic-key config names: by base table + schema, else by entity name.
-    * Returns `null` when neither matches.
+    * Applies one organic key: bridge views, the key row, then its related-entity rows. Rows already
+    * matching the file are left alone. The maps are updated with what was written, so a key the file
+    * declares twice is compared against this run's write rather than inserted again.
     */
-   private async findOrganicKeyEntity(pool: CodeGenConnection, schemaName: string, tableName: string): Promise<{ ID: string; Name: string } | null> {
-      const result = await this.runQueryWithParams(pool, `
-         ${this.selectTop(1, 'ID, Name',
-            `FROM ${this.qs(MjCoreSchema(), 'vwEntities')}
-         WHERE (BaseTable = @TableName AND SchemaName = @SchemaName)
-            OR Name = @TableName`,
-            'CASE WHEN BaseTable = @TableName AND SchemaName = @SchemaName THEN 0 ELSE 1 END')}
-      `, { 'TableName': tableName, 'SchemaName': schemaName });
-      const row = result.recordset[0];
-      return row ? { ID: row.ID, Name: row.Name } : null;
+   private async applyOrganicKey(
+      pool: CodeGenConnection,
+      entities: ConfigEntityIndex,
+      tableConfig: { SchemaName: string; TableName: string },
+      owner: ConfigEntityRef,
+      okConfig: OrganicKeyConfig,
+      existingKeys: Map<string, OrganicKeyRowValues>,
+      existingRelated: Map<string, OrganicKeyRelatedRowValues>,
+   ): Promise<'created' | 'updated' | 'unchanged' | 'failed'> {
+      const schema = MjCoreSchema();
+      const ownerEntityName = owner.Name;
+
+      // Resolve every related entity BEFORE writing anything for this key. Step 1 creates
+      // bridge views (in the database and the migration log) and step 2 records the key, so
+      // discovering a missing related entity in step 3 would leave an orphan view and a key
+      // with a mapping missing.
+      const relatedEntities = this.resolveOrganicKeyRelatedEntities(entities, okConfig);
+      if (!relatedEntities) {
+         return 'failed';
+      }
+
+      // Step 1: Create transitive views if defined
+      for (const re of okConfig.RelatedEntities) {
+         if (re.TransitiveView) {
+            const viewSchema = re.TransitiveView.SchemaName || re.SchemaName;
+            const viewFullName = `${viewSchema}.${re.TransitiveView.Name}`;
+
+            const viewSQL = this.dbProvider.generateCreateOrReplaceViewSQL(viewSchema, re.TransitiveView.Name, re.TransitiveView.SQL);
+            // T-SQL requires CREATE [OR ALTER] VIEW to be the ONLY statement in its batch — first as
+            // well as last — and the metadata DML logged just before it (entity-config UPDATEs, the
+            // previous key's INSERTs) has no trailing GO. requiresOwnBatch puts the provider's
+            // separator on both sides in the migration file ('' on PostgreSQL: nothing is added).
+            await this.logSQLAndExecute(pool, viewSQL,
+               `Create transitive bridge view ${viewFullName} for organic key "${okConfig.Name}" on ${ownerEntityName}`,
+               false, true, this.dbProvider.BatchSeparator, true);
+
+            // Auto-populate TransitiveObject from the view definition
+            re.TransitiveObject = viewFullName;
+         }
+      }
+
+      // Step 2: Upsert EntityOrganicKey (match on EntityID + Name)
+      const matchFieldNames = okConfig.MatchFieldNames.join(',');
+      const desiredKey: DesiredOrganicKey = {
+         MatchFieldNames: matchFieldNames,
+         NormalizationStrategy: okConfig.NormalizationStrategy || 'LowerCaseTrim',
+         CustomNormalizationExpression: okConfig.CustomNormalizationExpression || undefined,
+         Description: okConfig.Description || undefined,
+         Sequence: okConfig.Sequence ?? 0,
+         Status: 'Active',
+         Source: 'Config',
+      };
+      const keyRowKey = OrganicKeyRowKey(owner.ID, okConfig.Name);
+      const existingKey = existingKeys.get(keyRowKey);
+      let keyCreated = false;
+      let wroteAny = false;
+
+      if (existingKey) {
+         if (OrganicKeyNeedsUpdate(existingKey, desiredKey)) {
+            const organicKeyId = existingKey.ID ?? await this.lookupOrganicKeyId(pool, owner.ID, okConfig.Name);
+            const updateSQL = `UPDATE ${this.qs(schema, 'EntityOrganicKey')} SET
+               MatchFieldNames = '${matchFieldNames}',
+               NormalizationStrategy = '${desiredKey.NormalizationStrategy}',
+               ${okConfig.CustomNormalizationExpression ? `CustomNormalizationExpression = '${okConfig.CustomNormalizationExpression.replace(/'/g, "''")}',` : ''}
+               ${okConfig.Description ? `Description = '${okConfig.Description.replace(/'/g, "''")}',` : ''}
+               Sequence = ${desiredKey.Sequence},
+               Status = 'Active',
+               Source = 'Config'
+               WHERE ID = '${organicKeyId}'`;
+            await this.logSQLAndExecute(pool, updateSQL,
+               `Update organic key "${okConfig.Name}" on ${ownerEntityName}`);
+            wroteAny = true;
+            logStatus(`    > Organic key: Updated "${okConfig.Name}" on ${ownerEntityName}`);
+            existingKeys.set(keyRowKey, {
+               ...existingKey,
+               ...desiredKey,
+               ID: organicKeyId,
+               CustomNormalizationExpression: desiredKey.CustomNormalizationExpression ?? existingKey.CustomNormalizationExpression,
+               Description: desiredKey.Description ?? existingKey.Description,
+            });
+         }
+      } else {
+         // Insert new — use entity-lookup subquery so the logged SQL is portable across databases
+         const ownerSubquery = this.entityIdSubquery(tableConfig.TableName, tableConfig.SchemaName);
+         const insertSQL = `INSERT INTO ${this.qs(schema, 'EntityOrganicKey')}
+            (EntityID, Name, ${okConfig.Description ? 'Description, ' : ''}MatchFieldNames, NormalizationStrategy, ${okConfig.CustomNormalizationExpression ? 'CustomNormalizationExpression, ' : ''}Sequence, Status, Source)
+            VALUES (${ownerSubquery}, '${okConfig.Name}', ${okConfig.Description ? `'${okConfig.Description.replace(/'/g, "''")}', ` : ''}'${matchFieldNames}', '${desiredKey.NormalizationStrategy}', ${okConfig.CustomNormalizationExpression ? `'${okConfig.CustomNormalizationExpression.replace(/'/g, "''")}', ` : ''}${desiredKey.Sequence}, 'Active', 'Config')`;
+         await this.logSQLAndExecute(pool, insertSQL,
+            `Insert organic key "${okConfig.Name}" on ${ownerEntityName}`);
+         keyCreated = true;
+         logStatus(`    > Organic key: Created "${okConfig.Name}" on ${ownerEntityName}`);
+         existingKeys.set(keyRowKey, {
+            ...desiredKey,
+            ID: null,
+            CustomNormalizationExpression: desiredKey.CustomNormalizationExpression ?? null,
+            Description: desiredKey.Description ?? null,
+         });
+      }
+
+      // Step 3: Upsert EntityOrganicKeyRelatedEntity for each related entity
+      for (const { config: reConfig, entity: relEntity } of relatedEntities) {
+         const relEntityName = relEntity.Name;
+         const isDirect = !!reConfig.RelatedFieldNames && reConfig.RelatedFieldNames.length > 0;
+         const desiredRel: Omit<OrganicKeyRelatedRowValues, 'ID'> = {
+            RelatedEntityFieldNames: isDirect ? reConfig.RelatedFieldNames!.join(',') : null,
+            TransitiveObjectName: reConfig.TransitiveObject || null,
+            TransitiveObjectMatchFieldNames: reConfig.TransitiveMatchFieldNames ? reConfig.TransitiveMatchFieldNames.join(',') : null,
+            TransitiveObjectOutputFieldName: reConfig.TransitiveOutputFieldName || null,
+            RelatedEntityJoinFieldName: reConfig.RelatedEntityJoinFieldName || null,
+            DisplayName: reConfig.DisplayName || null,
+            DisplayLocation: reConfig.DisplayLocation || 'After Field Tabs',
+            Sequence: reConfig.Sequence ?? 0,
+         };
+         const relRowKey = OrganicKeyRelatedRowKey(owner.ID, okConfig.Name, relEntity.ID);
+         const existingRel = existingRelated.get(relRowKey);
+         const lit = (value: string | null) => (value ? `'${value}'` : 'NULL');
+         const displayNameLit = desiredRel.DisplayName ? `'${desiredRel.DisplayName.replace(/'/g, "''")}'` : 'NULL';
+
+         if (existingRel) {
+            if (!OrganicKeyRelatedRowNeedsUpdate(existingRel, desiredRel)) {
+               continue;
+            }
+            const relId = existingRel.ID ?? await this.lookupOrganicKeyRelatedId(pool, owner.ID, okConfig.Name, relEntity.ID);
+            const updateRelSQL = `UPDATE ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')} SET
+               RelatedEntityFieldNames = ${lit(desiredRel.RelatedEntityFieldNames)},
+               TransitiveObjectName = ${lit(desiredRel.TransitiveObjectName)},
+               TransitiveObjectMatchFieldNames = ${lit(desiredRel.TransitiveObjectMatchFieldNames)},
+               TransitiveObjectOutputFieldName = ${lit(desiredRel.TransitiveObjectOutputFieldName)},
+               RelatedEntityJoinFieldName = ${lit(desiredRel.RelatedEntityJoinFieldName)},
+               DisplayName = ${displayNameLit},
+               DisplayLocation = '${desiredRel.DisplayLocation}',
+               Sequence = ${desiredRel.Sequence}
+               WHERE ID = '${relId}'`;
+            await this.logSQLAndExecute(pool, updateRelSQL,
+               `Update organic key related entity: "${okConfig.Name}" → ${relEntityName}`);
+            existingRelated.set(relRowKey, { ...desiredRel, ID: relId });
+         } else {
+            // Use subqueries for FK references so the logged SQL is portable across databases
+            const ownerSubquery = this.entityIdSubquery(tableConfig.TableName, tableConfig.SchemaName);
+            const organicKeySubquery = `(SELECT ID FROM ${this.qs(schema, 'EntityOrganicKey')} WHERE EntityID = ${ownerSubquery} AND Name = '${okConfig.Name}')`;
+            const relEntitySubquery = this.entityIdSubquery(reConfig.TableName, reConfig.SchemaName);
+            const insertRelSQL = `INSERT INTO ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')}
+               (EntityOrganicKeyID, RelatedEntityID, RelatedEntityFieldNames,
+                TransitiveObjectName, TransitiveObjectMatchFieldNames, TransitiveObjectOutputFieldName, RelatedEntityJoinFieldName,
+                DisplayName, DisplayLocation, Sequence)
+               VALUES (${organicKeySubquery}, ${relEntitySubquery},
+                ${lit(desiredRel.RelatedEntityFieldNames)},
+                ${lit(desiredRel.TransitiveObjectName)},
+                ${lit(desiredRel.TransitiveObjectMatchFieldNames)},
+                ${lit(desiredRel.TransitiveObjectOutputFieldName)},
+                ${lit(desiredRel.RelatedEntityJoinFieldName)},
+                ${displayNameLit},
+                '${desiredRel.DisplayLocation}',
+                ${desiredRel.Sequence})`;
+            await this.logSQLAndExecute(pool, insertRelSQL,
+               `Insert organic key related entity: "${okConfig.Name}" → ${relEntityName}`);
+            existingRelated.set(relRowKey, { ...desiredRel, ID: null });
+         }
+         wroteAny = true;
+         logStatus(`    > Organic key "${okConfig.Name}": ${existingRel ? 'updated' : 'created'} → ${relEntityName} (${isDirect ? 'direct' : 'transitive'})`);
+      }
+
+      return keyCreated ? 'created' : wroteAny ? 'updated' : 'unchanged';
    }
 
    /**
@@ -1475,14 +1593,14 @@ export class ManageMetadataBase {
     * resolve and returns `null` if any is missing, so the caller can skip the key before writing any
     * of it.
     */
-   private async resolveOrganicKeyRelatedEntities(
-      pool: CodeGenConnection,
+   private resolveOrganicKeyRelatedEntities(
+      entities: ConfigEntityIndex,
       okConfig: OrganicKeyConfig
-   ): Promise<{ config: OrganicKeyRelatedEntityConfig; entity: { ID: string; Name: string } }[] | null> {
-      const resolved: { config: OrganicKeyRelatedEntityConfig; entity: { ID: string; Name: string } }[] = [];
+   ): { config: OrganicKeyRelatedEntityConfig; entity: ConfigEntityRef }[] | null {
+      const resolved: { config: OrganicKeyRelatedEntityConfig; entity: ConfigEntityRef }[] = [];
       let missing = 0;
       for (const reConfig of okConfig.RelatedEntities) {
-         const entity = await this.findOrganicKeyEntity(pool, reConfig.SchemaName, reConfig.TableName);
+         const entity = entities.Resolve(reConfig.SchemaName, reConfig.TableName);
          if (entity) {
             resolved.push({ config: reConfig, entity });
          } else {
@@ -1491,6 +1609,74 @@ export class ManageMetadataBase {
          }
       }
       return missing === 0 ? resolved : null;
+   }
+
+   /** Every EntityOrganicKey row, keyed by {@link OrganicKeyRowKey}, with the columns the pass compares. */
+   private async loadOrganicKeyRows(pool: CodeGenConnection): Promise<Map<string, OrganicKeyRowValues>> {
+      const columns = ['ID', 'EntityID', 'Name', 'MatchFieldNames', 'NormalizationStrategy', 'CustomNormalizationExpression', 'Description', 'Sequence', 'Status', 'Source'];
+      const sql = `SELECT ${columns.map(c => this.qi(c)).join(', ')} FROM ${this.qs(MjCoreSchema(), 'EntityOrganicKey')}`;
+      const rows = new Map<string, OrganicKeyRowValues>();
+      for (const row of (await this.runQuery(pool, sql)).recordset) {
+         const key = OrganicKeyRowKey(String(row.EntityID), String(row.Name));
+         if (rows.has(key)) continue;
+         rows.set(key, {
+            ID: String(row.ID),
+            MatchFieldNames: String(row.MatchFieldNames),
+            NormalizationStrategy: String(row.NormalizationStrategy),
+            CustomNormalizationExpression: this.optionalText(row.CustomNormalizationExpression),
+            Description: this.optionalText(row.Description),
+            Sequence: Number(row.Sequence),
+            Status: String(row.Status),
+            Source: String(row.Source),
+         });
+      }
+      return rows;
+   }
+
+   /** Every EntityOrganicKeyRelatedEntity row, keyed by {@link OrganicKeyRelatedRowKey}, with the columns the pass compares. */
+   private async loadOrganicKeyRelatedRows(pool: CodeGenConnection): Promise<Map<string, OrganicKeyRelatedRowValues>> {
+      const schema = MjCoreSchema();
+      const q = (alias: string, column: string) => `${alias}.${this.qi(column)}`;
+      const relatedColumns = ['ID', 'RelatedEntityID', 'RelatedEntityFieldNames', 'TransitiveObjectName', 'TransitiveObjectMatchFieldNames',
+         'TransitiveObjectOutputFieldName', 'RelatedEntityJoinFieldName', 'DisplayName', 'DisplayLocation', 'Sequence'];
+      const sql = `SELECT ${q('k', 'EntityID')} AS ${this.qi('KeyEntityID')}, ${q('k', 'Name')} AS ${this.qi('KeyName')},
+                          ${relatedColumns.map(c => q('r', c)).join(', ')}
+                   FROM ${this.qs(schema, 'EntityOrganicKeyRelatedEntity')} r
+                   INNER JOIN ${this.qs(schema, 'EntityOrganicKey')} k ON ${q('k', 'ID')} = ${q('r', 'EntityOrganicKeyID')}`;
+      const rows = new Map<string, OrganicKeyRelatedRowValues>();
+      for (const row of (await this.runQuery(pool, sql)).recordset) {
+         const key = OrganicKeyRelatedRowKey(String(row.KeyEntityID), String(row.KeyName), String(row.RelatedEntityID));
+         if (rows.has(key)) continue;
+         rows.set(key, {
+            ID: String(row.ID),
+            RelatedEntityFieldNames: this.optionalText(row.RelatedEntityFieldNames),
+            TransitiveObjectName: this.optionalText(row.TransitiveObjectName),
+            TransitiveObjectMatchFieldNames: this.optionalText(row.TransitiveObjectMatchFieldNames),
+            TransitiveObjectOutputFieldName: this.optionalText(row.TransitiveObjectOutputFieldName),
+            RelatedEntityJoinFieldName: this.optionalText(row.RelatedEntityJoinFieldName),
+            DisplayName: this.optionalText(row.DisplayName),
+            DisplayLocation: String(row.DisplayLocation),
+            Sequence: Number(row.Sequence),
+         });
+      }
+      return rows;
+   }
+
+   /** The ID of a key this run inserted, needed only when the file declares the same key twice and the second differs. */
+   private async lookupOrganicKeyId(pool: CodeGenConnection, entityID: string, keyName: string): Promise<string> {
+      const result = await this.runQueryWithParams(pool,
+         `SELECT ID FROM ${this.qs(MjCoreSchema(), 'EntityOrganicKey')} WHERE EntityID = @EntityID AND Name = @Name`,
+         { 'EntityID': entityID, 'Name': keyName });
+      return String(result.recordset[0].ID);
+   }
+
+   /** The ID of a related-entity row this run inserted; same rare path as {@link lookupOrganicKeyId}. */
+   private async lookupOrganicKeyRelatedId(pool: CodeGenConnection, entityID: string, keyName: string, relatedEntityID: string): Promise<string> {
+      const keyId = await this.lookupOrganicKeyId(pool, entityID, keyName);
+      const result = await this.runQueryWithParams(pool,
+         `SELECT ID FROM ${this.qs(MjCoreSchema(), 'EntityOrganicKeyRelatedEntity')} WHERE EntityOrganicKeyID = @KeyID AND RelatedEntityID = @RelEntityID`,
+         { 'KeyID': keyId, 'RelEntityID': relatedEntityID });
+      return String(result.recordset[0].ID);
    }
 
    // ─── Retraction of declarations removed from additionalSchemaInfo (#4535) ───────────────────
@@ -3349,8 +3535,8 @@ export class ManageMetadataBase {
       // below: a related row the pass reshapes in place loses the bridge view it referenced.
       const organicKeysBeforeConfig = await this.loadOrganicKeyStateForRetraction(pool);
       const organicKeyResult = await this.processOrganicKeyConfig(pool);
-      if (organicKeyResult.createdCount > 0 || organicKeyResult.updatedCount > 0) {
-         logStatus(`    > Organic keys: ${organicKeyResult.createdCount} created, ${organicKeyResult.updatedCount} updated from config`);
+      if (organicKeyResult.createdCount > 0 || organicKeyResult.updatedCount > 0 || organicKeyResult.unchangedCount > 0) {
+         logStatus(`    > Organic keys: ${organicKeyResult.createdCount} created, ${organicKeyResult.updatedCount} updated, ${organicKeyResult.unchangedCount} unchanged from config`);
       }
       if (!organicKeyResult.success) {
          logError(`   Error processing organic keys: ${organicKeyResult.failedCount} key(s) failed and were not applied — see the errors above`);
@@ -4951,12 +5137,16 @@ export class ManageMetadataBase {
       //   DisplayName = Persons (name of the entity)
 
       try {
-         // STEP 1 - search for all foreign keys in the vwEntityFields view, we use the RelatedEntityID field to determine our FKs
+         // STEP 1 - search for all foreign keys in the vwEntityFields view, we use the RelatedEntityID field to determine our FKs.
+         // Exclude CodeGen user-audit FKs (__mj_CreatedByUserID / __mj_UpdatedByUserID) so opting
+         // tables into user-audit tracking does not dump hundreds of reverse One-To-Many
+         // relationships onto the MJ: Users form and generated User GraphQL resolver.
          const sSQL = `SELECT *
                        FROM ${this.qs(MjCoreSchema(), 'vwEntityFields')}
                        WHERE
                              RelatedEntityID IS NOT NULL AND
                              IsVirtual = ${this.boolLit(false)} AND
+                             Name NOT IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}') AND
                              EntityID NOT IN (SELECT ID FROM ${this.qs(MjCoreSchema(), 'Entity')} WHERE SchemaName IN (${excludeSchemas.map(s => `'${s}'`).join(',')}))
                        ORDER BY RelatedEntityID, EntityID, Sequence, ID`;
          const entityFieldsResult = await this.runQuery(pool, sSQL);
@@ -5030,6 +5220,13 @@ export class ManageMetadataBase {
     * Builds SQL to INSERT a new EntityRelationship record for a discovered FK field.
     */
    protected buildInsertRelationshipSQL(f: Record<string, unknown>, md: Metadata, relationshipCountMap: Map<number, number>): string {
+      const normalizedFieldName = String(f.Name ?? '').trim().toLowerCase();
+      if (
+         normalizedFieldName === EntityInfo.CreatedByUserIDFieldName.toLowerCase() ||
+         normalizedFieldName === EntityInfo.UpdatedByUserIDFieldName.toLowerCase()
+      ) {
+         return '';
+      }
       const e = md.Entities.find(e => UUIDsEqual(e.ID, (f.EntityID as string)));
       if (!e) {
          logError(`      > buildInsertRelationshipSQL: child entity not found in metadata — EntityID=${f.EntityID}, field=${f.Name}, RelatedEntityID=${f.RelatedEntityID}. This can happen when a new entity was just created and metadata hasn't been refreshed yet. Skipping relationship creation.`);
@@ -5651,11 +5848,12 @@ export class ManageMetadataBase {
 
       if (!skipCreatedAtUpdatedAtDeletedAtFieldValidation) {
          if (!await this.ensureCreatedAtUpdatedAtFieldsExist(pool, excludeSchemas) ||
-             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas)) {
-            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName} and ${EntityInfo.DeletedAtFieldName} fields exist`);
+             !await this.ensureDeletedAtFieldsExist(pool, excludeSchemas) ||
+             !await this.ensureUserAuditFieldsExist(pool, excludeSchemas)) {
+            logError (`Error ensuring ${EntityInfo.CreatedAtFieldName}, ${EntityInfo.UpdatedAtFieldName}, ${EntityInfo.DeletedAtFieldName}, and user-audit fields exist`);
             bSuccess = false;
          }
-         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
+         logStatus(`      Ensured ${EntityInfo.CreatedAtFieldName}/${EntityInfo.UpdatedAtFieldName}/${EntityInfo.DeletedAtFieldName} and user-audit fields exist in ${(new Date().getTime() - startTime.getTime()) / 1000} seconds`);
       }
 
       // AN: 14-June-2025 - See note below about the new order of these steps, this must
@@ -5688,6 +5886,23 @@ export class ManageMetadataBase {
          bSuccess = false;
       }
       logStatus(`      Updated existing entity fields from schema in ${(new Date().getTime() - step3StartTime.getTime()) / 1000} seconds`);
+
+      // Unique keys as column sets (#4536). Unscoped: an index can be added or dropped without any
+      // column changing, so the entity would not be in this pass's filter. One catalog read.
+      const stepUniqueKeysStartTime: Date = new Date();
+      if (! await this.syncEntityUniqueKeys(pool, excludeSchemas)) {
+         logError('Error syncing entity unique keys from schema');
+         bSuccess = false;
+      }
+      logStatus(`      Synced entity unique keys from schema in ${(new Date().getTime() - stepUniqueKeysStartTime.getTime()) / 1000} seconds`);
+
+      // Database indexes in entity metadata (#6801). Unscoped for the same reason as unique keys.
+      const stepIndexesStartTime: Date = new Date();
+      if (! await this.syncEntityIndexes(pool, excludeSchemas)) {
+         logError('Error syncing entity indexes from schema');
+         bSuccess = false;
+      }
+      logStatus(`      Synced entity indexes from schema in ${(new Date().getTime() - stepIndexesStartTime.getTime()) / 1000} seconds`);
 
       // Apply soft PK/FK configuration if config file exists
       const stepConfigStartTime: Date = new Date();
@@ -5770,7 +5985,13 @@ export class ManageMetadataBase {
       // default is precisely the one that ends up flagged searchable with nothing searchable on
       // it. Ordered after it so the model's choices, where it did run, are already applied and
       // the seed only fills a genuine gap. See buildSearchFlagHygieneSQL.
-      if (!await this.applySearchFlagHygiene(pool, excludeSchemas)) {
+      // Scoped by the authored exclude list and the include list, never the compiled exclude list:
+      // that one names every other schema on the publisher's database, so a capture carrying it
+      // would touch entities in schemas this run does not own on a host (#6384).
+      if (!await this.applySearchFlagHygiene(pool, {
+         IncludeSchemas: configInfo.includeSchemas,
+         AuthoredExclude: GetAuthoredExcludeSchemas(excludeSchemas),
+      })) {
          logError('Error applying search flag hygiene');
          // FATAL, unlike advanced generation. This pass compares before it writes, so a failure
          // means the probes could not run — and because nothing is written in that case, the pass
@@ -6320,17 +6541,18 @@ export class ManageMetadataBase {
       let skipped = 0;
 
       // Look up entity ID
-      const entityLookupSQL = `SELECT ID FROM ${this.qs(schema, 'Entity')} WHERE SchemaName = '${schemaName}' AND BaseTable = '${tableName}'`;
+      const entityLookupSQL = `SELECT ID, ${this.qi('Name')} FROM ${this.qs(schema, 'Entity')} WHERE SchemaName = '${schemaName}' AND BaseTable = '${tableName}'`;
       const entityResult = await this.runQuery(pool, entityLookupSQL);
       if (entityResult.recordset.length === 0) {
          logStatus(`         ⚠️  Entity not found for ${schemaName}.${tableName} — skipping soft value-lists`);
          return { applied, skipped };
       }
       const entityId = entityResult.recordset[0].ID;
+      const entityName: string = entityResult.recordset[0].Name;
 
       for (const fieldCfg of fields) {
          const fieldResult = await this.applyValueListForField(
-            pool, schema, entityId, schemaName, tableName, fieldCfg, allEntityFieldValues
+            pool, schema, entityId, entityName, schemaName, tableName, fieldCfg, allEntityFieldValues
          );
          if (fieldResult === 'applied') applied++;
          else skipped++;
@@ -6346,6 +6568,7 @@ export class ManageMetadataBase {
       pool: CodeGenConnection,
       schema: string,
       entityId: string,
+      entityName: string,
       schemaName: string,
       tableName: string,
       fieldCfg: SoftFieldValueListConfig,
@@ -6379,13 +6602,18 @@ export class ManageMetadataBase {
       // Apply: sync values (stamping them as Config) and set ValueListType. syncEntityFieldValues
       // matches rows on the field ID exactly as the list was loaded, so pass that value through.
       const loadedFieldID = existing.length > 0 ? existing[0].EntityFieldID : entityFieldID;
-      await this.syncEntityFieldValues(pool, loadedFieldID, sortedValues, allEntityFieldValues, 'Config');
+      let listChanged = await this.syncEntityFieldValues(pool, loadedFieldID, sortedValues, allEntityFieldValues, 'Config');
 
       // Update ValueListType
       const newType = fieldCfg.ValueListType;
       if (currentValueListType !== newType.toLowerCase()) {
          const updateSQL = `UPDATE ${this.qs(schema, 'EntityField')} SET ValueListType='${newType}' WHERE ID='${entityFieldID}'`;
          await this.logSQLAndExecute(pool, updateSQL, `Set soft ValueListType='${newType}' for ${schemaName}.${tableName}.${fieldCfg.FieldName}`);
+         listChanged = true;
+      }
+      if (listChanged) {
+         // the generated union / Zod enum for this field changed, so its schema must be re-emitted
+         ManageMetadataBase.AddNewEntitiesToModifiedList([entityName]);
       }
 
       logStatus(`         ✓ Applied soft value-list for ${tableName}.${fieldCfg.FieldName} (${sortedValues.length} values, type=${newType})`);
@@ -6485,6 +6713,421 @@ export class ManageMetadataBase {
          logError(e as string);
          return false;
       }
+   }
+
+   /**
+    * Core entities permanently excluded from CodeGen-managed user-audit columns.
+    */
+   public static readonly EXCLUDED_USER_AUDIT_ENTITIES = EXCLUDED_USER_AUDIT_ENTITIES;
+
+   /**
+    * Filters in-scope entity rows to the subset that should receive CodeGen-managed
+    * `__mj_CreatedByUserID` / `__mj_UpdatedByUserID` columns, enforcing:
+    * - `EXCLUDED_USER_AUDIT_ENTITIES` (`MJ: Record Changes`),
+    * - `excludeTables` config patterns, and
+    * - tri-state `Entity.Configuration.TrackUserAuditColumns` -> global `trackUserAuditColumns`.
+    */
+   public static FilterEntitiesForUserAuditColumns<
+      T extends { Name: string; SchemaName: string; BaseTable: string; Configuration?: string | null }
+   >(
+      entities: ReadonlyArray<T>,
+      globalDefault: boolean,
+      excludeTables?: ReadonlyArray<string | ExcludeTableEntry>
+   ): T[] {
+      return entities.filter(e => {
+         if (IsExcludedFromUserAuditColumns(e.Name)) {
+            return false;
+         }
+         if (IsTableExcludedByConfig(e.SchemaName, e.BaseTable, excludeTables)) {
+            return false;
+         }
+         return ResolveTrackUserAuditColumns(e.Configuration, globalDefault);
+      });
+   }
+
+   /**
+    * Resolves effective nullability (`true` = `NULL`, `false` = `NOT NULL`) for an entity's
+    * user-audit columns while protecting the MJ core schema (`coreSchema`, e.g. `__mj`) from a
+    * global `userAuditColumnsNullable: false` setting (which would break CodeGen's own raw
+    * metadata writes and MJ release migrations that run without a user session context).
+    *
+    * Explicit per-entity `Entity.Configuration.UserAuditColumnsNullable: false` IS honored even
+    * on core-schema entities.
+    */
+   public static ResolveEffectiveUserAuditNullability(
+      entitySchema: string,
+      rawConfig: string | IEntityConfiguration | null | undefined,
+      globalNullableDefault: boolean,
+      coreSchema: string
+   ): { allowNull: boolean; ignoredGlobalNotNullOnCoreSchema: boolean } {
+      const parsed = ParseEntityConfiguration(rawConfig);
+      if (typeof parsed?.UserAuditColumnsNullable === 'boolean') {
+         return {
+            allowNull: parsed.UserAuditColumnsNullable,
+            ignoredGlobalNotNullOnCoreSchema: false,
+         };
+      }
+      const isCoreSchema = entitySchema.trim().toLowerCase() === coreSchema.trim().toLowerCase();
+      if (isCoreSchema && globalNullableDefault === false) {
+         return {
+            allowNull: true,
+            ignoredGlobalNotNullOnCoreSchema: true,
+         };
+      }
+      return {
+         allowNull: ResolveUserAuditColumnsNullable(rawConfig, globalNullableDefault),
+         ignoredGlobalNotNullOnCoreSchema: false,
+      };
+   }
+
+   /**
+    * Ensures `__mj_CreatedByUserID` and `__mj_UpdatedByUserID` exist with the configured
+    * nullability, session-user `DEFAULT`, and `ON DELETE NO ACTION` FK to `${mjCoreSchema}.User(ID)`
+    * on every in-scope non-virtual, non-external entity opted into user-audit tracking.
+    *
+    * When an in-scope entity opts OUT (`TrackUserAuditColumns: false` or global `false`) while
+    * pre-existing user-audit columns remain on the table, drops the session-user `DEFAULT`
+    * constraint and relaxes `NOT NULL` back to `NULL` while preserving the columns and historical
+    * data intact.
+    */
+   protected async ensureUserAuditFieldsExist(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+      try {
+         const externalEntityClause = (await this.entityHasExternalDataSourceColumn(pool))
+            ? 'ExternalDataSourceID IS NULL AND -- external entities have no physical base table to add __mj_ system columns to (data is remote)'
+            : '';
+         const excludeSchemasClause = excludeSchemas.length > 0
+            ? `AND SchemaName NOT IN (${excludeSchemas.map(s => `'${EscapeSQLString(s)}'`).join(',')})`
+            : '';
+         const sqlEntities = `SELECT
+                                 ID, Name, SchemaName, BaseTable, Configuration
+                              FROM
+                                 ${this.qs(MjCoreSchema(), 'vwEntities')}
+                              WHERE
+                                 VirtualEntity = ${this.boolLit(false)} AND
+                                 ${externalEntityClause}
+                                 1 = 1
+                                 ${excludeSchemasClause}`;
+         const entitiesResult = await this.runQuery(pool, sqlEntities);
+         const inScopeEntities = (entitiesResult.recordset as Array<{
+            ID: string;
+            Name: string;
+            SchemaName: string;
+            BaseTable: string;
+            Configuration?: string | null;
+         }>).filter(e => !IsTableExcludedByConfig(e.SchemaName, e.BaseTable, configInfo.excludeTables));
+         if (inScopeEntities.length === 0) {
+            return true;
+         }
+
+         const optedInEntities = ManageMetadataBase.FilterEntitiesForUserAuditColumns(
+            inScopeEntities,
+            configInfo.trackUserAuditColumns ?? false,
+            configInfo.excludeTables
+         );
+         const optedInKeySet = new Set(
+            optedInEntities.map(e => `${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`)
+         );
+
+         // Single lightweight catalog scan for all existing user-audit columns across in-scope
+         // schemas (typically returns 0 rows on non-audited databases; handles BOTH opted-in
+         // maintenance AND opted-out cleanup in one round trip).
+         const existingColsSQL = `SELECT
+                                     TABLE_SCHEMA AS "TABLE_SCHEMA", TABLE_NAME AS "TABLE_NAME",
+                                     COLUMN_NAME AS "COLUMN_NAME", DATA_TYPE AS "DATA_TYPE",
+                                     IS_NULLABLE AS "IS_NULLABLE", COLUMN_DEFAULT AS "COLUMN_DEFAULT"
+                                  FROM INFORMATION_SCHEMA.COLUMNS
+                                  WHERE
+                                     COLUMN_NAME IN ('${EntityInfo.CreatedByUserIDFieldName}','${EntityInfo.UpdatedByUserIDFieldName}')`;
+         const columnsResult = await this.runQuery(pool, existingColsSQL);
+         const existingCols = columnsResult.recordset as Array<{
+            TABLE_SCHEMA: string;
+            TABLE_NAME: string;
+            COLUMN_NAME: string;
+            DATA_TYPE: string;
+            IS_NULLABLE: string;
+            COLUMN_DEFAULT: string | null;
+         }>;
+
+         const optedOutEntitiesWithCols = inScopeEntities.filter(e => {
+            const key = `${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}`;
+            if (optedInKeySet.has(key)) {
+               return false;
+            }
+            return existingCols.some(
+               r => r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase() && r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase()
+            );
+         });
+
+         if (optedInEntities.length === 0 && optedOutEntitiesWithCols.length === 0) {
+            return true;
+         }
+
+         const existingFkKeys = new Set<string>();
+         if (optedInEntities.length > 0) {
+            const fkSQL = this.dbProvider.GetUserAuditForeignKeysSQL(optedInEntities, MjCoreSchema());
+            const fkResult = await this.runQuery(pool, fkSQL);
+            for (const r of fkResult.recordset as Array<{ TABLE_SCHEMA: string; TABLE_NAME: string; COLUMN_NAME: string }>) {
+               existingFkKeys.add(`${r.TABLE_SCHEMA.toLowerCase()}.${r.TABLE_NAME.toLowerCase()}.${r.COLUMN_NAME.toLowerCase()}`);
+            }
+         }
+
+         let overallResult = true;
+         const globalNullableDefault = configInfo.userAuditColumnsNullable ?? true;
+         const coreSchema = MjCoreSchema();
+         let warnedCoreGlobalNotNull = false;
+
+         for (const e of optedInEntities) {
+            const nullResolution = ManageMetadataBase.ResolveEffectiveUserAuditNullability(
+               e.SchemaName,
+               e.Configuration,
+               globalNullableDefault,
+               coreSchema
+            );
+            if (nullResolution.ignoredGlobalNotNullOnCoreSchema && !warnedCoreGlobalNotNull) {
+               warnedCoreGlobalNotNull = true;
+               LogWarning(
+                  `Global userAuditColumnsNullable=false is ignored for core schema "${coreSchema}" because CodeGen ` +
+                  `and MJ release migrations write to core metadata tables without a user session context. Core schema ` +
+                  `user-audit columns remain nullable unless an individual entity explicitly sets ` +
+                  `Entity.Configuration.UserAuditColumnsNullable = false.`
+               );
+            }
+            const allowNull = nullResolution.allowNull;
+            const tableCols = existingCols.filter(
+               r => r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase() && r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase()
+            );
+            const createdByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.toLowerCase());
+            const updatedByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase());
+            const hasCreatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.CreatedByUserIDFieldName.toLowerCase()}`);
+            const hasUpdatedByFk = existingFkKeys.has(`${e.SchemaName.toLowerCase()}.${e.BaseTable.toLowerCase()}.${EntityInfo.UpdatedByUserIDFieldName.toLowerCase()}`);
+
+            const createdOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.CreatedByUserIDFieldName, createdByCol, hasCreatedByFk, allowNull);
+            const updatedOutcome = await this.ensureSingleUserAuditField(pool, e, EntityInfo.UpdatedByUserIDFieldName, updatedByCol, hasUpdatedByFk, allowNull);
+            if (createdOutcome.mutated || updatedOutcome.mutated) {
+               ManageMetadataBase.AddNewEntitiesToModifiedList([e.Name]);
+            }
+            overallResult = overallResult && createdOutcome.success && updatedOutcome.success;
+         }
+
+         for (const e of optedOutEntitiesWithCols) {
+            const tableCols = existingCols.filter(
+               r => r.TABLE_NAME.toLowerCase() === e.BaseTable.toLowerCase() && r.TABLE_SCHEMA.toLowerCase() === e.SchemaName.toLowerCase()
+            );
+            const createdByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.toLowerCase());
+            const updatedByCol = tableCols.find(r => r.COLUMN_NAME.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase());
+
+            const createdOutcome = createdByCol
+               ? await this.relaxOptedOutUserAuditField(pool, e, EntityInfo.CreatedByUserIDFieldName, createdByCol)
+               : { success: true, mutated: false };
+            const updatedOutcome = updatedByCol
+               ? await this.relaxOptedOutUserAuditField(pool, e, EntityInfo.UpdatedByUserIDFieldName, updatedByCol)
+               : { success: true, mutated: false };
+            if (createdOutcome.mutated || updatedOutcome.mutated) {
+               ManageMetadataBase.AddNewEntitiesToModifiedList([e.Name]);
+            }
+            overallResult = overallResult && createdOutcome.success && updatedOutcome.success;
+         }
+         return overallResult;
+      }
+      catch (e) {
+         logError(e as string);
+         return false;
+      }
+   }
+
+   /**
+    * Relaxes an existing user-audit column on an opted-out entity (`TrackUserAuditColumns: false`):
+    * drops its session-user `DEFAULT` constraint and relaxes `NOT NULL` to `NULL` so future writes
+    * neither auto-attribute nor reject unattributed inserts, while preserving the column and
+    * historical data intact. Idempotent on subsequent CodeGen runs.
+    */
+   protected async relaxOptedOutUserAuditField(
+      pool: CodeGenConnection,
+      entity: { Name: string; SchemaName: string; BaseTable: string },
+      fieldName: string,
+      currentFieldData: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null }
+   ): Promise<{ success: boolean; mutated: boolean }> {
+      let mutated = false;
+      try {
+         const hasSessionDefault = this.dbProvider.IsSessionUserDefaultEquivalent(currentFieldData.COLUMN_DEFAULT);
+         const currentIsNotNull = currentFieldData.IS_NULLABLE.trim().toLowerCase() === 'no';
+         if (hasSessionDefault) {
+            await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+            mutated = true;
+         }
+         if (currentIsNotNull) {
+            const alterSQL = this.dbProvider.AlterColumnNullabilitySQL(
+               entity.SchemaName,
+               entity.BaseTable,
+               fieldName,
+               this.dbProvider.UserAuditColumnType,
+               true
+            );
+            await this.logSQLAndExecute(
+               pool,
+               alterSQL,
+               `SQL text to relax opted-out user-audit field ${fieldName} to NULL in entity ${entity.SchemaName}.${entity.BaseTable}`
+            );
+            mutated = true;
+         }
+         return { success: true, mutated };
+      }
+      catch (e) {
+         const errMsg = e instanceof Error ? e.message : String(e);
+         logError(`Failed relaxing opted-out user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}]: ${errMsg}`);
+         return { success: false, mutated };
+      }
+   }
+
+   /**
+    * Ensures one user-audit column (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) exists with
+    * the expected UUID type, configured nullability (`NULL` or `NOT NULL`), session-user `DEFAULT`
+    * (applied on BOTH nullable and non-nullable columns), and `ON DELETE NO ACTION` FK to `User(ID)`.
+    */
+   protected async ensureSingleUserAuditField(
+      pool: CodeGenConnection,
+      entity: { Name: string; SchemaName: string; BaseTable: string },
+      fieldName: string,
+      currentFieldData: { DATA_TYPE: string; IS_NULLABLE: string; COLUMN_DEFAULT: string | null } | undefined,
+      hasForeignKey: boolean,
+      allowNull: boolean
+   ): Promise<{ success: boolean; mutated: boolean }> {
+      let mutated = false;
+      try {
+         if (!currentFieldData) {
+            if (!allowNull) {
+               const rowProbe = await this.runQuery(pool, this.dbProvider.TableHasRowsSQL(entity.SchemaName, entity.BaseTable));
+               if ((rowProbe.recordset?.length ?? 0) > 0) {
+                  logError(
+                     `Cannot add NOT NULL user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+                     `(Entity: "${entity.Name}") because the table already contains existing rows and CodeGen cannot ` +
+                     `invent a user identity for historical data. Adopt NOT NULL in two steps: ` +
+                     `(1) enable tracking with UserAuditColumnsNullable = true (nullable) and run CodeGen to create the column, ` +
+                     `(2) backfill all NULL rows in [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] with a valid ${MjCoreSchema()}.User(ID), ` +
+                     `then (3) set UserAuditColumnsNullable = false and re-run CodeGen.`
+                  );
+                  return { success: false, mutated: false };
+               }
+            }
+            const addSQL = this.dbProvider.AddUserAuditColumnSQL(entity.SchemaName, entity.BaseTable, fieldName, allowNull);
+            await this.logSQLAndExecute(
+               pool,
+               addSQL,
+               `SQL text to add user-audit field ${fieldName} to entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+         else {
+            const dataTypeMatches = this.dbProvider.compareDataTypes(
+               currentFieldData.DATA_TYPE.trim().toLowerCase(),
+               this.dbProvider.UserAuditColumnType.toLowerCase()
+            );
+            const currentIsNullable = currentFieldData.IS_NULLABLE.trim().toLowerCase() === 'yes';
+            if (!dataTypeMatches || currentIsNullable !== allowNull) {
+               if (!allowNull && currentIsNullable) {
+                  const nullProbe = await this.runQuery(
+                     pool,
+                     this.dbProvider.ColumnHasNullValuesSQL(entity.SchemaName, entity.BaseTable, fieldName)
+                  );
+                  if ((nullProbe.recordset?.length ?? 0) > 0) {
+                     logError(
+                        `Cannot tighten user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+                        `(Entity: "${entity.Name}") to NOT NULL because existing rows still contain NULL. ` +
+                        `Backfill all NULL rows with a valid ${MjCoreSchema()}.User(ID) and re-run CodeGen.`
+                     );
+                     return { success: false, mutated: false };
+                  }
+               }
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               const alterSQL = dataTypeMatches
+                  ? this.dbProvider.AlterColumnNullabilitySQL(
+                       entity.SchemaName,
+                       entity.BaseTable,
+                       fieldName,
+                       this.dbProvider.UserAuditColumnType,
+                       allowNull
+                    )
+                  : this.dbProvider.alterColumnTypeAndNullabilitySQL(
+                       entity.SchemaName,
+                       entity.BaseTable,
+                       fieldName,
+                       this.dbProvider.UserAuditColumnType,
+                       allowNull
+                    );
+               await this.logSQLAndExecute(
+                  pool,
+                  alterSQL,
+                  `SQL text to update user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+               );
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+            else if (!this.dbProvider.IsSessionUserDefaultEquivalent(currentFieldData.COLUMN_DEFAULT)) {
+               await this.dropExistingDefaultConstraint(pool, entity, fieldName);
+               await this.createDefaultConstraintForUserAuditField(pool, entity, fieldName);
+               mutated = true;
+            }
+         }
+
+         if (!hasForeignKey) {
+            const fkSQL = this.dbProvider.AddUserAuditForeignKeySQL(
+               entity.SchemaName,
+               entity.BaseTable,
+               fieldName,
+               MjCoreSchema()
+            );
+            await this.logSQLAndExecute(
+               pool,
+               fkSQL,
+               `SQL text to add user-audit foreign key for ${fieldName} on entity ${entity.SchemaName}.${entity.BaseTable}`,
+               false,
+               true,
+               this.dbProvider.BatchSeparator
+            );
+            mutated = true;
+         }
+
+         return { success: true, mutated };
+      }
+      catch (e) {
+         const errMsg = e instanceof Error ? e.message : String(e);
+         if (!allowNull) {
+            logError(
+               `Failed to enforce NOT NULL user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}] ` +
+               `(Entity: "${entity.Name}"): ${errMsg}. ` +
+               `For populated tables, adopt NOT NULL in two steps: enable with UserAuditColumnsNullable = true, ` +
+               `backfill all NULL rows with a valid ${MjCoreSchema()}.User(ID), then set UserAuditColumnsNullable = false.`
+            );
+         } else {
+            logError(`Failed ensuring user-audit column [${entity.SchemaName}].[${entity.BaseTable}].[${fieldName}]: ${errMsg}`);
+         }
+         return { success: false, mutated };
+      }
+   }
+
+   /**
+    * Adds the session-user `DEFAULT` constraint for a user-audit column (used on BOTH nullable
+    * and non-nullable user-audit columns).
+    */
+   protected async createDefaultConstraintForUserAuditField(
+      pool: CodeGenConnection,
+      entity: { SchemaName: string; BaseTable: string },
+      fieldName: string
+   ): Promise<void> {
+      const sqlAddDefault = this.dbProvider.addDefaultConstraintSQL(
+         entity.SchemaName,
+         entity.BaseTable,
+         fieldName,
+         `(${this.dbProvider.SessionUserExpression})`
+      );
+      await this.logSQLAndExecute(
+         pool,
+         sqlAddDefault,
+         `SQL text to add default constraint for user-audit field ${fieldName} in entity ${entity.SchemaName}.${entity.BaseTable}`
+      );
    }
 
    /**
@@ -6749,6 +7392,12 @@ export class ManageMetadataBase {
             case EntityInfo.DeletedAtFieldName.trim().toLowerCase():
                fieldDisplayName = "Deleted At";
                break;
+            case EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Created By User";
+               break;
+            case EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase():
+               fieldDisplayName = "Updated By User";
+               break;
             default:
                fieldDisplayName = createDisplayName(n.FieldName).trim();
                break;
@@ -6861,46 +7510,40 @@ export class ManageMetadataBase {
          const newEntityFieldsResult = await this.runQuery(pool, sSQL);
          const newEntityFields = newEntityFieldsResult.recordset;
          if (newEntityFields.length > 0) {
-            const transaction = await pool.beginTransaction();
-            try {
-               // wrap in a transaction so we get all of it or none of it.
-               // [Large Schema Series] Batch the per-field INSERTs. Previously this
-               // issued one LogSQLAndExecute — a DB round-trip AND a synchronous
-               // migration-log append — PER field, i.e. ~40k on a 2,000-table
-               // install (~37s). Collect each row's INSERT SQL (unchanged, conflict
-               // guards intact) and flush in chunks through LogSQLBatchAndExecute,
-               // which terminates + joins the statements and sends each chunk as a
-               // single round-trip + single log append while preserving the exact
-               // per-row SQL and the replayable migration-file output. Both dialects.
-               // Batch size is configurable via `metadataInsertBatchSize` (default 250).
-               const CHUNK_SIZE = configInfo.metadataInsertBatchSize ?? 250;
-               const inserts: string[] = [];
-               for (let i = 0; i < newEntityFields.length; ++i) {
-                  const n = newEntityFields[i];
-                  if (n.EntityID !== null && n.EntityID !== undefined && n.EntityID.length > 0) {
-                     // need to check for null entity id = that is because the above query can return candidate Entity Fields but the entities may not have been created if the entities
-                     // that would have been created violate rules - such as not having an ID column, etc.
-                     const newEntityFieldUUID = this.createNewUUID();
-                     inserts.push(this.getPendingEntityFieldINSERTSQL(newEntityFieldUUID, n));
-                     ManageMetadataBase.registerNewField(n.EntityID, n.FieldName);
-                  }
+            // Not atomic: each chunk below commits on its own. A failed chunk leaves the earlier ones
+            // in place, and a re-run repairs that, since the pending-field SELECT above only returns
+            // columns that have no EntityField row yet.
+            // [Large Schema Series] Batch the per-field INSERTs. Previously this
+            // issued one LogSQLAndExecute — a DB round-trip AND a synchronous
+            // migration-log append — PER field, i.e. ~40k on a 2,000-table
+            // install (~37s). Collect each row's INSERT SQL (unchanged, conflict
+            // guards intact) and flush in chunks through LogSQLBatchAndExecute,
+            // which terminates + joins the statements and sends each chunk as a
+            // single round-trip + single log append while preserving the exact
+            // per-row SQL and the replayable migration-file output. Both dialects.
+            // Batch size is configurable via `metadataInsertBatchSize` (default 250).
+            const CHUNK_SIZE = configInfo.metadataInsertBatchSize ?? 250;
+            const inserts: string[] = [];
+            for (let i = 0; i < newEntityFields.length; ++i) {
+               const n = newEntityFields[i];
+               if (n.EntityID !== null && n.EntityID !== undefined && n.EntityID.length > 0) {
+                  // need to check for null entity id = that is because the above query can return candidate Entity Fields but the entities may not have been created if the entities
+                  // that would have been created violate rules - such as not having an ID column, etc.
+                  const newEntityFieldUUID = this.createNewUUID();
+                  inserts.push(this.getPendingEntityFieldINSERTSQL(newEntityFieldUUID, n));
+                  ManageMetadataBase.registerNewField(n.EntityID, n.FieldName);
                }
-               for (let i = 0; i < inserts.length; i += CHUNK_SIZE) {
-                  const chunk = inserts.slice(i, i + CHUNK_SIZE);
-                  try {
-                     await this.logSQLBatchAndExecute(pool, chunk, `SQL text to insert ${chunk.length} new entity field(s)`);
-                     // an error blows up the transaction (all-or-nothing), which is what we want
-                  }
-                  catch (e) {
-                     // catch for debug context, then let the transaction die
-                     logError(`Error inserting new entity field batch (rows ${i}..${i + chunk.length}).`);
-                     throw e;
-                  }
+            }
+            for (let i = 0; i < inserts.length; i += CHUNK_SIZE) {
+               const chunk = inserts.slice(i, i + CHUNK_SIZE);
+               try {
+                  await this.logSQLBatchAndExecute(pool, chunk, `SQL text to insert ${chunk.length} new entity field(s)`);
                }
-               await transaction.commit();
-            } catch (e) {
-               await transaction.rollback();
-               throw e;
+               catch (e) {
+                  // catch for debug context, then stop: the remaining chunks are left for a re-run
+                  logError(`Error inserting new entity field batch (rows ${i}..${i + chunk.length}).`);
+                  throw e;
+               }
             }
 
             // if we get here now send a distinct list of the entities that had new fields to the modified entity list
@@ -7017,6 +7660,301 @@ export class ManageMetadataBase {
       }
       catch (e) {
          logError(e as string);
+         return false;
+      }
+   }
+
+   /**
+    * Makes `EntityUniqueKey` match the database catalog (#4536): one row per unique index or unique
+    * constraint on each entity's base table, with its key columns in order. Only entities outside
+    * `excludeSchemas` are read or written. See unique-key-sets.ts.
+    */
+   protected async syncEntityUniqueKeys(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+      try {
+         const schema = MjCoreSchema();
+         const catalog = await this.runQuery(pool, BuildCatalogUniqueKeyColumnsSQL(this.dialect, schema, excludeSchemas));
+         const storedRes = await this.runQuery(pool, BuildStoredUniqueKeySetsSQL(this.dialect, schema, excludeSchemas));
+         const desired = GroupUniqueKeyColumns(catalog.recordset.map((r: CodeGenQueryRow) => ({
+            EntityID: String(r.EntityID),
+            IndexName: String(r.IndexName),
+            ColumnName: String(r.ColumnName),
+            KeyOrdinal: Number(r.KeyOrdinal),
+            FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         })));
+         const stored: StoredUniqueKeySet[] = storedRes.recordset.map((r: CodeGenQueryRow) => ({
+            ID: String(r.ID),
+            EntityID: String(r.EntityID),
+            Name: String(r.Name),
+            FieldNames: String(r.FieldNames),
+            FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         }));
+         const changes = DiffUniqueKeySets(desired, stored);
+         const statements = BuildUniqueKeySetSyncSQL(this.dialect, schema, changes, () => uuidv4(), this.utcNow());
+         if (statements.length > 0) {
+            await this.logSQLBatchAndExecute(pool, statements, `SQL text to sync entity unique keys (${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed)`);
+            logStatus(`   > Entity unique keys: ${changes.Inserts.length} added, ${changes.Updates.length} updated, ${changes.Deletes.length} removed`);
+         }
+         return true;
+      }
+      catch (e) {
+         logError(`Error syncing entity unique keys: ${e}`);
+         return false;
+      }
+   }
+
+   private static mapSQLServerIndexCatalogRow(r: CodeGenQueryRow): SQLServerIndexCatalogRow {
+      return {
+         SchemaName: String(r.SchemaName ?? ''),
+         TableName: String(r.TableName ?? ''),
+         IndexName: String(r.IndexName ?? ''),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: typeof r.IsUnique === 'number' ? r.IsUnique : Boolean(r.IsUnique),
+         IsPrimaryKey: typeof r.IsPrimaryKey === 'number' ? r.IsPrimaryKey : Boolean(r.IsPrimaryKey),
+         IsClustered: typeof r.IsClustered === 'number' ? r.IsClustered : Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         ColumnName: r.ColumnName == null ? null : String(r.ColumnName),
+         IsIncludedColumn: r.IsIncludedColumn == null ? null : (typeof r.IsIncludedColumn === 'number' ? r.IsIncludedColumn : Boolean(r.IsIncludedColumn)),
+         IsDescendingKey: r.IsDescendingKey == null ? null : (typeof r.IsDescendingKey === 'number' ? r.IsDescendingKey : Boolean(r.IsDescendingKey)),
+         KeyOrdinal: r.KeyOrdinal == null ? null : Number(r.KeyOrdinal),
+         IndexColumnID: r.IndexColumnID == null ? null : Number(r.IndexColumnID),
+      };
+   }
+
+   private static mapPostgreSQLIndexCatalogRow(r: CodeGenQueryRow): PostgreSQLIndexCatalogRow {
+      return {
+         SchemaName: String(r.SchemaName ?? ''),
+         TableName: String(r.TableName ?? ''),
+         IndexName: String(r.IndexName ?? ''),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: Boolean(r.IsUnique),
+         IsPrimaryKey: Boolean(r.IsPrimaryKey),
+         IsClustered: Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         HasExpressions: Boolean(r.HasExpressions),
+         ColumnName: r.ColumnName == null ? null : String(r.ColumnName),
+         Expression: r.Expression == null ? null : String(r.Expression),
+         Sequence: r.Sequence == null ? null : Number(r.Sequence),
+         IsIncluded: r.IsIncluded == null ? null : Boolean(r.IsIncluded),
+         IsDescending: r.IsDescending == null ? null : Boolean(r.IsDescending),
+      };
+   }
+
+   /**
+    * Reads the database index catalog using the shared `@memberjunction/sql-dialect` catalog
+    * queries for the active platform (SQL Server or PostgreSQL).
+    */
+   private async readCatalogIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<CatalogIndex[]> {
+      if (this.dialect.PlatformKey === 'postgresql') {
+         const res = await this.runQuery(pool, BuildPostgreSQLIndexCatalogQuery({ ExcludeSchemas: excludeSchemas }));
+         return MapPostgreSQLIndexCatalogRows(res.recordset.map(ManageMetadataBase.mapPostgreSQLIndexCatalogRow));
+      }
+      const res = await this.runQuery(pool, BuildSQLServerIndexCatalogQuery({ ExcludeSchemas: excludeSchemas }));
+      return MapSQLServerIndexCatalogRows(res.recordset.map(ManageMetadataBase.mapSQLServerIndexCatalogRow));
+   }
+
+   /**
+    * Returns true when both `EntityIndex` and `EntityIndexField` tables exist in `schema`
+    * (Finding 266: allows CodeGen to skip index sync cleanly on databases that have not yet
+    * applied the Wave 2 migration).
+    */
+   private async entityIndexTablesExist(pool: CodeGenConnection, schema: string): Promise<boolean> {
+      const schemaLit = this.dialect.QuoteStringLiteral(schema.toLowerCase());
+      const sql = `SELECT COUNT(*) AS ${this.dialect.QuoteIdentifier('TableCount')}
+FROM INFORMATION_SCHEMA.TABLES
+WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
+  AND LOWER(TABLE_NAME) IN ('entityindex', 'entityindexfield')`;
+      const res = await this.runQuery(pool, sql);
+      const row = res.recordset[0];
+      const count = Number(row?.TableCount ?? row?.tablecount ?? 0);
+      return count >= 2;
+   }
+
+   /**
+    * Public entry point for re-syncing `EntityIndex` and `EntityIndexField` rows after
+    * `manageSQLScriptsAndExecution` creates any new `IDX_AUTO_MJ_FKEY_*` indexes, so
+    * CodeGen converges in a single pass instead of waiting for a second run.
+    */
+   public async SyncEntityIndexes(pool: CodeGenConnection): Promise<boolean> {
+      const excludeSchemas = configInfo.excludeSchemas ?? [];
+      return this.syncEntityIndexes(pool, excludeSchemas);
+   }
+
+   private parseEntityIndexSource(raw: unknown): StoredEntityIndex['Source'] {
+      const s = String(raw ?? '');
+      if (s === 'CodeGen' || s === 'DBAutoDoc' || s === 'Database') return s;
+      return 'Database';
+   }
+
+   private parseEntityIndexStatus(raw: unknown): StoredEntityIndex['Status'] {
+      const s = String(raw ?? '');
+      if (s === 'Active' || s === 'Proposed' || s === 'Rejected') return s;
+      return 'Active';
+   }
+
+   private parseIndexFieldRole(raw: unknown): StoredEntityIndexField['Role'] {
+      return String(raw ?? '') === 'Include' ? 'Include' : 'Key';
+   }
+
+   private parseIndexSortDirection(raw: unknown): StoredEntityIndexField['SortDirection'] {
+      return String(raw ?? '') === 'DESC' ? 'DESC' : 'ASC';
+   }
+
+   private mapStoredEntityIndexes(rows: CodeGenQueryRow[]): StoredEntityIndex[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityID: String(r.EntityID),
+         Name: String(r.Name),
+         IndexType: String(r.IndexType),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: Boolean(r.IsUnique),
+         IsPrimaryKey: Boolean(r.IsPrimaryKey),
+         IsClustered: Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         HasExpressions: Boolean(r.HasExpressions),
+         Source: this.parseEntityIndexSource(r.Source),
+         Status: this.parseEntityIndexStatus(r.Status),
+         Description: r.Description == null ? null : String(r.Description),
+      }));
+   }
+
+   private mapStoredEntityIndexFields(rows: CodeGenQueryRow[]): StoredEntityIndexField[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityIndexID: String(r.EntityIndexID),
+         EntityFieldID: r.EntityFieldID == null ? null : String(r.EntityFieldID),
+         Expression: r.Expression == null ? null : String(r.Expression),
+         Sequence: Number(r.Sequence),
+         Role: this.parseIndexFieldRole(r.Role),
+         SortDirection: this.parseIndexSortDirection(r.SortDirection),
+      }));
+   }
+
+   /**
+    * Extracts `ProposedIndexes[]` entries from `additionalSchemaInfo.json` (both schema-as-key
+    * and legacy flat `Tables` formats) so CodeGen can upsert `Status = 'Proposed'`,
+    * `Source = 'DBAutoDoc'` rows inside its atomic entity index sync.
+    */
+   protected extractProposedIndexesFromConfig(config: Record<string, unknown> | null): ProposedIndexInput[] {
+      if (!config) return [];
+      const results: ProposedIndexInput[] = [];
+      const collect = (schemaName: string, tableObj: Record<string, unknown>): void => {
+         const tableName = typeof tableObj.TableName === 'string' ? tableObj.TableName.trim() : '';
+         if (!tableName || !Array.isArray(tableObj.ProposedIndexes)) return;
+         for (const raw of tableObj.ProposedIndexes) {
+            if (!raw || typeof raw !== 'object') continue;
+            const entry = raw as Record<string, unknown>;
+            const name = typeof entry.Name === 'string' ? entry.Name.trim() : '';
+            const columns = Array.isArray(entry.Columns)
+               ? entry.Columns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : [];
+            if (!name || columns.length === 0) continue;
+            const includeColumns = Array.isArray(entry.IncludeColumns)
+               ? entry.IncludeColumns.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+               : undefined;
+            results.push({
+               SchemaName: schemaName,
+               TableName: tableName,
+               Name: name,
+               Columns: columns,
+               IncludeColumns: includeColumns,
+               IsUnique: typeof entry.IsUnique === 'boolean' ? entry.IsUnique : undefined,
+               Description: typeof entry.Description === 'string' ? entry.Description : undefined,
+               Reason: typeof entry.Reason === 'string' ? entry.Reason : undefined,
+            });
+         }
+      };
+
+      if (Array.isArray(config.Tables)) {
+         for (const table of config.Tables) {
+            if (!table || typeof table !== 'object') continue;
+            const t = table as Record<string, unknown>;
+            if (typeof t.SchemaName === 'string') {
+               collect(t.SchemaName, t);
+            }
+         }
+         return results;
+      }
+
+      const reservedKeys = new Set(['Tables', 'VirtualEntities', 'MaterializedBaseViews', 'ISARelationships', 'Entities', 'Schemas']);
+      for (const [key, value] of Object.entries(config)) {
+         if (reservedKeys.has(key) || !Array.isArray(value)) continue;
+         for (const table of value) {
+            if (table && typeof table === 'object') {
+               collect(key, table as Record<string, unknown>);
+            }
+         }
+      }
+      return results;
+   }
+
+   /**
+    * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
+    * non-virtual entity outside `excludeSchemas`, and upserts `ProposedIndexes` from
+    * `additionalSchemaInfo.json` as `Status = 'Proposed'`, `Source = 'DBAutoDoc'` (skipping
+    * proposals that already exist in any status, including `Rejected`). Preserves `Proposed`
+    * and `Rejected` rows, promotes `Proposed` rows to `Active` when they appear in the database,
+    * and tags CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
+    * with `Source = 'CodeGen'`. See entity-index-sync.ts.
+    */
+   protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+      try {
+         const schema = MjCoreSchema();
+         if (!(await this.entityIndexTablesExist(pool, schema))) {
+            LogWarning(`   > Skipping entity index sync: ${schema}.EntityIndex / ${schema}.EntityIndexField tables do not exist yet on this database. Apply the EntityIndex migration to enable catalog index syncing.`);
+            return true;
+         }
+         const [catalogIndexes, entitiesRes, fieldsRes, storedIdxRes, storedFldRes] = await Promise.all([
+            this.readCatalogIndexes(pool, excludeSchemas),
+            this.runQuery(pool, BuildEntitiesForIndexSyncSQL(this.dialect, schema, excludeSchemas)),
+            this.runQuery(pool, BuildEntityFieldsForIndexSyncSQL(this.dialect, schema, excludeSchemas)),
+            this.runQuery(pool, BuildStoredEntityIndexesSQL(this.dialect, schema, excludeSchemas)),
+            this.runQuery(pool, BuildStoredEntityIndexFieldsSQL(this.dialect, schema, excludeSchemas)),
+         ]);
+
+         const entities: IndexSyncEntityRef[] = entitiesRes.recordset.map((r: CodeGenQueryRow) => ({
+            ID: String(r.ID),
+            SchemaName: String(r.SchemaName),
+            BaseTable: String(r.BaseTable),
+            VirtualEntity: Boolean(r.VirtualEntity),
+         }));
+         const entityFields: IndexSyncEntityFieldRef[] = fieldsRes.recordset.map((r: CodeGenQueryRow) => ({
+            ID: String(r.ID),
+            EntityID: String(r.EntityID),
+            Name: String(r.Name),
+         }));
+
+         const desired = ResolveDesiredEntityIndexes(
+            catalogIndexes,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
+         const proposedInputs = this.extractProposedIndexesFromConfig(ManageMetadataBase.GetSoftPKFKConfig());
+         const proposed = ResolveProposedEntityIndexes(
+            proposedInputs,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
+         const changes = DiffEntityIndexes(
+            desired,
+            this.mapStoredEntityIndexes(storedIdxRes.recordset),
+            this.mapStoredEntityIndexFields(storedFldRes.recordset),
+            proposed,
+         );
+         const statements = BuildEntityIndexSyncSQL(this.dialect, schema, changes, () => uuidv4());
+         if (statements.length > 0) {
+            const promotedCount = changes.Updates.filter((u) => u.PromotedFromProposed).length;
+            const summary = `${changes.Inserts.length} added, ${changes.Updates.length} updated` +
+               (promotedCount > 0 ? ` (${promotedCount} promoted from Proposed)` : '') +
+               `, ${changes.Deletes.length} removed`;
+            await this.logSQLBatchAndExecuteAtomically(pool, statements, `SQL text to sync entity indexes (${summary})`);
+            logStatus(`   > Entity indexes: ${summary}`);
+         }
+         return true;
+      }
+      catch (e) {
+         logError(`Error syncing entity indexes: ${e}`);
          return false;
       }
    }
@@ -7408,7 +8346,7 @@ export class ManageMetadataBase {
                      ManageMetadataBase.sortCheckConstraintValues(parsedValues);
 
                      // we have parsed values from the check constraint, so sync them with the entity field values
-                     await this.syncEntityFieldValues(pool, r.EntityFieldID, parsedValues, allEntityFieldValues, 'Check');
+                     let listChanged = await this.syncEntityFieldValues(pool, r.EntityFieldID, parsedValues, allEntityFieldValues, 'Check');
 
                      // finally, make sure the ValueListType column within the EntityField table is set to "List" because for check constraints we only allow the values specified in the list.
                      // check to see if the ValueListType is already set to "List", if not, update it
@@ -7418,6 +8356,12 @@ export class ManageMetadataBase {
                      if (checkResult && checkResult.length > 0 && checkResult[0].ValueListType.trim().toLowerCase() !== 'list') {
                         const sSQL: string = `UPDATE ${this.qs(MjCoreSchema(), 'EntityField')} SET ValueListType='List' WHERE ID='${r.EntityFieldID}'`
                         await this.logSQLAndExecute(pool, sSQL, `SQL text to update ValueListType for entity field ID ${r.EntityFieldID}`);
+                        listChanged = true;
+                     }
+                     if (listChanged && r.EntityName) {
+                        // a migration that only changes a CHECK value list changes the generated union and
+                        // Zod enum, so the entity's schema must be re-emitted even with dirtySchemaOnly (#6207)
+                        ManageMetadataBase.AddNewEntitiesToModifiedList([r.EntityName]);
                      }
                   }
                   else {
@@ -7647,79 +8591,80 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
     * inserts the missing ones, and fixes the Sequence of the rest. Every row it leaves behind carries
     * `source`, so a row of another origin that holds a listed value is claimed by the writer (#4535).
     * Callers decide beforehand whether they own the list (see {@link DecideConfigValueListAction}).
+    *
+    * The statements for the field are sent as one batch that the database applies atomically (see
+    * {@link AtomicBatchSQL}), so a failure leaves the field's rows as they were.
+    *
+    * @returns true when any row was added, removed, re-sequenced or re-stamped, so the caller can mark
+    * the entity modified: a changed list changes the generated union and Zod enum (#6207). False when
+    * nothing changed or the batch failed (and was rolled back).
     */
    protected async syncEntityFieldValues(ds: CodeGenConnection, entityFieldID: string | number, possibleValues: string[], allEntityFieldValues: ExistingEntityFieldValueRow[], source: EntityFieldValueSource): Promise<boolean> {
       try {
-         // first, get a list of all of the existing entity field values for the field already in the database
-         const existingValues = allEntityFieldValues.filter(efv => efv.EntityFieldID === entityFieldID);
-         // now, loop through the possible values and add any that are not already in the database
-
-         // Step 1: for any existing value that is NOT in the list of possible Values, delete it
-         let numRemoved: number = 0;
-         const transaction = await ds.beginTransaction();
-         try {
-            for (const ev of existingValues) {
-               if (!possibleValues.find(v => v === ev.Value)) {
-                  // delete the value from the database
-                  const sSQLDelete = `DELETE FROM ${this.qs(MjCoreSchema(), 'EntityFieldValue')} WHERE ID='${ev.ID}'`;
-                  await this.logSQLAndExecute(ds, sSQLDelete, `SQL text to delete entity field value ID ${ev.ID}`);
-                  numRemoved++;
-               }
-            }
-
-            // Step 2: for any possible value that is NOT in the list of existing values, add it
-            let numAdded = 0;
-            for (const v of possibleValues) {
-               if (!existingValues.find((ev: { Value: string; }) => ev.Value === v)) {
-                  // Generate a UUID for this new EntityFieldValue record
-                  const newId = uuidv4();
-
-                  // add the value to the database with explicit ID. Code is NULL ("same as Value") when
-                  // the value is longer than the Code column; copying it overflowed that column (#2577).
-                  const code = ManageMetadataBase.EntityFieldValueCode(v);
-                  const sSQLInsert = `INSERT INTO ${this.qs(MjCoreSchema(), 'EntityFieldValue')}
-                                       (${this.qi('ID')}, ${this.qi('EntityFieldID')}, ${this.qi('Sequence')}, ${this.qi('Value')}, ${this.qi('Code')}, ${this.qi('Source')}, ${this.qi('__mj_CreatedAt')}, ${this.qi('__mj_UpdatedAt')})
-                                    VALUES
-                                       ('${newId}', '${entityFieldID}', ${1 + possibleValues.indexOf(v)}, '${EscapeSQLString(v)}', ${code === null ? 'NULL' : `'${EscapeSQLString(code)}'`}, '${source}', ${this.utcNow()}, ${this.utcNow()})`;
-                  await this.logSQLAndExecute(ds, sSQLInsert, `SQL text to insert entity field value with ID ${newId}`);
-                  numAdded++;
-               }
-            }
-
-            // Step 3: finally, for the existing values that are in the list of possible values, update the sequence to match
-            // the order in the possible values list, and claim the row for this writer if another origin is recorded on it
-            let numUpdated = 0;
-            for (const v of possibleValues) {
-               const ev = existingValues.find(ev => ev.Value === v);
-               if (!ev) {
-                  continue;
-               }
-               const sets: string[] = [];
-               // NOTE: Number() rather than a strict comparison in case the DB returns a string for Sequence.
-               if (Number(ev.Sequence) !== 1 + possibleValues.indexOf(v)) {
-                  sets.push(`Sequence=${1 + possibleValues.indexOf(v)}`);
-               }
-               if (ev.Source !== source) {
-                  sets.push(`${this.qi('Source')}='${source}'`);
-               }
-               if (sets.length > 0) {
-                  const sSQLUpdate = `UPDATE ${this.qs(MjCoreSchema(), 'EntityFieldValue')} SET ${sets.join(', ')} WHERE ID='${ev.ID}'`;
-                  await this.logSQLAndExecute(ds, sSQLUpdate, `SQL text to update entity field value sequence and source`);
-                  numUpdated++;
-               }
-            }
-            await transaction.commit();
-         } catch (e) {
-            await transaction.rollback();
-            throw e;
+         const statements = this.entityFieldValueSyncStatements(entityFieldID, possibleValues, allEntityFieldValues, source);
+         if (statements.length === 0) {
+            return false;
          }
-
+         await this.logSQLBatchAndExecuteAtomically(ds, statements, `SQL text to sync ${statements.length} entity field value row(s) for entity field ID ${entityFieldID}`);
          return true;
       }
       catch (e) {
          logError(e as string);
          return false;
       }
+   }
+
+   /**
+    * The DELETE, INSERT and UPDATE statements that make a field's EntityFieldValue rows match
+    * `possibleValues` (see {@link syncEntityFieldValues}); empty when the rows already match.
+    */
+   protected entityFieldValueSyncStatements(entityFieldID: string | number, possibleValues: string[], allEntityFieldValues: ExistingEntityFieldValueRow[], source: EntityFieldValueSource): string[] {
+      const statements: string[] = [];
+      const existingValues = allEntityFieldValues.filter(efv => efv.EntityFieldID === entityFieldID);
+
+      // Step 1: for any existing value that is NOT in the list of possible Values, delete it
+      for (const ev of existingValues) {
+         if (!possibleValues.find(v => v === ev.Value)) {
+            statements.push(`DELETE FROM ${this.qs(MjCoreSchema(), 'EntityFieldValue')} WHERE ID='${ev.ID}'`);
+         }
+      }
+
+      // Step 2: for any possible value that is NOT in the list of existing values, add it
+      for (const v of possibleValues) {
+         if (!existingValues.find((ev: { Value: string; }) => ev.Value === v)) {
+            // Generate a UUID for this new EntityFieldValue record
+            const newId = uuidv4();
+
+            // add the value to the database with explicit ID. Code is NULL ("same as Value") when
+            // the value is longer than the Code column; copying it overflowed that column (#2577).
+            const code = ManageMetadataBase.EntityFieldValueCode(v);
+            statements.push(`INSERT INTO ${this.qs(MjCoreSchema(), 'EntityFieldValue')}
+                                       (${this.qi('ID')}, ${this.qi('EntityFieldID')}, ${this.qi('Sequence')}, ${this.qi('Value')}, ${this.qi('Code')}, ${this.qi('Source')}, ${this.qi('__mj_CreatedAt')}, ${this.qi('__mj_UpdatedAt')})
+                                    VALUES
+                                       ('${newId}', '${entityFieldID}', ${1 + possibleValues.indexOf(v)}, '${EscapeSQLString(v)}', ${code === null ? 'NULL' : `'${EscapeSQLString(code)}'`}, '${source}', ${this.utcNow()}, ${this.utcNow()})`);
+         }
+      }
+
+      // Step 3: finally, for the existing values that are in the list of possible values, update the sequence to match
+      // the order in the possible values list, and claim the row for this writer if another origin is recorded on it
+      for (const v of possibleValues) {
+         const ev = existingValues.find(ev => ev.Value === v);
+         if (!ev) {
+            continue;
+         }
+         const sets: string[] = [];
+         // NOTE: Number() rather than a strict comparison in case the DB returns a string for Sequence.
+         if (Number(ev.Sequence) !== 1 + possibleValues.indexOf(v)) {
+            sets.push(`Sequence=${1 + possibleValues.indexOf(v)}`);
+         }
+         if (ev.Source !== source) {
+            sets.push(`${this.qi('Source')}='${source}'`);
+         }
+         if (sets.length > 0) {
+            statements.push(`UPDATE ${this.qs(MjCoreSchema(), 'EntityFieldValue')} SET ${sets.join(', ')} WHERE ID='${ev.ID}'`);
+         }
+      }
+      return statements;
    }
 
    /**
@@ -8130,20 +9075,19 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
 
          if (newEntities && newEntities.length > 0 ) {
             const md = new Metadata() // global-provider-ok: codegen runs offline against a single provider
-            const transaction = await pool.beginTransaction();
-            // The in-run list of new entity names is process-static. Names pushed by a batch that is then
-            // rolled back must not survive into the next run of the same process (in-process CodeGen runs
+            // Not atomic: each entity's writes commit as they run, so a failure part-way leaves the
+            // entities before it in place. A re-run repairs that: the SELECT above only returns tables
+            // that have no entity yet.
+            // The in-run list of new entity names is process-static. Names pushed by a batch that then
+            // fails must not survive into the next run of the same process (in-process CodeGen runs
             // many times per process), or every one of them reads as "taken" and gets a schema suffix.
             const newEntityNamesBefore = ManageMetadataBase.newEntityList.length;
             try {
-               // wrap in a transaction so we get all of it or none of it
                for ( let i = 0; i < newEntities.length; ++i) {
                   // process each of the new entities
                   await this.createNewEntity(pool, newEntities[i], md, currentUser);
                }
-               await transaction.commit();
             } catch (e) {
-               await transaction.rollback();
                ManageMetadataBase.newEntityList.length = newEntityNamesBefore;
                throw e;
             }
@@ -10069,6 +11013,9 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
     *
     * Winner selection (deterministic, mirrors `EntityInfo.NameField`'s runtime
     * preference and the v5.41 metadata backfill):
+    *  0. **Pinned** — a flagged field pinned with `AutoUpdateIsNameField=0` wins, eligible or
+    *     not (a virtual name field such as `MJ: Employees.FirstLast` is a legitimate pin). With
+    *     several pinned, the literal `Name` wins, else the first in field order (#6554).
     *  1. **Stability** — if exactly one currently-flagged field is still eligible, it
     *     stays the winner regardless of what the LLM proposes. An already-valid single
     *     name field never drifts.
@@ -10085,7 +11032,9 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
     * Every NON-winner with `IsNameField=1` and `AutoUpdateIsNameField=1` is CLEARED, so
     * historical accumulation self-heals on the next analysis pass. Fields pinned with
     * `AutoUpdateIsNameField=0` are never touched in either direction — the user owns
-    * them, and `EntityInfo.NameField`'s literal-`Name` preference arbitrates at runtime.
+    * them. Because a pin always wins (step 0), an auto-flagged field beside a pin is
+    * cleared rather than left as a second name field (#6554); two pins are left alone
+    * and reported by the integrity check.
     */
    protected applyNameFieldUpdates(
       sqlStatements: string[],
@@ -10136,7 +11085,7 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
 
    /**
     * Picks the single IsNameField winner for an entity per the rules documented on
-    * {@link applyNameFieldUpdates}: stable current winner → deterministic repair
+    * {@link applyNameFieldUpdates}: a pinned flag → stable current winner → deterministic repair
     * (literal `Name`, then field order) → first eligible LLM candidate → PRESERVE an
     * existing type-safe flag rather than clearing it with nothing to put in its place.
     * Returns null only when every flagged field is actively WRONG (a PK, a non-text
@@ -10148,6 +11097,13 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
       fields: Array<Record<string, unknown>>,
       rankedCandidates: string[]
    ): Record<string, unknown> | null {
+      // 0. PINNED — a user-pinned flag wins even when it is not eligible here (a virtual or
+      //    view-only name field). Ignoring it let the pass flag a second field the clear loop
+      //    then could not reconcile, leaving two name fields (#6554).
+      const pinnedFlagged = fields.filter(f => f.IsNameField && !f.AutoUpdateIsNameField);
+      if (pinnedFlagged.length > 0) {
+         return this.preferLiteralNameField(pinnedFlagged);
+      }
       const eligibleFlagged = fields.filter(f => f.IsNameField && this.isFieldEligibleForNameField(f));
       if (eligibleFlagged.length === 1) {
          return eligibleFlagged[0];
@@ -10473,7 +11429,7 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
     * Written as `UPDATE ... WHERE <key> IN (subquery)` rather than `UPDATE ... FROM ... JOIN`,
     * which is T-SQL-only. The subquery form is ANSI and runs unchanged on both platforms.
     */
-   protected buildSearchFlagHygieneSQL(excludeSchemas: string[]): {
+   protected buildSearchFlagHygieneSQL(scope: SearchFlagHygieneScope): {
       seedSQL: string;
       clearSQL: string;
       /** COUNT of the rows {@link seedSQL} would touch — see the compare-first note on the apply method. */
@@ -10533,9 +11489,17 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
       const entityShapeFilter = `AND NOT (${shapeClauses})`;
       // Schema names are configuration, not literals we control: double any apostrophe rather
       // than interpolating it straight into the statement.
-      const schemaFilter = excludeSchemas.length > 0
-         ? `AND e.${this.qi('SchemaName')} NOT IN (${excludeSchemas.map(sc => `'${sc.replace(/'/g, "''")}'`).join(',')})`
-         : '';
+      //
+      // The filter names only what the config authored: `includeSchemas` as an IN list, the
+      // authored excludes as NOT IN. Never the compiled exclude list (#6384): with
+      // `includeSchemas` set, that list holds every other schema on the publisher's database, and
+      // a capture replayed on a host would then touch entities in schemas this run does not own.
+      const schemaList = (schemas: string[]) => schemas.map(sc => `'${sc.replace(/'/g, "''")}'`).join(',');
+      const includeSchemas = scope.IncludeSchemas ?? [];
+      const schemaFilter = [
+         includeSchemas.length > 0 ? `AND e.${this.qi('SchemaName')} IN (${schemaList(includeSchemas)})` : '',
+         scope.AuthoredExclude.length > 0 ? `AND e.${this.qi('SchemaName')} NOT IN (${schemaList(scope.AuthoredExclude)})` : '',
+      ].filter(clause => clause.length > 0).join('\n                 ');
 
       // "This entity has nothing a user search can match." Mirrors
       // `EntityInfo.HasSearchFields` and the runtime screen in EntitySearchProvider.
@@ -10652,9 +11616,9 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
     * idempotent — the data converged, the log did not. So each statement is emitted only when its
     * own candidate probe finds work.
     */
-   protected async applySearchFlagHygiene(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
+   protected async applySearchFlagHygiene(pool: CodeGenConnection, scope: SearchFlagHygieneScope): Promise<boolean> {
       try {
-         const { seedSQL, clearSQL, seedProbeSQL, clearProbeSQL } = this.buildSearchFlagHygieneSQL(excludeSchemas);
+         const { seedSQL, clearSQL, seedProbeSQL, clearProbeSQL } = this.buildSearchFlagHygieneSQL(scope);
 
          // Order matters: seeding first means an entity whose name field was just flagged is no
          // longer a candidate for having its AllowUserSearchAPI cleared. Reversed, the pass would
@@ -11404,13 +12368,52 @@ WHERE
       includeBatchSeparator: boolean = false,
       batchSeparator: string = 'GO'
    ): Promise<any> {
+      const terminated = ManageMetadataBase.TerminateStatements(statements);
+      if (terminated.length === 0) return undefined;
+      return await this.logSQLAndExecute(pool, terminated.join('\n'), description, isRecurringScript, includeBatchSeparator, batchSeparator);
+   }
+
+   /**
+    * Like {@link logSQLBatchAndExecute}, but the database applies the batch all or nothing (see
+    * {@link AtomicBatchSQL}). The migration log gets the plain statements, as before: a migration
+    * already runs as one unit, and a transaction wrapper there would have to survive the
+    * PostgreSQL conversion.
+    */
+   private async logSQLBatchAndExecuteAtomically(pool: CodeGenConnection, statements: string[], description?: string): Promise<void> {
+      const terminated = ManageMetadataBase.TerminateStatements(statements);
+      if (terminated.length === 0) return;
+      const logged = this.qsql(terminated.join('\n'));
+      await SQLLogging.LogSQLAndExecute(pool, logged, description, false, false, undefined, false, ManageMetadataBase.AtomicBatchSQL(logged, DbPlatform()));
+   }
+
+   /** Each statement trimmed of trailing terminators and re-terminated with one `;`; empty ones dropped. */
+   public static TerminateStatements(statements: readonly string[]): string[] {
       const terminated: string[] = [];
       for (const s of statements) {
          const trimmed = TrimTrailingStatementTerminators(s ?? '');
          if (trimmed.length === 0) continue;
          terminated.push(`${trimmed};`);
       }
-      if (terminated.length === 0) return undefined;
-      return await this.logSQLAndExecute(pool, terminated.join('\n'), description, isRecurringScript, includeBatchSeparator, batchSeparator);
+      return terminated;
+   }
+
+   /**
+    * The text that makes a batch of terminated statements apply all or nothing.
+    *
+    * - SQL Server: `SET XACT_ABORT ON`, then an explicit transaction inside TRY/CATCH. The CATCH rolls
+    *   back and re-throws, so the caller sees the original error. A client-side timeout is an
+    *   attention signal that skips the CATCH; `XACT_ABORT` makes the server roll the transaction back
+    *   then, so the pooled connection is not handed to later writes with the transaction still open
+    *   (those writes would be undone when the connection closes). The option lasts only for this
+    *   call: `query()` runs the text through `sp_executesql`, and a SET there ends with it.
+    * - PostgreSQL: the batch unchanged. Several statements sent in one simple query already run as
+    *   one implicit transaction that rolls back on any error; an explicit `BEGIN … COMMIT` there would
+    *   instead leave the pooled connection in an aborted transaction after a failure.
+    */
+   public static AtomicBatchSQL(batch: string, platform: string): string {
+      if (platform === 'postgresql') {
+         return batch;
+      }
+      return `SET XACT_ABORT ON;\nBEGIN TRY\nBEGIN TRANSACTION;\n${batch}\nCOMMIT TRANSACTION;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\nTHROW;\nEND CATCH`;
    }
 }

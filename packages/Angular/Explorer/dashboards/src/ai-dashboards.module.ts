@@ -14,6 +14,18 @@ import { SharedPipesModule } from './shared/shared-pipes.module';
 import { SearchModule } from '@memberjunction/ng-search';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
 import { MJButtonDirective, MJClickableDirective, MJComboboxComponent, MJDropdownComponent, MJSwitchComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJFilterPopoverComponent, MJPageSearchComponent, MJFilterPanelComponent, MJFilterFieldComponent, MJFilterChipComponent, MJTabNavComponent, MJViewToggleComponent, MJStatBadgeComponent, MJRefreshButtonComponent, MJLeftNavComponent, MJLeftNavContentComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, MJAlertComponent, MJAccordionModule, MjSlidePanelComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJMetricComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
 
 // AI Components
@@ -27,6 +39,11 @@ import { ModelPromptPriorityMatrixComponent } from './AI/components/prompts/mode
 import { PromptVersionControlComponent } from './AI/components/prompts/prompt-version-control.component';
 // AI Instrumentation Widgets (KPICard and TimeSeriesChart are in SharedDashboardWidgetsModule)
 import { LiveExecutionWidgetComponent } from './AI/components/widgets/live-execution-widget.component';
+import {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+} from './AI/components/widgets/ai-agent-activity-widget.component';
 import { PerformanceHeatmapComponent } from './AI/components/charts/performance-heatmap.component';
 import { AgentRequestsResourceComponent } from './AI/components/requests/agent-requests-resource.component';
 import { AutotaggingPipelineResourceComponent } from './AI/components/autotagging/autotagging-pipeline-resource.component';
@@ -73,6 +90,19 @@ import { AIOverviewHubComponent, LoadAIOverviewHub } from './AI/components/overv
 import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
+import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
+import {
+  NotetakerStudioResourceComponent,
+  LoadNotetakerStudioResource
+} from './Notetaker/notetaker-studio-resource.component';
+import {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource
+} from './ConnectedAccounts/connected-accounts-resource.component';
+import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
+import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
+import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
 import {
@@ -93,6 +123,18 @@ import {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+import {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+import {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+import {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 import { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 import {
   SchedulingResourceComponent,
@@ -157,6 +199,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     VisualizeResourceComponent,
     TagCloudComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     RecordDrilldownComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
@@ -178,7 +223,14 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIOverviewHubComponent,
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
-    ChiefOfStaffGovernanceComponent
+    ChiefOfStaffAgentChannelsComponent,
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent
   ],
   imports: [
     ConversationsModule,
@@ -225,6 +277,17 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     MJAlertComponent,
     MJAccordionModule,
     MjSlidePanelComponent,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJMetricComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    AIAgentActivityWidgetComponent,
     ClusteringModule,
     SchedulingModule,
     MJWordCloudComponent,
@@ -241,6 +304,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ExecutionMonitoringComponent,
     SystemConfigurationComponent,
     LiveExecutionWidgetComponent,
+    AIAgentActivityWidgetComponent,
     PerformanceHeatmapComponent,
     AgentRequestsResourceComponent,
     AutotaggingPipelineResourceComponent,
@@ -252,6 +316,9 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ClusterVisualizationResourceComponent,
     VisualizeResourceComponent,
     SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
     FeaturePipelinesResourceComponent,
@@ -272,7 +339,14 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIOverviewHubComponent,
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent,
     SharedDashboardWidgetsModule
   ]
 })
@@ -283,6 +357,9 @@ export class AIDashboardsModule {
         LoadClusterVisualizationResource();
         LoadVisualizeResource();
         LoadSemanticGraphExplorerComponent();
+        LoadCanonReviewQueueComponent();
+        LoadCanonFleetViewComponent();
+        LoadCanonDeleteWarningComponent();
         LoadSchedulingResource();
         LoadAnalyticsResource();
         LoadFeaturePipelinesResource();
@@ -302,6 +379,17 @@ export class AIDashboardsModule {
         LoadAIOverviewHub();
         LoadChiefOfStaffOverview();
         LoadChiefOfStaffApprovals();
+        LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
+        LoadChiefOfStaffFollowedSurfaces();
+        LoadNotetakerStudioResource();
+        LoadConnectedAccountsResource();
+        LoadAIAgentActivityWidget();
     }
 }
+
+export {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+};

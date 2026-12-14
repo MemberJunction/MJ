@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ViewEncapsulation, ChangeDetectorRef, NgZone } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, SimpleChanges, inject, HostListener, ChangeDetectorRef, NgZone } from '@angular/core';
 
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Metadata } from '@memberjunction/core';
@@ -18,7 +18,6 @@ export interface RoleDialogResult {
 @Component({
   standalone: false,
   selector: 'mj-role-dialog',
-  encapsulation: ViewEncapsulation.None,
   templateUrl: './role-dialog.component.html',
   styleUrls: ['./role-dialog.component.css']
 })

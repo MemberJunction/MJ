@@ -20,7 +20,14 @@ export function TreeContainsWriteNode(node: unknown): boolean {
     const record = node as Record<string, unknown>;
     const type = record.type;
     if (typeof type === 'string' && WRITE_NODE_TYPES.has(type.toLowerCase())) return true;
+    if (type === 'select' && selectsInto(record)) return true;
     return Object.values(record).some((child) => TreeContainsWriteNode(child));
+}
+
+/** True when a parsed SELECT node carries a `SELECT … INTO` clause. */
+function selectsInto(select: Record<string, unknown>): boolean {
+    const into = select.into;
+    return Boolean(into && typeof into === 'object' && (into as { position?: unknown }).position);
 }
 
 /**
@@ -142,10 +149,25 @@ export function TopLevelStatementKind(ast: unknown): SQLStatementKind {
     if (type !== 'select') {
         return type === 'insert' || type === 'update' || type === 'delete' || type === 'merge' ? 'mutation' : 'other';
     }
-    const into = root.into;
-    if (into && typeof into === 'object' && (into as { position?: unknown }).position) return 'select-into';
+    if (selectsInto(root)) return 'select-into';
     if (root.set_op) return 'set-op';
     return 'select';
+}
+
+/**
+ * True when a branch of the top-level set operation is a SELECT … INTO. The grammar chains the
+ * branches through `_next`; {@link TopLevelStatementKind} reads only the first one.
+ */
+export function SetOperationSelectsInto(ast: unknown): boolean {
+    for (let branch = rootStatement(ast); branch; branch = asRecord(branch._next)) {
+        if (selectsInto(branch)) return true;
+    }
+    return false;
+}
+
+/** `value` as a record when it is an object, null otherwise. */
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
 /** Whether any top-level statement of a parse writes, read the way `SQLParser.HasWriteStatement` reads it. */

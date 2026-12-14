@@ -25,7 +25,7 @@
               <span style="display: flex; align-items: center; gap: 8px; font-weight: 600;">
                 <i class="fa-solid fa-sliders" style="color: var(--mj-text-muted);"></i>
                 Query Parameters
-                <span style="background: var(--mj-status-info); color: var(--mj-text-inverse); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
+                <span style="background: var(--mj-status-info); color: var(--mj-status-on-info); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
                   {{ parameterPairs.length }}
                 </span>
               </span>
@@ -154,7 +154,7 @@
                 @if (runResult.Success) {
                   <i class="fa-solid fa-table" style="color: var(--mj-status-success);"></i>
                   Query Results
-                  <span style="background: var(--mj-status-success); color: var(--mj-text-inverse); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
+                  <span style="background: var(--mj-status-success); color: var(--mj-status-on-success); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
                     {{ runResult.RowCount }} rows@if (runResult.TotalRowCount > runResult.RowCount) { of {{ runResult.TotalRowCount }} total}
                   </span>
                   @if (runResult.ExecutionTime) {

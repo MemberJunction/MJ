@@ -543,7 +543,7 @@
 }
 
 .ap-btn-primary:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 85%, black);
+    background: var(--mj-brand-primary-hover);
 }
 
 .ap-btn-primary:disabled {
@@ -582,7 +582,7 @@
 }
 
 .ap-add-btn:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 85%, black);
+    background: var(--mj-brand-primary-hover);
     transform: translateY(-1px);
     box-shadow: 0 4px 12px color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
 }

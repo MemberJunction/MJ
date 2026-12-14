@@ -76,6 +76,8 @@ import type { MJCompanyIntegrationEntityServer } from "@memberjunction/core-enti
 import { AppContext } from "../types.js";
 import { RequireSystemUser } from "../directives/RequireSystemUser.js";
 import { UserCache } from "@memberjunction/generic-database-provider";
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from "../auth/scopeLimitedAccess.js";
+import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
 
 // ─── SQL filter guard ───────────────────────────────────────────────────────
 
@@ -1259,6 +1261,7 @@ class ListSourceObjectsOutput {
  * Provides endpoints to test connections, discover objects, and discover fields
  * on external systems via their registered connectors.
  */
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class IntegrationDiscoveryResolver extends ResolverBase {
 
@@ -1582,12 +1585,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
      *  - IT IS RATE LIMITED per (user, integration). The endpoint turns caller-supplied
      *    input into an outbound vendor request, so an unbounded one is a request amplifier.
      */
+    @RefuseImpersonationSessions()
     @Query(() => ConnectionTestOutput)
     async IntegrationProbeCredentials(
         @Arg("integrationID") integrationID: string,
         @Arg("credentialValues") credentialValues: string,
         @Ctx() ctx: AppContext
     ): Promise<ConnectionTestOutput> {
+        AssertNotImpersonationSession(ctx.userPayload, 'IntegrationProbeCredentials');
         try {
             const user = this.getAuthenticatedUser(ctx);
 
@@ -1725,11 +1730,13 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
     /**
      * Tests connectivity to the external system.
      */
+    @RefuseImpersonationSessions()
     @Query(() => ConnectionTestOutput)
     async IntegrationTestConnection(
         @Arg("companyIntegrationID") companyIntegrationID: string,
         @Ctx() ctx: AppContext
     ): Promise<ConnectionTestOutput> {
+        AssertNotImpersonationSession(ctx.userPayload, 'IntegrationTestConnection');
         try {
             const user = this.getAuthenticatedUser(ctx);
             const provider = GetReadOnlyProvider(ctx.providers, { allowFallbackToReadWrite: true }) as unknown as IMetadataProvider;
@@ -2136,6 +2143,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
      * Fetches a small sample of records from an external object for preview purposes.
      * Uses the connector's FetchChanges with a small batch size and no watermark.
      */
+    @RefuseImpersonationSessions()
     @Query(() => PreviewDataOutput)
     async IntegrationPreviewData(
         @Arg("companyIntegrationID") companyIntegrationID: string,
@@ -2143,6 +2151,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("limit", { defaultValue: 5 }) limit: number,
         @Ctx() ctx: AppContext
     ): Promise<PreviewDataOutput> {
+        AssertNotImpersonationSession(ctx.userPayload, 'IntegrationPreviewData');
         try {
             const user = this.getAuthenticatedUser(ctx);
             const provider = GetReadOnlyProvider(ctx.providers, { allowFallbackToReadWrite: true }) as unknown as IMetadataProvider;
@@ -2255,6 +2264,10 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 .filter(f => f.IsPrimaryKey)
                 .map(f => f.Name.replace(/[^A-Za-z0-9_]/g, '_'));
 
+            const organicKeyFields = sourceObj.Fields
+                .filter(f => f.IsUniqueKey && !f.IsPrimaryKey)
+                .map(f => [f.Name.replace(/[^A-Za-z0-9_]/g, '_')]);
+
             // If no columns were discovered, skip rather than generating a broken table
             // (DDL with UNIQUE ([ID]) on a non-existent column will always fail).
             if (columns.length === 0 && primaryKeyFields.length === 0) {
@@ -2283,7 +2296,8 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 Description: sourceObj.Description ?? objDescriptions?.objectDescription,
                 Columns: columns,
                 PrimaryKeyFields: primaryKeyFields,
-                SoftForeignKeys: []
+                SoftForeignKeys: [],
+                ...(organicKeyFields.length > 0 ? { OrganicKeyFields: organicKeyFields } : {}),
             });
         }
 

@@ -45,6 +45,13 @@ and confidence scale (`Confidence`) through one precedence order, from most spec
 4. **Content Source Type / Content Type** (`ContentSourceType.Configuration` / `ContentType.Configuration`)
 5. **File Type / Default** (`ContentFileType.ExtractorKey`, capability detection, or the built-in default)
 
+Settings read from a source's own layers (web settings, access, `Tuning`, ...) use one order, implemented once in
+`ConfigurationLayers.ts` (`ConfiguredValue`, `ConfiguredPath`, `MergedWebsiteConfiguration`, `TuningFor`, `SourceLayers`):
+run, then source, then its `SourceSpecificConfiguration`, then the source type. A Discover driver gets the run's and
+the type's configuration on `DiscoverRequest.RunConfiguration` / `TypeConfiguration`. Every registered driver class
+(stages, access drivers, extractors, classifiers, synthesizers, renderers, render policies) is resolved by key
+through `ResolveRegistered`.
+
 ## The stage contract
 
 A stage extends `BasePipelineStage` and registers under its name; adding one is writing a class, never
@@ -83,13 +90,19 @@ future Record Set Processing → Work Queue bridge is an adapter, not a change t
   filtering, `SupportsExhaustiveWalk` for orphan sync, custom `Columns`, and per-item `Request` recipes)
   and Extract (`Fetch`).
 - **Extractors** (`extract/BaseContentExtractor.ts`): turn bytes into one or more text blocks, registered
-  by key and chosen by the extractor cascade.
+  by key and chosen by the extractor cascade. A single document's block `Fields` (its `Date`, `Decorator`) apply to
+  the item; a container's go to its children. `ExtractRequest.ContentType` carries the served content type (for a
+  text document's charset).
+- **Page renderers and render policies** (`render/`): `BasePageRenderer` loads a page as a browser builds it
+  (`PageRenderer`); `BasePageRenderPolicy` decides when (`PageRenderMode`: `Always` or `WhenEmpty`), with `IsDocumentContentType` (network-utils), `RendersAfterRefusal` and `LooksLikeEmptyPage`
+  (`Tuning.EmptyPageTextChars`). An `AccessArtifact` may carry a browser's `SessionStorageState`
+  (`Extensions.StorageState`) for a renderer to restore.
 - **Classifiers** (`tag/BaseContentClassifier.ts`): turn extracted text and an active taxonomy into tag
   observations and summary proposals, registered by key (`ManagedPrompt` by default).
 - **Graph overlay & concept synthesis** (`graph/`):
-  - `GraphOverlay.types.ts` — `ContentSourceGraphOverlayConfig`, `ResolvedGraphOverlayConfig`, `ResolveGraphOverlayConfig`, `GraphTypeDescriptor` (`MJ: Graph Types` with `IsCanon` & `Rank`), `GraphConceptTypeDescriptor` (`MJ: Graph Concept Types` with `Rank`), `DefaultConceptTypeRanks`, `GetConceptTypeRank`, `AuthorityTierPrecedence`, `GetAuthorityTierRank`, `SemanticGraphType`, `GraphConceptType`, `ConceptTaxonomyMode`, and `GraphGroundingMode`.
-  - `ConceptSeedClustering.ts` — deterministic pre-clustering (`ClusterContentIntoConceptSeeds`, `ExtractLeafTopicFromHeading`, `ScoreConceptNameSimilarity`, `InferConceptTypeFromSignals`) that groups segmented chunks, heading breadcrumbs, and tags across one or more `Content Sources` by topic and `AuthorityTier`, resolves ranked `GraphConceptType` IDs (`Policy` [10], `Metric` [20], `Process` [30], `Role` [40], `Domain` [50], `Term` [60]), aligns with `SchemaGroundingTarget`s (`MJ: Entities`, `MJ: Queries`, `MJ: Entity Alternate Base Views`, `MJ: AI Skills`, `MJ: Actions`), and flags numeric/currency threshold conflicts before invoking a synthesizer.
-  - `BaseConceptSynthesizer.ts` — pluggable synthesizer contract (`SynthesizeCluster(request)`) producing `SynthesizedGraphConcept`s and `SynthesizedGraphEdge`s (`SourcedFrom`, `Mentions`, `Broader Than`, `Describes`, `Defines`, `Measures`, `Implements`, `Contradicts`). See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)**.
+  - `GraphOverlay.types.ts` — `ContentSourceGraphOverlayConfig` & `ResolvedGraphOverlayConfig` (including `MaxCostPerRunUSD` with `DEFAULT_GRAPH_OVERLAY_MAX_COST_USD = 5.0`, `AIConfigurationID`, `ExtractionPromptName` defaulting to `DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME`), `ResolveGraphOverlayConfig`, `GraphTypeDescriptor` (`MJ: Graph Types` with `IsCanon` & `Rank`), `GraphConceptTypeDescriptor`, `GraphAuthorityTierDescriptor`, `SemanticGraphType`, `GraphConceptType`, `ConceptTaxonomyMode`, and `GraphGroundingMode`.
+  - `GraphExtractionInputs.ts` — the inputs `GraphStage` gathers before extraction (`ContentChunkSeedInput`, `ExistingGraphConceptSeed`, `SchemaGroundingTarget`). They are context for the model and for validating its output; none of them creates a concept on its own (D56).
+  - `BaseConceptSynthesizer.ts` — the model-extraction contracts (`IGraphModelExtractor`, `ExtractSectionConceptsRequest`, `ExtractSectionConceptsResult`, `GraphExtractionSectionInput`, `SynthesizedGraphConcept`, `SynthesizedGraphEdge`, `GraphModelExtractionError`). Extraction is done by a model, one section at a time; when no model or AI configuration resolves, `GraphStage` skips with no writes (D58). There is no rule-based synthesis path. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)**.
 - **Detection helpers** (`extract/`): byte signatures and file-type resolution over rules loaded from
   `MJ: Content File Types`, plus the fail-closed object-key template for durable copies.
 - **Tuning** (`PipelineTuning`): operational knobs a run may set under `Options.Tuning`.

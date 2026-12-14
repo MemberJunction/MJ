@@ -21,17 +21,26 @@ import type {
   MJDashboardCategoryEntity,
   MJDashboardEntity,
   MJDashboardPartTypeEntity,
+  MJDashboardUserStateEntity,
   MJUserApplicationEntity,
   MJUserFavoriteEntity,
   MJUserNotificationEntity,
   UserApplicationAccessStatus,
 } from '@memberjunction/core-entities';
+import { DASHBOARD_USER_STATES_ENTITY_NAME, ParseCardGridUserStateJson } from '../DashboardEditor/dashboard-user-state-storage';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import type { BaseApplication } from '@memberjunction/ng-base-application';
-import { DashboardNameDialogComponent, DashboardPartDialogComponent } from '@memberjunction/ng-dashboard-viewer';
-import type { DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent } from '@memberjunction/ng-dashboard-viewer';
+import {
+  DashboardNameDialogComponent,
+  DashboardPartDialogComponent,
+  DashboardPropertiesDialogComponent,
+  PropertyDefaultEditorComponent,
+  ResolveLayeredCardGridLayout,
+} from '@memberjunction/ng-dashboard-viewer';
+import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
+import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { DashboardFavoritesService, HomeAppPinService, NavigationService, RecentAccessService } from '@memberjunction/ng-shared';
 import type { DashboardNavigationOptions, HomeAppPinInput, HomeAppPinnedItem, RecentAccessItem } from '@memberjunction/ng-shared';
@@ -42,9 +51,13 @@ import {
   MJConfirmService,
   MJDialogActionsComponent,
   MJDialogComponent,
+  MJPageBodyComponent,
+  MJPageHeaderComponent,
+  MJPageLayoutComponent,
   MJPageSearchComponent,
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJStatTileComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import type { MJConfirmOptions } from '@memberjunction/ng-ui-components';
 import {
   RenderComponentFixture,
@@ -59,6 +72,7 @@ import {
   TypeInto,
 } from '@memberjunction/ng-test-utils';
 import { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
+import { DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import { DashboardViewerFactory } from '../DashboardEditor/dashboard-viewer-factory';
 import { AutoInstallDashboardsApp } from '../shared/dashboards-app.helpers';
 import { DASHBOARDS_APP_INSTALL_STEP_TIMEOUT_MS } from '../shared/dashboards-app-install';
@@ -133,6 +147,163 @@ class UserAppConfigStub {
 
   public Open(): void {
     this.ShowDialog = true;
+  }
+}
+
+/**
+ * Inert <mj-dashboard-viewer> test double for Home Card Grid mode: parses `Dashboard.UIConfigDetails`,
+ * resolves the layered Card Grid via `ResolveLayeredCardGridLayout`, renders `.card-grid-item` tiles
+ * in the DOM, and implements `ResetToDefault()`.
+ */
+@Component({
+  standalone: true,
+  selector: 'mj-dashboard-viewer',
+  template: `
+    @if (ResolvedLayout) {
+      <div class="card-grid-container" [attr.data-winning-scope]="ResolvedLayout.WinningScope">
+        @for (p of ResolvedLayout.Placements; track p.placementId) {
+          <div class="card-grid-item"
+               [attr.data-placement-id]="p.placementId"
+               [attr.data-col-span]="p.colSpan"
+               [attr.data-locked]="p.locked"
+               [attr.data-compiled-widget]="p.widgetRef.compiledWidgetClassName ?? ''">
+            {{ p.title || p.widgetRef.compiledWidgetClassName || p.widgetRef.componentName || p.placementId }}
+          </div>
+        }
+      </div>
+    }
+  `,
+})
+class HomeDashboardViewerStub {
+  private _dashboard: MJDashboardEntity | null = null;
+  private _userRoleIds: string[] = [];
+  private _userOverrides: CardGridUserOverrides | null = null;
+
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input()
+  set Dashboard(value: MJDashboardEntity | null) {
+    this._dashboard = value;
+    this.parseDashboardConfig();
+    this.recomputeLayout();
+  }
+  get Dashboard(): MJDashboardEntity | null {
+    return this._dashboard;
+  }
+  @Input()
+  set UserRoleIds(value: string[]) {
+    this._userRoleIds = value ?? [];
+    this.recomputeLayout();
+  }
+  get UserRoleIds(): string[] {
+    return this._userRoleIds;
+  }
+  @Input()
+  set UserOverrides(value: CardGridUserOverrides | null) {
+    this._userOverrides = value;
+    this.recomputeLayout();
+  }
+  get UserOverrides(): CardGridUserOverrides | null {
+    return this._userOverrides;
+  }
+  @Input() WidgetSurface: WidgetSurface = 'home';
+  @Input() EditingLayerScope: 'user' | 'global' | 'role' = 'user';
+  @Input() IsEditing = false;
+  @Input() CanEdit = false;
+  @Input() ShowToolbar = false;
+  @Input() ShowBreadcrumb = false;
+  @Input() ShowEditButton = false;
+  @Input() HideFloatingBarOnMobile = false;
+  @Input() ShowCardGridPropertiesButton = false;
+  @Output() DashboardSaved = new EventEmitter<MJDashboardEntity>();
+  @Output() NavigationRequested = new EventEmitter<DashboardNavRequestEvent>();
+  @Output() PanelInteraction = new EventEmitter<PanelInteractionEvent>();
+  @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
+  @Output() CardGridPropertiesRequested = new EventEmitter<void>();
+  @Output() CardGridDoneCustomizing = new EventEmitter<void>();
+
+  public ResolvedLayout: ResolvedCardGridLayout | null = null;
+  public ResetCount = 0;
+  public HasUnsavedChanges = false;
+  public LastSaveError: string | null = null;
+  public Config: DashboardConfig | null = null;
+
+  public readonly save = vi.fn(async (): Promise<boolean> => {
+    if (this._dashboard && this.Config) {
+      this._dashboard.UIConfigDetails = JSON.stringify(this.Config);
+    }
+    this.HasUnsavedChanges = false;
+    if (this._dashboard) {
+      this.DashboardSaved.emit(this._dashboard);
+    }
+    return true;
+  });
+  public readonly ReloadFromSaved = vi.fn(async (dashboard: MJDashboardEntity | null = this._dashboard): Promise<void> => {
+    this._dashboard = dashboard;
+    this.HasUnsavedChanges = false;
+    this.parseDashboardConfig();
+    this.recomputeLayout();
+  });
+  public readonly AddPanel = vi.fn(async (): Promise<string | null> => {
+    this.HasUnsavedChanges = true;
+    return 'added-panel-1';
+  });
+  public readonly UpdatePanelConfig = vi.fn(async (): Promise<void> => {
+    this.HasUnsavedChanges = true;
+  });
+  public readonly ConfirmRemovePanel = vi.fn((): void => {
+    this.HasUnsavedChanges = true;
+  });
+  public readonly SetPropertiesAndWires = vi.fn(async (): Promise<void> => {
+    this.HasUnsavedChanges = true;
+  });
+  public getConfig(): DashboardConfig | null {
+    return this.Config;
+  }
+  public GetDashboardProperties() {
+    return this.Config?.Properties ?? [];
+  }
+  public GetWires() {
+    return this.Config?.Wires ?? [];
+  }
+  public GetAllPanels(): DashboardPanel[] {
+    return [];
+  }
+  public GetPanel(_panelId: string): DashboardPanel | null {
+    return null;
+  }
+  public GetPartTypes(): MJDashboardPartTypeEntity[] {
+    return [];
+  }
+
+  public async ResetToDefault(): Promise<null> {
+    this.ResetCount++;
+    this._userOverrides = { placements: {} };
+    this.recomputeLayout();
+    return null;
+  }
+
+  private parseDashboardConfig(): void {
+    if (!this._dashboard?.UIConfigDetails) {
+      this.Config = null;
+      return;
+    }
+    try {
+      this.Config = JSON.parse(this._dashboard.UIConfigDetails) as DashboardConfig;
+    } catch {
+      this.Config = null;
+    }
+  }
+
+  private recomputeLayout(): void {
+    if (!this.Config) {
+      this.ResolvedLayout = null;
+      return;
+    }
+    this.ResolvedLayout = ResolveLayeredCardGridLayout(this.Config.cardGrid, {
+      userRoleIds: this._userRoleIds,
+      userOverrides: this._userOverrides,
+      surface: this.WidgetSurface,
+    });
   }
 }
 
@@ -322,6 +493,7 @@ function stubDashboardEngine(lib: HomeLibrary) {
       }),
     ),
     DashboardCategories: [] as MJDashboardCategoryEntity[],
+    DashboardUserStates: [] as MJDashboardUserStateEntity[],
     IsPermissionConstrained: false,
     get Dashboards(): MJDashboardEntity[] {
       return lib.dashboards;
@@ -351,9 +523,20 @@ function stubUserInfo(recentIds: string[], settings: Record<string, string> = {}
     UserFavorites: [] as MJUserFavoriteEntity[],
     UserNotifications: [] as MJUserNotificationEntity[],
     UserNotificationsIfPermitted: [] as MJUserNotificationEntity[],
+    Config: vi.fn(async () => undefined),
     GetSetting: (key: string): string | undefined => settings[key],
-    SetSetting: vi.fn(async (_key: string, _value: string) => true),
-    SetSettingDebounced: vi.fn((_key: string, _value: string) => undefined),
+    SetSetting: vi.fn(async (key: string, value: string) => {
+      settings[key] = value;
+      return true;
+    }),
+    SetSettingDebounced: vi.fn((key: string, value: string) => {
+      settings[key] = value;
+    }),
+    DeleteSetting: vi.fn(async (key: string) => {
+      delete settings[key];
+      return true;
+    }),
+    FlushPendingSettings: vi.fn(async () => undefined),
     CheckUserApplicationAccess: (_appId: string): UserApplicationAccessStatus => 'not_installed',
     GetRecentRecordsForEntity: vi.fn((entityId: string, _maxItems?: number) => (entityId === DASHBOARDS_ENTITY_ID ? logs : [])),
     ReloadRecordLogs: (ids: string[]) => {
@@ -516,8 +699,8 @@ function realEditorModule(viewers: ViewerDouble[]): EditorModuleParts {
   };
   const favorites = { IsFavorite: (_dashboardId: string): boolean => false, Toggle: vi.fn(async (_dashboardId: string) => true), Changed$: new Subject<void>() };
   return {
-    imports: [MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent],
-    declarations: [DashboardEditorComponent, DashboardPartDialogComponent],
+    imports: [MJStatBadgeComponent],
+    declarations: [DashboardEditorComponent],
     providers: [
       { provide: DashboardViewerFactory, useValue: { Create: create } },
       { provide: DashboardFavoritesService, useValue: favorites },
@@ -622,6 +805,12 @@ describe('HomeDashboardComponent (DOM)', () => {
     confirm?: ReturnType<typeof fakeConfirm>;
     /** Renders the real dashboard editor, with a viewer double for each dashboard it loads, in place of the editor double. */
     realEditor?: boolean;
+    /** Controls Core Home layered Card Grid mode via UseCardGridLayout input (`null` leaves the input unset to test default behavior). */
+    useCardGridLayout?: boolean | null;
+    /** Optional layered Card Grid layout config passed via CardGridLayoutConfig input. */
+    cardGridLayoutConfig?: CardGridLayoutConfig | null;
+    /** Optional explicit role IDs passed via CardGridUserRoleIds input. */
+    cardGridUserRoleIds?: string[] | null;
   }
 
   /** Makes the AutoInstallDashboardsApp mock return `autoInstall`, or run the real helper. */
@@ -649,6 +838,9 @@ describe('HomeDashboardComponent (DOM)', () => {
     currentUser = {},
     confirm = fakeConfirm(),
     realEditor = false,
+    useCardGridLayout = false,
+    cardGridLayoutConfig = null,
+    cardGridUserRoleIds = null,
   }: HomeOptions = {}) {
     const provider = installProvider({
       currentUser,
@@ -661,8 +853,23 @@ describe('HomeDashboardComponent (DOM)', () => {
             } as unknown as EntityInfo)
           : undefined,
     });
-    // Home asks for the record names of its favorites. This provider finds none.
-    Object.assign(provider, { GetEntityRecordNames: vi.fn(async (_inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> => []) });
+    // Home asks for the record names of its favorites, and saves Card Grid overrides via MJ: Dashboard User States.
+    const defaultGetEntityObject = vi.fn(async <T>(entityName: string): Promise<T> => {
+      if (entityName === DASHBOARD_USER_STATES_ENTITY_NAME) {
+        return {
+          ID: `home-user-state-${engine.DashboardUserStates.length + 1}`,
+          DashboardID: '',
+          UserID: '',
+          UserState: null as string | null,
+          Save: vi.fn(async () => true),
+        } as unknown as T;
+      }
+      throw new Error(`Unexpected entity requested in Home DOM test: ${entityName}`);
+    });
+    Object.assign(provider, {
+      GetEntityRecordNames: vi.fn(async (_inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> => []),
+      GetEntityObject: defaultGetEntityObject,
+    });
     const engine = stubDashboardEngine(lib);
     if (cacheFails) {
       engine.Config.mockRejectedValue(new Error('network down'));
@@ -685,16 +892,33 @@ describe('HomeDashboardComponent (DOM)', () => {
         MJAccordionModule,
         MJButtonDirective,
         MJClickableDirective,
+        MJPageLayoutComponent,
+        MJPageHeaderComponent,
+        MJPageBodyComponent,
         MJPageSearchComponent,
+        MJDialogComponent,
+        MJDialogActionsComponent,
+        MJSurfaceComponent,
+        MJStatTileComponent,
+        MJBadgeComponent,
         StubLoadingComponent,
         StubEmptyStateComponent,
         ActionPinConfigDialogStub,
         ActionPinRunnerDialogStub,
         UserAppConfigStub,
+        HomeDashboardViewerStub,
+        DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
       ],
-      declarations: [HomeDashboardComponent, HomeDashboardSwitcherComponent, ...editorParts.declarations],
+      declarations: [
+        HomeDashboardComponent,
+        HomeDashboardSwitcherComponent,
+        DashboardPartDialogComponent,
+        DashboardPropertiesDialogComponent,
+        PropertyDefaultEditorComponent,
+        ...editorParts.declarations,
+      ],
       providers: [
         { provide: ApplicationManager, useValue: appManager },
         { provide: RecentAccessService, useValue: recentAccess },
@@ -707,6 +931,18 @@ describe('HomeDashboardComponent (DOM)', () => {
         instance.Data = new ResourceData({
           Configuration: { tabId: TAB_ID, resourceType: 'Custom', driverClass: 'HomeDashboard', navItemName: 'Home', queryParams },
         });
+        if (useCardGridLayout === true) {
+          instance.UseCardGridLayout = true;
+        } else if (useCardGridLayout === false && !cardGridLayoutConfig && !('HomeApp.CardGridEnabled' in settings)) {
+          // Existing classic-Overview specs expect the legacy static overview unless they opt into Card Grid or pass `useCardGridLayout: null`.
+          instance.UseCardGridLayout = false;
+        }
+        if (cardGridLayoutConfig) {
+          instance.CardGridLayoutConfig = cardGridLayoutConfig;
+        }
+        if (cardGridUserRoleIds) {
+          instance.CardGridUserRoleIds = cardGridUserRoleIds;
+        }
       },
     });
     await settle();
@@ -837,7 +1073,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       const tools = navigation.SetAgentClientTools.mock.calls.at(-1)?.[1] ?? [];
       expect(tools.map(t => t.Name)).toEqual([
         'OpenApp', 'OpenPin', 'SearchPins', 'OpenRecent', 'SearchAddPinPanel', 'ClearAddPinPanelSearch',
-        'OpenAddPinPanel', 'CloseAddPinPanel', 'ToggleSidebar', 'TogglePinEditMode', 'SwitchHomeDashboard',
+        'OpenAddPinPanel', 'CloseAddPinPanel', 'TogglePinEditMode', 'SwitchHomeDashboard',
       ]);
     });
   });
@@ -965,12 +1201,6 @@ describe('HomeDashboardComponent (DOM)', () => {
     return appNames;
   }
 
-  /** Opens the Quick Access panel: notifications, favorites and recents. */
-  function openQuickAccess(fixture: Fixture): void {
-    Click(fixture, '.sidebar-fab-toggle');
-    fixture.detectChanges();
-  }
-
   describe('Pins', () => {
     it('opens a dashboard pin inside Home, also after the Add Pin panel finds Data Explorer', async () => {
       const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], apps: [DATA_EXPLORER_APP] });
@@ -1077,65 +1307,14 @@ describe('HomeDashboardComponent (DOM)', () => {
     });
   });
 
-  describe('Quick Access', () => {
-    it('opens a dashboard favorite without forcing a new tab, with or without the MJ: prefix', async () => {
-      const { fixture, navigation } = await renderHome({
-        userFavorites: [favoriteOf(1, 'MJ: Dashboards', REVENUE.ID), favoriteOf(2, 'Dashboards', QUOTA.ID)],
+  describe('Quiet Home (Quick Access retired)', () => {
+    it('does not render the retired Quick Access FAB or sidebar even when favorites, recents, and unread notifications exist', async () => {
+      const { fixture } = await renderHome({
+        userFavorites: [favoriteOf(1, 'MJ: Dashboards', REVENUE.ID)],
+        recents: [recentOpen(REVENUE, 'Revenue')],
       });
-      openQuickAccess(fixture);
-      const items = QueryAll(fixture, '[data-testid="favorite-item"]') as HTMLElement[];
-      expect(items).toHaveLength(2);
-
-      items[0].click();
-      expect(navigation.OpenDashboard).toHaveBeenLastCalledWith(REVENUE.ID, 'Dashboard');
-      items[1].click();
-      expect(navigation.OpenDashboard).toHaveBeenLastCalledWith(QUOTA.ID, 'Dashboard');
-      expect(navigation.OpenDashboard).toHaveBeenCalledTimes(2);
-      expect(navigation.OpenEntityRecord).not.toHaveBeenCalled();
-    });
-
-    it('opens a view favorite as a view, with or without the MJ: prefix', async () => {
-      const VIEW_ID = 'V0000000-0000-4000-8000-000000000001';
-      const LEGACY_VIEW_ID = 'V0000000-0000-4000-8000-000000000002';
-      const { fixture, navigation } = await renderHome({
-        userFavorites: [favoriteOf(4, 'MJ: User Views', VIEW_ID), favoriteOf(5, 'User Views', LEGACY_VIEW_ID)],
-      });
-      openQuickAccess(fixture);
-      const items = QueryAll(fixture, '[data-testid="favorite-item"]') as HTMLElement[];
-      expect(items).toHaveLength(2);
-
-      items[0].click();
-      expect(navigation.OpenView).toHaveBeenLastCalledWith(VIEW_ID, 'View');
-      items[1].click();
-      expect(navigation.OpenView).toHaveBeenLastCalledWith(LEGACY_VIEW_ID, 'View');
-      expect(navigation.OpenView).toHaveBeenCalledTimes(2);
-      expect(navigation.OpenEntityRecord).not.toHaveBeenCalled();
-    });
-
-    it('opens other favorites as before', async () => {
-      const { fixture, navigation } = await renderHome({ userFavorites: [favoriteOf(3, 'MJ: Users', 'ID|U-1')] });
-      openQuickAccess(fixture);
-
-      Click(fixture, '[data-testid="favorite-item"]');
-
-      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
-      expect(navigation.OpenEntityRecord).toHaveBeenCalledTimes(1);
-      const [entityName, key] = navigation.OpenEntityRecord.mock.calls[0];
-      expect(entityName).toBe('MJ: Users');
-      expect(key.ToURLSegment()).toBe('ID|U-1');
-    });
-
-    it('opens a recent dashboard without forcing a new tab', async () => {
-      const { fixture, navigation } = await renderHome({ recents: [recentOpen(REVENUE, 'Revenue'), recentOpen(QUOTA)] });
-      openQuickAccess(fixture);
-      const items = QueryAll(fixture, '[data-testid="recent-item"]') as HTMLElement[];
-      expect(items).toHaveLength(2);
-
-      items[0].click();
-      expect(navigation.OpenDashboard).toHaveBeenLastCalledWith(REVENUE.ID, 'Revenue');
-      items[1].click();
-      expect(navigation.OpenDashboard).toHaveBeenLastCalledWith(QUOTA.ID, 'Dashboard');
-      expect(navigation.OpenDashboard).toHaveBeenCalledTimes(2);
+      expect(Query(fixture, '.sidebar-fab-toggle')).toBeNull();
+      expect(Query(fixture, '.quick-access-sidebar')).toBeNull();
     });
   });
 
@@ -1842,31 +2021,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(shown.StartInEditMode).toBe(false);
     });
 
-    it('hides Quick Access while a dashboard shows, and closes an open Quick Access panel', async () => {
-      const { fixture } = await renderHome({ pins: [REVENUE_PIN], recents: [recentOpen(QUOTA, 'Quota')] });
-      openQuickAccess(fixture);
-      expect(Query(fixture, '.home-dashboard.sidebar-open .quick-access-sidebar')).not.toBeNull();
-
-      Click(fixture, '.pin-card');
-      await settleAndRender(fixture);
-      expect(editor(fixture)?.Id).toBe(REVENUE.ID);
-      expect(Query(fixture, '.home-dashboard.sidebar-open')).toBeNull();
-      expect(Query(fixture, '.quick-access-sidebar')).toBeNull();
-      expect(Query(fixture, '.sidebar-fab-toggle')).toBeNull();
-
-      // A sidebar toggle (the agent has one) does not make room for a sidebar the dashboard view does not show
-      fixture.componentInstance.ToggleSidebar();
-      renderFully(fixture);
-      expect(fixture.componentInstance.SidebarOpen).toBe(true);
-      expect(Query(fixture, '.home-dashboard.sidebar-open')).toBeNull();
-      expect(Query(fixture, '.quick-access-sidebar')).toBeNull();
-      fixture.componentInstance.ToggleSidebar();
-
-      Click(fixture, CRUMB_HOME);
-      await settleAndRender(fixture);
-      expect(Query(fixture, '.sidebar-fab-toggle')).not.toBeNull();
-    });
-
     it('Open in Dashboards opens the dashboard in the Dashboards app', async () => {
       const { fixture, navigation, userInfo } = await renderHome({ apps: [DASHBOARDS_APP], pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID } });
       userInfo.CheckUserApplicationAccess = (_appId: string): UserApplicationAccessStatus => 'installed_active';
@@ -2475,40 +2629,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(lastContext(navigation)).toMatchObject({ EditMode: false });
     });
 
-    it('ToggleSidebar opens and closes Quick Access, and the next render shows it', async () => {
-      const { fixture, navigation } = await renderHome({ recents: [recentOpen(QUOTA, 'Quota')] });
-      const tool = agentTool(navigation, 'ToggleSidebar');
-      expect(Query(fixture, '.home-dashboard.sidebar-open')).toBeNull();
-      expect(Query(fixture, '.sidebar-fab-toggle')).not.toBeNull();
-
-      expect(await tool.Handler({})).toEqual({ Success: true, Data: { SidebarOpen: true } });
-      // A plain render: Home is OnPush, so it shows the change only when the tool marked Home for check
-      fixture.detectChanges();
-      expect(Query(fixture, '.home-dashboard.sidebar-open .quick-access-sidebar')).not.toBeNull();
-      expect(Query(fixture, '.sidebar-fab-toggle')).toBeNull();
-      expect(lastContext(navigation)).toMatchObject({ SidebarOpen: true });
-
-      expect(await tool.Handler({})).toEqual({ Success: true, Data: { SidebarOpen: false } });
-      fixture.detectChanges();
-      expect(Query(fixture, '.home-dashboard.sidebar-open')).toBeNull();
-      expect(Query(fixture, '.sidebar-fab-toggle')).not.toBeNull();
-      expect(lastContext(navigation)).toMatchObject({ SidebarOpen: false });
-    });
-
-    it('ToggleSidebar refuses while a dashboard shows, where Quick Access does not show, and opens nothing', async () => {
-      const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], recents: [recentOpen(QUOTA, 'Quota')], queryParams: { dashboard: REVENUE.ID } });
-      const tool = agentTool(navigation, 'ToggleSidebar');
-      expect(tool.Description).toContain('Home overview only');
-
-      expect(await tool.Handler({})).toEqual({
-        Success: false,
-        ErrorMessage: 'Quick Access shows on the Home overview only. Use SwitchHomeDashboard with "Home" first.',
-      });
-      renderFully(fixture);
-      expect(fixture.componentInstance.SidebarOpen).toBe(false);
-      expect(lastContext(navigation)).toMatchObject({ SidebarOpen: false });
-    });
-
     it('TogglePinEditMode refuses while a dashboard shows, where the pins do not show, and saves nothing', async () => {
       const { fixture, navigation, userInfo } = await renderHome({ pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID }, settings: { [PINNED_COLLAPSED]: 'true' } });
       const tool = agentTool(navigation, 'TogglePinEditMode');
@@ -2925,6 +3045,840 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(pins.RemovePin).toHaveBeenCalledExactlyOnceWith(REVENUE_PIN.Id);
       expect(confirm.Confirm).not.toHaveBeenCalled();
       expect(Query(fixture, '.pin-context-menu')).toBeNull();
+    });
+  });
+
+  describe('Core Home layered Card Grid mode (DOM)', () => {
+    const ROLE_EXEC = 'AAAAAAAA-0000-4000-8000-000000000001';
+    const ROLE_STANDARD = 'BBBBBBBB-0000-4000-8000-000000000002';
+
+    const roleLayeredConfig: CardGridLayoutConfig = {
+      columns: 12,
+      gapPx: 16,
+      surface: 'home',
+      globalLayout: {
+        placements: [
+          {
+            placementId: 'global-qa',
+            title: 'Global Quick Access',
+            widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+            colSpan: 12,
+            rowSpan: 2,
+            order: 1,
+          },
+        ],
+      },
+      roleLayouts: [
+        {
+          roleId: ROLE_STANDARD,
+          roleName: 'Standard',
+          priority: 10,
+          placements: [
+            {
+              placementId: 'standard-pins',
+              title: 'Standard Pins',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              colSpan: 12,
+              rowSpan: 2,
+              order: 1,
+            },
+          ],
+        },
+        {
+          roleId: ROLE_EXEC,
+          roleName: 'Executive',
+          priority: 100,
+          placements: [
+            {
+              placementId: 'exec-pins-locked',
+              title: 'Executive Pins',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              colSpan: 6,
+              rowSpan: 2,
+              order: 1,
+              locked: true,
+            },
+            {
+              placementId: 'exec-qa',
+              title: 'Executive Apps',
+              widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+              colSpan: 6,
+              rowSpan: 2,
+              order: 2,
+            },
+            {
+              placementId: 'exec-notifs',
+              title: 'Executive Alerts',
+              widgetRef: { compiledWidgetClassName: 'HomeNotificationsSummaryWidget' },
+              colSpan: 12,
+              rowSpan: 1,
+              order: 3,
+            },
+          ],
+        },
+      ],
+    };
+
+    it('enables layered Card Grid mode by default when neither UseCardGridLayout nor HomeApp.CardGridEnabled is set', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: null,
+      });
+
+      expect(fixture.componentInstance.IsCardGridActive).toBe(true);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+    });
+
+    it('falls back to classic Overview when HomeApp.CardGridEnabled is explicitly false and toggles cleanly', async () => {
+      const { fixture, userInfo } = await renderHome({
+        useCardGridLayout: null,
+        settings: { 'HomeApp.CardGridEnabled': 'false' },
+      });
+
+      expect(fixture.componentInstance.IsCardGridActive).toBe(false);
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(Query(fixture, '.home-overview')).not.toBeNull();
+
+      fixture.componentInstance.ToggleCardGridMode();
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.IsCardGridActive).toBe(true);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.CardGridEnabled', 'true', expect.anything());
+
+      fixture.componentInstance.ToggleCardGridMode();
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.IsCardGridActive).toBe(false);
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.CardGridEnabled', 'false', expect.anything());
+    });
+
+    it('renders classic Quiet Home overview wrapper and <mj-dashboard-viewer> with compiled Angular default widgets when HomeApp.CardGridEnabled is true', async () => {
+      const { fixture } = await renderHome({
+        settings: { 'HomeApp.CardGridEnabled': 'true' },
+      });
+
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+      expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
+      expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
+    });
+
+    it('selects single highest-priority Role base layout without merging roles and enforces locked placements', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleLayeredConfig,
+        cardGridUserRoleIds: [ROLE_STANDARD, ROLE_EXEC.toLowerCase()],
+      });
+
+      expect(Query(fixture, '.card-grid-container')?.getAttribute('data-winning-scope')).toBe('role');
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-qa',
+        'exec-notifs',
+      ]);
+      expect(items.some(el => el.getAttribute('data-placement-id') === 'standard-pins')).toBe(false);
+    });
+
+    it('keeps View Mode quiet with a subtle Customize badge, persists overrides & versions in MJ: Dashboard User States, and Confirm Reset auto-snapshots + cleans up', async () => {
+      const { fixture, userInfo, engine } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleLayeredConfig,
+        cardGridUserRoleIds: [ROLE_EXEC],
+        settings: {
+          'InteractiveComponents_UserState_Root/dashboard-widget-placement/home-core-card-grid/exec-qa': '{"showRecents":false}',
+        },
+      });
+
+      // Quiet View Mode: no layer bar, no customize dot yet, single quiet gear icon
+      expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
+      expect(Query(fixture, '.gear-active-dot')).toBeNull();
+
+      // Enter Customize mode via gear menu -> layer bar reveals Role base + Your Layer
+      Click(fixture, '.home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-customize');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-overview--customizing')).not.toBeNull();
+      expect(Query(fixture, '.customize-add-widget-btn')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-layer-bar')).not.toBeNull();
+
+      // Locked placement stays protected
+      const lockedPlacement = fixture.componentInstance.CustomizableCardGridPlacements.find(
+        p => p.PlacementId === 'exec-pins-locked',
+      );
+      expect(lockedPlacement?.Locked).toBe(true);
+
+      // Resize exec-qa to Full (12 cols) and move exec-notifs up -> persists to MJ: Dashboard User States
+      fixture.componentInstance.ResizeCardGridPlacement('exec-qa', 12);
+      fixture.componentInstance.MoveCardGridPlacement('exec-notifs', 'up');
+      await settleAndRender(fixture);
+
+      expect(engine.DashboardUserStates).toHaveLength(1);
+      const savedState = ParseCardGridUserStateJson(engine.DashboardUserStates[0].UserState);
+      expect(savedState.overlay.placements['exec-qa']?.colSpan).toBe(12);
+      expect(Query(fixture, '.layer-reset-btn')).not.toBeNull();
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-notifs',
+        'exec-qa',
+      ]);
+
+      // Exit Customize -> Quiet View Mode shows subtle dot + override count pill on gear button
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
+      expect(Query(fixture, '.gear-active-dot')).not.toBeNull();
+      expect(Query(fixture, '.gear-count-pill')?.textContent?.trim()).toBe('2');
+
+      // Re-enter Customize via gear menu -> Reset opens Confirm Reset dialog (checked-by-default snapshot)
+      Click(fixture, '.home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-customize');
+      fixture.detectChanges();
+      Click(fixture, '.layer-reset-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, 'mj-dashboard-layer-bar .mj-dialog-container[role="alertdialog"]')).not.toBeNull();
+
+      // Confirm reset -> restores base order, saves auto-snapshot, deletes placement state
+      Click(fixture, '.layer-reset-confirm-btn');
+      await settleAndRender(fixture);
+
+      expect(userInfo.DeleteSetting).toHaveBeenCalledWith(
+        'InteractiveComponents_UserState_Root/dashboard-widget-placement/home-core-card-grid/exec-qa',
+      );
+      expect(fixture.componentInstance.HomeSavedVersions).toHaveLength(1);
+      expect(fixture.componentInstance.HomeSavedVersions[0].autoSaved).toBe(true);
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-qa',
+        'exec-notifs',
+      ]);
+
+      // Restore the auto-saved snapshot via Versions popover
+      Click(fixture, '.layer-versions-btn');
+      fixture.detectChanges();
+      const autoVerId = fixture.componentInstance.HomeSavedVersions[0].id;
+      Click(fixture, `.version-row[data-version-id="${autoVerId}"] .version-restore-btn`);
+      await settleAndRender(fixture);
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'exec-pins-locked',
+        'exec-notifs',
+        'exec-qa',
+      ]);
+    });
+
+    it('falls back cleanly to compiled Angular defaults when Gate G11 validation fails', async () => {
+      const invalidConfig: CardGridLayoutConfig = {
+        columns: 12,
+        globalLayout: {
+          placements: [
+            {
+              placementId: 'broken-widget',
+              widgetRef: { compiledWidgetClassName: 'DoesNotExistWidget' },
+              colSpan: 6,
+              rowSpan: 1,
+              order: 1,
+            },
+          ],
+        },
+      };
+
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: invalidConfig,
+      });
+
+      expect(fixture.componentInstance.HomeCardGridUsedFallback).toBe(true);
+      expect(Query(fixture, '.home-card-grid-pill--fallback')).not.toBeNull();
+      expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+    });
+
+    it('preserves ?dashboard= switching in-place inside Home from Card Grid mode', async () => {
+      const { fixture, navigation } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN],
+      });
+
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+
+      await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
+      await settleAndRender(fixture);
+
+      // Stays right inside Home (no <mj-dashboard-editor> swap!), swapping the viewer's Dashboard in-place
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+
+      await fixture.componentInstance.GoHome();
+      await settleAndRender(fixture);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
+      expect(fixture.componentInstance.CurrentDashboardId).toBeNull();
+    });
+
+    it('renders the compact Layer Status bar in Customize mode showing Base (Org Default vs Role), customization count, and Reset', async () => {
+      const roleConfig: CardGridLayoutConfig = {
+        columns: 12,
+        gapPx: 16,
+        surface: 'home',
+        globalLayout: {
+          placements: [
+            {
+              placementId: 'home-pinned-shortcuts',
+              widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+              title: 'Pinned',
+              colSpan: 12,
+              rowSpan: 1,
+              order: 1,
+            },
+          ],
+        },
+        roleLayouts: [
+          {
+            roleId: 'role-exec',
+            roleName: 'Executives',
+            priority: 100,
+            placements: [
+              {
+                placementId: 'exec-pins',
+                widgetRef: { compiledWidgetClassName: 'HomePinnedShortcutsWidget' },
+                title: 'Executive Pins',
+                colSpan: 12,
+                rowSpan: 1,
+                order: 1,
+                locked: false,
+              },
+              {
+                placementId: 'exec-qa',
+                widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+                title: 'Quick Access',
+                colSpan: 12,
+                rowSpan: 1,
+                order: 2,
+                locked: false,
+              },
+            ],
+          },
+        ],
+      };
+
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        cardGridLayoutConfig: roleConfig,
+        cardGridUserRoleIds: ['role-exec'],
+      });
+
+      // Quiet View Mode keeps the Layer Status bar hidden until Customize is active
+      expect(Query(fixture, '.home-card-grid-layer-bar')).toBeNull();
+
+      // Enter Customize mode via gear menu -> reveals Base: Role — Executives + Your Layer: Unmodified
+      Click(fixture, '.home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-customize');
+      fixture.detectChanges();
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--base')).toBe('Base: Role — Executives');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: Unmodified');
+
+      // 2D resize (colSpan + rowSpan) one placement -> persists both & shows +1 customization + Reset button
+      fixture.componentInstance.OnCardGridPlacementResized({ placementId: 'exec-qa', colSpan: 6, rowSpan: 3 });
+      await settleAndRender(fixture);
+
+      expect(fixture.componentInstance.HomeCardGridOverrides.placements['exec-qa']?.colSpan).toBe(6);
+      expect(fixture.componentInstance.HomeCardGridOverrides.placements['exec-qa']?.rowSpan).toBe(3);
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: +1 customization');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-reset-btn')).toContain('Reset');
+
+      // Clicking Reset opens Confirm Reset dialog; confirming clears personal override cleanly
+      Click(fixture, '.home-card-grid-layer-bar .layer-reset-btn');
+      fixture.detectChanges();
+      Click(fixture, '.layer-reset-confirm-btn');
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.HasCardGridUserOverrides).toBe(false);
+    });
+
+    it('renders single icon-only gear menu button in View Mode, primary Done button in Customize Mode, and toggles Standard vs Full Width live with Reset support', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+      });
+
+      // View Mode: upper-right control is a single quiet icon-only fa-gear button (no "Dashboards" pill or "Customize" text)
+      const gearBtn = Query(fixture, '.home-gear-btn') as HTMLButtonElement;
+      expect(gearBtn).not.toBeNull();
+      expect(Query(fixture, '.home-header-controls .switcher-button')).toBeNull();
+      expect(gearBtn.querySelector('.fa-gear')).not.toBeNull();
+      expect(gearBtn.textContent?.trim()).toBe('');
+      expect(gearBtn.getAttribute('aria-label')).toContain('Customize Home');
+      expect(gearBtn.getAttribute('title')).toContain('Customize Home');
+
+      // Standard width by default
+      const overview = Query(fixture, '.home-overview--card-grid') as HTMLElement;
+      expect(overview.getAttribute('data-layout-width')).toBe('standard');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(false);
+
+      // Enter Customize Mode via gear menu -> primary Done button + Standard | Full Width toggle visible in Layer Bar
+      Click(fixture, '.home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-customize');
+      fixture.detectChanges();
+      const doneBtn = Query(fixture, '.home-card-grid-customize-btn') as HTMLButtonElement;
+      expect(doneBtn).not.toBeNull();
+      expect(doneBtn.textContent?.trim()).toContain('Done');
+      expect(doneBtn.querySelector('.fa-check')).not.toBeNull();
+
+      const standardBtn = Query(fixture, '.layer-width-btn[data-layout-width="standard"]') as HTMLButtonElement;
+      const fullBtn = Query(fixture, '.layer-width-btn[data-layout-width="full"]') as HTMLButtonElement;
+      expect(standardBtn).not.toBeNull();
+      expect(fullBtn).not.toBeNull();
+      expect(standardBtn.getAttribute('aria-checked')).toBe('true');
+      expect(fullBtn.getAttribute('aria-checked')).toBe('false');
+
+      // Click Full Width -> container updates live instantaneously and marks personal width customization
+      Click(fixture, '.layer-width-btn[data-layout-width="full"]');
+      await settleAndRender(fixture);
+
+      expect(fixture.componentInstance.HomeEffectiveLayoutWidth).toBe('full');
+      expect(fixture.componentInstance.HomeCardGridOverrides.layoutWidth).toBe('full');
+      expect(overview.getAttribute('data-layout-width')).toBe('full');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(true);
+      expect(fullBtn.getAttribute('aria-checked')).toBe('true');
+      expect(Text(fixture, '.home-card-grid-layer-bar .layer-pill--personal')).toBe('Your Layer: +1 customization');
+
+      // Exit Customize Mode -> icon-only gear shows subtle active dot + count pill (still no "Customize" text)
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      const returnedGearBtn = Query(fixture, '.home-gear-btn') as HTMLButtonElement;
+      expect(returnedGearBtn.querySelector('.fa-gear')).not.toBeNull();
+      expect(returnedGearBtn.querySelector('.gear-active-dot')).not.toBeNull();
+      expect(returnedGearBtn.querySelector('.gear-count-pill')?.textContent?.trim()).toBe('1');
+      expect(returnedGearBtn.textContent).not.toContain('Customize');
+      expect(overview.classList.contains('home-overview--full-width')).toBe(true);
+
+      // Re-enter Customize Mode via gear menu and Reset -> restores Standard width
+      Click(fixture, '.home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-customize');
+      fixture.detectChanges();
+      Click(fixture, '.home-card-grid-layer-bar .layer-reset-btn');
+      fixture.detectChanges();
+      Click(fixture, '.layer-reset-confirm-btn');
+      await settleAndRender(fixture);
+
+      expect(fixture.componentInstance.HomeEffectiveLayoutWidth).toBe('standard');
+      expect(fixture.componentInstance.HomeCardGridOverrides.layoutWidth).toBeUndefined();
+      expect(overview.classList.contains('home-overview--full-width')).toBe(false);
+    });
+
+    it('houses Switch Dashboard (pinned + other accessible dashboards) in a submenu under the quiet gear icon and hides it during Customize mode', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      // Quiet View Mode: single gear button only (no standalone Dashboards button in header)
+      const gearBtn = Query(fixture, '.home-header--card-grid .home-header-controls .home-gear-btn') as HTMLButtonElement;
+      expect(gearBtn).not.toBeNull();
+      expect(Query(fixture, '.home-header--card-grid .home-header-controls .switcher-button')).toBeNull();
+      expect(gearBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Opening the gear menu shows Customize Home, Switch Dashboard (3 total accessible Config dashboards), New dashboard, Manage pins
+      gearBtn.click();
+      fixture.detectChanges();
+      expect(Query(fixture, '.gear-menu')).not.toBeNull();
+      expect(Query(fixture, '.gear-submenu')).toBeNull();
+      expect(Text(fixture, '.gear-menu .gear-submenu-count')).toBe('3');
+      expect(texts(fixture, '.gear-menu .switcher-new, .gear-menu .switcher-manage')).toEqual(['New dashboard', 'Manage pins']);
+
+      // Opening Switch Dashboard submenu lists Default Home (current), Pinned (Revenue, Quota), and Other accessible (Ops Health)
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      expect(Query(fixture, '.gear-submenu')).not.toBeNull();
+      expect(Text(fixture, '.gear-submenu .switcher-item.current .tile-title')).toBe('Default Home');
+      expect(texts(fixture, '.gear-submenu .switcher-section-label')).toEqual(['Pinned', 'All Dashboards']);
+      expect(texts(fixture, '.gear-submenu .switcher-dashboard .tile-title')).toEqual(['Revenue', 'Quota']);
+      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health']);
+
+      // Entering Customize mode via gear menu hides the gear menu and reveals Customize controls
+      Click(fixture, '.gear-menu .gear-customize');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-header--card-grid mj-home-dashboard-switcher')).toBeNull();
+      expect(Query(fixture, '.customize-add-widget-btn')).not.toBeNull();
+
+      // Exit Customize mode -> single gear button reappears cleanly
+      Click(fixture, '.home-card-grid-customize-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.home-header--card-grid .home-header-controls .home-gear-btn')).not.toBeNull();
+    });
+
+    it('switches Home canvas in-place across pinned & accessible dashboards, persists HomeApp.ActiveDashboardID, and keeps Home chrome intact', async () => {
+      const { fixture, navigation, recentAccess, userInfo } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      // 1. Open gear menu -> Switch Dashboard submenu and pick pinned Revenue -> swaps canvas IN-PLACE under Home header
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      clickByText(fixture, '.gear-submenu .switcher-dashboard .tile-title', 'Revenue');
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(recentAccess.LogAccess).toHaveBeenCalledWith('MJ: Dashboards', REVENUE.ID, 'dashboard');
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', REVENUE.ID);
+      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .home-gear-btn'));
+
+      // 2. Gear menu now shows Open in Dashboards (and hides Customize Home) and switches to unpinned Ops Health in-place
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      expect(Query(fixture, '.gear-menu .gear-customize')).toBeNull();
+      expect(Query(fixture, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      expect(Text(fixture, '.gear-submenu .switcher-item.current .tile-title')).toBe('Revenue');
+      clickByText(fixture, '.gear-submenu .switcher-other-dashboard .tile-title', 'Ops Health');
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(OPS_HEALTH.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Ops Health');
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', OPS_HEALTH.ID);
+
+      // 3. Pick Default Home -> returns cleanly to Default Home and clears persisted HomeApp.ActiveDashboardID
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      Click(fixture, '.gear-submenu .switcher-home');
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
+      expect(navigation.TabParams()).toEqual({});
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', '');
+      expect(document.activeElement).toBe(Query(fixture, '.home-header-controls .home-gear-btn'));
+    });
+
+    it('restores the persisted HomeApp.ActiveDashboardID automatically when Home opens without a ?dashboard= param', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN],
+        settings: { 'HomeApp.ActiveDashboardID': OPS_HEALTH.ID },
+      });
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(OPS_HEALTH.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Ops Health');
+    });
+
+    it('offers accessible dashboards, New dashboard, and Manage pins directly from Card Grid Home gear menu even with no pinned dashboards', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: true,
+        pins: [],
+      });
+
+      const gearBtn = Query(fixture, '.home-header-controls .home-gear-btn') as HTMLButtonElement;
+      expect(gearBtn).not.toBeNull();
+
+      // Even with 0 pinned dashboards, Switch Dashboard submenu still lists all accessible Config dashboards
+      gearBtn.click();
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      expect(texts(fixture, '.gear-submenu .switcher-other-dashboard .tile-title')).toEqual(['Ops Health', 'Quota', 'Revenue']);
+
+      // New dashboard opens the name dialog
+      Click(fixture, '.gear-menu .switcher-new');
+      await settleAndRender(fixture);
+      expect(nameDialogShows(fixture)).toBe(true);
+
+      Click(fixture, `${NAME_DIALOG} .dn-cancel`);
+      fixture.detectChanges();
+      expect(nameDialogShows(fixture)).toBe(false);
+
+      // Manage pins opens the Add Pin slide-in drawer on Card Grid Home
+      gearBtn.click();
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .switcher-manage');
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.AddPanelOpen).toBe(true);
+      expect(Query(fixture, '.slide-panel')).not.toBeNull();
+    });
+
+    it('switches Home canvas in-place when clicking a pinned Config dashboard in HomePinnedShortcutsWidget, and opens Code dashboards in a tab', async () => {
+      const { fixture, navigation, userInfo } = await renderHome({
+        useCardGridLayout: true,
+        pins: [REVENUE_PIN, QUOTA_PIN],
+      });
+
+      const viewerDebugEl = fixture.debugElement.query(By.directive(HomeDashboardViewerStub));
+      expect(viewerDebugEl).not.toBeNull();
+      const viewerStub = viewerDebugEl.componentInstance as HomeDashboardViewerStub;
+
+      // Config dashboard emitted by HomePinnedShortcutsWidget switches Home in-place and saves as new Home default
+      viewerStub.NavigationRequested.emit({
+        request: { type: 'OpenDashboard', sourcePanelId: 'home-pinned-shortcuts', dashboardId: REVENUE.ID },
+        panel: PANEL,
+      });
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(fixture.componentInstance.DisplayedHomeDashboardEntity?.ID).toBe(REVENUE.ID);
+      expect(Text(fixture, '.home-active-dash-badge')).toBe('Revenue');
+      expect(navigation.TabParams()).toEqual({ dashboard: REVENUE.ID });
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.ActiveDashboardID', REVENUE.ID);
+      expect(navigation.OpenDashboard).not.toHaveBeenCalled();
+
+      // Return to Default Home via gear menu
+      Click(fixture, '.home-header-controls .home-gear-btn');
+      fixture.detectChanges();
+      Click(fixture, '.gear-menu .gear-switch-dashboard');
+      fixture.detectChanges();
+      Click(fixture, '.gear-submenu .switcher-home');
+      await settleAndRender(fixture);
+      expect(Query(fixture, '.home-active-dash-badge')).toBeNull();
+
+      // Code dashboard emitted from Card Grid falls back to opening in a tab
+      const returnedViewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+      returnedViewerStub.NavigationRequested.emit({
+        request: { type: 'OpenDashboard', sourcePanelId: 'home-pinned-shortcuts', dashboardId: CUSTOM_CODE.ID },
+        panel: PANEL,
+      });
+      await settleAndRender(fixture);
+
+      expect(editor(fixture)).toBeNull();
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(navigation.OpenDashboard).toHaveBeenCalledExactlyOnceWith(CUSTOM_CODE.ID, 'Custom Code');
+    });
+
+    describe('in-place Edit Dashboard for selected Home dashboards', () => {
+      it('shows Edit Dashboard in the gear menu for an editable selected dashboard and hides it for a read-only shared dashboard', async () => {
+        const { fixture, engine } = await renderHome({
+          useCardGridLayout: true,
+          pins: [REVENUE_PIN],
+        });
+
+        await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
+        await settleAndRender(fixture);
+
+        // Editable dashboard -> gear menu lists Edit Dashboard right below Switch Dashboard, plus Open in Dashboards
+        engine.CanUserEditDashboard.mockReturnValue(true);
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.gear-menu .gear-edit-dashboard')).not.toBeNull();
+        expect(Query(fixture, '.gear-menu .gear-customize')).toBeNull();
+        expect(Query(fixture, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+        expect(engine.CanUserEditDashboard).toHaveBeenCalledWith(REVENUE.ID, USER_ID);
+
+        // Close gear menu, switch permission to read-only -> hides Edit Dashboard while keeping Open in Dashboards
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        engine.CanUserEditDashboard.mockReturnValue(false);
+        renderFully(fixture);
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, '.gear-menu .gear-edit-dashboard')).toBeNull();
+        expect(Query(fixture, '.gear-menu .gear-open-dashboards')).not.toBeNull();
+      });
+
+      it('enters in-place edit mode on Home without mounting <mj-dashboard-editor>, shows Add Part / Properties / Cancel / Save, and saves cleanly', async () => {
+        const { fixture, notifications, navigation } = await renderHome({
+          useCardGridLayout: true,
+          pins: [REVENUE_PIN],
+        });
+
+        await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
+        await settleAndRender(fixture);
+
+        // Open gear menu and click Edit Dashboard
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        Click(fixture, '.gear-menu .gear-edit-dashboard');
+        fixture.detectChanges();
+
+        // Remains in-place in .home-overview--card-grid without mounting <mj-dashboard-editor>
+        expect(editor(fixture)).toBeNull();
+        expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(true);
+        expect(fixture.componentInstance.IsEditing()).toBe(true);
+        expect(lastContext(navigation)).toMatchObject({ IsEditingDashboard: true });
+
+        const viewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+        expect(viewerStub.IsEditing).toBe(true);
+        expect(viewerStub.EditingLayerScope).toBe('global');
+
+        // Compact header edit controls are rendered and gear menu is hidden
+        expect(Query(fixture, '.home-header-controls .home-gear-btn')).toBeNull();
+        expect(Query(fixture, '.selected-dash-add-part-btn')).not.toBeNull();
+        expect(Query(fixture, '.selected-dash-properties-btn')).not.toBeNull();
+        expect(Query(fixture, '.selected-dash-cancel-btn')).not.toBeNull();
+        expect(Query(fixture, '.selected-dash-save-btn')).not.toBeNull();
+
+        // Clicking + Add Part opens the unified part dialog; Cancel closes it
+        Click(fixture, '.selected-dash-add-part-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, 'mj-dashboard-part-dialog')).not.toBeNull();
+        fixture.componentInstance.CloseHomePartDialogs();
+        fixture.detectChanges();
+        expect(Query(fixture, 'mj-dashboard-part-dialog')).toBeNull();
+
+        // Clicking Properties opens the unified properties dialog
+        Click(fixture, '.selected-dash-properties-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, 'mj-dashboard-properties-dialog')).not.toBeNull();
+        fixture.componentInstance.CloseHomePartDialogs();
+        fixture.detectChanges();
+
+        // Save persists via viewer.save(), shows success notification, and exits edit mode
+        Click(fixture, '.selected-dash-save-btn');
+        await settleAndRender(fixture);
+
+        expect(viewerStub.save).toHaveBeenCalledTimes(1);
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
+        expect(fixture.componentInstance.IsEditing()).toBe(false);
+        expect(viewerStub.IsEditing).toBe(false);
+        expect(Query(fixture, '.home-header-controls .home-gear-btn')).not.toBeNull();
+        expect(notifications.CreateSimpleNotification).toHaveBeenCalledWith('Saved "Revenue"', 'success', 2500);
+      });
+
+      it('cancels clean in-place edits immediately, confirms discard when dirty, and guards GoHome / switcher navigation', async () => {
+        const confirm = fakeConfirm(false);
+        const { fixture } = await renderHome({
+          useCardGridLayout: true,
+          pins: [REVENUE_PIN, QUOTA_PIN],
+          confirm,
+        });
+
+        await fixture.componentInstance.OpenDashboardInHome(REVENUE.ID);
+        await settleAndRender(fixture);
+
+        // 1. Clean Cancel exits immediately without prompting
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        Click(fixture, '.gear-menu .gear-edit-dashboard');
+        fixture.detectChanges();
+
+        const viewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+        Click(fixture, '.selected-dash-cancel-btn');
+        await settleAndRender(fixture);
+
+        expect(confirm.Confirm).not.toHaveBeenCalled();
+        expect(viewerStub.ReloadFromSaved).toHaveBeenCalledTimes(1);
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
+
+        // 2. Re-enter edit mode, mark dirty, and click Cancel -> confirm returns false (Keep editing)
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        Click(fixture, '.gear-menu .gear-edit-dashboard');
+        fixture.detectChanges();
+        viewerStub.HasUnsavedChanges = true;
+
+        Click(fixture, '.selected-dash-cancel-btn');
+        await settleAndRender(fixture);
+
+        expect(confirm.Confirm).toHaveBeenCalledTimes(1);
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(true);
+
+        // 3. Attempting to GoHome while dirty also prompts confirmation and stays when declined
+        const leftWhileDeclined = await fixture.componentInstance.GoHome();
+        await settleAndRender(fixture);
+        expect(leftWhileDeclined).toBe(false);
+        expect(confirm.Confirm).toHaveBeenCalledTimes(2);
+        expect(fixture.componentInstance.CurrentDashboardId).toBe(REVENUE.ID);
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(true);
+
+        // 4. Confirming discard exits edit mode and reloads saved dashboard on viewer
+        confirm.Confirm.mockResolvedValueOnce(true);
+        Click(fixture, '.selected-dash-cancel-btn');
+        await settleAndRender(fixture);
+
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
+        expect(viewerStub.ReloadFromSaved).toHaveBeenCalledTimes(2);
+        expect(viewerStub.HasUnsavedChanges).toBe(false);
+      });
+
+      it('edits a selected Card Grid dashboard draft in-place (resize + save) and writes updated cardGrid config on save', async () => {
+        const cardGridBoard = Object.assign(dashboard(8, 'Executive Grid', USER_ID), {
+          UIConfigDetails: JSON.stringify({
+            layoutMode: 'card-grid',
+            cardGrid: {
+              columns: 12,
+              gapPx: 16,
+              surface: 'dashboard',
+              globalLayout: {
+                placements: [
+                  {
+                    placementId: 'exec-card-1',
+                    title: 'Pipeline',
+                    widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+                    colSpan: 6,
+                    rowSpan: 2,
+                    order: 1,
+                  },
+                ],
+              },
+            },
+          }),
+        });
+        const { fixture } = await renderHome({
+          useCardGridLayout: true,
+          lib: { dashboards: [cardGridBoard, REVENUE], recentIds: [] },
+        });
+
+        await fixture.componentInstance.OpenDashboardInHome(cardGridBoard.ID);
+        await settleAndRender(fixture);
+
+        Click(fixture, '.home-header-controls .home-gear-btn');
+        fixture.detectChanges();
+        Click(fixture, '.gear-menu .gear-edit-dashboard');
+        fixture.detectChanges();
+
+        // Resize card placement in-place -> mutates draft & marks viewer dirty
+        fixture.componentInstance.OnCardGridPlacementResized({ placementId: 'exec-card-1', colSpan: 12, rowSpan: 3 });
+        fixture.detectChanges();
+
+        const viewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+        expect(viewerStub.HasUnsavedChanges).toBe(true);
+        expect(viewerStub.Config?.cardGrid?.globalLayout?.placements[0].colSpan).toBe(12);
+        expect(viewerStub.Config?.cardGrid?.globalLayout?.placements[0].rowSpan).toBe(3);
+
+        // Save persists updated UIConfigDetails and exits edit mode
+        Click(fixture, '.selected-dash-save-btn');
+        await settleAndRender(fixture);
+
+        expect(viewerStub.save).toHaveBeenCalledTimes(1);
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
+        const persisted = JSON.parse(cardGridBoard.UIConfigDetails ?? '{}') as DashboardConfig;
+        expect(persisted.cardGrid?.globalLayout?.placements[0].colSpan).toBe(12);
+        expect(persisted.cardGrid?.globalLayout?.placements[0].rowSpan).toBe(3);
+      });
     });
   });
 });

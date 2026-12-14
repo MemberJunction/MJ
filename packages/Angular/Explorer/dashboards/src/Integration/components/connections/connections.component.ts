@@ -2,7 +2,7 @@ import { ChangeDetectorRef, Component, ElementRef, OnInit, OnDestroy, AfterViewI
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialDialogResult } from '@memberjunction/ng-credentials';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeDropdownComponent } from '@memberjunction/ng-trees';
@@ -75,6 +75,10 @@ const WIZARD_STEPS: WizardStep[] = [
   styleUrls: ['./connections.component.css']
 })
 export class ConnectionsComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.integrations.connections.prefs.v1';
+
+  private pendingIntegrationParam: string | null = null;
+  private pendingDetailSearch = '';
 
   // --- Main view state ---
   Connections: IntegrationSummary[] = [];
@@ -213,6 +217,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     IsCustom: boolean;
   }> = [];
   IsLoadingCreateTablesObjects = false;
+  /**
+   * Why the source objects could not be listed (#3321) — e.g. the connector driver is not registered. Shown in the
+   * panel with a Retry; null when the last load worked. Without it a failure read as "no objects available".
+   */
+  CreateTablesObjectsError: string | null = null;
   CreateTablesSearch = '';
   CreateTablesSchema = '';
   IsCreatingTables = false;
@@ -234,17 +243,60 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ LastIntegrationId?: string; DetailSearchTerm?: string }>(
+      ConnectionsComponent.PREFS_SETTING,
+      {},
+      (obj) => {
+        return {
+          ...(typeof obj['LastIntegrationId'] === 'string' && obj['LastIntegrationId'].length > 0
+            ? { LastIntegrationId: obj['LastIntegrationId'] }
+            : {}),
+          ...(typeof obj['DetailSearchTerm'] === 'string'
+            ? { DetailSearchTerm: obj['DetailSearchTerm'] }
+            : {}),
+        };
+      },
+    );
+    const params = this.GetQueryParams();
+    this.pendingIntegrationParam = params['integration'] || prefs.LastIntegrationId || null;
+    this.pendingDetailSearch = params['q'] ?? prefs.DetailSearchTerm ?? '';
     this.dataService.Provider = this.ProviderToUse;
     this.documentClickHandler = (e: Event) => this.onDocumentClick(e);
     document.addEventListener('click', this.documentClickHandler);
     await this.LoadData();
+    if (this.pendingIntegrationParam) {
+      const target = this.Connections.find((c) => UUIDsEqual(c.Integration.ID, this.pendingIntegrationParam!));
+      if (target) {
+        await this.SelectIntegrationCard(target);
+        if (this.pendingDetailSearch) {
+          this.DetailSearchTerm = this.pendingDetailSearch;
+        }
+      }
+    }
     this.NotifyLoadComplete();
   }
 
   ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(ConnectionsComponent.PREFS_SETTING);
     super.ngOnDestroy();
     if (this.documentClickHandler) {
       document.removeEventListener('click', this.documentClickHandler);
+    }
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const nextIntegration = params['integration'] || null;
+    if (!nextIntegration) {
+      if (this.SelectedSummary) {
+        this.CloseDetailView();
+      }
+      return;
+    }
+    if (!UUIDsEqual(this.SelectedSummary?.Integration.ID, nextIntegration)) {
+      const target = this.Connections.find((c) => UUIDsEqual(c.Integration.ID, nextIntegration));
+      if (target) {
+        void this.SelectIntegrationCard(target);
+      }
     }
   }
 
@@ -792,6 +844,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.DetailSearchTerm = '';
     this.ScheduledJobID = null;
     this.IsDetailLoading = true;
+    WriteUserJsonSettingDebounced(ConnectionsComponent.PREFS_SETTING, {
+      LastIntegrationId: summary.Integration.ID,
+      DetailSearchTerm: this.DetailSearchTerm,
+    });
+    this.UpdateQueryParams({ integration: summary.Integration.ID });
     this.cdr.detectChanges();
 
     try {
@@ -817,6 +874,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.DetailSearchTerm = '';
     this.ScheduledJobID = null;
     this.ShowScheduleSlidePanel = false;
+    WriteUserJsonSettingDebounced(ConnectionsComponent.PREFS_SETTING, {
+      LastIntegrationId: '',
+      DetailSearchTerm: '',
+    });
+    this.UpdateQueryParams({ integration: null, q: null });
     this.cdr.detectChanges();
     this.emitAgentContext();
   }
@@ -1643,9 +1705,15 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     );
   }
 
+  /** Retry button of the Create Tables error state. */
+  async RetryCreateTablesObjects(): Promise<void> {
+    await this.loadCreateTablesObjects();
+  }
+
   private async loadCreateTablesObjects(): Promise<void> {
     if (!this.SelectedSummary) return;
     this.IsLoadingCreateTablesObjects = true;
+    this.CreateTablesObjectsError = null;
     this.cdr.detectChanges();
 
     try {
@@ -1669,10 +1737,12 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       } else {
         console.error('[IntegrationConnections] ListSourceObjects failed:', result.Message);
         this.CreateTablesObjects = [];
+        this.CreateTablesObjectsError = result.Message || 'The connector could not list its source objects.';
       }
     } catch (err) {
       console.error('[IntegrationConnections] Failed to load source objects for Create Tables:', err);
       this.CreateTablesObjects = [];
+      this.CreateTablesObjectsError = err instanceof Error ? err.message : String(err);
     } finally {
       this.IsLoadingCreateTablesObjects = false;
       this.cdr.detectChanges();

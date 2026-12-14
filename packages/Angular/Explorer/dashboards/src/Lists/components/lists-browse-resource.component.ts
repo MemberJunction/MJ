@@ -1,18 +1,31 @@
-import { Component, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
-import { RegisterClass , UUIDsEqual, MJGlobal } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output, ViewEncapsulation, ChangeDetectorRef, OnDestroy, ElementRef, HostListener } from '@angular/core';
+import { RegisterClass , UUIDsEqual, MJGlobal, IndexByUUID } from '@memberjunction/global';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData, MJListCategoryEntity } from '@memberjunction/core-entities';
-import { MJListEntity, MJListEntityExtended, MJListDetailEntity, MJUserFavoriteEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { BaseEntity, BaseEntityEvent, Metadata, RunView } from '@memberjunction/core';
+import { MJListEntity, MJListEntityExtended, MJUserFavoriteEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { BaseEntity, BaseEntityEvent, IMetadataProvider, Metadata, RunView } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { TabService } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ListSharingService, ListSharingSummary, ListShareDialogConfig, ListShareDialogResult } from '@memberjunction/ng-list-management';
+import { ListSharingService, ListSharingSummary, ListShareDialogConfig, ListShareDialogResult, ListRefreshService } from '@memberjunction/ng-list-management';
+import type { ListRefreshSummary } from '@memberjunction/ng-list-management';
 import { CapabilitiesForLevel, type ListCapabilities, type SharePermissionLevel } from '@memberjunction/lists-base';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { validateEnumParam, validateStringParam } from '../../shared/agent-tool-validation';
+import { CreateListsClient, DuplicateListNotice } from '../../shared/lists-client';
 import { buildListBrowseAgentContext, resolveNamedRecord, buildNotFoundError } from '../lists-agent-context';
+import {
+  AttentionMessage,
+  CountRefreshFilters,
+  MatchesRefreshFilter,
+  NeedsAttention,
+  RefreshFilterCounts,
+  RefreshStatusLabel,
+  RefreshStatusTone,
+  SourceLabel,
+  type ListRefreshFilter,
+} from '../lists-refresh-status';
 interface BrowseListItem {
   list: MJListEntity;
   itemCount: number;
@@ -20,6 +33,8 @@ interface BrowseListItem {
   ownerName: string;
   isOwner: boolean;
   sharingInfo?: ListSharingSummary;
+  /** Set for a list linked to a source view or query, once loaded. */
+  refreshSummary?: ListRefreshSummary;
 }
 
 interface CategoryNode {
@@ -35,56 +50,116 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 @Component({
   standalone: false,
   selector: 'mj-lists-browse-resource',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <mj-page-layout>
-      <mj-page-header Title="Lists" Icon="fa-solid fa-list-check">
-        <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2. -->
-        <div meta>
-          <mj-stat-badge
-            [Count]="filteredLists.length"
-            [Total]="allLists.length"
-            Label="lists">
-          </mj-stat-badge>
+    @if (EmbeddedInHub) {
+      <div class="lists-browse-embedded" data-testid="lists-browse-embedded">
+        <mj-page-header-interior Title="All Lists" [Subtitle]="BrowseSubtitle">
+          <div meta>
+            <mj-stat-badge
+              [Count]="filteredLists.length"
+              [Total]="allLists.length"
+              Label="lists">
+            </mj-stat-badge>
+          </div>
+          <div actions>
+            <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New List</span>
+            </button>
+          </div>
+          <div toolbar>
+            <mj-page-search
+              Placeholder="Search lists..."
+              [Value]="searchTerm"
+              (ValueChange)="onSearchChange($event)">
+            </mj-page-search>
+            <mj-filter-popover
+              Label="Filters"
+              Icon="fa-solid fa-filter"
+              [ActiveCount]="TotalActiveFilterCount"
+              [ShowClearAll]="TotalActiveFilterCount > 0"
+              (ClearAllRequested)="clearAllAppliedFilters()">
+              <mj-filter-panel
+                [Fields]="listFilterFields"
+                [Values]="listFilterValues"
+                (ValuesChange)="onFilterValuesChange($event)"
+                (Reset)="resetPopoverFilters()">
+              </mj-filter-panel>
+            </mj-filter-popover>
+            <mj-view-toggle
+              [Options]="listViewOptions"
+              [ActiveKey]="viewMode"
+              (KeyChange)="OnViewModeToggleChange($event)">
+            </mj-view-toggle>
+          </div>
+        </mj-page-header-interior>
+        <div class="lists-browse-embedded__body">
+          <ng-container *ngTemplateOutlet="browseBodyContent"></ng-container>
         </div>
-        <div actions>
-          <!-- Single primary CTA; all filters live behind the Filter button in
-               the control bar below (concise chrome). -->
-          <button mjButton variant="primary" size="sm" (click)="createNewList()">
-            <i class="fa-solid fa-plus"></i> <span class="action-btn-label">New List</span>
-          </button>
-        </div>
-        <div toolbar>
-          <!-- Control bar: search · Filter · view. Owner, Entity and Favorites
-               all live behind the one Filter button; applied filters (including
-               tags) show as removable chips below. On mobile the popover docks
-               as a bottom sheet and the Filter button is icon-only. -->
-          <mj-page-search
-            Placeholder="Search lists..."
-            [Value]="searchTerm"
-            (ValueChange)="onSearchChange($event)">
-          </mj-page-search>
-          <mj-filter-popover
-            Label="Filters"
-            Icon="fa-solid fa-filter"
-            [ActiveCount]="TotalActiveFilterCount"
-            [ShowClearAll]="TotalActiveFilterCount > 0"
-            (ClearAllRequested)="clearAllAppliedFilters()">
-            <mj-filter-panel
-              [Fields]="listFilterFields"
-              [Values]="listFilterValues"
-              (ValuesChange)="onFilterValuesChange($event)"
-              (Reset)="resetPopoverFilters()">
-            </mj-filter-panel>
-          </mj-filter-popover>
-          <mj-view-toggle
-            [Options]="listViewOptions"
-            [ActiveKey]="viewMode"
-            (KeyChange)="setViewMode($any($event))">
-          </mj-view-toggle>
-        </div>
-      </mj-page-header>
+        <ng-container *ngTemplateOutlet="browseModals"></ng-container>
+      </div>
+    } @else {
+      <mj-page-layout>
+        <mj-page-header Title="Lists" Icon="fa-solid fa-list-check" [Subtitle]="BrowseSubtitle">
+          <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2. -->
+          <div meta>
+            <mj-stat-badge
+              [Count]="filteredLists.length"
+              [Total]="allLists.length"
+              Label="lists">
+            </mj-stat-badge>
+          </div>
+          <div actions>
+            <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+            <!-- Single primary CTA; all filters live behind the Filter button in
+                 the control bar below (concise chrome). -->
+            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="action-btn-label">New List</span>
+            </button>
+          </div>
+          <div toolbar>
+            <!-- Control bar: search · Filter · view. Owner, Entity and Favorites
+                 all live behind the one Filter button; applied filters (including
+                 tags) show as removable chips below. On mobile the popover docks
+                 as a bottom sheet and the Filter button is icon-only. -->
+            <mj-page-search
+              Placeholder="Search lists..."
+              [Value]="searchTerm"
+              (ValueChange)="onSearchChange($event)">
+            </mj-page-search>
+            <mj-filter-popover
+              Label="Filters"
+              Icon="fa-solid fa-filter"
+              [ActiveCount]="TotalActiveFilterCount"
+              [ShowClearAll]="TotalActiveFilterCount > 0"
+              (ClearAllRequested)="clearAllAppliedFilters()">
+              <mj-filter-panel
+                [Fields]="listFilterFields"
+                [Values]="listFilterValues"
+                (ValuesChange)="onFilterValuesChange($event)"
+                (Reset)="resetPopoverFilters()">
+              </mj-filter-panel>
+            </mj-filter-popover>
+            <mj-view-toggle
+              [Options]="listViewOptions"
+              [ActiveKey]="viewMode"
+              (KeyChange)="OnViewModeToggleChange($event)">
+            </mj-view-toggle>
+          </div>
+        </mj-page-header>
 
-      <mj-page-body>
+        <mj-page-body>
+          <ng-container *ngTemplateOutlet="browseBodyContent"></ng-container>
+        </mj-page-body>
+
+        <ng-container *ngTemplateOutlet="browseModals"></ng-container>
+      </mj-page-layout>
+    }
+
+    <ng-template #browseBodyContent>
 
       <!-- Loading State -->
       @if (isLoading) {
@@ -130,6 +205,29 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           (Action)="clearFilters()" />
       }
     
+      <!-- Self-updating lists that need the owner's attention -->
+      @if (!isLoading && AttentionItems.length > 0) {
+        <div class="refresh-attention">
+          <mj-alert Variant="warning"
+            [Title]="AttentionItems.length + (AttentionItems.length === 1 ? ' list needs' : ' lists need') + ' your attention'">
+            <ul class="refresh-attention__list">
+              @for (item of AttentionItems; track item.list.ID) {
+                <li>
+                  <button type="button" class="refresh-attention__name" (click)="openList(item)">{{item.list.Name}}</button>:
+                  {{AttentionText(item)}}
+                </li>
+              }
+            </ul>
+            <div class="refresh-attention__actions">
+              <button mjButton variant="secondary" size="sm" (click)="OpenRefreshesPage()">
+                <i class="fa-solid fa-rotate"></i> Review in Refreshes
+              </button>
+              <button mjButton variant="flat" size="sm" (click)="ShowAttentionLists()">Show only these</button>
+            </div>
+          </mj-alert>
+        </div>
+      }
+
       <!-- Results Content -->
       @if (!isLoading && filteredLists.length > 0) {
         <div class="browse-content">
@@ -137,14 +235,16 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
             <span class="result-count">{{filteredLists.length}} list{{filteredLists.length !== 1 ? 's' : ''}}</span>
             <div class="sort-options">
               <label>Sort:</label>
-              <select
-                [(ngModel)]="selectedSort"
-                (ngModelChange)="onSortChange($event)"
-                class="filter-select sort-select">
-                @for (opt of sortOptions; track opt) {
-                  <option [value]="opt.value">{{opt.name}}</option>
-                }
-              </select>
+              <mj-dropdown
+                class="browse-sort-dropdown"
+                AriaLabel="Sort lists"
+                [Data]="SortOptions"
+                TextField="name"
+                ValueField="value"
+                [ValuePrimitive]="true"
+                [ngModel]="SelectedSort"
+                (ValueChange)="OnSortDropdownChange($event)">
+              </mj-dropdown>
             </div>
           </div>
           <!-- Table View -->
@@ -179,6 +279,12 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
                             <span class="list-name">{{item.list.Name}}</span>
                             @if (item.list.Description) {
                               <span class="list-desc">{{item.list.Description}}</span>
+                            }
+                            @if (IsSelfUpdating(item)) {
+                              <span class="refresh-line">
+                                <span [class]="'refresh-pill refresh-pill--' + RefreshTone(item)">{{RefreshLabel(item)}}</span>
+                                <span class="refresh-source">{{RefreshSource(item)}}</span>
+                              </span>
                             }
                           </div>
                         </div>
@@ -270,6 +376,12 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
                         {{item.itemCount}} item{{item.itemCount !== 1 ? 's' : ''}}
                       </span>
                     </div>
+                    @if (IsSelfUpdating(item)) {
+                      <div class="refresh-line refresh-line--card">
+                        <span [class]="'refresh-pill refresh-pill--' + RefreshTone(item)">{{RefreshLabel(item)}}</span>
+                        <span class="refresh-source">{{RefreshSource(item)}}</span>
+                      </div>
+                    }
                     <!-- Tag chips (Phase 4). Read-only on cards; click adds the
                          tag to the filter row above. We stop propagation on
                          the wrapper so clicks on chips don't also fire the
@@ -363,6 +475,10 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
                       @if (!item.isOwner) {
                         <span> &middot; {{item.ownerName}}</span>
                       }
+                      @if (IsSelfUpdating(item)) {
+                        <span> &middot; </span>
+                        <span [class]="'refresh-pill refresh-pill--' + RefreshTone(item)">{{RefreshLabel(item)}}</span>
+                      }
                     </span>
                   </div>
                   <div class="list-actions">
@@ -425,7 +541,9 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           }
         </div>
       }
-      </mj-page-body>
+    </ng-template>
+
+    <ng-template #browseModals>
 
       <!-- Modals/overlays live outside mj-page-body so its stacking context
            doesn't trap them. Position:fixed overlays would otherwise render
@@ -493,15 +611,18 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           </div>
           <div class="modal-footer">
             <button
-              class="btn-primary"
-              (click)="saveList()"
-              [disabled]="!newListName || (!editingList && !selectedEntityId) || isSaving">
-              @if (isSaving) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+              mjButton
+              type="button"
+              variant="primary"
+              size="sm"
+              (click)="SaveList()"
+              [disabled]="!NewListName || (!EditingList && !SelectedEntityId) || IsSaving">
+              @if (IsSaving) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isSaving ? 'Saving...' : (editingList ? 'Save' : 'Create')}}
+              {{IsSaving ? 'Saving...' : (EditingList ? 'Save' : 'Create')}}
             </button>
-            <button class="btn-secondary" (click)="closeCreateDialog()" [disabled]="isSaving">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CloseCreateDialog()" [disabled]="IsSaving">Cancel</button>
           </div>
         </div>
       }
@@ -523,13 +644,13 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
             <p class="warning-text">This will also remove all items in the list.</p>
           </div>
           <div class="modal-footer">
-            <button class="btn-danger" (click)="deleteList()" [disabled]="isDeleting">
-              @if (isDeleting) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
+            <button mjButton type="button" variant="danger" size="sm" (click)="DeleteList()" [disabled]="IsDeleting">
+              @if (IsDeleting) {
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               }
-              {{isDeleting ? 'Deleting...' : 'Delete'}}
+              {{IsDeleting ? 'Deleting...' : 'Delete'}}
             </button>
-            <button class="btn-secondary" (click)="cancelDelete()" [disabled]="isDeleting">Cancel</button>
+            <button mjButton type="button" variant="outline" size="sm" (click)="CancelDelete()" [disabled]="IsDeleting">Cancel</button>
           </div>
         </div>
       }
@@ -613,14 +734,116 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           </div>
         </div>
       }
-    </mj-page-layout>
+    </ng-template>
     `,
   styles: [`
+    /* Self-updating lists: attention banner and refresh status pills */
+    .refresh-attention {
+      margin-bottom: 16px;
+    }
+    .refresh-attention__list {
+      margin: 6px 0 10px;
+      padding-left: 18px;
+      font-size: 13px;
+    }
+    .refresh-attention__list li + li {
+      margin-top: 4px;
+    }
+    .refresh-attention__name {
+      padding: 0;
+      border: none;
+      background: none;
+      font: inherit;
+      font-weight: 600;
+      color: var(--mj-text-link);
+      cursor: pointer;
+    }
+    .refresh-attention__name:hover {
+      text-decoration: underline;
+    }
+    .refresh-attention__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .refresh-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      min-width: 0;
+    }
+    .refresh-line--card {
+      margin-top: 8px;
+    }
+    .refresh-source {
+      font-size: 12px;
+      color: var(--mj-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .refresh-pill {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 10px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .refresh-pill--success {
+      color: var(--mj-status-success-text);
+      background: var(--mj-status-success-bg);
+      border-color: var(--mj-status-success-border);
+    }
+    .refresh-pill--warning {
+      color: var(--mj-status-warning-text);
+      background: var(--mj-status-warning-bg);
+      border-color: var(--mj-status-warning-border);
+    }
+    .refresh-pill--danger {
+      color: var(--mj-status-error-text);
+      background: var(--mj-status-error-bg);
+      border-color: var(--mj-status-error-border);
+    }
+
     :host {
       display: flex;
       flex-direction: column;
       width: 100%;
       height: 100%;
+      min-height: 0;
+    }
+
+    .lists-browse-embedded {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--mj-bg-page);
+    }
+
+    .lists-browse-embedded__body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 0 var(--mj-space-4) var(--mj-space-4);
+    }
+
+    .lists-browse-embedded .browse-content {
+      padding: 0;
+      overflow: visible;
+    }
+
+    .browse-sort-dropdown {
+      min-width: 168px;
     }
 
     /* Control bar: on mobile search grows so the icon-only Filter + view toggle
@@ -863,7 +1086,8 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
     /* Table View */
     .lists-table {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       overflow: hidden;
       box-shadow: var(--mj-shadow-sm);
     }
@@ -1056,16 +1280,18 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 
     .list-card {
       background: var(--mj-bg-surface-card);
-      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 10px;
       box-shadow: var(--mj-shadow-sm);
       overflow: hidden;
       cursor: pointer;
-      transition: transform 0.2s, box-shadow 0.2s, outline 0.1s;
+      transition: transform 0.2s, box-shadow 0.2s, border-color 0.15s, outline 0.1s;
       outline: 2px solid transparent;
     }
 
     .list-card:hover {
       transform: translateY(-2px);
+      border-color: var(--mj-brand-primary);
       box-shadow: var(--mj-shadow-md);
     }
 
@@ -1576,7 +1802,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
       gap: 8px;
       padding: 10px 20px;
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       border: none;
       border-radius: 6px;
       font-size: 14px;
@@ -1586,7 +1812,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
     }
 
     .btn-danger:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--mj-status-error) 85%, black);
+      background: var(--mj-status-error-hover);
     }
 
     /* Form Styles */
@@ -1742,6 +1968,22 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
 })
 export class ListsBrowseResource extends BaseResourceComponent implements OnDestroy {
   protected override destroy$ = new Subject<void>();
+
+  /** Optional non-default metadata provider forwarded from a parent hub. */
+  @Input() override Provider: IMetadataProvider | null = null;
+
+  /** ResourceData forwarded from ListsHubResource so tab/app context stays intact. */
+  @Input() set HubData(value: ResourceData | null) {
+    if (value) {
+      this.Data = value;
+    }
+  }
+
+  /** When true, renders interior chrome and lets ListsHubResource own tab lifecycle, URL params, and agent context. */
+  @Input() EmbeddedInHub = false;
+
+  /** Emitted when the user clicks "Review in Refreshes" while embedded inside ListsHubResource. */
+  @Output() OpenRefreshesRequested = new EventEmitter<void>();
 
   isLoading = true;
   SearchTerm = '';
@@ -2254,7 +2496,8 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     private tabService: TabService,
     private notificationService: MJNotificationService,
     private elementRef: ElementRef,
-    private listSharingService: ListSharingService
+    private listSharingService: ListSharingService,
+    private listRefreshService: ListRefreshService
   ) {
     super();
   }
@@ -2303,11 +2546,71 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.ShowOnlyFavorites = UserInfoEngine.Instance.GetSetting(
       ListsBrowseResource.FAVORITES_FILTER_PREF_KEY,
     ) === 'true';
+    this.restoreBrowsePreferences();
+    if (!this.EmbeddedInHub) {
+      this.applyQueryParams(this.GetQueryParams());
+    }
     this.subscribeToCategoryChanges();
     await this.loadData();
-    this.registerAgentTools();
+    if (!this.EmbeddedInHub) {
+      this.registerAgentTools();
+      this.publishAgentContext();
+      this.NotifyLoadComplete();
+    }
+    this.cdr.markForCheck();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    if (this.EmbeddedInHub) return;
+    this.applyQueryParams(params);
+    this.applyFilters();
+    this.buildCategoryTree();
     this.publishAgentContext();
-    this.NotifyLoadComplete();
+    this.cdr.markForCheck();
+  }
+
+  private restoreBrowsePreferences(): void {
+    const prefs = ReadUserJsonSetting<{ ViewMode?: ViewMode; Owner?: string; Entity?: string; Refresh?: ListRefreshFilter }>(
+      'mj.lists.browse.prefs.v1',
+      {},
+    );
+    if (prefs.ViewMode === 'table' || prefs.ViewMode === 'card' || prefs.ViewMode === 'hierarchy') {
+      this.ViewMode = prefs.ViewMode;
+    }
+    if (prefs.Owner) this.SelectedOwner = prefs.Owner;
+    if (prefs.Entity) this.SelectedEntity = prefs.Entity;
+    if (prefs.Refresh) this.RefreshFilter = toRefreshFilter(prefs.Refresh);
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const view = params['view'] as ViewMode | undefined;
+    if (view === 'table' || view === 'card' || view === 'hierarchy') {
+      this.ViewMode = view;
+    }
+    if (typeof params['owner'] === 'string' && params['owner']) this.SelectedOwner = params['owner'];
+    if (typeof params['entity'] === 'string' && params['entity']) this.SelectedEntity = params['entity'];
+    if (typeof params['favorites'] === 'string') this.ShowOnlyFavorites = params['favorites'] === 'true' || params['favorites'] === 'favorites';
+    if (typeof params['refresh'] === 'string' && params['refresh']) this.RefreshFilter = toRefreshFilter(params['refresh']);
+    if (typeof params['q'] === 'string') this.SearchTerm = params['q'];
+  }
+
+  private syncBrowseState(): void {
+    WriteUserJsonSettingDebounced('mj.lists.browse.prefs.v1', {
+      ViewMode: this.ViewMode,
+      Owner: this.SelectedOwner,
+      Entity: this.SelectedEntity,
+      Refresh: this.RefreshFilter,
+    });
+    if (!this.EmbeddedInHub) {
+      this.UpdateQueryParams({
+        view: this.ViewMode !== 'table' ? this.ViewMode : null,
+        owner: this.SelectedOwner !== 'mine' ? this.SelectedOwner : null,
+        entity: this.SelectedEntity !== 'all' ? this.SelectedEntity : null,
+        favorites: this.ShowOnlyFavorites ? 'favorites' : null,
+        refresh: this.RefreshFilter !== 'all' ? this.RefreshFilter : null,
+        q: this.SearchTerm.trim() ? this.SearchTerm : null,
+      });
+    }
   }
 
   // ================================================================
@@ -2333,7 +2636,9 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
    * what the user is looking at.
    */
   private publishAgentContext(): void {
-    this.navigationService.SetAgentContext(this, buildListBrowseAgentContext({
+    if (this.EmbeddedInHub) return;
+    this.navigationService.SetAgentContext(this, {
+      ...buildListBrowseAgentContext({
       SearchTerm: this.SearchTerm,
       ViewMode: this.ViewMode,
       AllListCount: this.AllLists.length,
@@ -2346,7 +2651,12 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       SelectedOwner: this.SelectedOwner,
       SelectedEntity: this.SelectedEntity,
       ShowOnlyFavorites: this.ShowOnlyFavorites,
-    }));
+      }),
+      // Self-updating lists: the refresh filter and the owner's lists that need attention.
+      RefreshFilter: this.RefreshFilter,
+      SelfUpdatingListCount: this.RefreshCounts.SelfUpdating,
+      AttentionListNames: this.AttentionItems.slice(0, 25).map(i => `${i.list.Name} (${this.RefreshLabel(i)})`),
+    });
   }
 
   /**
@@ -2504,6 +2814,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
   }
 
   ngOnDestroy() {
+    FlushPendingUserJsonSetting('mj.lists.browse.prefs.v1');
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -2617,6 +2928,9 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
 
       // Load sharing info in the background
       this.loadSharingInfo();
+
+      // Refresh status of self-updating lists, in the background
+      void this.loadRefreshSummaries();
     } catch (error) {
       console.error('Error loading lists:', error);
     } finally {
@@ -2695,7 +3009,24 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
 
   SetViewMode(mode: ViewMode) {
     this.ViewMode = mode;
+    this.syncBrowseState();
     this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /** Type-safe adapter for `<mj-view-toggle>` KeyChange events (avoids `$any` in template). */
+  public OnViewModeToggleChange(key: string): void {
+    if (key === 'table' || key === 'card' || key === 'hierarchy') {
+      this.SetViewMode(key);
+    }
+  }
+
+  /** Type-safe adapter for `<mj-dropdown>` sort selection changes. */
+  public OnSortDropdownChange(value: unknown): void {
+    if (typeof value === 'string' && value.length > 0) {
+      this.SelectedSort = value;
+      this.OnSortChange(value);
+    }
   }
 
   /** @deprecated Use {@link SetViewMode}. */
@@ -2721,6 +3052,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       selectedOwner: this.SelectedOwner,
       selectedEntity: this.SelectedEntity,
       favorites: this.ShowOnlyFavorites ? 'favorites' : 'all',
+      refresh: this.RefreshFilter,
     };
   }
 
@@ -2756,6 +3088,17 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
           { text: 'Favorites only', value: 'favorites' },
         ],
       },
+      {
+        key: 'refresh',
+        type: 'chips',
+        label: 'Refresh',
+        chipOptions: [
+          { text: `All (${this.RefreshCounts.All})`, value: 'all' },
+          { text: `Self-updating (${this.RefreshCounts.SelfUpdating})`, value: 'self-updating' },
+          { text: `Static (${this.RefreshCounts.Static})`, value: 'static' },
+          { text: `Needs attention (${this.RefreshCounts.Attention})`, value: 'attention' },
+        ],
+      },
     ];
   }
 
@@ -2769,7 +3112,9 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.SelectedOwner  = (values['selectedOwner']  as string) ?? 'mine';
     this.SelectedEntity = (values['selectedEntity'] as string) ?? 'all';
     this.ShowOnlyFavorites = values['favorites'] === 'favorites';
+    this.RefreshFilter = toRefreshFilter(values['refresh']);
     this.persistFavoritesFilter();
+    this.syncBrowseState();
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
@@ -2785,6 +3130,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.SelectedOwner = 'mine';
     this.SelectedEntity = 'all';
     this.ShowOnlyFavorites = false;
+    this.RefreshFilter = 'all';
     this.persistFavoritesFilter();
     this.applyFilters();
     this.buildCategoryTree();
@@ -2800,6 +3146,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     let n = 0;
     if (this.SelectedOwner  && this.SelectedOwner  !== 'mine') n++;
     if (this.SelectedEntity && this.SelectedEntity !== 'all')  n++;
+    if (this.RefreshFilter !== 'all') n++;
     return n;
   }
 
@@ -2813,6 +3160,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.SelectedOwner = 'mine';
     this.SelectedEntity = 'all';
     this.ShowOnlyFavorites = false;
+    this.RefreshFilter = 'all';
     this.persistFavoritesFilter();
     this.TagFilters = [];
     void this.recomputeTagMembership();
@@ -2827,9 +3175,11 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
 
   OnSearchChange(term: string) {
     this.SearchTerm = term;
+    this.syncBrowseState();
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnSearchChange}. */
@@ -2861,6 +3211,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.applyFilters();
     this.buildCategoryTree();
     this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnSortChange}. */
@@ -2887,7 +3238,9 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.SelectedEntity = 'all';
     this.SelectedOwner = 'mine';
     this.ShowOnlyFavorites = false;
+    this.RefreshFilter = 'all';
     this.persistFavoritesFilter();
+    this.syncBrowseState();
     this.TagFilters = [];
     void this.recomputeTagMembership(); // empty tagFilters → clears tagFilteredListIds + re-applies
     this.buildCategoryTree();
@@ -2896,6 +3249,92 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
   /** @deprecated Use {@link ClearFilters}. */
   clearFilters() {
     return this.ClearFilters();
+  }
+
+  // ================================================================
+  // Self-updating lists: refresh status, filter and attention banner
+  // ================================================================
+
+  /** The browse page's refresh filter (Filter panel → Refresh). */
+  public RefreshFilter: ListRefreshFilter = 'all';
+
+  /** Counts for the Refresh filter's chips, over every list the user can see. */
+  public RefreshCounts: RefreshFilterCounts = { All: 0, SelfUpdating: 0, Static: 0, Attention: 0 };
+
+  /** The user's own lists whose source changed or whose last refresh failed. */
+  public AttentionItems: BrowseListItem[] = [];
+
+  /** "24 lists you own or can edit. 9 refresh from a view or query." */
+  public get BrowseSubtitle(): string {
+    const total = this.AllLists.length;
+    const linked = this.RefreshCounts.SelfUpdating;
+    const lists = `${total} list${total === 1 ? '' : 's'} you own or can see.`;
+    return linked > 0 ? `${lists} ${linked} refresh${linked === 1 ? 'es' : ''} from a view or query.` : lists;
+  }
+
+  public RefreshLabel(item: BrowseListItem): string {
+    return item.refreshSummary ? RefreshStatusLabel(item.refreshSummary.Status) : '';
+  }
+
+  public RefreshTone(item: BrowseListItem): string {
+    return item.refreshSummary ? RefreshStatusTone(item.refreshSummary.Status) : 'neutral';
+  }
+
+  public RefreshSource(item: BrowseListItem): string {
+    return item.refreshSummary ? SourceLabel(item.refreshSummary) : '';
+  }
+
+  public AttentionText(item: BrowseListItem): string {
+    return item.refreshSummary ? AttentionMessage(item.refreshSummary) : '';
+  }
+
+  /** True for a list linked to a source, which shows a refresh status pill. */
+  public IsSelfUpdating(item: BrowseListItem): boolean {
+    return !!item.refreshSummary && item.refreshSummary.Status !== 'Static';
+  }
+
+  /** Banner action: open the Refreshes section (switches section in hub, or opens standalone nav item). */
+  public async OpenRefreshesPage(): Promise<void> {
+    if (this.EmbeddedInHub) {
+      this.OpenRefreshesRequested.emit();
+      return;
+    }
+    const appId = this.Data?.Configuration?.applicationId || undefined;
+    await this.navigationService.OpenNavItemByName('Refreshes', undefined, appId);
+  }
+
+  /** Banner action: show only the lists that need attention. */
+  public ShowAttentionLists(): void {
+    this.SelectedOwner = 'all';
+    this.RefreshFilter = 'attention';
+    this.applyFilters();
+    this.buildCategoryTree();
+    this.publishAgentContext();
+    this.cdr.detectChanges();
+  }
+
+  /** Loads the refresh status of every self-updating list and attaches it to its row. */
+  private async loadRefreshSummaries(): Promise<void> {
+    try {
+      this.listRefreshService.Provider = this.ProviderToUse;
+      const summaries = await this.listRefreshService.LoadSummariesAsync();
+      const byListID = IndexByUUID(summaries, (s: ListRefreshSummary) => s.ListID);
+      for (const item of this.AllLists) {
+        item.refreshSummary = byListID.Get(item.list.ID);
+      }
+      this.recomputeRefreshState();
+      this.applyFilters();
+      this.buildCategoryTree();
+    } catch (error) {
+      console.error('Error loading list refresh status:', error);
+    } finally {
+      this.cdr.detectChanges();
+    }
+  }
+
+  private recomputeRefreshState(): void {
+    this.RefreshCounts = CountRefreshFilters(this.AllLists.map(i => i.refreshSummary?.Status ?? null));
+    this.AttentionItems = this.AllLists.filter(i => i.isOwner && !!i.refreshSummary && NeedsAttention(i.refreshSummary.Status));
   }
 
   private applyFilters() {
@@ -2934,6 +3373,11 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     if (this.ShowOnlyFavorites) {
       const favs = this.FavoriteListIds;
       result = result.filter(item => favs.has(item.list.ID));
+    }
+
+    // Refresh filter: self-updating / static / needs attention.
+    if (this.RefreshFilter !== 'all') {
+      result = result.filter(item => MatchesRefreshFilter(this.RefreshFilter, item.refreshSummary?.Status ?? null));
     }
 
     // Sort
@@ -3121,6 +3565,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       this.tagFilteredListIds = new Set();
     }
     this.applyFilters();
+    this.cdr.markForCheck();
   }
 
   /**
@@ -3145,6 +3590,8 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     } catch {
       // Silent — favorites are a polish feature, not load-bearing.
       this.FavoriteListIds = new Set();
+    } finally {
+      this.cdr.markForCheck();
     }
   }
 
@@ -3190,6 +3637,8 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
       if (wasFav) this.FavoriteListIds.add(item.list.ID);
       else this.FavoriteListIds.delete(item.list.ID);
       this.applyFilters();
+    } finally {
+      this.cdr.markForCheck();
     }
   }
 
@@ -3434,73 +3883,10 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.cdr.detectChanges();
 
     try {
-      const md = this.ProviderToUse;
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-
-      const newList = await md.GetEntityObject<MJListEntity>('MJ: Lists', md.CurrentUser);
-      newList.Name = `${listToDuplicate.Name} (Copy)`;
-      newList.Description = listToDuplicate.Description;
-      newList.EntityID = listToDuplicate.EntityID;
-      newList.CategoryID = listToDuplicate.CategoryID;
-      newList.UserID = md.CurrentUser!.ID;
-
-      const listSaved = await newList.Save();
-      if (!listSaved) {
-        this.notificationService.CreateSimpleNotification('Failed to duplicate list', 'error', 4000);
-        return;
-      }
-
-      // BypassCache to avoid any stale RunView cache that might mask members.
-      // High MaxRows to cover large lists; entity_object so we have typed access.
-      const itemsResult = await rv.RunView<MJListDetailEntity>({
-        EntityName: 'MJ: List Details',
-        ExtraFilter: `ListID = '${listToDuplicate.ID}'`,
-        ResultType: 'entity_object',
-        MaxRows: 100000,
-        BypassCache: true
-      });
-
-      if (!itemsResult.Success) {
-        console.error('Duplicate: failed to load source list members', itemsResult.ErrorMessage);
-        this.notificationService.CreateSimpleNotification(
-          `Could not load source list members: ${itemsResult.ErrorMessage || 'unknown'}`,
-          'error', 6000
-        );
-        return;
-      }
-
-      const sourceItems = itemsResult.Results ?? [];
-      if (sourceItems.length === 0) {
-        this.notificationService.CreateSimpleNotification('List duplicated (source had no records)', 'success', 3000);
-      } else {
-        // Batch all detail inserts into one transaction group so this is
-        // a single round-trip instead of 1-per-row. All-or-nothing: if any
-        // row fails server-side validation the whole group rolls back.
-        const tg = await md.CreateTransactionGroup();
-        for (const item of sourceItems) {
-          const newItem = await md.GetEntityObject<MJListDetailEntity>('MJ: List Details', md.CurrentUser);
-          newItem.ListID = newList.ID;
-          newItem.RecordID = item.RecordID;
-          newItem.Sequence = item.Sequence;
-          newItem.TransactionGroup = tg;
-          await newItem.Save(); // queued into tg, not sent yet
-        }
-        const submitted = await tg.Submit();
-        if (submitted) {
-          this.notificationService.CreateSimpleNotification(
-            `List duplicated with ${sourceItems.length} item${sourceItems.length !== 1 ? 's' : ''}`,
-            'success', 3000
-          );
-        } else {
-          console.error('Duplicate: transaction group submit failed');
-          this.notificationService.CreateSimpleNotification(
-            `Duplicated list but failed to copy ${sourceItems.length} items — see console`,
-            'error', 6000
-          );
-        }
-      }
-
-      await this.loadData();
+      const result = await CreateListsClient(this.ProviderToUse).DuplicateList(listToDuplicate.ID);
+      const notice = DuplicateListNotice(result);
+      this.notificationService.CreateSimpleNotification(notice.Message, notice.Style, notice.Duration);
+      if (result.CreatedListId) await this.loadData();
     } catch (error) {
       console.error('Error duplicating list:', error);
       this.notificationService.CreateSimpleNotification('Error duplicating list. Please try again.', 'error', 4000);
@@ -3560,22 +3946,6 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
     this.cdr.detectChanges();
 
     try {
-      // spDeleteList doesn't cascade to MJ: List Details, so the FK
-      // constraint (FK_ListDetail_List) blocks the delete if the list
-      // has any members. Cascade-delete the details first in a
-      // transaction group so the whole thing rolls back if any single
-      // delete fails. The proper long-term fix is a migration that
-      // adds ON DELETE CASCADE (or extends the SP); this keeps the UI
-      // unblocked in the meantime.
-      const cascadeOk = await this.cascadeDeleteListMembers(listToDelete.ID);
-      if (!cascadeOk) {
-        this.notificationService.CreateSimpleNotification(
-          `Failed to delete list members for "${listName}" — list not deleted`,
-          'error', 6000,
-        );
-        return;
-      }
-
       const deleted = await listToDelete.Delete();
       if (deleted) {
         this.notificationService.CreateSimpleNotification(`"${listName}" deleted`, 'success', 3000);
@@ -3590,7 +3960,7 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
         this.buildCategoryTree();
         this.cdr.detectChanges();
       } else {
-        const errorMessage = listToDelete.LatestResult?.Message || 'Unknown error occurred';
+        const errorMessage = listToDelete.LatestResult?.CompleteMessage || 'Unknown error occurred';
         console.error('Failed to delete list:', listToDelete.LatestResult);
         this.notificationService.CreateSimpleNotification(`Failed to delete list: ${errorMessage}`, 'error', 6000);
       }
@@ -3612,36 +3982,6 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
   /** @deprecated Use {@link DeleteList}. */
   async deleteList() {
     return this.DeleteList();
-  }
-
-  /** Delete every MJ: List Details row for a given list in a single
-   *  transaction group. Returns true if everything succeeded (including
-   *  the trivial "no members" case). */
-  private async cascadeDeleteListMembers(listId: string): Promise<boolean> {
-    const md = this.ProviderToUse;
-    const rv = RunView.FromMetadataProvider(md);
-    const lookup = await rv.RunView<MJListDetailEntity>({
-      EntityName: 'MJ: List Details',
-      ExtraFilter: `ListID='${listId}'`,
-      ResultType: 'entity_object',
-    });
-    if (!lookup.Success) {
-      console.error('Failed to load list details for cascade-delete:', lookup.ErrorMessage);
-      return false;
-    }
-    const details = lookup.Results ?? [];
-    if (details.length === 0) return true;
-
-    const tg = await md.CreateTransactionGroup();
-    for (const d of details) {
-      d.TransactionGroup = tg;
-      await d.Delete();
-    }
-    const ok = await tg.Submit();
-    if (!ok) {
-      console.error('Cascade-delete transaction failed for list', listId);
-    }
-    return ok;
   }
 
   CloseCreateDialog() {
@@ -3830,4 +4170,9 @@ export class ListsBrowseResource extends BaseResourceComponent implements OnDest
   async GetResourceIconClass(_data: ResourceData): Promise<string> {
     return 'fa-solid fa-list-check';
   }
+}
+
+/** A Filter panel value as a refresh filter; anything unknown means all. */
+function toRefreshFilter(value: unknown): ListRefreshFilter {
+  return value === 'self-updating' || value === 'static' || value === 'attention' ? value : 'all';
 }

@@ -30,8 +30,14 @@ class MockEventEmitter<T = unknown> {
 
 /** Angular's createComponent: the viewer creates each part component with it. */
 const createComponentMock = vi.fn();
-/** ClassFactory.CreateInstanceAsync: the viewer looks up each part's class with it. */
-const createPartInstanceMock = vi.fn();
+/** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
+const getPartRegistrationMock = vi.fn();
+/** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
+const createPartInstanceMock = vi.fn(() => {
+  throw new Error('NG0203: inject() must be called from an injection context');
+});
+/** Placeholder registered part class returned by getPartRegistrationMock by default. */
+class DefaultMockPartComponent {}
 /** The part types DashboardEngine holds. */
 const partTypesDouble: Array<{ ID: string; Name: string; DriverClass: string; Icon: string }> = [];
 
@@ -97,17 +103,21 @@ vi.mock('@memberjunction/ng-base-types', () => ({
   },
 }));
 
-vi.mock('@memberjunction/core', () => ({
-  Metadata: {},
-  RunView: class {},
-  // What the dashboard property code reads from core: a fixed zone, fixed-value defaults, and no type
-  // errors (the resolver and validator are tested against the real core in models/*.test.ts).
-  GetLocalTimeZone: () => 'UTC',
-  ResolvePropertyDefault: (def: { Value?: unknown }) => def.Value ?? null,
-  IsPropertyValueOfType: () => true,
-  ValidatePropertyDefault: () => [],
-  PROPERTY_VALUE_TYPES: ['string', 'number', 'boolean', 'date', 'uuid'],
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/core')>();
+  return {
+    ...actual,
+    Metadata: {},
+    RunView: class {},
+    // What the dashboard property code reads from core: a fixed zone, fixed-value defaults, and no type
+    // errors (the resolver and validator are tested against the real core in models/*.test.ts).
+    GetLocalTimeZone: () => 'UTC',
+    ResolvePropertyDefault: (def: { Value?: unknown }) => def.Value ?? null,
+    IsPropertyValueOfType: () => true,
+    ValidatePropertyDefault: () => [],
+    PROPERTY_VALUE_TYPES: ['string', 'number', 'boolean', 'date', 'uuid'],
+  };
+});
 
 /** LoadPartInterface: what each part declares, for the save check. */
 const loadPartInterfaceMock = vi.fn();
@@ -115,18 +125,48 @@ vi.mock('../models/dashboard-part-interfaces', () => ({
   LoadPartInterface: (...args: unknown[]) => loadPartInterfaceMock(...args),
 }));
 
-vi.mock('@memberjunction/global', () => ({
-  MJGlobal: { Instance: { ClassFactory: { CreateInstanceAsync: createPartInstanceMock } } },
-  UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) => a === b,
-  EscapeHTML: (value: string) => value,
-}));
+vi.mock('@memberjunction/global', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/global')>();
+  return {
+    ...actual,
+    MJGlobal: {
+      Instance: {
+        ClassFactory: {
+          GetRegistrationAsync: getPartRegistrationMock,
+          CreateInstanceAsync: createPartInstanceMock,
+          Register: vi.fn(),
+        },
+        GetGlobalObjectStore: () => ({}),
+      },
+    },
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) => a === b,
+    EscapeHTML: (value: string) => value,
+  };
+});
 
-vi.mock('@memberjunction/core-entities', () => ({
+const coreEntitiesMock: Record<string | symbol, unknown> = {
   DashboardEngine: {
     Instance: {
       Config: vi.fn().mockResolvedValue(undefined),
       DashboardPartTypes: partTypesDouble,
     },
+  },
+};
+vi.mock('@memberjunction/core-entities', () => new Proxy(coreEntitiesMock, {
+  has(target, prop) {
+    if (typeof prop !== 'string' || interopKeys.has(prop)) {
+      return prop in target;
+    }
+    return true;
+  },
+  get(target, prop) {
+    if (prop in target) {
+      return target[prop];
+    }
+    if (typeof prop !== 'string' || interopKeys.has(prop)) {
+      return undefined;
+    }
+    return class {};
   },
 }));
 
@@ -730,8 +770,8 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
     initializeMock.mockReset();
     initializeMock.mockImplementation(showEveryPart);
     partTypesDouble.splice(0, partTypesDouble.length, TEST_PART_TYPE);
-    createPartInstanceMock.mockReset();
-    createPartInstanceMock.mockImplementation(async () => ({}));
+    getPartRegistrationMock.mockReset();
+    getPartRegistrationMock.mockImplementation(async () => ({ SubClass: DefaultMockPartComponent }));
     partComponents = [];
     createComponentMock.mockReset();
     createComponentMock.mockImplementation((): PartComponentDouble => {
@@ -751,7 +791,7 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
   afterEach(() => {
     partTypesDouble.splice(0, partTypesDouble.length);
-    createPartInstanceMock.mockReset();
+    getPartRegistrationMock.mockReset();
     createComponentMock.mockReset();
     initializeMock.mockReset();
   });
@@ -786,10 +826,10 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
   /** Holds the next part creation (the lookup of the part's class) until the test releases it. */
   function holdNextPartCreation(): { release: () => void } {
     let release: () => void = () => undefined;
-    const held = new Promise<object>((resolve) => {
-      release = () => resolve({});
+    const held = new Promise<{ SubClass: typeof DefaultMockPartComponent }>((resolve) => {
+      release = () => resolve({ SubClass: DefaultMockPartComponent });
     });
-    createPartInstanceMock.mockImplementationOnce(() => held);
+    getPartRegistrationMock.mockImplementationOnce(() => held);
     return { release: () => release() };
   }
 
@@ -1015,6 +1055,7 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
     await showDashboard(dashboard as unknown as MJDashboardEntity);
 
+    expect(getPartRegistrationMock).not.toHaveBeenCalled();
     expect(createPartInstanceMock).not.toHaveBeenCalled();
     expect(shown.at(-1)?.textContent).toContain(prompt);
   });
@@ -1038,6 +1079,32 @@ describe('DashboardViewerComponent overlapping layout builds', () => {
 
     expect(partComponents).toHaveLength(1);
     expect('Provider' in partComponents[0].instance).toBe(false);
+  });
+
+  it('resolves part classes via GetRegistrationAsync without instantiating them outside Angular DI (prevents NG0203 on inject())', async () => {
+    // A component class whose field initializer / constructor throws NG0203 if called directly
+    // (as ClassFactory.CreateInstanceAsync would do outside Angular's injection context).
+    class InjectUsingPartComponent {
+      constructor() {
+        throw new Error('NG0203: The EnvironmentInjector token injection failed. inject() must be called from an injection context.');
+      }
+    }
+    getPartRegistrationMock.mockResolvedValue({ SubClass: InjectUsingPartComponent });
+
+    const viewer = createViewer({ width: 800, height: 600 });
+    viewer.Dashboard = partsDashboard('dash-ng0203', 'part-component');
+    await finishLayout();
+
+    expect(createPartInstanceMock).not.toHaveBeenCalled();
+    expect(getPartRegistrationMock).toHaveBeenCalledTimes(1);
+    expect(createComponentMock).toHaveBeenCalledWith(
+      InjectUsingPartComponent,
+      expect.objectContaining({
+        environmentInjector: expect.anything(),
+        elementInjector: expect.anything(),
+      }),
+    );
+    expect(partComponents).toHaveLength(1);
   });
 });
 
@@ -1324,8 +1391,8 @@ describe('DashboardViewerComponent properties, mappings and wires', () => {
     initializeMock.mockReset();
     initializeMock.mockImplementation(showEveryPart);
     partTypesDouble.splice(0, partTypesDouble.length, TEST_PART_TYPE);
-    createPartInstanceMock.mockReset();
-    createPartInstanceMock.mockImplementation(async () => ({}));
+    getPartRegistrationMock.mockReset();
+    getPartRegistrationMock.mockImplementation(async () => ({ SubClass: DefaultMockPartComponent }));
     loadPartInterfaceMock.mockReset();
     loadPartInterfaceMock.mockImplementation(async (config: { type: string }) => (config.type === 'Left' ? leftInterface : rightInterface));
     partComponents = [];

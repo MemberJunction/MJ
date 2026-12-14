@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { renderComponentFixture, query, queryAll, text, capture, createFakeProvider, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { MJBadgeComponent } from '@memberjunction/ui-primitives-core/angular';
 import { APIKeyListComponent } from './api-key-list.component';
 
 /**
@@ -26,7 +27,7 @@ const rowsFor = (keys: unknown[]) =>
 async function render(keys: unknown[], Filter: string = 'all') {
   const provider = createFakeProvider({ runViewResults: rowsFor(keys) });
   const fixture = renderComponentFixture(APIKeyListComponent, {
-    imports: [CommonModule, FormsModule, StubLoadingComponent, StubEmptyStateComponent],
+    imports: [CommonModule, FormsModule, StubLoadingComponent, StubEmptyStateComponent, MJBadgeComponent],
     declarations: [APIKeyListComponent],
     inputs: { Provider: provider, Filter },
   });

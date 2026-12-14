@@ -7,7 +7,7 @@ import { By } from '@angular/platform-browser';
 import { renderComponentFixture, clearOverlayContainers, overlayQueryAll } from '@memberjunction/ng-test-utils';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { GraphQLLiveKitClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
+import { GraphQLLiveKitClient, GraphQLMeetingClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
 import { LiveKitRoomComponent, LIVEKIT_ROOM_CONTROLLER_FACTORY } from '@memberjunction/ng-livekit-room';
 import { LOCAL_MEDIA_CONTROLLER_FACTORY } from '@memberjunction/ng-realtime-media';
 import {
@@ -457,6 +457,63 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
   it('offers no switch when the host turns it off', async () => {
     const f = await render({ EnableAgentVisionControl: false });
     expect(f.nativeElement.querySelector('button[title="Let the agent, and any agent that joins later, see your camera and screen"]')).toBeNull();
+  });
+});
+
+describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
+  beforeEach(() => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearOverlayContainers();
+  });
+
+  /** A joined room, optionally for a scheduled meeting. */
+  const render = (meetingID: string | null) => {
+    const f = renderComponentFixture(MJLiveKitRoomComponent, {
+      providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+      inputs: { AutoStart: false, Mode: 'join', ShowPreJoin: false, MeetingID: meetingID },
+    });
+    f.componentInstance.ServerUrl = 'wss://example.test';
+    f.componentInstance.Token = 'token';
+    f.componentInstance.ResolvedRoomName = 'room-1';
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    f.detectChanges();
+    return f;
+  };
+
+  it('ends the meeting record, not only the room, when the room belongs to a meeting (#7091)', async () => {
+    const endMeeting = vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting').mockResolvedValue({ Success: true });
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render('mtg-1');
+    await f.componentInstance.EndMeeting();
+    expect(endMeeting).toHaveBeenCalledWith('mtg-1');
+    // EndMeeting stops the room's agents on the server, so the room-only call is not made as well.
+    expect(endRoom).not.toHaveBeenCalled();
+  });
+
+  it('ends only the room when it belongs to no meeting', async () => {
+    const endMeeting = vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting');
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render(null);
+    await f.componentInstance.EndMeeting();
+    expect(endRoom).toHaveBeenCalledWith('room-1');
+    expect(endMeeting).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed end, still stops the room's agents, and still takes the user out of the room", async () => {
+    vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting').mockResolvedValue({ Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may end this meeting.' });
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render('mtg-1');
+    const errors: string[] = [];
+    f.componentInstance.ErrorOccurred.subscribe((e: { Kind: string; Message: string }) => errors.push(`${e.Kind}: ${e.Message}`));
+    await f.componentInstance.EndMeeting();
+    expect(errors).toEqual(["end-meeting: Couldn't end the meeting: Unauthorized: only the host or co-host may end this meeting."]);
+    // The meeting record did not end, but its agents must not keep running in an empty room.
+    expect(endRoom).toHaveBeenCalledWith('room-1');
+    expect(f.componentInstance.EndingMeeting).toBe(false);
   });
 });
 

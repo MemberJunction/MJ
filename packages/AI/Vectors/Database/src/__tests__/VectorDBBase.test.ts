@@ -15,6 +15,7 @@ import {
   IndexDescription,
 } from '../generic/record';
 import { QueryOptions, QueryByRecordId, QueryByVectorValues, ScoredRecord, QueryResponse } from '../generic/query.types';
+import { VectorMetadataFilter } from '../generic/MetadataFilter';
 
 /**
  * Concrete implementation of VectorDBBase for testing
@@ -310,5 +311,49 @@ describe('Record types', () => {
       score: 0.95,
     };
     expect(scored.score).toBe(0.95);
+  });
+});
+
+describe('VectorMetadataFilter ExtraConditions', () => {
+  it('appends ExtraConditions in BuildConditions after standard fields', () => {
+    const conditions = VectorMetadataFilter.BuildConditions({
+      EntityDocumentIDs: ['doc-1'],
+      ExtraConditions: [
+        { Field: 'GraphID', Operator: 'eq', Value: 'graph-abc' },
+        { Field: 'Status', Operator: 'in', Value: ['Approved', 'Proposed'] },
+      ],
+    });
+    expect(conditions).toEqual([
+      { Field: 'EntityDocumentID', Operator: 'in', Value: ['doc-1'] },
+      { Field: 'GraphID', Operator: 'eq', Value: 'graph-abc' },
+      { Field: 'Status', Operator: 'in', Value: ['Approved', 'Proposed'] },
+    ]);
+  });
+
+  it('produces Pinecone-style native filter from ExtraConditions via FromOptions', () => {
+    const native = VectorMetadataFilter.FromOptions({
+      EntityDocumentIDs: ['doc-1'],
+      ExtraConditions: [{ Field: 'GraphID', Operator: 'eq', Value: 'graph-abc' }],
+    });
+    expect(native).toEqual({
+      EntityDocumentID: { $in: ['doc-1'] },
+      GraphID: { $eq: 'graph-abc' },
+    });
+  });
+
+  it('works when only ExtraConditions are specified', () => {
+    const native = VectorMetadataFilter.FromOptions({
+      ExtraConditions: [{ Field: 'GraphID', Operator: 'eq', Value: 'graph-only' }],
+    });
+    expect(native).toEqual({
+      GraphID: { $eq: 'graph-only' },
+    });
+  });
+
+  it('ignores ExtraConditions entries with blank Field', () => {
+    const conditions = VectorMetadataFilter.BuildConditions({
+      ExtraConditions: [{ Field: '   ', Operator: 'eq', Value: 'ignored' }],
+    });
+    expect(conditions).toEqual([]);
   });
 });

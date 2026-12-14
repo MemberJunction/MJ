@@ -17,6 +17,9 @@ import {
     ConversationDetailReconcilerSchema,
     EnabledFromEnv,
     IntervalMsFromEnv,
+    TaskGraphDispatcherDefaultsFromEnv,
+    TaskGraphDispatcherOverrides,
+    TaskGraphDispatcherSchema,
 } from '../backgroundSweepConfigUnits.js';
 
 describe('agentSessions.janitor schema', () => {
@@ -149,5 +152,34 @@ describe('IntervalMsFromEnv', () => {
         expect(() => IntervalMsFromEnv('MJ_AGENT_RUN_WATCHDOG_SWEEP_INTERVAL_MS', '5m', 300_000, true))
             .toThrow('Invalid MJ_AGENT_RUN_WATCHDOG_SWEEP_INTERVAL_MS "5m". Expected a number of milliseconds, 0 or greater.');
         expect(() => IntervalMsFromEnv('X', '-5', 60_000, true)).toThrow(/Invalid X/);
+    });
+});
+
+describe('taskGraphDispatcher.idleGraphMaxBackoffSeconds (PR #7440 review: a split api/worker deployment must be able to tune the idle-graph rest)', () => {
+    it('leaves the setting unset by default, so the dispatcher keeps its own default', () => {
+        expect(TaskGraphDispatcherSchema.parse({})).toEqual({});
+        expect(TaskGraphDispatcherDefaultsFromEnv({})).toEqual({});
+        expect(TaskGraphDispatcherOverrides({})).toEqual({});
+    });
+
+    it('passes a configured cap to the dispatcher, including 0 (rest off)', () => {
+        expect(TaskGraphDispatcherOverrides(TaskGraphDispatcherSchema.parse({ idleGraphMaxBackoffSeconds: 15 }))).toEqual({ IdleGraphMaxBackoffSeconds: 15 });
+        expect(TaskGraphDispatcherOverrides(TaskGraphDispatcherSchema.parse({ idleGraphMaxBackoffSeconds: 0 }))).toEqual({ IdleGraphMaxBackoffSeconds: 0 });
+    });
+
+    it('rejects a negative cap', () => {
+        expect(TaskGraphDispatcherSchema.safeParse({ idleGraphMaxBackoffSeconds: -1 }).success).toBe(false);
+    });
+
+    it('reads MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS, accepting 0', () => {
+        expect(TaskGraphDispatcherDefaultsFromEnv({ MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS: ' 20 ' })).toEqual({ idleGraphMaxBackoffSeconds: 20 });
+        expect(TaskGraphDispatcherDefaultsFromEnv({ MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS: '0' })).toEqual({ idleGraphMaxBackoffSeconds: 0 });
+        expect(TaskGraphDispatcherDefaultsFromEnv({ MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS: '' })).toEqual({});
+    });
+
+    it('fails fast on a typo, naming the variable', () => {
+        expect(() => TaskGraphDispatcherDefaultsFromEnv({ MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS: '1m' }))
+            .toThrow('Invalid MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS "1m". Expected a number of seconds, 0 or greater.');
+        expect(() => TaskGraphDispatcherDefaultsFromEnv({ MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS: '-5' })).toThrow(/Invalid MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS/);
     });
 });

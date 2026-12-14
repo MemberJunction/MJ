@@ -19,7 +19,7 @@ import { BaseDashboard, ThemeService } from '@memberjunction/ng-shared';
 import { MJThemeEntity, ResourceData } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
-import { MJ_DEFAULT_SEEDS, ThemeSeeds } from '@memberjunction/theme-engine';
+import { MJ_DEFAULT_SEEDS, SanitizeThemeSeeds, ThemeSeeds } from '@memberjunction/theme-engine';
 import { IsBuiltInTheme } from './theme-studio.constants';
 import { BuildThemeManagerAgentContext, ResolveThemeByIDOrName, ThemeSummaryRow } from './theme-agent-context';
 
@@ -92,7 +92,7 @@ export class ThemeManagerDashboardComponent extends BaseDashboard implements OnD
 
   protected async loadData(): Promise<void> {
     try {
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         OrderBy: 'Name',
@@ -176,7 +176,7 @@ export class ThemeManagerDashboardComponent extends BaseDashboard implements OnD
   public async SetDefault(row: ThemeRow): Promise<void> {
     try {
       const md = this.ProviderToUse;
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(md);
       const others = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         ExtraFilter: `IsDefault = 1 AND ID <> '${row.id}'`,
@@ -200,7 +200,8 @@ export class ThemeManagerDashboardComponent extends BaseDashboard implements OnD
       }
       let seeds: ThemeSeeds;
       try {
-        seeds = { ...MJ_DEFAULT_SEEDS, ...(JSON.parse(entity.Seeds) as ThemeSeeds) };
+        const parsed = JSON.parse(entity.Seeds) as ThemeSeeds;
+        seeds = { ...MJ_DEFAULT_SEEDS, ...(SanitizeThemeSeeds(parsed) ?? parsed) };
       } catch {
         seeds = { ...MJ_DEFAULT_SEEDS };
       }

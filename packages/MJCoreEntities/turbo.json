@@ -7,7 +7,15 @@
     "test": {
       "inputs": [
         "$TURBO_EXTENDS$",
-        "$TURBO_ROOT$/migrations/**"
+        "$TURBO_ROOT$/migrations/**",
+        "$TURBO_ROOT$/metadata/entities/**",
+        "$TURBO_ROOT$/metadata/record-processes/**",
+        "$TURBO_ROOT$/metadata/graph-edge-types/**",
+        "$TURBO_ROOT$/metadata/graph-edge-type-endpoints/**",
+        "$TURBO_ROOT$/metadata/actions/**",
+        "$TURBO_ROOT$/metadata/audit-log-types/**",
+        "$TURBO_ROOT$/guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md",
+        "$TURBO_ROOT$/plans/complete/canon/canon-slice7-answer-eval-remeasurement.json"
       ]
     }
   }

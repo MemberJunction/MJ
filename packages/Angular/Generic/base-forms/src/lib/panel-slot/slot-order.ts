@@ -14,6 +14,7 @@ import type { FormPanelSlot } from './base-form-panel';
  * sorts them.
  */
 const SLOT_BANDS: Record<FormPanelSlot, number> = {
+    'header': -3_000_000,
     'top-area': -2_000_000,
     'before-fields': -1_000_000,
     'after-fields': 1_000_000,

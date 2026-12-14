@@ -7,15 +7,15 @@
     </div>
   }
 
-  @if (!emptyStateMode && CurrentRouteAgent) {
-    <div class="composer-route route" [style.--agent-accent]="CurrentRouteAccentVar">
+  @if (ShowComposerRouteBanner) {
+    <div class="composer-route route" data-testid="composer-route-banner" [style.--agent-accent]="CurrentRouteAccentVar">
       <span class="to">
         <span class="dot" aria-hidden="true"></span>
         <span>Replying to <b>{{ CurrentRouteAgentName }}</b></span>
       </span>
       @if (ShowReturnToSage) {
         <button type="button" class="linkish" (click)="ReturnToSage()">
-          Return to {{ ConverationManagerAgent?.Name || 'Sage' }}
+          Return to {{ ConverationManagerAgent?.Name || 'Assistant' }}
         </button>
       }
     </div>
@@ -26,7 +26,7 @@
        plugins built in — all three on by default, preserving the standard chat behavior. -->
   <mj-ai-composer
     #inputBox
-    [placeholder]="placeholder"
+    [placeholder]="EffectivePlaceholder"
     [disabled]="disabled || isProcessing"
     [showCharacterCount]="false"
     [enableMentions]="enableMentions"
@@ -36,6 +36,8 @@
     [TargetAgentId]="pickerTargetAgentId"
     [AllowedAgentIDs]="AllowedAgentIDs"
     [MentionPeople]="MentionPeople"
+    [DefaultChatAgentID]="DefaultAgentId"
+    [InThreadAgentIDs]="InThreadAgentIDs"
     [enableAttachments]="enableAttachments"
     [maxAttachments]="maxAttachments"
     [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
@@ -63,6 +65,35 @@
     (voiceRequested)="onStartRealtime()"
     (voiceOptionsRequested)="onRealtimeOptions()"
     (planModeToggle)="TogglePlanMode()">
+    @if (ShowComposerAgentPicker || ShowComposerModePicker) {
+      <div
+        mjComposerLeft
+        class="composer-footer-left"
+        data-testid="composer-footer-left"
+        [class.composer-footer-left--with-status]="!!StatusText"
+        (click)="$event.stopPropagation()">
+        @if (ShowComposerAgentPicker) {
+          <mj-conversation-agent-picker
+            [Conversation]="Conversation"
+            [CurrentUser]="currentUser"
+            [AllowedAgentIDs]="AllowedAgentIDs"
+            [Disabled]="ReadOnly"
+            Appearance="ghost"
+            Placement="above"
+            (AgentChanged)="ConversationAgentChanged.emit($event)">
+          </mj-conversation-agent-picker>
+        }
+        @if (ShowComposerModePicker) {
+          <mj-conversation-mode-picker
+            [AgentID]="EffectiveModePickerTargetAgentId"
+            [Disabled]="disabled || isProcessing"
+            Appearance="ghost"
+            Placement="above"
+            (PresetChanged)="AgentModePresetChanged.emit($event)">
+          </mj-conversation-mode-picker>
+        }
+      </div>
+    }
   </mj-ai-composer>
 
   <!-- Voice agent/co-agent/model picker — shown when starting a call on a conversation

@@ -8,7 +8,10 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-clock-rotate-left"
+      "IconClass": "fa-solid fa-clock-rotate-left",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -19,15 +22,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional UUID of the AI Agent — leave blank when scheduling Chief of Staff (defaults automatically to 'Chief of Staff')",
+            "Description": "Optional UUID of the AI Agent — leave blank to default automatically to the calling agent (or 'Chief of Staff' outside an agent run)",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "B1F29E01-4C11-4E8A-9B01-1A2B3C4D5E01"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:18:46.995Z",
-            "checksum": "41f52280dfc3f2701aca527c6518d247efee0783629c7e869442e89ee276707f"
+            "lastModified": "2026-11-10T23:41:28.614Z",
+            "checksum": "94fb79f441dee20a4d68fe6f98fe1e48d141f3e006b8b41ad052818f82663969"
           }
         },
         {
@@ -37,16 +40,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name of the AI Agent to wake (defaults to 'Chief of Staff' if omitted)",
-            "IsRequired": false,
-            "DefaultValue": "Chief of Staff"
+            "Description": "Optional name of the AI Agent to wake — omit to default automatically to the calling agent",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "B1F29E01-4C11-4E8A-9B01-1A2B3C4D5E02"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:18:47.005Z",
-            "checksum": "396458329ddaa8b7569dda2013938fa10ab536e0b9465c1125518493edf55e4d"
+            "lastModified": "2026-11-10T23:41:28.625Z",
+            "checksum": "bbbf4185d0fba59a02da36f2ee9bfd5d86912759d3b76bdfbad2ec086aaa4226"
           }
         },
         {
@@ -270,6 +272,97 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "RhythmTemplateID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Agent Rhythm Templates ID backing this recurring routine.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "525EF0FE-0A6F-41FC-9EBD-28396F7076BB"
+          },
+          "sync": {
+            "lastModified": "2026-11-20T22:01:25.981Z",
+            "checksum": "5c33a3848b7cd7c3894f16de55a901eec427fb6ed5e2ecc181d8f17ce11c8029"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AgentConfigurationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Configurations UUID (or configuration name) overriding the routine's model tier configuration. Pass empty string/null on an update to fall back to the rhythm template default.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E60DC3B0-F243-4701-845F-31D5C8DCEA5B"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:54.580Z",
+            "checksum": "324145dff6b55174bce22ce1dbd7d38c7232176470372e8114e54d95eafe8ee9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ModelTier",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional logical model tier alias ('Draft', 'Standard', or 'High') resolved to Fast / Standard / High Power in MJ: AI Configurations when AgentConfigurationID is not provided.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FDA6CF8E-58DF-4D1F-920D-DE24A73107C6"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:54.604Z",
+            "checksum": "30418ecd17028d904a10602648dac19ce5dba14a135d9763f0eaa542b116081b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConfirmedByUser",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Deprecated self-attestation flag (ignored during agent execution — pass a server-verified ConfirmedApprovalRequestID instead).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "55429DCD-B42A-4F89-A69F-0A39026FFF08"
+          },
+          "sync": {
+            "lastModified": "2026-11-21T15:59:12.618Z",
+            "checksum": "0161f282d1b0debd7ecb7a47e538dc94010a5dccfc0e8b631ec864ae34b5659c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConfirmedApprovalRequestID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of a server-verified Approved MJ: AI Agent Requests row owned by the calling user and matching the target agent. Required when an executing agent creates a brand-new Recurring routine.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "231B3DAD-673E-4629-8E2C-A42D0A0FFAE6"
+          },
+          "sync": {
+            "lastModified": "2026-11-21T15:59:12.680Z",
+            "checksum": "d7344ab99c6ae923498c319140542afa61d5e9ce12f6ffac2e8ccbfb2f3caef0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "WakeAtISO",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -310,15 +403,15 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "JSON array of entities the wake gate watches for changes, for example [{ \"entityName\": \"MJ: AI Agent Requests\", \"filter\": \"Status = 'Requested'\", \"trackChangesOnly\": true }].",
+            "Description": "JSON array of entities the wake gate watches for changes, for example [{ \"entityName\": \"MJ: AI Agent Requests\", \"extraFilter\": \"Status = 'Requested'\", \"includeRecordChanges\": true }].",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "CCE6483B-4FB7-4E0C-B7B8-008BC363A8D0"
           },
           "sync": {
-            "lastModified": "2026-11-01T22:53:26.337Z",
-            "checksum": "41d4a747d7bb372aab175f51788fed51578a6658ad3f1ae085de85188b3e88c5"
+            "lastModified": "2026-11-10T23:41:28.638Z",
+            "checksum": "d809c9975c553367aa84a446658b850c74dacbd5431388c873f004c239cf50cb"
           }
         },
         {
@@ -328,15 +421,15 @@
             "Type": "Input",
             "ValueType": "Simple Object",
             "IsArray": false,
-            "Description": "JSON object with the wake gate: tier1Expression (a deterministic expression), tier2DecisionQuestion (a yes/no question for the decision model) and skipIfUnchanged.",
+            "Description": "JSON object with the wake gate: skipIfUnchanged, tier1Expression (e.g. \"totalChangedCount > 0\"), and tier2Decision ({ \"question\": \"...\" }).",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "0DB63D82-4B48-44E6-9F13-0825C3B078D4"
           },
           "sync": {
-            "lastModified": "2026-11-01T22:53:26.352Z",
-            "checksum": "aefc27584a34cf2bbef197723ab4c2ba4f6b0473d15803837d38eb79501f53fe"
+            "lastModified": "2026-11-10T23:41:28.648Z",
+            "checksum": "09621e3c84b1d2e958a087984aca84e67272e6f218f2b0afed6db66e62c79ea2"
           }
         }
       ],
@@ -377,8 +470,8 @@
       "ID": "B1F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:46.903Z",
-      "checksum": "3d46b542c2ea9c8a6f1dadec8ec6c812e5c2b097e4c7f493ab58590f61a8abec"
+      "lastModified": "2026-11-10T23:41:28.424Z",
+      "checksum": "b1aaeed1e6ca895d368739aa525c63bb649d83f1fd71211cb5acf5acf9861a39"
     }
   },
   {
@@ -390,7 +483,10 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-user-shield"
+      "IconClass": "fa-solid fa-user-shield",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -401,15 +497,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional UUID of the AI Agent — leave blank when configuring Chief of Staff (defaults automatically to 'Chief of Staff')",
+            "Description": "Optional UUID of the AI Agent — leave blank to default automatically to the calling agent (or 'Chief of Staff' outside an agent run)",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "B2F29E01-4C11-4E8A-9B01-1A2B3C4D5E01"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:18:47.132Z",
-            "checksum": "8dfc9381c242c2fd9c5fdd7a8f2ca4e740979cf6b6a73665d3cb07200297ac5a"
+            "lastModified": "2026-11-10T23:41:28.658Z",
+            "checksum": "94fb79f441dee20a4d68fe6f98fe1e48d141f3e006b8b41ad052818f82663969"
           }
         },
         {
@@ -419,16 +515,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name of the AI Agent (defaults to 'Chief of Staff')",
-            "IsRequired": false,
-            "DefaultValue": "Chief of Staff"
+            "Description": "Optional name of the AI Agent — omit to default automatically to the calling agent",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "B2F29E01-4C11-4E8A-9B01-1A2B3C4D5E02"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:18:47.143Z",
-            "checksum": "d5b2bf5b4a3bd03e4747ff2ed0cbfe40eff73db18676d70a6de315ea610dd1b3"
+            "lastModified": "2026-11-10T23:41:28.666Z",
+            "checksum": "09659abe09a4ac2a51f727e5a835b425495afb6d139615ed4ba68416c4c1a685"
           }
         },
         {
@@ -616,8 +711,8 @@
       "ID": "B2F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:46.916Z",
-      "checksum": "2fe27acc8b2de4bd8d64038914bc9a63e8a391222c7badcef1e70cd0b656b3db"
+      "lastModified": "2026-11-10T23:41:28.435Z",
+      "checksum": "a83e5fc123c213a502f1df208c4500a4159be2d73254e2d436f4017dd87e4db3"
     }
   },
   {
@@ -629,7 +724,10 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-handshake"
+      "IconClass": "fa-solid fa-handshake",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -748,15 +846,69 @@
             "Type": "Output",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "ID of the recipient's Chief of Staff conversation",
+            "Description": "ID of the recipient's target agent conversation",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "B3F29E01-4C11-4E8A-9B01-1A2B3C4D5E07"
           },
           "sync": {
-            "lastModified": "2026-10-20T23:18:47.322Z",
-            "checksum": "8fccf24dbbf8d6cf0d9447a195f55075df05d5d655e70d2a03628d9ad905def2"
+            "lastModified": "2026-11-10T23:41:28.680Z",
+            "checksum": "fee3f0828818ec0d070502a1e7bc196d27ad85bc3a43d7363ae12bcc6233d7a1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional UUID of the recipient's target AI Agent (defaults to 'Chief of Staff' if omitted); also returned on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "44E530A0-210F-4E43-882B-C001DD6A26C9"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.750Z",
+            "checksum": "413d77026ef6cfb12f4d85fbff518190104806e1350809318dd1d6df8ac4bc83"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name of the recipient's target AI Agent (e.g., 'Software Factory' or 'Chief of Staff').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6DB1357C-7BE7-4FBD-A5BA-35692225BC4C"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.773Z",
+            "checksum": "25c1366fc47519633853e777ec4a663be8e5aa0e988080b7c56631787863fef7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConfirmedApprovalRequestID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Approved MJ: AI Agent Requests ID authorizing this inter-agent request when sender CoordinationMode is Coordinator.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B2F54602-073E-44DC-9830-4C8B4FF341FA"
+          },
+          "sync": {
+            "lastModified": "2026-11-20T22:01:26.017Z",
+            "checksum": "f4b34c025b5c0f56c59d12b57cdbf4a1ac4f46e363524db33f7861d20738e23c"
           }
         }
       ],
@@ -797,8 +949,8 @@
       "ID": "B3F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-27T15:09:40.629Z",
-      "checksum": "23ccac78f55ccc88315ed613f47eefb60c8c1d783b92bc12a8b69490a11d7ae3"
+      "lastModified": "2026-11-10T23:41:28.448Z",
+      "checksum": "0e153935a3a832c2cbd1ae231126bd982176e1d4ab653d06476d5db26225d1de"
     }
   },
   {
@@ -982,6 +1134,9 @@
   {
     "fields": {
       "Name": "Verify My Communication Capabilities",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Inspects enterprise communication providers, EnterpriseScopeMode, AllowedEmailDomains, live VerifyMailboxAccess preflight for the calling user's email and calendar, dedicated agent utility mailboxes, and external scheduling connectors (HubSpot Meetings API v3 / Calendly API v2).",
       "DriverClass": "__VerifyMyCommunicationCapabilities",
       "Type": "Custom",
@@ -1052,13 +1207,16 @@
       "ID": "B5F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:46.951Z",
-      "checksum": "c0eacde3f142d2a29f77c49a4d2322fd960a3c94c285fd692191446377df41b9"
+      "lastModified": "2026-12-10T03:03:42.810Z",
+      "checksum": "72d4f06b60080b8782db8892bd29d0a80961179db8290f1135530823ae6a7c14"
     }
   },
   {
     "fields": {
       "Name": "Get My Calendar Events and Availability",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads the calling user's calendar events, queries free/busy schedules across attendees, finds candidate meeting times, or checks external scheduling availability via HubSpot Meetings API v3 and Calendly API v2. Hard-pinned to ContextUser.Email and gated by EnterpriseMailboxSecurityGate.",
       "DriverClass": "__GetMyCalendarAndAvailability",
       "Type": "Custom",
@@ -1290,8 +1448,8 @@
       "ID": "B6F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:46.961Z",
-      "checksum": "58ba3bedc995a51276bb96eb5254e4b819754d568c1e88bdeff30367040563eb"
+      "lastModified": "2026-12-10T03:03:42.825Z",
+      "checksum": "37e1c734b8030852f9b5d3847833da02c572cb71043131545f6dc23f748cc39f"
     }
   },
   {
@@ -1303,7 +1461,10 @@
       "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
       "CodeApprovalStatus": "Approved",
       "Status": "Active",
-      "IconClass": "fa-solid fa-calendar-plus"
+      "IconClass": "fa-solid fa-calendar-plus",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -1469,6 +1630,60 @@
             "lastModified": "2026-10-20T23:18:47.652Z",
             "checksum": "e6b65f1be3e5eb00860002012b6fea2895285dcd7c03302a5b64797cc1f443eb"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Standardized CommunicationErrorCode when the operation fails (e.g. INSUFFICIENT_PROVIDER_SCOPES, CHANNEL_POLICY_BLOCKED, TOKEN_EXPIRED_REAUTH_REQUIRED)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7397598D-DEC0-4425-B110-43CF37C4C7F5"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.030Z",
+            "checksum": "f6c4d0c21d0e066200d52cac2224b54150993a356204ead85e4aa143eb0ce773"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StructuredErrorJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized CommunicationStructuredError detailing missing scopes, policy field, and remediation guidance",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "13428FE6-7FB0-4A9D-AE04-0741C087E5E2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.043Z",
+            "checksum": "d5367600c7d11e623b19ccfeb6697ef28d8caac15dca21e6f41ad39003c5db98"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2BBCB2F5-3121-4DDA-985D-B08FF9373839"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.059Z",
+            "checksum": "16023327c2e2661c18e5a5eb520208670489d5484fd1425846a98e78e798f3a8"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1501,6 +1716,36 @@
             "lastModified": "2026-10-20T23:18:47.670Z",
             "checksum": "d15a21fbe307eba4f3f1876fa677b7cca1a4a0b15981146f3fa80f3ca288161d"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected calendar OAuth account is missing required write scopes; surface ActionableCommandJSON for 1-click incremental consent"
+          },
+          "primaryKey": {
+            "ID": "56962AA7-7C18-47CB-8366-39745EC81641"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.116Z",
+            "checksum": "c78a4a21c30baa234fc22a7f6cbed745ddf87207dad9ab7ff3952e6024f58bd2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TOKEN_EXPIRED_REAUTH_REQUIRED",
+            "IsSuccess": false,
+            "Description": "Connected calendar OAuth token expired or was revoked and requires user re-authentication"
+          },
+          "primaryKey": {
+            "ID": "3B659D9D-AAA0-4072-8B61-AD9804B3D906"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.127Z",
+            "checksum": "f598e4e12ccb5e6222be0123039a36e1152ba78810f326bf1cc7379e02fdfc34"
+          }
         }
       ]
     },
@@ -1508,17 +1753,18 @@
       "ID": "B7F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:18:46.972Z",
-      "checksum": "557b1f810e419a464c56f83a767f1f9e2af9424d3a6b0e35930b3c980be59fab"
+      "lastModified": "2026-11-10T23:41:28.463Z",
+      "checksum": "467fe401b02bc9a75af773a7c6a81c48ef677516fd4bdf86e48472401fd4bd1c"
     }
   },
   {
     "fields": {
       "Name": "Manage My Email Inbox and Drafts",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "disallowWhenTainted": true
       },
-      "Description": "Lists messages, searches threads, reads single messages, creates email drafts, or replies/forwards in the calling user's personal mailbox or dedicated agent utility mailbox. Hard-pinned to ContextUser.Email or the user's AIBridgeAgentIdentity and gated by EmailChannelMode.",
+      "Description": "Lists messages, searches threads, reads single messages, lists or creates mail folders/labels, organizes messages in batch (move, archive, mark read/unread, soft-delete to Trash), creates email drafts, or sends/replies/forwards in the calling user's personal mailbox or dedicated agent utility mailbox. Hard-pinned to ContextUser.Email or the user's AIBridgeAgentIdentity and gated by EmailChannelMode and allowInboxOrganization.",
       "DriverClass": "__ManageMyEmailInbox",
       "Type": "Custom",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
@@ -1535,7 +1781,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'CreateDraft', 'Send' (a new outbound email), 'Reply', or 'Forward'. Sending operations under SendAsAgent/SendAsUser with RequireApprovalForExternalComms return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once the request is approved.",
+            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'ListFolders', 'CreateFolder', 'MoveMessage', 'ArchiveMessage', 'MarkAsRead', 'DeleteMessage' (moves to Trash only, never permanent delete), 'CreateDraft', 'Send', 'Reply', or 'Forward'. Inbox organization operations require allowInboxOrganization=true on the user's Email channel policy (orthogonal to EmailChannelMode). Sending operations and DeleteMessage under approval policies return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once approved.",
             "IsRequired": true,
             "DefaultValue": "ListMessages"
           },
@@ -1543,8 +1789,8 @@
             "ID": "B8F29E01-4C11-4E8A-9B01-1A2B3C4D5E01"
           },
           "sync": {
-            "lastModified": "2026-11-01T22:53:26.375Z",
-            "checksum": "1439c88a747295151f60ab376ac6d48eb9659eadce1edd9736a0a34db8217c0a"
+            "lastModified": "2026-12-10T03:03:43.162Z",
+            "checksum": "6bf2aaab90d8599830053d4d270ac6f885b054fcfa1a89efe1899f4cc07cfb87"
           }
         },
         {
@@ -1708,6 +1954,315 @@
             "lastModified": "2026-11-01T22:53:26.409Z",
             "checksum": "d7bdcd1669e74c460ab6e680a89162947458fa56444529fb0829142f51e338c4"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to include when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['Inbox'] or ['Inbox', 'Inbox/Important']). Returns only messages directly in those folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "79B8DCFF-43DD-4937-8DEE-98C6A2CCC90E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.196Z",
+            "checksum": "dad9039d44c1ccc6c1a88bb837f6d53eedbba324d6c72fd5faf9897a51e21070"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExcludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to exclude when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['GitHub', 'Deleted Items', 'Junk Email']).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C7A01290-4504-4F89-BEAD-2ECD22B3D7B9"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.208Z",
+            "checksum": "1cc94995d30d8f3fa6c903e09f5d49f6338fc41f33ce1fbcb9c36222cbb4669a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentFolderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent folder ID or well-known alias (e.g. 'inbox') to list child folders under when Operation is ListFolders. Omit to list top-level folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26D66829-7AB4-4AC4-B675-AEB578FEA3C8"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.221Z",
+            "checksum": "5f8be9ef305e5496158a1803b2f0716e914f0ccab534940436f791391fb00e5a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Folders",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Retrieved mail folders or labels when Operation is ListFolders",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "12898D29-73B0-47F6-AAA3-50CB64344E45"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.233Z",
+            "checksum": "f608099746288862cd92ff37ffd798df68ecf03d7da991d3be30ad11ae1cc57d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Batch array (or comma-separated/JSON list) of message IDs for MoveMessage, ArchiveMessage, MarkAsRead, or DeleteMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E20F09BF-4D88-4513-B20F-121610342FE0"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.249Z",
+            "checksum": "b2eb9a40cdb7d508a1e96fc975062fe4f6eba275acb39718904c1001f8aec669"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Display name of the mail folder or Gmail label to create when Operation is CreateFolder",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4BCF2D58-A7AE-4CEE-902A-AE93CA64563C"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.261Z",
+            "checksum": "4ef262d18ad15ab654e118fb1d2e8e5c7b74f8a6ba5420cfa40b1aa9da760e04"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentFolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent folder/label display name when creating a nested folder or Gmail label (e.g. 'Projects')",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C93FDA63-9724-44C5-899B-E42353611B77"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.274Z",
+            "checksum": "701e50ee5c15446d494e0848015381e381d9ae7b6d395fe42a1c875dda33bf48"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IfNotExists",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default) on CreateFolder, returns the existing folder idempotently instead of failing if it already exists",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "B1F40F79-8349-4FAB-896F-621334626DC7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.286Z",
+            "checksum": "3308c6f0883418e3342496d132de517c844d0b0909dd5a0502a51ef63a049cf2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DestinationFolderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target folder or label ID for MoveMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "90CBEFFA-FF4B-4FB3-90D0-1EA77DB05A90"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.299Z",
+            "checksum": "6c1edefa634421a8c16efd4e388ada620e054f529ca0e8fa06b26973e18ffdc6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DestinationFolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target folder or label name/path for MoveMessage (auto-resolved via ListFolders)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "332F7B97-3FAE-4945-A2A1-AAD2D53591A6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.312Z",
+            "checksum": "4adae79c543de874b6f84fde9753ee743da897e1f300efa23c402cf50a370734"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreateFolderIfMissing",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true on MoveMessage with DestinationFolderName, creates the destination folder/label automatically if it does not exist",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "5E40C874-6AF9-4AA1-A953-19A75DBBC76F"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.326Z",
+            "checksum": "a03050140b95176f44ce51eda9a2c9b7d050fca698c7d57659e4b57653b328e0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsRead",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Read state (true=read, false=unread) when Operation is MarkAsRead",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "90F1ABFB-334A-4239-8991-5C8181D6E0E8"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.341Z",
+            "checksum": "79e2796ce254cfc725b51508620da9642a9203e06954aec04c2a481a4d6202e6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Folder",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Created or destination folder/label returned by CreateFolder or MoveMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "53BCC263-18C8-46C1-922F-65A4A69F5F6E"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.354Z",
+            "checksum": "ab2e29351f5d88c9e475c26c2f0af31219a3ddc40ba387eb19fa40c97724ac29"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AffectedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of messages successfully moved, archived, updated, or moved to Trash",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DDFE3664-319C-4B9D-9EED-39F5586A53BA"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.367Z",
+            "checksum": "341b14f2a72a41c2a383612051c0ca4aa8abcaac05ac46f6e50938a1d8e63520"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Standardized CommunicationErrorCode on failure (e.g. INSUFFICIENT_PROVIDER_SCOPES, CHANNEL_POLICY_BLOCKED, TOKEN_EXPIRED_REAUTH_REQUIRED, FOLDER_NOT_FOUND)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CA258DD2-C76F-4C96-BF4E-2E5619FB9934"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.379Z",
+            "checksum": "1b89799228010fe392ea81025c0db8518101a51e83020eeab98ce3061e7d7a30"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StructuredErrorJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized CommunicationStructuredError detailing missing scopes, policy field, and user remediation",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "203FCB78-AF04-4247-9064-807DFF9E4406"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.391Z",
+            "checksum": "b3e4f73c4730ee0d18b0f8b2ce574b8191fc3da85e09d0a97541f3a06541588a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "660350CC-A658-4096-A564-B663AB6F2F15"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.406Z",
+            "checksum": "16023327c2e2661c18e5a5eb520208670489d5484fd1425846a98e78e798f3a8"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1746,14 +2301,74 @@
             "ActionID": "@parent:ID",
             "ResultCode": "APPROVAL_REQUIRED",
             "IsSuccess": true,
-            "Description": "An approval request was queued for the user; nothing was sent. Call again with ConfirmedApprovalRequestID after approval."
+            "Description": "An approval request was queued for the user; nothing was sent or deleted. Call again with ConfirmedApprovalRequestID after approval."
           },
           "primaryKey": {
             "ID": "C70D5FCC-AA24-44CA-BD86-7C9A496036AB"
           },
           "sync": {
-            "lastModified": "2026-11-01T22:53:26.419Z",
-            "checksum": "d50eeea5332e8f9fa874d7de79a0db986651a261a3ddb04a518d60121582f74e"
+            "lastModified": "2026-12-10T03:03:43.438Z",
+            "checksum": "59c52e666eaafe3b30b4250de78c4218a113e4600bc711a9f7903e84ff920a6b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected email OAuth account is missing required scopes; surface ActionableCommandJSON for 1-click incremental consent"
+          },
+          "primaryKey": {
+            "ID": "2A2BABD1-A000-47DC-AB74-DA2612352315"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.445Z",
+            "checksum": "d222db1d902b6eb23c123a346aa2eddf16b182be3e41f8e5bb4173f95958421a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHANNEL_POLICY_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Inbox organization or email operation blocked by the user's AI Agent User Policy"
+          },
+          "primaryKey": {
+            "ID": "0C9B1607-D984-4DB1-81CB-D5535724E60B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.452Z",
+            "checksum": "6b90a7732eeee653d126ce1a802fbc49353699e76645b227401096abaa467b33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TOKEN_EXPIRED_REAUTH_REQUIRED",
+            "IsSuccess": false,
+            "Description": "Connected email OAuth token expired or was revoked and requires user re-authentication"
+          },
+          "primaryKey": {
+            "ID": "F61EA9C4-AD3D-44F5-93F1-44380C25F1A6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.459Z",
+            "checksum": "c7181d19c4683c849cbe4da309f0fba843506b2add622ebbd86223ecb816fbe7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FOLDER_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested destination folder or label does not exist (set CreateFolderIfMissing=true or create it first)"
+          },
+          "primaryKey": {
+            "ID": "B51CD27C-E0AD-405C-8BC8-97A19B170015"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:43.466Z",
+            "checksum": "3d019032d7e5a5c9d174f62615bca563dbaec64825abb1c6437a9305fcde4c62"
           }
         },
         {
@@ -1792,8 +2407,222 @@
       "ID": "B8F29E01-4C11-4E8A-9B01-1A2B3C4D5E00"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:07.467Z",
-      "checksum": "f39897be6eb24aae14e71d17b55a778f2a2fc94d6aaebb1d0fbe4c105d94d0a5"
+      "lastModified": "2026-12-10T03:03:42.854Z",
+      "checksum": "83710fc49264e31fe4aa50b68fef88e9f26b86a5d4a1d7b144a70e60b3f70c35"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Trigger Agent Wake",
+      "Description": "Triggers an immediate event-driven AgentWake routine in MJ: User Routines for a specific target user, agent, and workstream. Designed for declarative lifecycle hooks (e.g., TaskType.OnCreateActionID / OnStatusChangeActionID) and webhook handlers.",
+      "DriverClass": "Trigger Agent Wake",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Agent Management",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-bolt"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetUserID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "UUID of the MJ User whose agent should wake (defaults to ContextUser.ID when omitted).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BC699947-200D-4723-A739-761E445AD164"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.814Z",
+            "checksum": "7e595ba261f481d7204b71aa50d4769024b6d322dffedba9e77a00c8886bad57"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional UUID of the target AI Agent to wake.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3FF6EDAA-AA26-4AC8-9B74-6107B909719B"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.838Z",
+            "checksum": "ddf50041f64ecc635510bee2b13b7c1d23469706231a44501286a81dee6a07d2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetAgentName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name of the target AI Agent to wake (e.g., 'Software Factory' or 'Chief of Staff').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1C939F18-2DEB-4073-9442-A11565E535D8"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.860Z",
+            "checksum": "6191634be1df45628c8b9642cdf018988b91215e3e001e1f25f83beac9435bef"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WorkstreamKey",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Stable workstream key used to coalesce queued events onto a single wake routine (e.g., 'task:<TaskID>').",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "61867ED8-A260-4285-B717-FF6F3860A5A6"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.883Z",
+            "checksum": "60049a4ade10da7dce8733fe7303219b14000958206d36d92b383e9e086bc201"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WakeReason",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Human-readable reason explaining why the agent is being woken.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "F667C406-0226-4E26-A244-D1857577C6F4"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.907Z",
+            "checksum": "fdb9074bd2290ffc2c3856347a4886b9a6f6cb75e6b66b61a92fd20147058d45"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResumeState",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional JSON object delivered to the agent in resumeState (and appended to resumeState.pendingEvents while unclaimed).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4C66626C-F8D0-4C2C-8F73-38C6772AEAAB"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.930Z",
+            "checksum": "5afeab61b8988575b4b2128349002837cbf3abe69fd4776a4bbe1556b88f1295"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RoutineID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created or updated MJ: User Routines row.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B8698F97-686B-49FD-B461-F3A96364A692"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.954Z",
+            "checksum": "85a7df57866a7d8d85a44ea19b8ae0c931813b0c6148e973bf66db5168ee124e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "NextRunAt",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 timestamp when the wake routine will run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6DB73C27-9DA4-454E-85AC-A8FD4231BE7A"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:28.976Z",
+            "checksum": "ba37c66dc393cb637e48d547fe8bd73e979ef0e521ca6aca7fce61f37af8e44b"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Immediate agent wake routine scheduled"
+          },
+          "primaryKey": {
+            "ID": "89207A9E-A2D8-4F1E-A1B3-192FF4A633F6"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:29.036Z",
+            "checksum": "ed5ccdf679c1a90662bd3a91b62d1601d340d89a3f1337df98f92ec49b9ae784"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Target user policy is Paused or Disabled; wake suppressed"
+          },
+          "primaryKey": {
+            "ID": "50D7D373-98E8-417D-A9A2-DF33D1BCDA3F"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:29.051Z",
+            "checksum": "f8ee787e49c2cb7eb581fff4dd50f5fec61fab4da332b7f13dff776aa6483b6a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Target AI Agent could not be found"
+          },
+          "primaryKey": {
+            "ID": "CAEFEE5F-EBD1-4D21-B868-963B41B70523"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:29.067Z",
+            "checksum": "8f98bcbd442233badbf090f0ab7175f01520236bd536280f10c42ebf95a8e101"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F410C27B-66C8-49B0-9A45-AC51F8A5CD2F"
+    },
+    "sync": {
+      "lastModified": "2026-11-10T23:41:28.579Z",
+      "checksum": "7b7067c568db2bc2be3486903fead5e1648a8e48b9a0ec72f5ae5eea106ffc1f"
     }
   }
 ]

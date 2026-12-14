@@ -7,6 +7,7 @@ import {
     ViewChild,
     ViewContainerRef,
     ComponentRef,
+    Type,
     OnDestroy,
     AfterViewInit
 } from '@angular/core';
@@ -190,16 +191,16 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
         this.cdr.detectChanges();
 
         try {
-            // Use ClassFactory to create the config panel instance
-            console.log('[EditPartDialog] Attempting to create instance via ClassFactory:', this.PartType.ConfigDialogClass);
-            const panelInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseConfigPanel>(
+            // Resolve the registered config panel class via ClassFactory WITHOUT instantiating
+            // outside Angular's DI context (panels using inject() would throw NG0203).
+            console.log('[EditPartDialog] Resolving config panel registration via ClassFactory:', this.PartType.ConfigDialogClass);
+            const registration = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseConfigPanel,
                 this.PartType.ConfigDialogClass
             );
 
-            console.log('[EditPartDialog] ClassFactory returned:', panelInstance);
-
-            if (!panelInstance) {
+            const componentClass = registration?.SubClass as Type<BaseConfigPanel> | undefined;
+            if (!componentClass) {
                 this.LoadError = `Could not create config panel: ${this.PartType.ConfigDialogClass}`;
                 console.error('[EditPartDialog]', this.LoadError);
                 this.IsLoading = false;
@@ -208,14 +209,11 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
                 return;
             }
 
-            // Get the component class from the instance
-            // We need to find the Angular component class that was registered
-            const componentClass = (panelInstance as object).constructor as typeof BaseConfigPanel;
             console.log('[EditPartDialog] Component class:', componentClass.name);
 
-            // Clear the container and create the component
+            // Clear the container and create the component inside Angular's injection context
             this.ConfigPanelContainer.clear();
-            this.configPanelRef = this.ConfigPanelContainer.createComponent(componentClass as never);
+            this.configPanelRef = this.ConfigPanelContainer.createComponent<BaseConfigPanel>(componentClass);
             console.log('[EditPartDialog] Component created successfully');
 
             // Set inputs on the component

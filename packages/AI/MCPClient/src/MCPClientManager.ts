@@ -8,7 +8,9 @@
  * @module @memberjunction/ai-mcp-client/MCPClientManager
  */
 
+import * as crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -17,7 +19,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual, BaseSingleton } from '@memberjunction/global';
+import { UUIDsEqual, BaseSingleton, IsValidUUID, EscapeSQLString } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
     MJMCPServerEntity,
@@ -241,6 +243,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         options: MCPConnectOptions
     ): Promise<MCPActiveConnection> {
         const { contextUser, forceReconnect = false, skipAutoSync = false } = options;
+        if (!IsValidUUID(connectionId)) {
+            throw new Error('Connection ID must be a UUID');
+        }
 
         // Check for existing connection
         if (this.connections.has(connectionId) && !forceReconnect) {
@@ -1065,7 +1070,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         // Try to find existing category
         const existingResult = await rv.RunView<MJActionCategoryEntity>({
             EntityName: 'MJ: Action Categories',
-            ExtraFilter: `Name='${name}' AND ${parentFilter}`,
+            ExtraFilter: `Name='${EscapeSQLString(name)}' AND ${parentFilter}`,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -1126,7 +1131,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             // Check if an action with this name already exists in the category
             const existingResult = await rv.RunView<MJActionEntity>({
                 EntityName: 'MJ: Actions',
-                ExtraFilter: `Name='${tool.ToolName.replace(/'/g, "''")}' AND CategoryID='${categoryId}'`,
+                ExtraFilter: `Name='${EscapeSQLString(tool.ToolName)}' AND CategoryID='${categoryId}'`,
                 ResultType: 'entity_object'
             }, contextUser);
 
@@ -1694,6 +1699,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * Loads connection configuration from database
      */
     private async loadConnectionConfig(connectionId: string, contextUser: UserInfo): Promise<MCPConnectionConfig | null> {
+        if (!IsValidUUID(connectionId)) {
+            return null;
+        }
         try {
             const rv = new RunView();
             const result = await rv.RunView<MCPConnectionConfig>({
@@ -1767,7 +1775,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             const rv = new RunView();
             const result = await rv.RunView<{ ID: string }>({
                 EntityName: MCPClientManager.ENTITY_MCP_TOOLS,
-                ExtraFilter: `MCPServerID = '${serverId}' AND ToolName = '${toolName}'`,
+                ExtraFilter: `MCPServerID = '${serverId}' AND ToolName = '${EscapeSQLString(toolName)}'`,
                 ResultType: 'simple',
                 Fields: ['ID']
             }, contextUser);
@@ -1805,11 +1813,91 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 subsystem: 'MCPClient'
             });
 
-            return resolved.values as MCPCredentialData;
+            const rawValues = resolved.values as Record<string, string | undefined>;
+            if (rawValues.appId && rawValues.installationId && rawValues.privateKey) {
+                const mintedToken = await this.mintGitHubAppInstallationToken(
+                    rawValues.appId,
+                    rawValues.installationId,
+                    rawValues.privateKey,
+                    rawValues.apiBaseUrl
+                );
+                return {
+                    ...rawValues,
+                    apiKey: mintedToken,
+                } as MCPCredentialData;
+            }
+
+            if (!rawValues.apiKey && (rawValues.token || rawValues.accessToken || rawValues.personalAccessToken)) {
+                return {
+                    ...rawValues,
+                    apiKey: rawValues.token || rawValues.accessToken || rawValues.personalAccessToken,
+                } as MCPCredentialData;
+            }
+
+            return rawValues as MCPCredentialData;
         } catch (error) {
             LogError(`[MCPClient] Failed to get credentials: ${error}`);
             throw error;
         }
+    }
+
+    /**
+     * Mints a short-lived 1-hour GitHub App installation access token for MCP server authentication.
+     */
+    private async mintGitHubAppInstallationToken(
+        appId: string,
+        installationId: string,
+        privateKey: string,
+        apiBaseUrl?: string
+    ): Promise<string> {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                iat: nowSeconds - 60,
+                exp: nowSeconds + 540,
+                iss: appId.trim(),
+            })
+        ).toString('base64url');
+
+        const normalizedPem = privateKey.includes('\\n')
+            ? privateKey.replace(/\\n/g, '\n').trim()
+            : privateKey.trim();
+
+        const signer = crypto.createSign('RSA-SHA256');
+        signer.update(`${header}.${payload}`);
+        signer.end();
+        const signature = signer.sign(normalizedPem, 'base64url');
+        const jwt = `${header}.${payload}.${signature}`;
+
+        const rawBase = apiBaseUrl ?? 'https://api.github.com';
+        let baseEnd = rawBase.length;
+        while (baseEnd > 0 && rawBase.charCodeAt(baseEnd - 1) === 47) {
+            baseEnd--;
+        }
+        const base = baseEnd === rawBase.length ? rawBase : rawBase.slice(0, baseEnd);
+        const response = await fetch(
+            `${base}/app/installations/${encodeURIComponent(installationId.trim())}/access_tokens`,
+            {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/vnd.github+json',
+                    Authorization: `Bearer ${jwt}`,
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'User-Agent': 'MemberJunction-MCPClient/1.0',
+                },
+            }
+        );
+
+        if (!response.ok) {
+            const text = await response.text();
+            throw new Error(`Failed to mint GitHub App installation token for MCP (${response.status}): ${text}`);
+        }
+        const body = (await response.json()) as { token?: string };
+        if (!body.token) {
+            throw new Error('GitHub App installation token response for MCP did not include a token.');
+        }
+        return body.token;
     }
 
     /**
@@ -1971,7 +2059,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 return this.createSSETransport(serverConfig, connectionConfig, authType, credentials);
 
             case 'Stdio':
-                return this.createStdioTransport(serverConfig, connectionConfig);
+                return this.createStdioTransport(serverConfig, connectionConfig, credentials);
 
             case 'WebSocket':
                 return this.createWebSocketTransport(serverConfig, connectionConfig, authType, credentials);
@@ -2026,7 +2114,8 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      */
     private createStdioTransport(
         serverConfig: MCPServerConfig,
-        connectionConfig: MCPConnectionConfig
+        connectionConfig: MCPConnectionConfig,
+        credentials?: MCPCredentialData
     ): Transport {
         if (!serverConfig.Command) {
             throw new Error('Command is required for Stdio transport');
@@ -2048,6 +2137,21 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                 env = { ...env, ...customEnv };
             } catch {
                 LogError('[MCPClient] Failed to parse environment vars');
+            }
+        }
+
+        if (credentials?.apiKey) {
+            const isGitHubServer =
+                /github/i.test(serverConfig.Name) ||
+                /github/i.test(serverConfig.Command ?? '') ||
+                /github/i.test(serverConfig.CommandArgs ?? '');
+            if (isGitHubServer) {
+                if (!env.GITHUB_PERSONAL_ACCESS_TOKEN) {
+                    env.GITHUB_PERSONAL_ACCESS_TOKEN = credentials.apiKey;
+                }
+                if (!env.GITHUB_TOKEN) {
+                    env.GITHUB_TOKEN = credentials.apiKey;
+                }
             }
         }
 
@@ -2228,6 +2332,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         permission: 'execute' | 'modify' | 'viewCredentials',
         provider?: IMetadataProvider
     ): Promise<boolean> {
+        if (!IsValidUUID(connectionId)) {
+            return false;
+        }
         try {
             // Admins always have access
             const hasAdminRole = contextUser.UserRoles?.some(

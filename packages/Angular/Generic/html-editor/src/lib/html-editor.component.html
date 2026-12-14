@@ -1,0 +1,28 @@
+<div
+    class="mj-he"
+    [class.mj-he--disabled]="Disabled"
+    [class.mj-he--readonly]="ReadOnly"
+    [class.mj-he--focused]="HasFocus"
+    [class.mj-he--no-toolbar]="!ShowToolbar"
+>
+    @if (ShowToolbar) {
+        <mj-html-editor-toolbar [Engine]="Engine" [Items]="ToolbarItems ?? DefaultToolbar" [Disabled]="Disabled || ReadOnly" />
+    }
+    <div
+        #surface
+        class="mj-he-surface"
+        [class.mj-he-surface--empty]="IsEmpty"
+        role="textbox"
+        aria-multiline="true"
+        [attr.tabindex]="ReadOnly && !Disabled ? 0 : null"
+        [attr.aria-label]="AriaLabel"
+        [attr.aria-placeholder]="Placeholder || null"
+        [attr.aria-disabled]="Disabled ? 'true' : null"
+        [attr.aria-readonly]="ReadOnly ? 'true' : null"
+        [attr.data-placeholder]="Placeholder"
+        [style.min-height]="MinHeight"
+        [style.max-height]="MaxHeight"
+        (mousedown)="OnSurfaceMouseDown($event)"
+        (keydown)="OnSurfaceKeydown($event)"
+    ></div>
+</div>

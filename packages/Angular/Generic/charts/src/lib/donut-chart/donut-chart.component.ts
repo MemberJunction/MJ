@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
 import { ChartSliceEvent, DonutSlice } from '../chart.types';
 import { MJChartFrameComponent } from '../internal/chart-frame.component';
 import { ChartController, ChartPreparation } from '../internal/chart-controller';
-import { ActivePoint, DonutArc, DonutGeometry } from '../internal/geometry.types';
+import { ActivePoint, DonutArc, DonutGeometry, LegendItem } from '../internal/geometry.types';
 import { ChartIssueLog } from '../internal/issue-log';
 import { ClampInput, DeferredInput } from '../internal/inputs';
 import { LogMissingAriaLabel, LogSoftCap, ResolveFills } from '../internal/prepare-helpers';
@@ -37,14 +37,15 @@ const MaxInnerRadiusRatio = 0.85;
         @let pointer = Controller.Pointer;
         <mj-chart-frame
             [Height]="HeightValue" [AspectRatio]="AspectRatioValue" [AriaLabel]="AriaLabelText" [Status]="view.Status" [EmptyMessage]="EmptyMessage"
-            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [Table]="view.Table"
+            [ShowLegend]="ShowLegend" [Legend]="view.Legend" [InteractiveLegend]="InteractiveLegend" [Table]="view.Table"
             [Announcement]="pointer.KeyboardActive ? (pointer.Description?.Announcement ?? '') : ''"
             [Tooltip]="ShowTooltip && pointer.TooltipOpen ? (pointer.Description?.Tooltip ?? null) : null"
             [TooltipAnchor]="pointer.Description?.Anchor ?? null"
             (SurfaceChange)="Controller.SetSurface($event)"
             (KeyCommand)="OnKeyCommand($event)"
             (FocusChange)="Controller.FocusChange($event)"
-            (TooltipHoverChange)="Controller.TooltipHover($event)">
+            (TooltipHoverChange)="Controller.TooltipHover($event)"
+            (LegendItemClick)="OnDonutLegendClick($event)">
             @if (view.Geometry; as g) {
                 <svg class="mj-chart-svg" aria-hidden="true" [attr.width]="g.Size.Width" [attr.height]="g.Size.Height"
                     (pointermove)="OnPointerMove($event)" (pointerleave)="OnPointerLeave($event)"
@@ -61,11 +62,12 @@ const MaxInnerRadiusRatio = 0.85;
                         }
                     </g>
                     @let offsets = CenterOffsets(g);
-                    @if (CenterLabel) {
-                        <text class="mj-chart-center-label" [attr.x]="g.CenterX" [attr.y]="g.CenterY - (CenterValue ? offsets.Label : 0)" text-anchor="middle" dominant-baseline="middle">{{ CenterLabel }}</text>
+                    @let effectiveCenterLabel = CenterLabel || CenterTitle;
+                    @if (effectiveCenterLabel) {
+                        <text class="mj-chart-center-label" [attr.x]="g.CenterX" [attr.y]="g.CenterY - (CenterValue ? offsets.Label : 0)" text-anchor="middle" dominant-baseline="middle">{{ effectiveCenterLabel }}</text>
                     }
                     @if (CenterValue) {
-                        <text class="mj-chart-center-value" [attr.x]="g.CenterX" [attr.y]="g.CenterY + (CenterLabel ? offsets.Value : 0)" text-anchor="middle" dominant-baseline="middle">{{ CenterValue }}</text>
+                        <text class="mj-chart-center-value" [attr.x]="g.CenterX" [attr.y]="g.CenterY + (effectiveCenterLabel ? offsets.Value : 0)" text-anchor="middle" dominant-baseline="middle">{{ CenterValue }}</text>
                     }
                     @for (arc of g.Arcs; track arc.SliceIndex) {
                         @if (arc.LabelPoint; as at) {
@@ -93,7 +95,7 @@ export class MJDonutChartComponent extends MJBaseChartComponent<DonutGeometry> {
         Table: () => BuildSliceTable(this.AriaLabelText, this.slices, this.formatter, this.percents),
         Layout: (surface) => ComputeDonutLayout({
             Slices: this.slices, Fills: this.fills, InnerRadiusRatio: this.innerRadiusRatio.Value,
-            ShowPercentLabels: this.showPercentLabels, Size: surface.Size, Measure: surface.Measure, Type: TypeMetrics(surface.FontSize),
+            ShowPercentLabels: this.showPercentLabels || this.ShowDataLabels, Size: surface.Size, Measure: surface.Measure, Type: TypeMetrics(surface.FontSize),
         }),
         Points: (g) => DonutPoints(g),
         HitTest: (g, x, y) => HitTestDonut(g, x, y),
@@ -118,9 +120,15 @@ export class MJDonutChartComponent extends MJBaseChartComponent<DonutGeometry> {
     get ShowPercentLabels(): boolean { return this.showPercentLabels; }
 
     @Input() CenterLabel?: string;
+    @Input() CenterTitle?: string;
     @Input() CenterValue?: string;
 
     @Output() SliceClick = new EventEmitter<ChartSliceEvent>();
+
+    public OnDonutLegendClick(item: LegendItem): void {
+        const idx = this.slices.findIndex((s) => s.Label === item.Label);
+        this.EmitLegendToggle(item, idx >= 0 ? idx : 0);
+    }
 
     /**
      * How far the center label sits above, and the center value below, the center when both are shown.
@@ -166,7 +174,12 @@ export class MJDonutChartComponent extends MJBaseChartComponent<DonutGeometry> {
         this.percents = ComputeSlicePercents(this.slices);
         return {
             Status: ValidateSlices(this.slices),
-            Legend: this.slices.map((s, i) => ({ Label: s.Label, Color: this.fills[i], Key: `s${i}` })),
+            Legend: this.slices.map((s, i) => ({
+                Label: s.Label,
+                Color: this.fills[i],
+                Key: `s${i}`,
+                Muted: this.IsSeriesHidden(s.Label),
+            })),
         };
     }
 }

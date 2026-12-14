@@ -1,11 +1,30 @@
 import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges } from '@angular/core';
 
-import { Metadata, RunView } from '@memberjunction/core';
-import { MJEntityPermissionEntity } from '@memberjunction/core-entities';
+import { Metadata, RowLevelSecurityFilterInfo, RunView } from '@memberjunction/core';
+import { MJEntityPermissionEntity, MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual, NormalizeUUID, ExcludeByUUIDs } from '@memberjunction/global';
 
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+/** Enforcement layer derived from the generated entity union (never hand-copied). */
+export type EntityPermissionRLSLayer = MJRowLevelSecurityFilterEntity['EnforcementLayer'];
+
+export interface EntityPermissionRLSBadge {
+  readonly FilterName: string;
+  readonly Layer: EntityPermissionRLSLayer;
+  readonly Label: string;
+  readonly Tooltip: string;
+  readonly CssClass: string;
+  readonly IsWarning: boolean;
+}
+
+interface ParsedRLSAnalysis {
+  readonly Platforms?: {
+    readonly sqlserver?: { readonly Layer?: EntityPermissionRLSLayer; readonly Reasons?: readonly string[] };
+    readonly postgresql?: { readonly Layer?: EntityPermissionRLSLayer; readonly Reasons?: readonly string[] };
+  };
+}
 export type EntityPermissionChangedEvent = {
   EntityName: string,
   RoleID: string
@@ -56,6 +75,8 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
    * row instead of an O(roles) UUIDsEqual scan over `md.Roles` every CD cycle.
    */
   private roleNameMap = new Map<string, string>();
+  /** O(1) lookup of RLS filter badge metadata keyed by NormalizeUUID(filterID), rebuilt on Refresh(). */
+  private rlsBadgeMap = new Map<string, EntityPermissionRLSBadge>();
 
   constructor() {
     super();
@@ -85,6 +106,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
 
     const md = this.ProviderToUse;
     this.buildRoleNameMap();
+    this.buildRLSBadgeMap();
     const entity = md.Entities.find(e => e.Name === this.EntityName);
     if (this.Mode === 'Entity' && !entity)
       throw new Error("Entity not found: " + this.EntityName)
@@ -367,5 +389,77 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   /** @deprecated Use {@link FlipPermission}. */
   public flipPermission(event: MouseEvent | undefined, permission: MJEntityPermissionEntity, type: 'Read' | 'Create' | 'Update' | 'Delete', flipPermission: boolean) {
     return this.FlipPermission(event, permission, type, flipPermission);
+  }
+
+  /**
+   * Returns enforcement-layer badge metadata for an attached RLS filter ID, or `null` when
+   * no filter is attached to that permission operation.
+   */
+  public GetRLSBadge(filterId: string | null | undefined): EntityPermissionRLSBadge | null {
+    if (!filterId) {
+      return null;
+    }
+    if (this.rlsBadgeMap.size === 0) {
+      this.buildRLSBadgeMap();
+    }
+    return this.rlsBadgeMap.get(NormalizeUUID(filterId)) ?? null;
+  }
+
+  private buildRLSBadgeMap(): void {
+    this.rlsBadgeMap.clear();
+    const filters: readonly RowLevelSecurityFilterInfo[] = this.ProviderToUse?.RowLevelSecurityFilters ?? [];
+    for (const f of filters) {
+      if (!f?.ID) {
+        continue;
+      }
+      const layer = f.EnforcementLayer ?? null;
+      const reasons = this.extractReasons(f.EnforcementAnalysis);
+      const label = layer ?? 'RLS';
+      const tooltipParts = [`RLS Filter: ${f.Name ?? f.ID}`, `Layer: ${layer ?? 'Not yet analyzed'}`];
+      if (reasons.length > 0) {
+        tooltipParts.push(...reasons);
+      }
+      this.rlsBadgeMap.set(NormalizeUUID(f.ID), {
+        FilterName: f.Name ?? f.ID,
+        Layer: layer,
+        Label: label,
+        Tooltip: tooltipParts.join('\n'),
+        CssClass: this.rlsBadgeCssClass(layer),
+        IsWarning: layer === 'Application',
+      });
+    }
+  }
+
+  private extractReasons(analysisJson: string | null | undefined): string[] {
+    if (!analysisJson || analysisJson.trim().length === 0) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(analysisJson) as ParsedRLSAnalysis;
+      const lines: string[] = [];
+      const add = (platformLabel: string, p?: { readonly Layer?: EntityPermissionRLSLayer; readonly Reasons?: readonly string[] }): void => {
+        if (!p?.Layer) return;
+        const r = Array.isArray(p.Reasons) && p.Reasons.length > 0 ? `: ${p.Reasons.join(' | ')}` : '';
+        lines.push(`${platformLabel} (${p.Layer})${r}`);
+      };
+      add('SQL Server', parsed.Platforms?.sqlserver);
+      add('PostgreSQL', parsed.Platforms?.postgresql);
+      return lines;
+    } catch {
+      return [];
+    }
+  }
+
+  private rlsBadgeCssClass(layer: EntityPermissionRLSLayer): string {
+    switch (layer) {
+      case 'Native':
+        return 'rls-grid-badge rls-grid-badge--native';
+      case 'View':
+        return 'rls-grid-badge rls-grid-badge--view';
+      case 'Application':
+        return 'rls-grid-badge rls-grid-badge--application';
+      default:
+        return 'rls-grid-badge rls-grid-badge--unknown';
+    }
   }
 }

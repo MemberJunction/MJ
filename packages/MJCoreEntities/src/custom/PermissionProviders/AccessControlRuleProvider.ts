@@ -1,4 +1,5 @@
 import {
+    BuildRLSSessionStamp,
     GranteeType,
     IMetadataProvider,
     Metadata,
@@ -6,9 +7,10 @@ import {
     PermissionAction,
     PermissionCheckResult,
     PermissionProviderBase,
+    SHARED_ANONYMOUS_USER_ID,
     UserInfo,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 interface AccessControlRuleRow {
     ID: string;
@@ -95,6 +97,7 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
     }
 
     async GetEffectivePermissions(user: UserInfo, resourceType: string, resourceId: string, provider?: IMetadataProvider): Promise<NormalizedPermission[]> {
+        if (!resourceId) return [];
         const entityId = this.resolveEntityId(resourceType, provider);
         if (!entityId) return [];
 
@@ -109,22 +112,37 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
     }
 
     async GetUserResources(user: UserInfo, resourceType?: string, provider?: IMetadataProvider): Promise<NormalizedPermission[]> {
-        const userRoleIds = (user.UserRoles ?? []).map((ur) => `'${ur.RoleID}'`);
+        const identity = this.resolveBroadcastIdentity(user);
+        if (!identity.HasIdentity || !identity.UserId || !IsValidUUID(identity.UserId)) {
+            return [];
+        }
+        const safeUserId = NormalizeUUID(identity.UserId);
 
-        const granteeClauses: string[] = [
-            `(GranteeType='User' AND GranteeID='${user.ID}')`,
-            `(GranteeType IN ('Everyone','Public'))`,
-        ];
-        if (userRoleIds.length > 0) {
-            granteeClauses.push(`(GranteeType='Role' AND GranteeID IN (${userRoleIds.join(',')}))`);
+        const granteeClauses: string[] = [];
+        if (!identity.IsSharedAnonymousUser) {
+            const userRoleIds = (user.UserRoles ?? [])
+                .filter((ur) => IsValidUUID(ur.RoleID))
+                .map((ur) => `'${NormalizeUUID(ur.RoleID)}'`);
+            granteeClauses.push(`(GranteeType='User' AND GranteeID='${safeUserId}')`);
+            if (userRoleIds.length > 0) {
+                granteeClauses.push(`(GranteeType='Role' AND GranteeID IN (${userRoleIds.join(',')}))`);
+            }
+        }
+        if (identity.MatchesEveryone) {
+            granteeClauses.push(`(GranteeType IN ('Everyone','Public'))`);
+        } else if (identity.MatchesPublic) {
+            granteeClauses.push(`(GranteeType='Public')`);
+        }
+        if (granteeClauses.length === 0) {
+            return [];
         }
         const granteeFilter = granteeClauses.join(' OR ');
 
         let filter = `(${granteeFilter}) AND ${this.unexpiredClause()}`;
         if (resourceType) {
             const entityId = this.resolveEntityId(resourceType, provider);
-            if (!entityId) return [];
-            filter = `(${filter}) AND EntityID='${entityId}'`;
+            if (!entityId || !IsValidUUID(entityId)) return [];
+            filter = `(${filter}) AND EntityID='${NormalizeUUID(entityId)}'`;
         }
 
         const rows = await this.fetchRows<AccessControlRuleRow>(
@@ -135,11 +153,18 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
         );
 
         // Aggregate by (EntityID, RecordID) so overlapping User/Role/Everyone grants OR together
-        type Bucket = { actions: Set<PermissionAction>; sourceIds: string[]; entityName: string | null };
+        // Store the unsplit RecordID inside Bucket because composite/prefixed keys (e.g. 'ID|<uuid>', 'PK1|PK2') contain '|'.
+        type Bucket = { recordId: string; actions: Set<PermissionAction>; sourceIds: string[]; entityName: string | null };
         const buckets = new Map<string, Bucket>();
         for (const row of rows) {
-            const key = `${row.EntityID}|${row.RecordID}`;
-            const bucket = buckets.get(key) ?? { actions: new Set(), sourceIds: [], entityName: row.Entity ?? null };
+            const normalizedEntityId = IsValidUUID(row.EntityID) ? NormalizeUUID(row.EntityID) : row.EntityID;
+            const key = `${normalizedEntityId}\0${row.RecordID}`;
+            const bucket = buckets.get(key) ?? {
+                recordId: row.RecordID,
+                actions: new Set(),
+                sourceIds: [],
+                entityName: row.Entity ?? null,
+            };
             for (const a of this.rowActions(row)) bucket.actions.add(a);
             bucket.sourceIds.push(row.ID);
             if (!bucket.entityName && row.Entity) bucket.entityName = row.Entity;
@@ -147,13 +172,12 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
         }
 
         const results: NormalizedPermission[] = [];
-        for (const [key, bucket] of buckets) {
-            const [, recordId] = key.split('|');
+        for (const bucket of buckets.values()) {
             if (bucket.actions.size === 0) continue;
             results.push(this.buildNormalizedPermission({
                 resourceType: bucket.entityName ?? 'Unknown',
-                resourceId: recordId,
-                granteeType: 'User', granteeId: user.ID, granteeName: user.Name,
+                resourceId: bucket.recordId,
+                granteeType: 'User', granteeId: safeUserId, granteeName: user.Name,
                 actions: Array.from(bucket.actions),
                 sourceRecordId: bucket.sourceIds.length === 1 ? bucket.sourceIds[0] : undefined,
             }));
@@ -162,6 +186,7 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
     }
 
     async GetResourcePermissions(resourceType: string, resourceId: string, provider?: IMetadataProvider): Promise<NormalizedPermission[]> {
+        if (!resourceId) return [];
         const entityId = this.resolveEntityId(resourceType, provider);
         if (!entityId) return [];
 
@@ -190,10 +215,14 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
      * no single recipient they were shared *with*. Only unexpired rules are returned.
      */
     override async GetPermissionsSharedWithUser(grantee: UserInfo): Promise<NormalizedPermission[]> {
+        if (!grantee?.ID || !IsValidUUID(grantee.ID) || UUIDsEqual(grantee.ID, SHARED_ANONYMOUS_USER_ID)) {
+            return [];
+        }
+        const safeGranteeId = NormalizeUUID(grantee.ID);
         const rows = await this.fetchRows<AccessControlRuleRow>(
             'MJ: Access Control Rules',
-            `GranteeType='User' AND GranteeID='${grantee.ID}' ` +
-                `AND GrantedByUserID <> '${grantee.ID}' ` +
+            `GranteeType='User' AND GranteeID='${safeGranteeId}' ` +
+                `AND GrantedByUserID <> '${safeGranteeId}' ` +
                 `AND ${this.unexpiredClause()}`,
             ACR_GRANT_FIELDS,
             'GetPermissionsSharedWithUser'
@@ -219,9 +248,13 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
      * expired ACR can't be acted on, so surfacing it in "Shared by me" would be noise.
      */
     override async GetPermissionsGrantedByUser(grantor: UserInfo): Promise<NormalizedPermission[]> {
+        if (!grantor?.ID || !IsValidUUID(grantor.ID) || UUIDsEqual(grantor.ID, SHARED_ANONYMOUS_USER_ID)) {
+            return [];
+        }
+        const safeGrantorId = NormalizeUUID(grantor.ID);
         const rows = await this.fetchRows<AccessControlRuleRow>(
             'MJ: Access Control Rules',
-            `GrantedByUserID='${grantor.ID}' AND ${this.unexpiredClause()}`,
+            `GrantedByUserID='${safeGrantorId}' AND ${this.unexpiredClause()}`,
             ACR_GRANT_FIELDS,
             'GetPermissionsGrantedByUser'
         );
@@ -262,9 +295,16 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
     }
 
     private async fetchActiveRules(entityId: string, recordId: string): Promise<AccessControlRuleRow[]> {
+        if (!IsValidUUID(entityId)) {
+            return [];
+        }
+        const safeRecordId = EscapeSQLString(recordId);
+        if (safeRecordId.length === 0) {
+            return [];
+        }
         return this.fetchRows<AccessControlRuleRow>(
             'MJ: Access Control Rules',
-            `EntityID='${entityId}' AND RecordID='${recordId}' AND ${this.unexpiredClause()}`,
+            `EntityID='${NormalizeUUID(entityId)}' AND RecordID='${safeRecordId}' AND ${this.unexpiredClause()}`,
             ACR_GRANT_FIELDS.filter((f) => f !== 'GrantedByUserID' && f !== 'Entity'),
             'fetchActiveRules'
         );
@@ -293,15 +333,62 @@ export class AccessControlRuleProvider extends PermissionProviderBase {
         return Array.from(set);
     }
 
+    private resolveBroadcastIdentity(user: UserInfo | null | undefined): {
+        HasIdentity: boolean;
+        UserId: string | null;
+        IsSharedAnonymousUser: boolean;
+        MatchesEveryone: boolean;
+        MatchesPublic: boolean;
+    } {
+        const stamp = BuildRLSSessionStamp(user);
+        if (!stamp.UserID) {
+            return {
+                HasIdentity: false,
+                UserId: null,
+                IsSharedAnonymousUser: false,
+                MatchesEveryone: false,
+                MatchesPublic: false,
+            };
+        }
+        const isSharedAnonymous = UUIDsEqual(stamp.UserID, SHARED_ANONYMOUS_USER_ID);
+        // Fail closed when SHARED_ANONYMOUS_USER_ID lacks both MagicLinkScope/AnonymousVisitorID and WidgetGuestContext.
+        if (isSharedAnonymous && !stamp.ScopeResourceID && !user?.WidgetGuestContext) {
+            return {
+                HasIdentity: false,
+                UserId: null,
+                IsSharedAnonymousUser: true,
+                MatchesEveryone: false,
+                MatchesPublic: false,
+            };
+        }
+        const isAnonymousSession = isSharedAnonymous || stamp.IsAnonymous;
+        return {
+            HasIdentity: true,
+            UserId: stamp.UserID,
+            IsSharedAnonymousUser: isSharedAnonymous,
+            MatchesEveryone: !isAnonymousSession,
+            MatchesPublic: true,
+        };
+    }
+
     private granteeMatchesUser(user: UserInfo, row: AccessControlRuleRow): boolean {
+        const identity = this.resolveBroadcastIdentity(user);
+        if (!identity.HasIdentity) {
+            return false;
+        }
         switch (row.GranteeType) {
             case 'Everyone':
+                return identity.MatchesEveryone;
             case 'Public':
-                return true;
+                return identity.MatchesPublic;
             case 'User':
-                return !!row.GranteeID && UUIDsEqual(row.GranteeID, user.ID);
+                return !identity.IsSharedAnonymousUser && !!row.GranteeID && UUIDsEqual(row.GranteeID, user.ID);
             case 'Role':
-                return !!row.GranteeID && (user.UserRoles ?? []).some((ur) => UUIDsEqual(ur.RoleID, row.GranteeID!));
+                return (
+                    !identity.IsSharedAnonymousUser &&
+                    !!row.GranteeID &&
+                    (user.UserRoles ?? []).some((ur) => UUIDsEqual(ur.RoleID, row.GranteeID!))
+                );
             default:
                 return false;
         }

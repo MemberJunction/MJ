@@ -260,5 +260,120 @@ describe('AgentRunStepSaveQueue', () => {
         expect(persistedSourceStepId).toBeNull();
         expect(dependentStep.Save).toHaveBeenCalledTimes(1);
     });
+
+    it('Settled(step) resolves only after the step INSERT lands, so a row with a foreign key to it can follow', async () => {
+        const q = new AgentRunStepSaveQueue();
+        let landInsert: (ok: boolean) => void = () => undefined;
+        const step = {
+            ID: 'step-in-flight',
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(() => new Promise<boolean>((resolve) => { landInsert = resolve; })),
+        } as unknown as MJAIAgentRunStepEntity;
+
+        q.Insert(step);
+        let settled = false;
+        const waiting = q.Settled(step).then(() => { settled = true; });
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(step.Save).toHaveBeenCalledTimes(1);
+        expect(settled).toBe(false);
+
+        landInsert(true);
+        await waiting;
+        expect(settled).toBe(true);
+    });
+
+    it('Settled(step) resolves at once for a step with nothing queued', async () => {
+        const q = new AgentRunStepSaveQueue();
+        await expect(q.Settled(fakeStep())).resolves.toBeUndefined();
+    });
+
+    it('SetRunReady holds step INSERTs until the parent AIAgentRun INSERT settles (FK_AIAgentRunStep_AgentRunID)', async () => {
+        const q = new AgentRunStepSaveQueue();
+        const events: string[] = [];
+        let releaseRun!: () => void;
+        const runReady = new Promise<void>((resolve) => { releaseRun = resolve; });
+
+        q.SetRunReady(runReady);
+
+        const step = {
+            ID: 'step-waiting-on-run',
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => {
+                events.push('step:save');
+                return true;
+            }),
+        } as unknown as MJAIAgentRunStepEntity;
+
+        q.Insert(step);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(events).toEqual([]); // step INSERT has not fired while run INSERT is still in flight
+
+        events.push('run:inserted');
+        releaseRun();
+        const result = await q.Flush();
+
+        expect(result.failures).toBe(0);
+        expect(events).toEqual(['run:inserted', 'step:save']);
+    });
+
+    it('SetRunReady composes with prerequisite steps and beforeInsert hooks without deadlocking', async () => {
+        const q = new AgentRunStepSaveQueue();
+        const events: string[] = [];
+        let releaseRun!: () => void;
+        const runReady = new Promise<void>((resolve) => { releaseRun = resolve; });
+        let releaseParentSave!: () => void;
+        const parentSaveGate = new Promise<void>((resolve) => { releaseParentSave = resolve; });
+
+        q.SetRunReady(runReady);
+
+        const parentStep = {
+            ID: 'parent-step',
+            IsSaved: false,
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => {
+                events.push('parent-step:save:start');
+                await parentSaveGate;
+                (parentStep as { IsSaved: boolean }).IsSaved = true;
+                events.push('parent-step:save:done');
+                return true;
+            }),
+        } as unknown as MJAIAgentRunStepEntity & { IsSaved: boolean };
+
+        const childStep = {
+            ID: 'child-step',
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => {
+                events.push('child-step:save');
+                return true;
+            }),
+        } as unknown as MJAIAgentRunStepEntity;
+
+        q.Insert(parentStep);
+        q.Insert(childStep, parentStep, () => {
+            events.push(`beforeInsert:parentSaved=${String(parentStep.IsSaved)}`);
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(events).toEqual([]);
+
+        events.push('run:inserted');
+        releaseRun();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // Parent step INSERT has started, but beforeInsert MUST NOT fire while parentStep.Save() is still in flight
+        expect(events).toEqual(['run:inserted', 'parent-step:save:start']);
+
+        releaseParentSave();
+        const result = await q.Flush();
+
+        expect(result.failures).toBe(0);
+        expect(events).toEqual([
+            'run:inserted',
+            'parent-step:save:start',
+            'parent-step:save:done',
+            'beforeInsert:parentSaved=true',
+            'child-step:save',
+        ]);
+    });
 });
 

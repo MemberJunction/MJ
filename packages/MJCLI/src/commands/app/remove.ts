@@ -5,6 +5,7 @@ import { resolveOrPrompt, WithNonInteractiveHandling } from '../../lib/interacti
 import ora from 'ora-classic';
 import chalk from 'chalk';
 import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 
 /**
  * CLI command: `mj app remove <name>`.
@@ -13,7 +14,9 @@ import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
  * and data. Prompts for confirmation unless `--yes` is passed.
  */
 export default class AppRemove extends Command {
-  static description = 'Remove an installed MJ Open App';
+  static description = `Remove an installed MJ Open App.
+
+An app installed from a folder in this repository is removed with the migrations and teardown scripts in that folder, so the folder must be at the installed version, also with --keep-data. If the folder was deleted or changed, restore it from git first (for example: git checkout <commit> -- openapps/<name>), then run remove again. Nothing is changed until the folder is at the installed version.`;
 
   static examples = [
     '<%= config.bin %> app remove acme-crm',
@@ -82,6 +85,13 @@ export default class AppRemove extends Command {
 
       if (result.Success) {
         spinner.succeed(chalk.green(`Removed ${result.AppName}`));
+        const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
+          ? await ClearSharedCacheAfterWrite('mj app remove', undefined, result.MutatedEntityNames)
+          : await ClearSharedCacheAfterWrite('mj app remove');
+        if (cacheReport) {
+          if (cacheReport.Ok) this.log(cacheReport.Message);
+          else this.warn(cacheReport.Message);
+        }
         if (result.Summary) {
           this.log(`\n${result.Summary}`);
         }

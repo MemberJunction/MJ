@@ -134,15 +134,15 @@ export interface TabConfig {
 
     .mj-tab-nav-badge--error {
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
     }
     .mj-tab-nav-badge--warning {
       background: var(--mj-status-warning);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-warning);
     }
     .mj-tab-nav-badge--success {
       background: var(--mj-status-success);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-success);
     }
   `]
 })

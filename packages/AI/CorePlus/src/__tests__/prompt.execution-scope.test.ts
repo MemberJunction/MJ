@@ -8,16 +8,20 @@ describe('PickPromptExecutionScope', () => {
     params.contextUser = { ID: 'user-1' } as UserInfo;
     params.configurationId = 'config-1';
     params.apiKeys = [{ driverClass: 'GeminiLLM', apiKey: 'customer-key' }];
+    params.APIKeyResolver = (driverClass: string) => (driverClass === 'OpenAILLM' ? 'run-key' : undefined);
     params.credentialId = 'credential-1';
     params.CredentialScope = 'RuntimeOnly';
+    params.OmitResultAndMessagesInRunLog = true;
 
     expect(PickPromptExecutionScope(params)).toEqual({
       contextUser: params.contextUser,
       provider: undefined,
       configurationId: 'config-1',
       apiKeys: params.apiKeys,
+      APIKeyResolver: params.APIKeyResolver,
       credentialId: 'credential-1',
       CredentialScope: 'RuntimeOnly',
+      OmitResultAndMessagesInRunLog: true,
     });
   });
 
@@ -30,7 +34,7 @@ describe('PickPromptExecutionScope', () => {
     const scope = PickPromptExecutionScope(params);
 
     expect(Object.keys(scope).sort()).toEqual(
-      ['CredentialScope', 'apiKeys', 'configurationId', 'contextUser', 'credentialId', 'provider']
+      ['APIKeyResolver', 'CredentialScope', 'OmitResultAndMessagesInRunLog', 'apiKeys', 'configurationId', 'contextUser', 'credentialId', 'provider']
     );
   });
 });

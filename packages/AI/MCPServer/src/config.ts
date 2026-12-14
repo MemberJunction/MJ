@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import { OAuthProxyRateLimitSchema, TrustProxySettingSchema } from './ProxySettings.js';
 
 /**
  * IMPORTANT: Why we use dynamic import() for DEFAULT_SERVER_CONFIG
@@ -156,8 +157,13 @@ const oauthProxySettingsSchema = z.object({
    * If not specified, the first available provider is used.
    */
   upstreamProvider: z.string().optional(),
-  /** TTL for registered clients in milliseconds (default: 24 hours) */
-  clientTtlMs: z.number().default(24 * 60 * 60 * 1000),
+  /**
+   * Lifetime of a client registration in milliseconds; `0` means it never expires.
+   * When unset: with `jwtSigningSecret` configured, registrations are signed into the client ID,
+   * survive restarts and never expire; without it they are held in memory for 24 hours and lost
+   * on restart.
+   */
+  clientTtlMs: z.number().nonnegative().optional(),
   /** TTL for authorization state in milliseconds (default: 10 minutes) */
   stateTtlMs: z.number().default(10 * 60 * 1000),
   /**
@@ -184,6 +190,13 @@ const oauthProxySettingsSchema = z.object({
    * @default false
    */
   enableConsentScreen: z.boolean().default(false),
+  /**
+   * Per-client-IP rate limit for every request that passes through the OAuth proxy router. The
+   * router is mounted at the app root, so `/mcp` traffic counts too, not only the `/oauth/*` routes.
+   * A field left out keeps the default (60 requests per 60-second window). Behind a reverse proxy,
+   * also set `mcpServerSettings.trustProxy`, or every client shares one limit.
+   */
+  rateLimit: OAuthProxyRateLimitSchema.optional(),
 });
 
 /**
@@ -239,6 +252,31 @@ const mcpServerInfoSchema = z.object({
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
   auth: mcpServerAuthSettingsSchema.optional(),
+  /**
+   * Express `trust proxy` setting, for a server behind CloudFront, a load balancer or another
+   * reverse proxy: a hop count, `true`, or a list of trusted addresses (see `ProxySettings.ts`).
+   * Without it Express sees the proxy as every request's client, so all clients share the OAuth
+   * proxy's per-IP rate limit. Leave unset when clients connect directly.
+   */
+  trustProxy: TrustProxySettingSchema.optional(),
+  /**
+   * Idle timeout (ms) after which an unused Streamable HTTP session is closed and released.
+   * Defaults to 24 hours (`86_400_000`). Set to `0` to disable idle session expiration.
+   */
+  sessionIdleTtlMs: z.number().nonnegative().optional(),
+  /**
+   * Interval (ms) between background sweeps for idle Streamable HTTP sessions.
+   * Defaults to 5 minutes (`300_000`).
+   */
+  sessionSweepIntervalMs: z.number().nonnegative().optional(),
+  /**
+   * The oldest (seconds) this server's cached users and roles may be when a request is
+   * authenticated. Every request is authenticated, so this bounds how long a user deactivated or a
+   * role reassigned in MJAPI can keep working here. When the cache is older, it is compared with
+   * the database first (one small query) and reloaded only if something changed. The check runs on
+   * demand, so an idle server sends no queries. Defaults to 60. Set to `0` to turn the check off.
+   */
+  userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({

@@ -1,4 +1,4 @@
-import { RunQuerySQLFilterManager, LogError, QUERY_CONTEXT_NAME } from '@memberjunction/core';
+import { RunQuerySQLFilterManager, LogError, QUERY_CONTEXT_NAME, ParseQueryBooleanValue } from '@memberjunction/core';
 import type { QueryTemplateContext } from '@memberjunction/core';
 import { MJQueryParameterEntity } from '@memberjunction/core-entities';
 import nunjucks from 'nunjucks';
@@ -74,6 +74,11 @@ export interface ParameterValidationResult {
      * The validated and type-converted parameters
      */
     validatedParameters: Record<string, unknown>;
+    /**
+     * Defined parameters whose given value counts as no value (blank text for a boolean), so the
+     * template renders as if they were not given and their `default(…)` applies.
+     */
+    notGivenParameters?: string[];
 }
 
 /**
@@ -369,6 +374,7 @@ export class QueryParameterProcessor {
     ): ParameterValidationResult {
         const errors: string[] = QueryParameterProcessor.refuseCallerServerValues(parameters, parameterDefinitions, serverValues?.ProtectedNames);
         const validatedParams: Record<string, unknown> = {};
+        const notGiven: string[] = [];
         const binding = RunQuerySQLFilterManager.Instance.DialectFor(options?.DialectKey).Binding;
         const values = QueryParameterProcessor.mergeServerValues(parameters, serverValues);
 
@@ -420,10 +426,16 @@ export class QueryParameterProcessor {
                             break;
                         }
                         case 'boolean': {
-                            const boolValue = typeof finalValue === 'boolean'
-                                ? finalValue
-                                : String(finalValue).toLowerCase() === 'true';
-
+                            // Blank text is a value not given (an unset form field), so the template's default applies.
+                            if (typeof finalValue === 'string' && finalValue.trim() === '') {
+                                notGiven.push(paramDef.Name);
+                                break;
+                            }
+                            const boolValue = ParseQueryBooleanValue(finalValue);
+                            if (boolValue === null) {
+                                errors.push(`Parameter '${paramDef.Name}' must be a boolean (true, false, 1 or 0)`);
+                                continue;
+                            }
                             validatedParams[paramDef.Name] = binding ? binding.BooleanParameterValue(boolValue) : boolValue;
                             break;
                         }
@@ -484,7 +496,8 @@ export class QueryParameterProcessor {
         return {
             success: errors.length === 0,
             errors,
-            validatedParameters: validatedParams
+            validatedParameters: validatedParams,
+            notGivenParameters: notGiven
         };
     }
 
@@ -592,7 +605,7 @@ export class QueryParameterProcessor {
                 };
             }
 
-            const renderParams = this.buildRenderParams(validation.validatedParameters, parameters, forceTemplateProcessing, serverValues);
+            const renderParams = this.buildRenderParams(validation, parameters, forceTemplateProcessing, serverValues);
             return this.renderTemplate(sql, renderParams, serverValues, options);
         } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : String(e);
@@ -609,19 +622,21 @@ export class QueryParameterProcessor {
      * The values a template renders with: the validated parameters and, when force-processing,
      * every other value given (caller and server) so Nunjucks can resolve composed queries' tokens.
      * A `null` or `undefined` value is no value: validation leaves it out of the validated set, and
-     * adding it back would make `default(…)` see a value and a filter format `null` (as `0`).
+     * adding it back would make `default(…)` see a value and a filter format `null` (as `0`). A
+     * parameter validation set aside as not given stays out for the same reason.
      */
     private static buildRenderParams(
-        validated: Record<string, unknown>,
+        validation: ParameterValidationResult,
         parameters: Record<string, unknown> | undefined,
         forceTemplateProcessing: boolean | undefined,
         serverValues: QueryServerValues | undefined
     ): Record<string, unknown> {
-        const renderParams = { ...validated };
+        const renderParams = { ...validation.validatedParameters };
+        const notGiven = new Set(validation.notGivenParameters ?? []);
         const given = this.mergeServerValues(parameters, serverValues);
         if (forceTemplateProcessing && given) {
             for (const [key, value] of Object.entries(given)) {
-                if (!(key in renderParams) && value !== null && value !== undefined) {
+                if (!(key in renderParams) && !notGiven.has(key) && value !== null && value !== undefined) {
                     renderParams[key] = value;
                 }
             }

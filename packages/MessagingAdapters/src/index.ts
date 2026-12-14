@@ -42,12 +42,13 @@
 
 // Base adapter and types
 export { BaseMessagingAdapter } from './base/BaseMessagingAdapter.js';
-export type { UploadableFile } from './base/BaseMessagingAdapter.js';
+export type { UploadableFile, ResolveAgentResult } from './base/BaseMessagingAdapter.js';
 export {
     MessagingAdapterSettings,
     IncomingMessage,
     FormattedResponse,
     AgentIdentity,
+    AgentResponseMetadata,
     ThreadHistoryResult,
     MarkdownSection,
     RequestWithRawBody,
@@ -101,6 +102,39 @@ export {
     buildUnopenableResourceNotes as buildTeamsUnopenableResourceNotes,
 } from './teams/teams-card-builder.js';
 export type { BuildRichCardOptions } from './teams/teams-card-builder.js';
+
+// Email utility mailbox adapter
+export {
+    InboundUtilityMailboxIngestionService,
+} from './email/InboundUtilityMailboxIngestionService.js';
+export type {
+    RawInboundMailboxMessage,
+    InboundMailboxFetcher,
+    InboundMailboxIngestionResult,
+} from './email/InboundUtilityMailboxIngestionService.js';
+export {
+    CommunicationProviderInboundMailboxFetcher,
+    InMemoryInboundMailboxFetcher,
+    ExtractBareEmailAddress,
+    NormalizeInboundMailProviderName,
+} from './email/CommunicationProviderInboundMailboxFetcher.js';
+export type {
+    SupportedInboundMailProviderName,
+    CommunicationProviderInboundMailboxFetcherOptions,
+} from './email/CommunicationProviderInboundMailboxFetcher.js';
+export {
+    EmailUtilityMailboxExtension,
+    DEFAULT_EMAIL_WEBHOOK_RATE_LIMIT,
+    VerifyEmailWebhookSecret,
+    NormalizeMSGraphWebhookPayload,
+    NormalizeGmailPubSubPayload,
+} from './email/EmailUtilityMailboxExtension.js';
+export type {
+    EmailUtilityMailboxExtensionSettings,
+    MSGraphNormalizedNotificationItem,
+    MSGraphWebhookNormalizeResult,
+    GmailPubSubNormalizeResult,
+} from './email/EmailUtilityMailboxExtension.js';
 
 /**
  * Tree-shaking prevention function.

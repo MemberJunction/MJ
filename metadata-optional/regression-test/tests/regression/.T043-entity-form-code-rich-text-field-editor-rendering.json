@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t043-entity-form-coderich-text-field-editor-rendering.json"
     },
     "Status": "Active",
     "Tags": "P3,regression,form",
@@ -44,13 +45,14 @@
     "RepeatCount": null,
     "MaxExecutionTimeMS": null,
     "Variables": null,
-    "SkipEmbeddings": false
+    "SkipEmbeddings": false,
+    "RubricID": null
   },
   "primaryKey": {
     "ID": "94B49AA3-DB65-4724-B48C-E26A6B5E5E3C"
   },
   "sync": {
-    "lastModified": "2026-09-11T21:36:53.286Z",
-    "checksum": "044b96d4e4d387de1eea82f647e061bfab9e6c29bd4939f60ad889b8f4915590"
+    "lastModified": "2026-12-05T16:46:14.186Z",
+    "checksum": "02d8824d6f4682030d3599a21431c67b3b0ed0e1c2426fd9b59365ce311af481"
   }
 }

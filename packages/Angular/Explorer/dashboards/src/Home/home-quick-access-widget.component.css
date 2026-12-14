@@ -1,0 +1,165 @@
+:host {
+  display: block;
+}
+
+.qa-widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-6);
+  background: transparent;
+  color: var(--mj-text-primary);
+}
+
+.qa-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.qa-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2);
+}
+
+.qa-section-title {
+  margin: 0 0 var(--mj-space-3);
+  font-size: var(--mj-text-base);
+  font-weight: var(--mj-font-bold);
+  color: var(--mj-text-primary);
+}
+
+.qa-toggle-btn {
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-sm);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font: inherit;
+  font-size: var(--mj-text-xs);
+  padding: 2px var(--mj-space-2);
+  cursor: pointer;
+}
+
+.qa-toggle-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.qa-toggle-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+.qa-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  gap: var(--mj-space-3);
+}
+
+/* Matches classic Quiet Home .app-card geometry & elevation */
+.qa-app-card {
+  --qa-app-color: var(--mj-brand-primary);
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--mj-space-3);
+  padding: var(--mj-space-4);
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-lg);
+  box-shadow: var(--mj-shadow-sm);
+  text-align: left;
+  transition:
+    border-color var(--mj-transition-fast),
+    box-shadow var(--mj-transition-fast),
+    transform var(--mj-transition-fast);
+}
+
+.qa-app-card:hover {
+  border-color: var(--mj-border-strong);
+  box-shadow: var(--mj-shadow-md);
+  transform: translateY(-2px);
+}
+
+.qa-app-icon {
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--mj-radius-md);
+  background: color-mix(in srgb, var(--qa-app-color) 12%, transparent);
+  color: var(--qa-app-color);
+  font-size: 16px;
+}
+
+.qa-app-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.qa-app-name {
+  margin: 0;
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+
+.qa-app-desc {
+  margin: 2px 0 0;
+  font-size: var(--mj-text-xs);
+  line-height: var(--mj-leading-snug);
+  color: var(--mj-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.qa-recent-icon {
+  color: var(--mj-brand-primary);
+  width: 16px;
+  text-align: center;
+}
+
+.qa-recents-list {
+  min-height: 0;
+  height: auto;
+  flex: 0 0 auto;
+  padding: var(--mj-space-2);
+}
+
+.qa-recent-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+}
+
+.qa-recent-trailing {
+  color: var(--mj-text-secondary);
+}
+
+.qa-recent-kind {
+  text-transform: capitalize;
+  flex-shrink: 0;
+}
+
+.qa-empty {
+  min-height: 0;
+  height: auto;
+  flex: 0 0 auto;
+  padding: var(--mj-space-3);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qa-app-card {
+    transition: none;
+  }
+  .qa-app-card:hover {
+    transform: none;
+  }
+}

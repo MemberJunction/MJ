@@ -55,6 +55,11 @@ export interface RealtimeSessionLaunchRequest {
    * pass a `false` on. Absent: not stated, and the server assumes the host may show it.
    */
   ShowsAgentVideo?: boolean;
+  /**
+   * Optional JSON-encoded `RealtimeHostNarrowing` (`Channels`, `OutputMode`, `ToolPolicy`) forwarded
+   * to the server for authoritative monotonic narrowing at mint and on credential refresh.
+   */
+  HostNarrowingJson?: string | null;
 }
 
 /** What the runtime hands a launcher besides the request: the provider the session runs on. */
@@ -118,6 +123,15 @@ interface MintExtensions {
   RelayTransport: boolean;
   /** That this host shows no agent video: the `showsAgentVideo` argument, sent only as `false`. */
   NoAgentVideo: boolean;
+  /**
+   * The session's catalog timing: the `ConnectionMaxSeconds`, `SessionMaxSeconds`, `ReconnectBufferSeconds` and
+   * `TrustNativeResumption` fields, which the client driver needs to reconnect before the provider drops the connection.
+   */
+  Timing: boolean;
+  /** Host-surface narrowing input (`hostNarrowingJson` argument on `StartRealtimeClientSession`). */
+  HostNarrowing: boolean;
+  /** Server-resolved modality and tool policy fields (`OutputMode` and `ToolPolicy` on the mint reply). */
+  OutputModePolicy: boolean;
 }
 
 /** What the launcher says, once, when the server rejects an extension of the mint. */
@@ -127,7 +141,26 @@ const UNSUPPORTED_EXTENSION_WARNINGS: Readonly<Record<keyof MintExtensions, stri
   RelayTransport: '[RealtimeSession] The server does not report the session transport — minting without it; every session connects directly.',
   NoAgentVideo:
     "[RealtimeSession] The server does not take showsAgentVideo — minting without it; it may ask for an avatar this app can't show (the call stays audio only).",
+  Timing: '[RealtimeSession] The server does not report the session timing — minting without it; the client driver uses its own connection limits.',
+  HostNarrowing: '[RealtimeSession] The server does not take hostNarrowingJson — minting without it; narrowing will still be enforced locally.',
+  OutputModePolicy: '[RealtimeSession] The server does not report OutputMode/ToolPolicy — minting without them.',
 };
+
+/** The mint's catalog-timing fields, asked for together under the `Timing` extension. */
+const TIMING_FIELDS = ['ConnectionMaxSeconds', 'SessionMaxSeconds', 'ReconnectBufferSeconds', 'TrustNativeResumption'] as const;
+
+/**
+ * Returns true when `error` is a GraphQL schema validation rejection for `fieldOrArgument`
+ * (e.g. `"Cannot query field \"<name>\"..."` or `"Unknown argument \"<name>\"..."`),
+ * used by rolling-upgrade fallbacks when a newer client talks to an older MJServer.
+ */
+export function IsUnsupportedGraphQLExtension(error: unknown, fieldOrArgument: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    (message.includes('Cannot query field') || message.includes('Unknown argument')) &&
+    message.includes(`"${fieldOrArgument}"`)
+  );
+}
 
 /**
  * The extension a mint failure rejects, when the failure is a GraphQL validation rejection of one the mint asked for —
@@ -137,19 +170,35 @@ const UNSUPPORTED_EXTENSION_WARNINGS: Readonly<Record<keyof MintExtensions, stri
  * rejection names one field at a time, so a server that predates several extensions is found out one step at a time.
  */
 function unsupportedExtension(error: unknown, asked: MintExtensions): keyof MintExtensions | null {
-  const message = error instanceof Error ? error.message : String(error);
-  if (asked.NoAgentVideo && message.includes('showsAgentVideo')) {
+  if (asked.NoAgentVideo && IsUnsupportedGraphQLExtension(error, 'showsAgentVideo')) {
     return 'NoAgentVideo';
   }
-  if (asked.AvatarStatus && message.includes('AvatarStatusJson')) {
+  if (asked.AvatarStatus && IsUnsupportedGraphQLExtension(error, 'AvatarStatusJson')) {
     return 'AvatarStatus';
   }
-  // The quoted field names, not the bare words: "Transport" alone could be any transport error, and "RelayUrl"
-  // any message that names the field.
-  if (asked.RelayTransport && (message.includes('field "Transport"') || message.includes('field "RelayUrl"'))) {
+  if (
+    asked.RelayTransport &&
+    (IsUnsupportedGraphQLExtension(error, 'Transport') || IsUnsupportedGraphQLExtension(error, 'RelayUrl'))
+  ) {
     return 'RelayTransport';
   }
-  if (asked.ChannelScoping && (message.includes('channelCandidatesJson') || message.includes('ClientPolicyJson'))) {
+  if (asked.Timing && TIMING_FIELDS.some((field) => IsUnsupportedGraphQLExtension(error, field))) {
+    return 'Timing';
+  }
+  if (asked.HostNarrowing && IsUnsupportedGraphQLExtension(error, 'hostNarrowingJson')) {
+    return 'HostNarrowing';
+  }
+  if (
+    asked.OutputModePolicy &&
+    (IsUnsupportedGraphQLExtension(error, 'OutputMode') || IsUnsupportedGraphQLExtension(error, 'ToolPolicy'))
+  ) {
+    return 'OutputModePolicy';
+  }
+  if (
+    asked.ChannelScoping &&
+    (IsUnsupportedGraphQLExtension(error, 'channelCandidatesJson') ||
+      IsUnsupportedGraphQLExtension(error, 'ClientPolicyJson'))
+  ) {
     return 'ChannelScoping';
   }
   return null;
@@ -162,11 +211,12 @@ function unsupportedExtension(error: unknown, asked: MintExtensions): keyof Mint
  * When the session has channel candidates it asks the server to scope them (`channelCandidatesJson`)
  * and to return the resolved policy (`ClientPolicyJson`). It also asks for the session's live-avatar status
  * (`AvatarStatusJson`), which the call reads to say why it shows no avatar, and for how the browser reaches the
- * provider (`Transport` and `RelayUrl`), which a relay session's client driver connects with. A host that shows no agent
+ * provider (`Transport` and `RelayUrl`), which a relay session's client driver connects with, and for the session's
+ * catalog timing (`ConnectionMaxSeconds` and the other {@link TIMING_FIELDS}), which the client driver reconnects by. A host that shows no agent
  * video ({@link RealtimeSessionLaunchRequest.ShowsAgentVideo} `false`) says so (`showsAgentVideo: false`), so the
  * server asks the model for no avatar. A server that predates an extension rejects it at validation, in which case the
  * launcher mints without that extension alone (the runtime then resolves the channel scope locally, shows no avatar
- * notice, treats every session as direct, or leaves the avatar to the browser's audio-only fallback at connect) — a new
+ * notice, treats every session as direct, runs on the driver's own connection limits, or leaves the avatar to the browser's audio-only fallback at connect) — a new
  * client must keep working against an older server, and a failed mint over an optional extension would be the worst way
  * to find out they differ. Each fallback is remembered per launcher instance so a long-lived runtime asks once.
  */
@@ -177,7 +227,13 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
   public async Launch(request: RealtimeSessionLaunchRequest, context: RealtimeSessionLaunchContext): Promise<StartRealtimeClientSessionResult> {
     // The session's provider is the GraphQL one in every shipped host; this is the same narrowing the runtime applies for its relay mutations.
     const transport = context.Provider as GraphQLDataProvider;
-    const result = await this.executeMintMutation(transport, this.buildVariables(request), request.ChannelCandidatesJson, request.ShowsAgentVideo === false);
+    const result = await this.executeMintMutation(
+      transport,
+      this.buildVariables(request),
+      request.ChannelCandidatesJson,
+      request.ShowsAgentVideo === false,
+      request.HostNarrowingJson ?? null,
+    );
     const payload = result?.StartRealtimeClientSession as StartRealtimeClientSessionResult | undefined;
     if (!payload || !HasClientCredential(payload)) {
       throw new Error('StartRealtimeClientSession returned no ephemeral token (or, for a relay session, no relay URL)');
@@ -212,13 +268,17 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
     transport: GraphQLDataProvider,
     variables: Record<string, JSONValue>,
     channelCandidatesJson: string | null,
-    noAgentVideo: boolean
+    noAgentVideo: boolean,
+    hostNarrowingJson: string | null,
   ): Promise<{ StartRealtimeClientSession?: StartRealtimeClientSessionResult } | undefined> {
     let asked: MintExtensions = {
       ChannelScoping: channelCandidatesJson !== null && !this.serverLacks.has('ChannelScoping'),
       AvatarStatus: !this.serverLacks.has('AvatarStatus'),
       RelayTransport: !this.serverLacks.has('RelayTransport'),
       NoAgentVideo: noAgentVideo && !this.serverLacks.has('NoAgentVideo'),
+      Timing: !this.serverLacks.has('Timing'),
+      HostNarrowing: hostNarrowingJson !== null && !this.serverLacks.has('HostNarrowing'),
+      OutputModePolicy: !this.serverLacks.has('OutputModePolicy'),
     };
     for (;;) {
       try {
@@ -226,6 +286,7 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
           ...variables,
           ...(asked.ChannelScoping ? { channelCandidatesJson } : {}),
           ...(asked.NoAgentVideo ? { showsAgentVideo: false } : {}),
+          ...(asked.HostNarrowing ? { hostNarrowingJson } : {}),
         };
         return await transport.ExecuteGQL(this.buildMintMutation(asked), mintVariables);
       } catch (error) {
@@ -247,14 +308,22 @@ export class DefaultRealtimeSessionLauncher implements IRealtimeSessionLauncher 
 
   /** The `StartRealtimeClientSession` document, with the extensions asked for. */
   private buildMintMutation(asked: MintExtensions): string {
-    const extraVariable = (asked.ChannelScoping ? ', $channelCandidatesJson: String' : '') + (asked.NoAgentVideo ? ', $showsAgentVideo: Boolean' : '');
+    const extraVariable =
+      (asked.ChannelScoping ? ', $channelCandidatesJson: String' : '') +
+      (asked.NoAgentVideo ? ', $showsAgentVideo: Boolean' : '') +
+      (asked.HostNarrowing ? ', $hostNarrowingJson: String' : '');
     const extraArgument =
-      (asked.ChannelScoping ? ', channelCandidatesJson: $channelCandidatesJson' : '') + (asked.NoAgentVideo ? ', showsAgentVideo: $showsAgentVideo' : '');
+      (asked.ChannelScoping ? ', channelCandidatesJson: $channelCandidatesJson' : '') +
+      (asked.NoAgentVideo ? ', showsAgentVideo: $showsAgentVideo' : '') +
+      (asked.HostNarrowing ? ', hostNarrowingJson: $hostNarrowingJson' : '');
     const extraField = [
       asked.ChannelScoping ? 'ClientPolicyJson' : '',
       asked.AvatarStatus ? 'AvatarStatusJson' : '',
       asked.RelayTransport ? 'Transport' : '',
       asked.RelayTransport ? 'RelayUrl' : '',
+      ...(asked.Timing ? TIMING_FIELDS : []),
+      asked.OutputModePolicy ? 'OutputMode' : '',
+      asked.OutputModePolicy ? 'ToolPolicy' : '',
     ]
       .filter((field) => field.length > 0)
       .map((field) => `\n          ${field}`)

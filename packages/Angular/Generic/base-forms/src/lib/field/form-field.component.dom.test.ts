@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output, Pipe, PipeTransform } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, queryAll, text, click, typeInto, capture, hasClass } from '@memberjunction/ng-test-utils';
-import { BaseEntity, EntityInfo, UserInfo } from '@memberjunction/core';
+import { BaseEntity, DocumentNumberingEngine, EntityInfo, UserInfo } from '@memberjunction/core';
 import { ValidationErrorInfo } from '@memberjunction/global';
+import { MJViewToggleComponent } from '@memberjunction/ng-ui-components';
 import { MjFormFieldComponent } from './form-field.component';
 import { MjRecordLinkDirective } from '../links/record-link.directive';
 import { FORM_SECTION_FIELD_HOST, type FormSectionFieldHost } from '../section-indicators/form-section-field-host';
@@ -28,10 +29,11 @@ import { FormFieldEditCoordinator, type FormFieldEdit } from '../form-field-edit
  *   / `RunView` against related-entity metadata — that path is integration-shaped and
  *   is exercised against a live provider, not stubbed here.
  * - `AllowFKCreate` dialogs (`CanCreateFK` needs entity permissions off a real provider).
- * - Rich-text branches (`mj-markdown` / `mj-code-editor` / `mjSafeRichHtml`): the child
- *   components are heavy (CodeMirror, marked); inert selector-matching stubs below keep
- *   the template compiling — none of these tests assert rich-text behavior, and all
- *   test fields stay under the 255-char rich-text-eligibility threshold.
+ * - Rich-text branches (`mj-markdown` / `mj-code-editor` / `mj-html-editor` /
+ *   `mjSafeRichHtml`): the child components are heavy (CodeMirror, marked, the rich-text
+ *   engine); inert selector-matching stubs below keep the template compiling. The HTML
+ *   edit-mode tests assert only which child is chosen and how the value flows; the rich
+ *   text editor's behaviour is covered in its own package.
  */
 
 // ---- Inert child stubs (template compile only — see header) ----
@@ -49,11 +51,30 @@ class StubCodeEditorComponent {
   @Output() change = new EventEmitter<string>();
 }
 
+@Component({ standalone: true, selector: 'mj-html-editor', template: '<span class="stub-html-editor">{{ Html }}</span>' })
+class StubHtmlEditorComponent {
+  @Input() Html = '';
+  @Input() Config: Record<string, unknown> | null = null;
+  @Input() AriaLabel = '';
+  @Input() MinHeight = '';
+  @Input() MaxHeight: string | null = null;
+  @Input() ImagePaste = 'event';
+  @Output() ContentChange = new EventEmitter<{ Html: string; IsUserChange: boolean }>();
+  @Output() PasteImage = new EventEmitter<{ File: File }>();
+  Engine: { InsertImage: (src: string, alt?: string) => void } = { InsertImage: vi.fn() };
+}
+
 @Pipe({ standalone: true, name: 'mjSafeRichHtml' })
 class StubSafeRichHtmlPipe implements PipeTransform {
   transform(value: string): string {
     return value;
   }
+}
+
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
 }
 
 // ---- Real entity fixture ----
@@ -91,10 +112,15 @@ function makeWidgetEntityInfo(): EntityInfo {
         EntityFieldValues: [{ Value: 'Active' }, { Value: 'Inactive' }, { Value: 'Pending' }],
       },
       { ID: 'F8', Name: 'Email', Type: 'nvarchar', Length: 200, AllowsNull: true, AllowUpdateAPI: true },
+      // An explicit HTML field: nvarchar(max) with ExtendedType 'HTML' → the WYSIWYG edit branch.
+      { ID: 'F14', Name: 'Body', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'HTML' },
+      // An eligible long-text field without ExtendedType (e.g. Template Contents.TemplateText).
+      { ID: 'F15', Name: 'TemplateText', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true },
       { ID: 'F9', Name: 'Website', Type: 'nvarchar', Length: 400, AllowsNull: true, AllowUpdateAPI: true },
       { ID: 'F10', Name: 'PhotoURL', Type: 'nvarchar', Length: 8000, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Image' },
       { ID: 'F11', Name: 'ThemeColor', Type: 'nvarchar', Length: 40, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Color' },
       { ID: 'F12', Name: 'ConfigJSON', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'JSON' },
+      { ID: 'F13', Name: 'OrderNumber', DisplayName: 'Order Number', Type: 'nvarchar', Length: 20, AllowsNull: false, AllowUpdateAPI: true },
     ],
   });
 }
@@ -106,13 +132,24 @@ function makeWidget(values: Record<string, unknown> = {}): BaseEntity {
   return entity;
 }
 
+/** Runs `fn` with the process time zone set to `tz`, then puts the original zone back. */
+function AT(tz: string, fn: () => void): void {
+  const original = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    fn();
+  } finally {
+    process.env.TZ = original;
+  }
+}
+
 function render(
   inputs: Record<string, unknown>,
   setup?: (c: MjFormFieldComponent) => void,
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs,
     setup,
   });
@@ -327,6 +364,124 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(record.Get('Description')).toBe('new text');
     });
 
+    it('edits an HTML field visually by default, writing user changes through to the record', () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const changes = capture(f.componentInstance.ValueChange);
+
+      expect(text(f, '.stub-html-editor')).toBe('<div>hello</div>');
+      expect(query(f, '.stub-code-editor')).toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+
+      const editor = f.debugElement.query((d) => d.name === 'mj-html-editor');
+      const stub = editor.componentInstance as StubHtmlEditorComponent;
+      expect(stub.Config).toEqual({ SanitizeProfile: 'email' });
+      expect(stub.ImagePaste).toBe('event');
+      // A programmatic write is not an edit…
+      stub.ContentChange.emit({ Html: '<div>ignored</div>', IsUserChange: false });
+      expect(record.Get('Body')).toBe('<div>hello</div>');
+      // …a user change is.
+      stub.ContentChange.emit({ Html: '<div>hello <b>there</b></div>', IsUserChange: true });
+      expect(record.Get('Body')).toBe('<div>hello <b>there</b></div>');
+      expect(changes).toEqual([{ FieldName: 'Body', OldValue: '<div>hello</div>', NewValue: '<div>hello <b>there</b></div>' }]);
+    });
+
+    it('opens a whole HTML document in Source by default', () => {
+      const record = makeWidget({ Body: '<!DOCTYPE html><html><head><style>p{}</style></head><body><p>x</p></body></html>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('opens an HTML fragment containing <style> in Source by default so styles are not stripped', () => {
+      const record = makeWidget({ Body: '<style>.banner { color: red; }</style><div class="banner">Hi</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('opens auto-detected HTML (ExtendedType = null) in Source by default even for a plain fragment', () => {
+      // Plain fragment with no whole-document tags, <style>, or template delimiters so this test
+      // pins the `!isExplicitHtml` rule independently of `SOURCE_DEFAULT_HTML_PATTERN`.
+      const record = makeWidget({ TemplateText: '<div><p>Hello <b>world</b></p></div>' });
+      const f = render({ Record: record, FieldName: 'TemplateText', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      // The user can still opt into Visual mode via the toggle.
+      const [visual] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
+      visual.click();
+      f.detectChanges();
+      expect(query(f, '.stub-html-editor')).not.toBeNull();
+    });
+
+    it('opens an explicit HTML field containing template syntax in Source by default', () => {
+      const record = makeWidget({ Body: '<p>Hello {% if a < b %}world{% endif %}</p>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('wraps the Visual/Source toggle and editor in one flex-control child so the editor gets full width', () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const control = query(f, '.mj-forms-field-control');
+      expect(control).not.toBeNull();
+      expect(control!.children.length).toBe(1);
+      const wrapper = control!.children[0] as HTMLElement;
+      expect(wrapper.classList.contains('mj-forms-field-rich-edit')).toBe(true);
+      expect(wrapper.querySelector('.mj-forms-field-html-toggle')).not.toBeNull();
+      expect(wrapper.querySelector('mj-html-editor')).not.toBeNull();
+
+      // Same single-child invariant holds after switching to Source mode.
+      const [, source] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
+      source.click();
+      f.detectChanges();
+      expect(control!.children.length).toBe(1);
+      expect(wrapper.querySelector('.mj-forms-field-html-toggle')).not.toBeNull();
+      expect(wrapper.querySelector('mj-code-editor')).not.toBeNull();
+    });
+
+    it('routes pasted images through MIME/size validation instead of uncapped inline data URIs', async () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const editor = f.debugElement.query((d) => d.name === 'mj-html-editor');
+      const stub = editor.componentInstance as StubHtmlEditorComponent;
+
+      // Unsupported MIME type is rejected with a validation error and never inserted.
+      const badFile = new File(['x'], 'bad.bmp', { type: 'image/bmp' });
+      stub.PasteImage.emit({ File: badFile });
+      await Promise.resolve();
+      expect(stub.Engine.InsertImage).not.toHaveBeenCalled();
+      expect(f.componentInstance.ShowErrors).toBe(true);
+    });
+
+    it('switches an HTML field between Visual and Source on request', () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const [visual, source] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
+      source.click();
+      f.detectChanges();
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(text(f, '.stub-code-editor')).toBe('<div>hello</div>');
+      visual.click();
+      f.detectChanges();
+      expect(query(f, '.stub-html-editor')).not.toBeNull();
+    });
+
+    it('still edits Markdown and Code fields as raw source', () => {
+      const record = makeWidget({ Description: 'plain' });
+      const f = render({ Record: record, FieldName: 'Description', Type: 'textarea', EditMode: true });
+      expect(query(f, '.mj-forms-field-html-toggle')).toBeNull();
+      expect(query(f, '.stub-html-editor')).toBeNull();
+    });
+
     it('renders a number input and change emits a numeric value (empty input emits null)', () => {
       const record = makeWidget({ Quantity: 5 });
       const f = render({ Record: record, FieldName: 'Quantity', Type: 'number', EditMode: true });
@@ -344,8 +499,8 @@ describe('MjFormFieldComponent (DOM)', () => {
     });
 
     it('renders a date input pre-filled yyyy-MM-dd and change emits a Date', () => {
-      const record = makeWidget({ LaunchDate: new Date(Date.UTC(2026, 0, 15)) });
-      const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+      const record = makeWidget({ EffectiveDate: new Date(Date.UTC(2026, 0, 15)) });
+      const f = render({ Record: record, FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
       const changes = capture(f.componentInstance.ValueChange);
       const input = query(f, 'input[type="date"]') as HTMLInputElement;
       expect(input.value).toBe('2026-01-15');
@@ -355,6 +510,99 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(changes).toHaveLength(1);
       expect(changes[0].NewValue).toBeInstanceOf(Date);
       expect((changes[0].NewValue as Date).toISOString().startsWith('2026-03-02')).toBe(true);
+    });
+
+    /**
+     * A TIMESTAMP PICKED IN THE DATE EDITOR MUST LAND ON THE DAY THE USER PICKED.
+     *
+     * The picker returns a bare `YYYY-MM-DD`. Parsed with `new Date()` that is UTC midnight, which
+     * for a `datetime` / `datetimeoffset` is still the previous day in every zone west of
+     * Greenwich: a rep picked 26 November for an activity's start and read back
+     * `Nov 25, 7:00 PM`. Run in UTC these assertions pass against the old code too, so each one
+     * pins a zone.
+     */
+    describe('a timestamp edited through the date picker keeps the picked local day', () => {
+      const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+      for (const tz of ['America/New_York', 'America/Los_Angeles', 'Asia/Kolkata']) {
+        it(`stores the picked day and keeps the time of day (${tz})`, () => {
+          AT(tz, () => {
+            const before = new Date(2026, 10, 30, 11, 14, 0, 0); // 30 Nov 2026, 11:14 local
+            const record = makeWidget({ LaunchDate: before });
+            const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+            const changes = capture(f.componentInstance.ValueChange);
+            const input = query(f, 'input[type="date"]') as HTMLInputElement;
+            expect(input.value, 'the editor opens on the local day read mode shows').toBe('2026-11-30');
+
+            input.value = '2026-11-26';
+            input.dispatchEvent(new Event('change'));
+            const saved = changes[0].NewValue as Date;
+            expect(localDay(saved), 'the picked day is the day that displays').toBe('2026-11-26');
+            expect([saved.getHours(), saved.getMinutes()], 'the time of day survives a date-only edit').toEqual([11, 14]);
+          });
+        });
+      }
+
+      it('opens on the local day for an instant that is already tomorrow in UTC', () => {
+        AT('America/New_York', () => {
+          // 30 Nov 2026 21:30 in New York is 1 Dec 02:30 UTC.
+          const record = makeWidget({ LaunchDate: new Date('2026-12-01T02:30:00.000Z') });
+          const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('2026-11-30');
+        });
+      });
+
+      it('read mode shows the day that was picked', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ LaunchDate: new Date(2026, 10, 30, 11, 14, 0, 0) });
+          const editing = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          const input = query(editing, 'input[type="date"]') as HTMLInputElement;
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+
+          // FormatValue() is what read mode renders; a second render() in one test is not allowed.
+          const shown = editing.componentInstance.FormatValue();
+          expect(shown, 'the old code read back 11/25/2026, 7:00:00 PM here').toContain('11/26/2026');
+          expect(shown).not.toContain('11/25/2026');
+        });
+      });
+
+      it('an empty timestamp takes local midnight of the picked day', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ LaunchDate: null });
+          const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          const changes = capture(f.componentInstance.ValueChange);
+          const input = query(f, 'input[type="date"]') as HTMLInputElement;
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+          const saved = changes[0].NewValue as Date;
+          expect(localDay(saved)).toBe('2026-11-26');
+          expect([saved.getHours(), saved.getMinutes(), saved.getSeconds()]).toEqual([0, 0, 0]);
+        });
+      });
+
+      it('a date-only column still stores UTC midnight of the picked day', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') });
+          const f = render({ Record: record, FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
+          const changes = capture(f.componentInstance.ValueChange);
+          const input = query(f, 'input[type="date"]') as HTMLInputElement;
+          expect(input.value).toBe('2026-11-20');
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+          expect((changes[0].NewValue as Date).toISOString()).toBe('2026-11-26T00:00:00.000Z');
+        });
+      });
+
+      it('clearing the picker still clears the field', () => {
+        const record = makeWidget({ LaunchDate: new Date(2026, 10, 30, 11, 14) });
+        const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const changes = capture(f.componentInstance.ValueChange);
+        const input = query(f, 'input[type="date"]') as HTMLInputElement;
+        input.value = '';
+        input.dispatchEvent(new Event('change'));
+        expect(changes[0].NewValue).toBeNull();
+      });
     });
 
     it('renders an editable checkbox and clicking it emits the toggled boolean', () => {
@@ -435,6 +683,38 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(false);
     });
 
+    describe('a field an AutoNumber policy fills (#4001)', () => {
+      afterEach(() => DocumentNumberingEngine.Instance.UnregisterPolicy('Test Widgets'));
+      const policy = () => DocumentNumberingEngine.Instance.RegisterPolicy('Test Widgets', { targetField: 'OrderNumber', pattern: 'ORD-{SEQ:4}' });
+      /** An unsaved record: never hydrated with replaceOldValues, so IsSaved is false. */
+      const newWidget = () => new TestWidgetEntity(makeWidgetEntityInfo());
+
+      it('is not marked required-empty on a new record', () => {
+        policy();
+        const f = render({ Record: newWidget(), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(f.componentInstance.IsRequired).toBe(false);
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(false);
+      });
+
+      it('is still marked required-empty on a saved record', () => {
+        policy();
+        const f = render({ Record: makeWidget({ OrderNumber: null }), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(f.componentInstance.IsRequired).toBe(true);
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
+
+      it('without a policy, the same field on a new record is marked required-empty', () => {
+        const f = render({ Record: newWidget(), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
+
+      it('another NOT NULL field on the same new record stays required', () => {
+        policy();
+        const f = render({ Record: newWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true });
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
+    });
+
     it('does not flag a required field as required-empty when it has a value', () => {
       const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true });
       expect(query(f, '.mj-forms-field')).not.toBeNull();
@@ -510,16 +790,6 @@ describe('date-only fields are a calendar day, not an instant', () => {
      * UTC cannot observe this bug at all, which is how it survived: every assertion passes at
      * Greenwich and fails in New York.
      */
-    const AT = (tz: string, fn: () => void) => {
-        const original = process.env.TZ;
-        process.env.TZ = tz;
-        try {
-            fn();
-        } finally {
-            process.env.TZ = original;
-        }
-    };
-
     it('renders the stored day, not the previous one, west of Greenwich', () => {
         AT('America/New_York', () => {
             const w = makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') });
@@ -582,7 +852,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
     });
 
     it('does NOT warn for a perfectly good date', () => {
-        const f = render({ Record: makeWidget({ LaunchDate: new Date('2026-11-20T00:00:00.000Z') }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         const input = query(f, 'input[type="date"]') as HTMLInputElement | null;
         expect(input!.value).toBe('2026-11-20');
         expect(query(f, WARNING)).toBeNull();
@@ -619,7 +889,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
     it('the epoch-millisecond wire format is NOT announced — that is the normal load path', () => {
         // 1790726400000 is a real value taken off the running API for a `date` column holding
         // 2026-09-30. If this ever warns, the warning has started firing on ordinary data.
-        const f = render({ Record: makeWidget({ LaunchDate: 1790726400000 }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: 1790726400000 }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('2026-09-30');
         expect(query(f, WARNING)).toBeNull();
     });
@@ -635,7 +905,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
      * asked to display it. Recorded here so the limit of this warning is written down next to it.
      */
     it('does NOT catch a value that parses to the wrong date — a known limit', () => {
-        const f = render({ Record: makeWidget({ LaunchDate: 46346 }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: 46346 }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('1970-01-01');
         expect(query(f, WARNING), 'documents the gap: a parseable-but-wrong value is invisible here').toBeNull();
     });
@@ -1042,7 +1312,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1056,7 +1326,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1072,7 +1342,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox', FormContext: { showValidation: false, validationRevision: 0 } },
     });
@@ -1091,7 +1361,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1116,7 +1386,7 @@ describe('MjFormFieldComponent — reporting edits to the form', () => {
     coordinator.Edited$.subscribe((edit) => edits.push(edit));
     const fixture = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FormFieldEditCoordinator, useValue: coordinator }],
       inputs,
     });

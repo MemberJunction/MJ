@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T007 - Data Explorer Search AI Prompts",
+    "Description": "Verifies the MJ: AI Prompts grid quick-filter narrows rows deterministically.",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'MJ: AI Prompts' entity grid in Data Explorer — type 'AI Prompts' in the LEFT sidebar 'Search record types...' box and click 'MJ: AI Prompts' (or navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts). Once rows load, type 'Computer Use' into the grid's quick-filter box (placeholder 'Filter records...') and verify the grid responds by narrowing the displayed rows to matching AI Prompts.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The MJ: AI Prompts entity grid is displayed\",\n    \"The grid responded to typing 'Computer Use' in the filter input and narrowed rows to matching prompts\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 45,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 45
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t007-data-explorer-search-ai-prompts.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,search",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "FB8724E6-22E4-4E8A-8695-82A49A27306D"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T15:55:14.658Z",
+    "checksum": "49673797210d325073859159a7ec644f4a80d6c48ae424cafed3f9cc9d246294"
+  }
+}

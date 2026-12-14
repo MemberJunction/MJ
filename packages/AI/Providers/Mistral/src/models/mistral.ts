@@ -1,32 +1,79 @@
-import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, NormalizeFinishReason } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
-import { Mistral } from "@mistralai/mistralai";
-import { ChatCompletionChoice, ResponseFormat, CompletionEvent, CompletionResponseStreamChoice, ChatCompletionStreamRequest } from '@mistralai/mistralai/models/components';
+import { Mistral, HTTPClient } from "@mistralai/mistralai";
+import {
+    ChatCompletionChoice,
+    ContentChunk,
+    ResponseFormat,
+    CompletionEvent,
+    CompletionResponseStreamChoice,
+    ChatCompletionStreamRequest,
+    ThinkChunk,
+} from '@mistralai/mistralai/models/components';
 // Type-only import (elided at emit) — RequestOptions is the SDK's per-call options bag, which
 // extends RequestInit and therefore accepts a `signal` for cancellation.
 import type { RequestOptions } from '@mistralai/mistralai/lib/sdks';
+
+type MistralContentInput = string | readonly (ContentChunk | string)[] | null | undefined;
+
+function extractThinkChunkText(chunk: ThinkChunk): string {
+    const parts: string[] = [];
+    for (const item of chunk.thinking) {
+        if ('text' in item && typeof item.text === 'string') {
+            parts.push(item.text);
+        }
+    }
+    return parts.join('');
+}
+
+/**
+ * Extracts text and structured thinking content from a Mistral `message.content` or `delta.content`
+ * payload, supporting both plain strings and SDK `ContentChunk[]` (`TextChunk`, `ThinkChunk`, etc.)
+ * without stringifying chunk objects to `"[object Object]"`.
+ */
+function extractMistralContentParts(content: MistralContentInput): { text: string; thinking: string } {
+    if (!content) {
+        return { text: '', thinking: '' };
+    }
+    if (typeof content === 'string') {
+        return { text: content, thinking: '' };
+    }
+    if (!Array.isArray(content)) {
+        return { text: '', thinking: '' };
+    }
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+    for (const chunk of content) {
+        if (typeof chunk === 'string') {
+            textParts.push(chunk);
+        } else if (chunk && typeof chunk === 'object') {
+            if ('text' in chunk && typeof chunk.text === 'string' && (!('type' in chunk) || chunk.type === undefined || chunk.type === 'text')) {
+                textParts.push(chunk.text);
+            } else if (
+                'thinking' in chunk &&
+                Array.isArray(chunk.thinking) &&
+                (!('type' in chunk) || chunk.type === undefined || chunk.type === 'thinking')
+            ) {
+                thinkingParts.push(extractThinkChunkText(chunk));
+            }
+        }
+    }
+    return {
+        text: textParts.join(''),
+        thinking: thinkingParts.join(''),
+    };
+}
 
 @RegisterClass(BaseLLM, "MistralLLM")
 export class MistralLLM extends BaseLLM {
     private _client: Mistral;
 
-    // State tracking for streaming thinking extraction
-    private _streamingState: {
-        accumulatedThinking: string;
-        inThinkingBlock: boolean;
-        pendingContent: string;
-        thinkingComplete: boolean;
-    } = {
-        accumulatedThinking: '',
-        inThinkingBlock: false,
-        pendingContent: '',
-        thinkingComplete: false
-    };
-
     constructor(apiKey: string) {
         super(apiKey);
+        const customFetch = this.CustomFetch;
         this._client = new Mistral({
-            apiKey: apiKey
+            apiKey: apiKey,
+            ...(customFetch ? { httpClient: new HTTPClient({ fetcher: customFetch }) } : {}),
         });
     }
 
@@ -43,6 +90,13 @@ export class MistralLLM extends BaseLLM {
      * Mistral natively supports assistant prefill via the prefix flag
      */
     public override get SupportsPrefill(): boolean {
+        return true;
+    }
+
+    /**
+     * Mistral (Magistral) supports thinking models using `<think>...</think>` blocks.
+     */
+    protected override supportsThinkingModels(): boolean {
         return true;
     }
 
@@ -114,34 +168,22 @@ export class MistralLLM extends BaseLLM {
         const endTime = new Date();
 
         let choices: ChatResultChoice[] = chatResponse.choices.map((choice: ChatCompletionChoice) => {
-            let rawContent: string = "";
+            const parts = extractMistralContentParts(choice.message.content);
 
-            if(choice.message.content && typeof choice.message.content === 'string') {
-                rawContent = choice.message.content;
-            }
-            else if(choice.message.content && Array.isArray(choice.message.content)) {
-                rawContent = choice.message.content.join(' ');
-            }
-
-            // Extract thinking content from Magistral models
-            let content: string = rawContent.trim();
-            let thinkingContent: string | undefined = undefined;
-            if (content.startsWith('<think>') && content.includes('</think>')) {
-                // extract thinking content
-                const thinkStart = content.indexOf('<think>') + '<think>'.length;
-                const thinkEnd = content.indexOf('</think>');
-                thinkingContent = content.substring(thinkStart, thinkEnd).trim();
-                // remove thinking content from main content
-                content = content.substring(thinkEnd + '</think>'.length).trim();
-            }
+            // Extract thinking content from <think> tags in text chunks and combine with structured ThinkChunk reasoning.
+            const extracted = this.extractThinkingFromContent(parts.text);
+            const combinedThinking =
+                [parts.thinking.trim(), extracted.thinking?.trim()]
+                    .filter((segment): segment is string => Boolean(segment && segment.length > 0))
+                    .join('\n\n') || undefined;
 
             const res: ChatResultChoice = {
                 message: {
                     role: ChatMessageRole.assistant,
-                    content: content,
-                    thinking: thinkingContent || undefined
+                    content: extracted.content,
+                    thinking: combinedThinking
                 },
-                finish_reason: choice.finishReason,
+                finish_reason: NormalizeFinishReason(choice.finishReason),
                 index: choice.index
             };
             return res;
@@ -178,18 +220,6 @@ export class MistralLLM extends BaseLLM {
     }
     
     /**
-     * Reset streaming state for a new request
-     */
-    protected resetStreamingState(): void {
-        this._streamingState = {
-            accumulatedThinking: '',
-            inThinkingBlock: false,
-            pendingContent: '',
-            thinkingComplete: false
-        };
-    }
-
-    /**
      * Build the per-call Mistral {@link RequestOptions}, threading the caller's cancellation token
      * through as the `fetch` request's `signal`. `RequestOptions` extends `RequestInit`, so the
      * signal reaches the underlying `fetch` directly and an abort tears down the HTTP socket.
@@ -202,8 +232,8 @@ export class MistralLLM extends BaseLLM {
      * Create a streaming request for Mistral
      */
     protected async createStreamingRequest(params: ChatParams): Promise<any> {
-        // Reset streaming state for new request
-        this.resetStreamingState();
+        // Initialize BaseLLM's ThinkingStreamExtractor for this stream
+        this.initializeThinkingStreamState();
         let responseFormat: ResponseFormat | undefined = undefined;
         switch (params.responseFormat) {
             case 'JSON':
@@ -278,20 +308,16 @@ export class MistralLLM extends BaseLLM {
         if (chunk?.data?.choices && chunk.data.choices.length > 0) {
             const choice = chunk.data.choices[0];
             
-            // Extract content from the choice delta
+            // Extract content and structured thinking from the choice delta
             if (choice?.delta?.content) {
-                let rawContent = '';
-                if (typeof choice.delta.content === 'string') {
-                    rawContent = choice.delta.content;
-                } else if (Array.isArray(choice.delta.content)) {
-                    rawContent = choice.delta.content.join('');
+                if (!this._thinkingExtractor) {
+                    this.initializeThinkingStreamState();
                 }
-                
-                // Add raw content to pending content for processing
-                this._streamingState.pendingContent += rawContent;
-                
-                // Process the pending content to extract thinking
-                content = this.processThinkingInStreamingContent();
+                const parts = extractMistralContentParts(choice.delta.content);
+                if (parts.thinking) {
+                    this._thinkingExtractor?.AppendThinking(parts.thinking);
+                }
+                content = parts.text ? this.processStreamChunkWithThinking(parts.text) : '';
             }
             
             if (choice?.finishReason) {
@@ -315,85 +341,6 @@ export class MistralLLM extends BaseLLM {
     }
     
     /**
-     * Process pending content to extract thinking blocks
-     * Returns content that should be emitted to the user
-     */
-    private processThinkingInStreamingContent(): string {
-        const state = this._streamingState;
-        let outputContent = '';
-        
-        // If thinking is already complete, just pass through content
-        if (state.thinkingComplete) {
-            outputContent = state.pendingContent;
-            state.pendingContent = '';
-            return outputContent;
-        }
-        
-        // Check if we're currently in a thinking block
-        if (state.inThinkingBlock) {
-            // Look for end of thinking block
-            const endIndex = state.pendingContent.indexOf('</think>');
-            
-            if (endIndex !== -1) {
-                // Found end of thinking block
-                state.accumulatedThinking += state.pendingContent.substring(0, endIndex);
-                state.inThinkingBlock = false;
-                state.thinkingComplete = true;
-                
-                // Keep remaining content after </think> for output
-                state.pendingContent = state.pendingContent.substring(endIndex + '</think>'.length);
-                outputContent = state.pendingContent.trim();
-                state.pendingContent = '';
-            } else {
-                // Still in thinking block, accumulate all content
-                state.accumulatedThinking += state.pendingContent;
-                state.pendingContent = '';
-            }
-        } else {
-            // Not in thinking block, check if one is starting
-            const startIndex = state.pendingContent.indexOf('<think>');
-            
-            if (startIndex !== -1) {
-                // Found start of thinking block
-                if (startIndex === 0) {
-                    // Thinking starts at beginning
-                    state.inThinkingBlock = true;
-                    state.pendingContent = state.pendingContent.substring('<think>'.length);
-                    
-                    // Process again to check for end tag in same chunk
-                    return this.processThinkingInStreamingContent();
-                } else {
-                    // There's content before thinking block - this shouldn't happen
-                    // with Mistral Magistral models, but handle it just in case
-                    outputContent = state.pendingContent.substring(0, startIndex);
-                    state.pendingContent = state.pendingContent.substring(startIndex);
-                    state.inThinkingBlock = true;
-                    state.pendingContent = state.pendingContent.substring('<think>'.length);
-                }
-            } else {
-                // No thinking block found
-                // Check if we might be at the start of a partial tag
-                if (state.pendingContent.endsWith('<') || 
-                    state.pendingContent.endsWith('<t') ||
-                    state.pendingContent.endsWith('<th') ||
-                    state.pendingContent.endsWith('<thi') ||
-                    state.pendingContent.endsWith('<thin')) {
-                    // Hold back content that might be start of tag
-                    const lastOpenBracket = state.pendingContent.lastIndexOf('<');
-                    outputContent = state.pendingContent.substring(0, lastOpenBracket);
-                    state.pendingContent = state.pendingContent.substring(lastOpenBracket);
-                } else {
-                    // No thinking block and no partial tag, output all content
-                    outputContent = state.pendingContent;
-                    state.pendingContent = '';
-                }
-            }
-        }
-        
-        return outputContent;
-    }
-    
-    /**
      * Create the final response from streaming results for Mistral
      */
     protected finalizeStreamingResponse(
@@ -407,8 +354,8 @@ export class MistralLLM extends BaseLLM {
         // Create a proper ChatResult instance with constructor params
         const result = new ChatResult(true, now, now);
 
-        // Get thinking content from streaming state
-        const thinkingContent = this._streamingState.accumulatedThinking.trim();
+        // Get thinking content from BaseLLM's ThinkingStreamExtractor
+        const thinkingContent = this.thinkingStreamState?.accumulatedThinking.trim();
         
         // Set all properties
         result.data = {
@@ -418,7 +365,7 @@ export class MistralLLM extends BaseLLM {
                     content: accumulatedContent ? accumulatedContent : '',
                     thinking: thinkingContent || undefined
                 },
-                finish_reason: lastChunk?.data?.choices?.[0]?.finishReason || 'stop',
+                finish_reason: NormalizeFinishReason(lastChunk?.data?.choices?.[0]?.finishReason),
                 index: 0
             }],
             usage: usage || new ModelUsage(0, 0)

@@ -1,0 +1,136 @@
+<mj-slide-panel
+    [Visible]="Visible"
+    [Title]="DrawerTitle"
+    [WidthPx]="DrawerWidthPx"
+    (Closed)="HandleClose()">
+    @if (Account) {
+        <div class="ca-drawer-body">
+            @if (Account.Status !== 'Connected') {
+                <div class="ca-alert ca-alert--warn" role="status">
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    <span>
+                        This account is currently <strong>{{ Account.Status }}</strong>.
+                        Reconnect it before agents can use these bindings.
+                    </span>
+                </div>
+            }
+
+            <div class="ca-drawer-summary">
+                <strong>{{ IdentitySummary }}</strong>
+                <div class="ca-drawer-summary__hint">
+                    @if (SelectedAccountBindingCount === 0) {
+                        No AI agents or applications are bound yet — agent and application access is denied fail-closed until you bind at least one below.
+                    } @else {
+                        Only the enabled AI agents and applications bound below can use this account. Removing all bindings revokes access from all agents and applications.
+                    }
+                </div>
+            </div>
+
+            <div class="ca-field">
+                <input
+                    type="search"
+                    class="ca-input"
+                    placeholder="Filter agents or applications..."
+                    aria-label="Filter agents or applications"
+                    [(ngModel)]="BindingSearchText" />
+            </div>
+
+            @for (section of TargetSections; track section.Title) {
+                <section class="ca-drawer-section">
+                    <h3 class="ca-drawer-section__title">
+                        <i [class]="section.IconClass" aria-hidden="true"></i> {{ section.Title }} ({{ section.Targets.length }})
+                    </h3>
+                    <div class="ca-binding-list">
+                        @for (target of section.Targets; track target.RecordID) {
+                            @let binding = GetBindingForTarget(target);
+                            <div class="ca-binding-row" [class.ca-binding-row--bound]="!!binding?.IsEnabled">
+                                <div class="ca-binding-row__main">
+                                    <div class="ca-binding-row__info">
+                                        <span class="ca-binding-row__icon" aria-hidden="true">
+                                            <i [class]="target.IconClass"></i>
+                                        </span>
+                                        <div>
+                                            <div class="ca-binding-row__name">{{ target.Name }}</div>
+                                            @if (target.Subtitle) {
+                                                <div class="ca-binding-row__sub">{{ target.Subtitle }}</div>
+                                            }
+                                        </div>
+                                    </div>
+                                    <div class="ca-binding-row__controls">
+                                        @if (binding) {
+                                            <button
+                                                mjButton
+                                                variant="flat"
+                                                size="sm"
+                                                type="button"
+                                                [disabled]="BusyKeys.has('toggle:' + binding.ID)"
+                                                (click)="OnToggleBindingEnabled(binding)">
+                                                {{ binding.IsEnabled ? 'Pause' : 'Resume' }}
+                                            </button>
+                                            <button
+                                                mjButton
+                                                variant="outline"
+                                                size="sm"
+                                                type="button"
+                                                [disabled]="BusyKeys.has('bind:' + Account.ID + ':' + target.RecordID)"
+                                                (click)="OnToggleTarget(target)">
+                                                Remove
+                                            </button>
+                                        } @else {
+                                            <button
+                                                mjButton
+                                                variant="primary"
+                                                size="sm"
+                                                type="button"
+                                                [disabled]="BusyKeys.has('bind:' + Account.ID + ':' + target.RecordID)"
+                                                (click)="OnToggleTarget(target)">
+                                                Bind
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+
+                                @if (binding && binding.IsEnabled && (AccountType?.AvailableScopes?.length || 0) > 0) {
+                                    <div class="ca-scope-picker">
+                                        <span class="ca-scope-picker__label">
+                                            @if (binding.AllowedScopesJSON == null) {
+                                                Allowed Scopes (All account scopes permitted — check scopes below to restrict)
+                                            } @else if (binding.AllowedScopesJSON === '[]') {
+                                                Allowed Scopes (No scopes permitted — select scopes or reset to all)
+                                            } @else {
+                                                Allowed Scopes (Custom scope allowlist active)
+                                            }
+                                            @if (binding.AllowedScopesJSON != null) {
+                                                <button
+                                                    mjButton
+                                                    variant="flat"
+                                                    size="sm"
+                                                    type="button"
+                                                    [disabled]="BusyKeys.has('scope:' + binding.ID)"
+                                                    (click)="OnResetScopes(binding)">
+                                                    Allow all scopes
+                                                </button>
+                                            }
+                                        </span>
+                                        <div class="ca-scope-chips">
+                                            @for (opt of AccountType?.AvailableScopes || []; track opt.scope) {
+                                                <label class="ca-scope-option" [title]="opt.description || opt.scope">
+                                                    <input
+                                                        type="checkbox"
+                                                        [checked]="IsScopeChecked(binding, opt.scope)"
+                                                        [disabled]="BusyKeys.has('scope:' + binding.ID)"
+                                                        (change)="OnToggleScope(binding, opt.scope)" />
+                                                    <span>{{ opt.label }}</span>
+                                                </label>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                </section>
+            }
+        </div>
+    }
+</mj-slide-panel>

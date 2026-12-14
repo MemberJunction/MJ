@@ -13,7 +13,7 @@ import {
 import { Observable, Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, map, tap } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
-import { SharedService } from '@memberjunction/ng-shared';
+import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
 import { EvaluationPreferences, DEFAULT_EVALUATION_PREFERENCES } from '@memberjunction/ng-testing';
 import {
@@ -117,36 +117,14 @@ interface FilteredStats {
 
       <!-- Summary Stats Row -->
       @if (FilteredStats$ | async; as stats) {
-        <div class="stats-row">
-          <div class="stat-card">
-            <div class="stat-icon total"><i class="fa-solid fa-hashtag"></i></div>
-            <div class="stat-body">
-              <div class="stat-value">{{ stats.totalRuns }}</div>
-              <div class="stat-label">Total Runs</div>
-            </div>
+        <mj-surface class="stats-surface" Level="bare" [Frameless]="true" Padding="none" style="margin-bottom: 20px;">
+          <div class="stats-row" style="margin-bottom: 0;">
+            <mj-stat-tile class="stat-card" Label="Total Runs" [Value]="stats.totalRuns" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="stat-card" Label="Pass Rate" [Value]="FormatPercent(stats.passRate)" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="stat-card" Label="Avg Duration" [Value]="FormatDuration(stats.avgDuration)" IconName="chart-line" IconTone="neutral" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="stat-card" Label="Total Cost" [Value]="FormatCostTotal(stats.totalCost)" IconName="activity" IconTone="warning" Size="sm" Level="elevated" Elevation="sm" />
           </div>
-          <div class="stat-card">
-            <div class="stat-icon pass"><i class="fa-solid fa-check-circle"></i></div>
-            <div class="stat-body">
-              <div class="stat-value">{{ FormatPercent(stats.passRate) }}</div>
-              <div class="stat-label">Pass Rate</div>
-            </div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon duration"><i class="fa-solid fa-clock"></i></div>
-            <div class="stat-body">
-              <div class="stat-value">{{ FormatDuration(stats.avgDuration) }}</div>
-              <div class="stat-label">Avg Duration</div>
-            </div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-icon cost"><i class="fa-solid fa-dollar-sign"></i></div>
-            <div class="stat-body">
-              <div class="stat-value">{{ FormatCostTotal(stats.totalCost) }}</div>
-              <div class="stat-label">Total Cost</div>
-            </div>
-          </div>
-        </div>
+        </mj-surface>
       }
 
       <!-- Runs Table -->
@@ -1121,7 +1099,7 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<UserSettingObject>();
 
   /**
    * @deprecated Use {@link StateChange}.

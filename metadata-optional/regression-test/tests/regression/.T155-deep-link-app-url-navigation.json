@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t155-deep-link-app-url-navigation.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,shell",
@@ -44,9 +45,14 @@
     "RepeatCount": null,
     "MaxExecutionTimeMS": null,
     "Variables": null,
-    "SkipEmbeddings": false
+    "SkipEmbeddings": false,
+    "RubricID": null
   },
   "primaryKey": {
     "ID": "72D0058B-6E19-4FD4-BCC9-A8238B610AE4"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T16:13:43.482Z",
+    "checksum": "6298ac57d5a71a786bc0d96bf2084ce0cac19364cbcb4e404fb0a6ddb6091acb"
   }
 }

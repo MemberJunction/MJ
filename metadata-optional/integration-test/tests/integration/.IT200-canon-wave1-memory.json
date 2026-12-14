@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT200 - Canon Wave 1 Relational Note Sources, Two-Lane Selection, and 5-Tier Precedence",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 1 Slice 1.3 (W1_1-W1_3). W1_1 verifies relational MJ: AI Agent Note Sources persistence ('Consolidated From' and 'Supersedes') with DerivedFromNoteIDs compatibility, batched RunView lineage resolution (ResolveOriginalSources) prioritizing relational rows over legacy JSON, legacy fallback when no relational rows exist, and cycle/depth guards. W1_2 verifies Two-Lane Selection (AgentContextInjector.GetNotesForContext) guaranteeing terse canonical rules survive 6 newer/verbose preferences while honoring SharedOnly, IsInjectableNoteStatus, and SecondaryScopes. W1_3 verifies 5-tier <memory_policy> precedence ordering and FLS projection of IsCanonical. Self-cleaning throwaway fixtures.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 3 Canon Wave 1 Memory checks (W1_1-W1_3) pass against SQL Server and PostgreSQL with zero leaked fixture rows."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1-memory"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "C0A10700-F012-4A9E-B200-CA404A0E0200"
+  }
+}

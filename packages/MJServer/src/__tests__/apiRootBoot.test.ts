@@ -38,13 +38,19 @@ const { stubRouter, stubHandler } = await vi.hoisted(async () => {
 vi.mock('../rest/OAuthCallbackHandler.js', () => ({
     CreateOAuthCallbackHandler: () => ({ callbackRouter: stubRouter(), authenticatedRouter: stubRouter() }),
 }));
+vi.mock('../oauth/UserConnectedAccountOAuthRoutes.js', () => ({
+    CreateUserConnectedAccountOAuthRouters: () => ({ PublicRouter: stubRouter(), AuthenticatedRouter: stubRouter() }),
+    CreateOAuthCredentialedCorsMiddleware: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
 vi.mock('../rest/SignatureWebhookHandler.js', () => ({ CreateSignatureWebhookHandler: stubRouter }));
+vi.mock('../rest/CommsWebhookHandler.js', () => ({ CreateCommsWebhookHandler: stubRouter }));
 vi.mock('../rest/MediaStreamHandler.js', () => ({ CreateMediaStreamRouter: stubRouter }));
 vi.mock('../rest/RealtimeSdpBrokerHandler.js', () => ({ CreateRealtimeSdpBrokerRouter: stubRouter }));
 vi.mock('../auth/AuthProviderCatalogRouter.js', () => ({ CreateAuthProviderCatalogRouter: stubRouter, AUTH_CATALOG_MOUNT_PATH: '/auth' }));
 vi.mock('../auth/magicLink/index.js', () => ({
     CreateMagicLinkHandler: stubHandler,
     CreateMagicLinkJwksRouter: stubRouter,
+    MagicLinkService: { SetActiveInstance: () => undefined, GetActiveInstance: () => null },
     RegisterMagicLinkAuthProvider: () => undefined,
     MAGIC_LINK_MOUNT_PATH: '/magic-link',
 }));
@@ -106,6 +112,7 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/healthcheck/live', // liveness, added with the startup gate (#4432)
     '/oauth',
     '/esignature',
+    '/comms',
     '/media',
     '/realtime/sdp-exchange',
     '/magic-link',

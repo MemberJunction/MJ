@@ -1,8 +1,8 @@
-import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
-import { skip, takeUntil } from 'rxjs/operators';
+import { Component, OnInit, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ViewChild, inject } from '@angular/core';
+import { auditTime, filter, skip, takeUntil } from 'rxjs/operators';
 import { LogError } from '@memberjunction/core';
 import { CountByUUID, GroupByUUID, IndexByUUID, RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, DashboardFavoritesService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, DashboardFavoritesService, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -58,7 +58,17 @@ import type {
     DashboardBrowserViewMode,
     DashboardFavoriteToggleEvent,
 } from '@memberjunction/ng-dashboard-viewer';
-import { DASHBOARD_NAME_MAX_LENGTH } from '@memberjunction/ng-dashboard-viewer';
+import { DASHBOARD_NAME_MAX_LENGTH, DashboardBrowserComponent } from '@memberjunction/ng-dashboard-viewer';
+import { BuildDashboardThumbnailOverridesMap, DASHBOARD_USER_STATES_ENTITY_NAME } from '../DashboardEditor/dashboard-user-state-storage';
+
+/**
+ * Narrow runtime capability for forwarding per-user last-render thumbnail overrides
+ * to `DashboardBrowserComponent` while keeping template compilation independent of
+ * `@memberjunction/ng-dashboard-viewer` release ordering.
+ */
+interface DashboardBrowserWithThumbnailOverrides {
+    ThumbnailOverrides?: Record<string, string> | null;
+}
 
 /**
  * Local shape for an agent client tool. Matches the inline array type that
@@ -98,7 +108,9 @@ type AgentToolDataResult = AgentToolResult & { Data?: Record<string, unknown> };
     styleUrls: ['./dashboard-browser-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush
 })
-export class DashboardBrowserResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+export class DashboardBrowserResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    @ViewChild(DashboardBrowserComponent) private browserComponent?: DashboardBrowserComponent;
+
     // ========================================
     // State
     // ========================================
@@ -204,6 +216,9 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     /** Each dashboard's owner text ("You" or the owner's name), keyed by dashboard ID. */
     public OwnerLabels = new Map<string, string>();
 
+    /** Per-user last-render thumbnail data URLs from `MJ: Dashboard User States`, keyed by normalized dashboard ID. */
+    public UserThumbnailOverrides: ReadonlyMap<string, string> = new Map();
+
     /** What an empty flat list shows at the current location. */
     public EmptyState: LibraryEmptyStateText = LibraryEmptyState({ Filter: 'all', CategoryId: null });
 
@@ -238,6 +253,7 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     private newDashboardCategoryId: string | null = null;
 
     private static readonly RAIL_COLLAPSED_SETTING = 'mj.dashboards.browseRailCollapsed';
+    private static readonly PREFS_SETTING = 'mj.dashboardBrowser.prefs.v1';
 
     // True once the top-level categories have been expanded on first load.
     private railExpansionInitialized = false;
@@ -275,13 +291,25 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
         ObserveDashboardLibraryChanges()
             .pipe(takeUntil(this.destroy$))
             .subscribe(() => this.onLibraryCacheChanged());
+        DashboardEngine.Instance.DataChange$
+            .pipe(
+                filter(event => (event.config.EntityName ?? '').trim().toLowerCase() === DASHBOARD_USER_STATES_ENTITY_NAME.toLowerCase()),
+                auditTime(0),
+                takeUntil(this.destroy$)
+            )
+            .subscribe(() => this.onUserStatesChanged());
         this.loadDashboards();
         this.loadViewPreference();
         this.registerAgentTools();
         this.emitAgentContext();
     }
 
+    ngAfterViewInit(): void {
+        this.syncBrowserThumbnailOverrides();
+    }
+
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(DashboardBrowserResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
 
@@ -476,6 +504,31 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
         this.refreshLibraryView();
         this.cdr.detectChanges();
         void this.refreshOwnerNames();
+    }
+
+    /**
+     * Per-user dashboard state changed (e.g. a new View-Mode last-render thumbnail was captured
+     * in another tab): refresh the per-user thumbnail overrides map and notify the browser child.
+     */
+    private onUserStatesChanged(): void {
+        this.refreshUserThumbnailOverrides();
+        this.VisibleDashboards = [...this.VisibleDashboards];
+        this.cdr.detectChanges();
+    }
+
+    private refreshUserThumbnailOverrides(): void {
+        this.UserThumbnailOverrides = BuildDashboardThumbnailOverridesMap(this.ProviderToUse.CurrentUser?.ID);
+        this.syncBrowserThumbnailOverrides();
+    }
+
+    private syncBrowserThumbnailOverrides(): void {
+        const browser = this.browserComponent as (DashboardBrowserComponent & DashboardBrowserWithThumbnailOverrides) | undefined;
+        if (!browser) return;
+        const overridesRecord: Record<string, string> = {};
+        for (const [dashboardId, dataUrl] of this.UserThumbnailOverrides.entries()) {
+            overridesRecord[dashboardId] = dataUrl;
+        }
+        browser.ThumbnailOverrides = overridesRecord;
     }
 
     // ========================================
@@ -1328,6 +1381,7 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
             a.Name.localeCompare(b.Name)
         );
         this.buildPermissionMaps(engine, currentUserId);
+        this.refreshUserThumbnailOverrides();
     }
 
     /**
@@ -1447,16 +1501,27 @@ export class DashboardBrowserResourceComponent extends BaseResourceComponent imp
     // ========================================
 
     private loadViewPreference(): void {
-        // TODO: Load from User Settings entity
-        const stored = localStorage.getItem('dashboard-browser-view-mode');
-        if (stored === 'cards' || stored === 'list') {
-            this.ViewMode = stored;
+        const prefs = ReadUserJsonSetting<{ ViewMode?: DashboardBrowserViewMode }>(
+            DashboardBrowserResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const candidate = raw['ViewMode'];
+                if (candidate === 'cards' || candidate === 'list') {
+                    return { ViewMode: candidate };
+                }
+                return {};
+            }
+        );
+        if (prefs.ViewMode) {
+            this.ViewMode = prefs.ViewMode;
         }
         this.RailCollapsed = UserInfoEngine.Instance.GetSetting(DashboardBrowserResourceComponent.RAIL_COLLAPSED_SETTING) === 'true';
     }
 
     private saveViewPreference(mode: DashboardBrowserViewMode): void {
-        // TODO: Save to User Settings entity
-        localStorage.setItem('dashboard-browser-view-mode', mode);
+        WriteUserJsonSettingDebounced<{ ViewMode: DashboardBrowserViewMode }>(
+            DashboardBrowserResourceComponent.PREFS_SETTING,
+            { ViewMode: mode }
+        );
     }
 }

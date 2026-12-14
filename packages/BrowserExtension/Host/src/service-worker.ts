@@ -54,6 +54,7 @@ export class ChromeDebuggerServiceWorkerTransport implements IChromeDebuggerTran
         if (chromeObj?.permissions?.contains && chromeObj.permissions.request) {
             const hasPerm = await chromeObj.permissions.contains({ permissions: ['debugger'] });
             if (!hasPerm) {
+                // raw-pool-ok: Chrome MV3 permissions.request() API, not an mssql pool
                 const granted = await chromeObj.permissions.request({ permissions: ['debugger'] });
                 if (!granted) {
                     throw new Error('User declined optional "debugger" permission for Mode 2 CDP Power Mode.');

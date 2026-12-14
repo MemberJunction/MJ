@@ -161,7 +161,12 @@ export class PredictiveStudioStorage {
     const setting = `${PredictiveStudioStorage.ENV_VAR} names the provider Predictive Studio files are written to`;
     if (!row) throw new Error(`Predictive Studio storage: no File Storage Provider named "${this.providerName}" (${setting})`);
     const driver = await PredictiveStudioStorage.initializedDriver(row);
-    if (!driver.IsConfigured) throw new Error(`Predictive Studio storage: storage provider "${row.Name}" is not configured on this server (${setting})`);
+    if (!driver.IsConfigured) {
+      const isLocal = row.ServerDriverKey === 'Local File System Storage'
+        || row.Name.trim().toLowerCase() === PredictiveStudioStorage.DEFAULT_PROVIDER_NAME.toLowerCase();
+      const localHint = isLocal ? '; set STORAGE_LOCAL_ROOT for Local File System' : '';
+      throw new Error(`Predictive Studio storage: storage provider "${row.Name}" is not configured on this server${localHint} (${setting})`);
+    }
     return { Driver: driver, Provider: row };
   }
 

@@ -193,6 +193,13 @@ export type FileSearchOptions = {
   searchContent?: boolean;
 
   /**
+   * The `nextPageToken` of a previous search, to fetch the page after it. The other options are
+   * ignored by providers whose continuation carries the original query (Dropbox). Providers that do
+   * not page their search ignore it.
+   */
+  pageToken?: string;
+
+  /**
    * Additional provider-specific search parameters.
    * This allows providers to expose advanced features not covered by common options.
    * Example: { 'trashed': false } for Google Drive, { 'scope': 'personal' } for SharePoint
@@ -960,6 +967,21 @@ export abstract class FileStorageBase implements StorageObjectKeyNormalizer {
    */
   public NormalizeObjectKey(objectKey: string): string {
     return NormalizeStorageObjectKey(objectKey);
+  }
+
+  /**
+   * The physical key this driver reads and writes `objectName` under in its bucket or container: the name with any
+   * root or prefix the driver adds. Code that has a third party write an object this driver must later read (a media
+   * server uploading a recording) writes it here, so both sides mean the same object.
+   *
+   * The default is the name unchanged, right for every driver that adds no root of its own. A driver with a key prefix
+   * (S3) overrides it.
+   *
+   * @param objectName - An object name as callers of this driver spell it
+   * @returns The key in the bucket or container
+   */
+  public GetStorageKey(objectName: string): string {
+    return objectName;
   }
 
   /**

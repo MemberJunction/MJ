@@ -1,4 +1,5 @@
 import type { TransformStep } from './transforms.js';
+import type { WriteConstraintViolation } from '@memberjunction/core';
 
 /** Direction of data synchronization between MJ and external system */
 export type SyncDirection = 'Pull' | 'Push' | 'Bidirectional';
@@ -36,6 +37,8 @@ export type SyncErrorCode =
     | 'WATERMARK_INVALID'
     | 'CONFIGURATION_ERROR'
     | 'OBJECT_UNAVAILABLE'
+    /** An object reached the per-run page cap (`maxBatchesPerMap`) before the source said it was done. */
+    | 'BATCH_CAP_REACHED'
     | 'UNKNOWN_ERROR';
 
 /** Severity level of a sync error */
@@ -103,8 +106,39 @@ const TRANSIENT_NETWORK_SIGNALS = [
     'terminated',        // undici body/stream termination mid-response
 ];
 
+/**
+ * A failed save or delete of an MJ record during a sync, carrying the database constraint it broke
+ * (the entity's `LatestResult.ConstraintViolation`). The provider gives `LatestResult` a sentence
+ * for people ("A Contact with this Email already exists."), not the driver's text, so
+ * {@link ClassifyError} reads the kind from here to keep a duplicate a `DUPLICATE_KEY`.
+ */
+export class RecordWriteError extends Error {
+    public readonly ConstraintViolation: WriteConstraintViolation | null;
+
+    constructor(message: string, constraintViolation: WriteConstraintViolation | null | undefined) {
+        super(message);
+        this.name = 'RecordWriteError';
+        this.ConstraintViolation = constraintViolation ?? null;
+    }
+}
+
+/** The classification of a {@link RecordWriteError} that broke a key constraint; null otherwise. */
+function classifyConstraintViolation(error: unknown): { Code: SyncErrorCode; Severity: ErrorSeverity } | null {
+    if (!(error instanceof RecordWriteError) || !error.ConstraintViolation) {
+        return null;
+    }
+    return error.ConstraintViolation.Kind === 'unique'
+        ? { Code: 'DUPLICATE_KEY', Severity: 'Warning' }
+        : { Code: 'FK_CONSTRAINT_VIOLATION', Severity: 'Critical' };
+}
+
 /** Classify an error from its message/type into a structured code and severity */
 export function ClassifyError(error: unknown): { Code: SyncErrorCode; Severity: ErrorSeverity } {
+    // A key violation the database reported is a verdict, read from its typed form.
+    const constraint = classifyConstraintViolation(error);
+    if (constraint) {
+        return constraint;
+    }
     const message = error instanceof Error ? error.message : String(error);
     const lower = ErrorTextChain(error).toLowerCase() || message.toLowerCase();
 
@@ -194,6 +228,15 @@ export interface MappedRecord {
     /** ID of an existing MJ record if matched */
     MatchedMJRecordID?: string;
     /**
+     * True when key-field or duplicate-detection matching found multiple distinct candidate
+     * records in the destination entity (spec §11 / §19.5).
+     */
+    AmbiguousMatch?: boolean;
+    /**
+     * Candidate MJ record IDs when `AmbiguousMatch === true`.
+     */
+    AmbiguousCandidateIDs?: string[];
+    /**
      * Source keys the record returned that have NO active field map — the "extra" fields
      * the target table has no column for (yet). Computed at {@link MapSingleRecord} as
      * `keys(ExternalRecord.Fields) − active map SourceFieldNames`. Empty/undefined in the
@@ -202,6 +245,11 @@ export interface MappedRecord {
      * pervasive keys to real columns. Backend staging only — see {@link CustomOverflow}.
      */
     UnmappedFields?: Record<string, unknown>;
+    /**
+     * #5202 — the source flags this record as deleted (entity-map Configuration `sourceDeleteField` /
+     * `sourceDeleteValue`) and the map's DeleteBehavior is SoftDelete: the row is written tombstoned.
+     */
+    SourceDeleted?: boolean;
 }
 
 /**

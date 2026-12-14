@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="accountOverview"
         SectionName="Account Overview"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -48,7 +48,7 @@
     <mj-collapsible-panel
         SectionKey="connectionDetails"
         SectionName="Connection Details"
-        Icon="fa fa-plug"
+        Icon="fa-solid fa-plug"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -76,7 +76,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -108,7 +108,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentTypes"
         SectionName="AI Agent Types"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -133,7 +133,7 @@
     <mj-collapsible-panel
         SectionKey="mJArchiveConfigurations"
         SectionName="Archive Configurations"
-        Icon="fa fa-archive"
+        Icon="fa-solid fa-archive"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -158,7 +158,7 @@
     <mj-collapsible-panel
         SectionKey="mJSearchScopeStorageAccounts"
         SectionName="Search Scope Storage Accounts"
-        Icon="fa fa-folder-open"
+        Icon="fa-solid fa-folder-open"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -183,7 +183,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentCategories"
         SectionName="AI Agent Categories"
-        Icon="fa fa-sitemap"
+        Icon="fa-solid fa-sitemap"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -208,7 +208,7 @@
     <mj-collapsible-panel
         SectionKey="mJFileStorageAccountPermissions"
         SectionName="File Storage Account Permissions"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -229,11 +229,36 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Meeting Provider Accounts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingProviderAccounts"
+        SectionName="Meeting Provider Accounts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingProviderAccounts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Provider Accounts','DefaultStorageAccountID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Provider Accounts','DefaultStorageAccountID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingProviderAccounts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingProviderAccounts', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- AI Agents Section -->
     <mj-collapsible-panel
         SectionKey="mJAIAgents"
         SectionName="AI Agents"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
