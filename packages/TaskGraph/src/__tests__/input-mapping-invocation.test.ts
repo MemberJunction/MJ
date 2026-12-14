@@ -9,6 +9,14 @@
  * `RecordID: data.ID` handed Common.LogActivity the text "data.ID", which it refused as not a UUID.
  */
 import { describe, it, expect, vi } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
+// The graph's submitter, as the server's user cache holds it.
+(globalThis as Record<string, unknown>).___SINGLETON__UserCache = { Users: [{ ID: 'user-1', IsActive: true }] };
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';

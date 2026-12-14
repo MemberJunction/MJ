@@ -90,7 +90,7 @@ function submitContext(provider: IMetadataProvider, user: UserInfo): TaskGraphSu
  * entity permissions never see them. Fails closed: a graph with no recorded owner (submitted before
  * ownership stamping) is controllable only by Owner-type users.
  */
-async function authorizeGraphControl(
+export async function authorizeGraphControl(
     parentTaskID: string,
     provider: IMetadataProvider,
     user: UserInfo,

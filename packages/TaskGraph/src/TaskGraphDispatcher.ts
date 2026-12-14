@@ -46,7 +46,7 @@ import {
     type AgentRunTreeNode,
 } from '@memberjunction/ai-core-plus';
 import { DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { IShutdownable, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, IShutdownable, IsValidUUID, NormalizeUUID, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
 import { TaskClaimStore, TERMINAL_PARENT_STATUSES, TERMINAL_PARENT_STATUS_SQL } from './TaskClaimStore';
@@ -76,6 +76,7 @@ import {
 import { RunForEachLoop, RunWhileLoop, type LoopBodyInvoker } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
 import { NotificationEngine } from '@memberjunction/notifications';
+import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 
 /** Metadata-seeded notification type for human tasks (metadata/notifications/.task-assignment-type.json). */
 const HUMAN_TASK_NOTIFICATION_TYPE = 'Task Assignment';
@@ -187,6 +188,8 @@ import {
     ProviderFactory,
     type ReconciliationEvent,
     TaskActionRunner,
+    type TaskActionRunParams,
+    type TaskActionRunResult,
     TaskAgentRunner,
     TaskPromptRunner,
     TaskGraphDispatcherConfig,
@@ -241,10 +244,29 @@ type TaskBodyOutcome = {
     PayloadAtStart?: Record<string, unknown>;
 };
 
+/** The server's user cache (`UserCache`), read through its global singleton slot. */
+interface GlobalUserCacheLookup {
+    Users: UserInfo[];
+}
+
+/**
+ * Per-task-execution cache of action run authorization results, scoped to the lifetime of the
+ * task's `ActionRunAuthorizer`. Deduplicates authorization reads across loop iterations while
+ * letting every later task dispatch re-check live authorizations.
+ */
+const actionRefusalsByAuthorizer = new WeakMap<
+    ActionRunAuthorizer,
+    Map<string, Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>>>
+>();
+
 /** What a task's position in its graph tells the runner: how deep, and who submitted it. */
 type GraphContext = {
     Depth: number;
     SubmittingAgentRunID: string | null;
+    /** The user who submitted the graph (`TaskGraphParentMetadata.submittedByUserID`), when recorded. */
+    SubmittedByUserID: string | null;
+    /** The durable entity-action binding that submitted the graph, when one did. */
+    EntityActionID: string | null;
     /**
      * The submitting invocation's `data` / `context` — an input mapping's roots of the same names,
      * as in the in-run walker (R3-3). Empty when the graph was submitted without one.
@@ -1766,7 +1788,7 @@ export class TaskGraphDispatcher implements IShutdownable {
      * — recurses without bound while the cap it should be hitting compares against a permanent zero.
      */
     private async graphContext(provider: IMetadataProvider, task: MJTaskEntity): Promise<GraphContext> {
-        const none: GraphContext = { Depth: 0, SubmittingAgentRunID: null, Invocation: {} };
+        const none: GraphContext = { Depth: 0, SubmittingAgentRunID: null, SubmittedByUserID: null, EntityActionID: null, Invocation: {} };
         if (!task.ParentID) return none;
         try {
             const parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
@@ -1780,6 +1802,8 @@ export class TaskGraphDispatcher implements IShutdownable {
                 // The graph's own row carries the run that submitted it and the invocation it was
                 // submitted with. One load answers all three, which is why they are resolved together.
                 SubmittingAgentRunID: parent.AgentRunID,
+                SubmittedByUserID: meta.submittedByUserID ?? null,
+                EntityActionID: meta.submittedByEntityActionID ?? null,
                 Invocation: { data: meta.invocation?.data, context: meta.invocation?.context },
             };
         } catch (e) {
@@ -1788,6 +1812,75 @@ export class TaskGraphDispatcher implements IShutdownable {
             LogError(`[TaskGraphDispatcher] Task ${task.ID}: reading parent ${task.ParentID} failed; running at depth 0 with no invocation data/context: ${e instanceof Error ? e.message : String(e)}`);
             return none;
         }
+    }
+
+    /**
+     * The checker for the actions a graph runs, or null when the graph's recorded submitter cannot be
+     * found active in the server's user cache (then no action runs). It checks the user who submitted
+     * the graph; a graph with no recorded submitter is checked as the dispatcher's user.
+     */
+    private actionAuthorizer(provider: IMetadataProvider, context: GraphContext): ActionRunAuthorizer | null {
+        const submitter = this.resolveSubmitter(context.SubmittedByUserID);
+        if (!submitter) return null;
+        return new ActionRunAuthorizer(
+            { AgentRunID: context.SubmittingAgentRunID, EntityActionID: context.EntityActionID },
+            submitter,
+            provider,
+            this.contextUser,
+        );
+    }
+
+    /** The graph submitter's active `UserInfo` from the user cache, the dispatcher's user when none is recorded, else null. */
+    private resolveSubmitter(submittedByUserID: string | null): UserInfo | null {
+        const targetUserID = submittedByUserID?.trim();
+        if (!targetUserID) return this.contextUser;
+        const store = GetGlobalObjectStore() as { ___SINGLETON__UserCache?: GlobalUserCacheLookup } | null;
+        const users = store?.___SINGLETON__UserCache?.Users;
+        const user = Array.isArray(users) ? users.find((u) => UUIDsEqual(u.ID, targetUserID)) : undefined;
+        if (user && user.IsActive !== false) return user;
+        LogError(`[TaskGraphDispatcher] Submitting user ${targetUserID} is ${user ? 'inactive' : 'not in the user cache'}; the graph's actions will not run.`);
+        return null;
+    }
+
+    /**
+     * Runs one action through the action runner when `authorizer` allows it; otherwise returns a
+     * failed result and runs nothing. Every action step and loop body runs through here.
+     */
+    private async runAuthorizedAction(params: TaskActionRunParams, authorizer: ActionRunAuthorizer | null): Promise<TaskActionRunResult> {
+        if (!authorizer) {
+            const message = `Action ${params.ActionID} was not run: the graph's submitting user could not be resolved.`;
+            LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
+            return { Success: false, ErrorMessage: message };
+        }
+        const refusal = await this.checkAuthorizedAction(authorizer, params.ActionID);
+        if (refusal) {
+            const message = `Action ${refusal.ActionID} was not run: ${refusal.Reason}`;
+            LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
+            return { Success: false, ErrorMessage: message };
+        }
+        return this.actionRunner!.RunActionForTask(params);
+    }
+
+    /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */
+    private checkAuthorizedAction(
+        authorizer: ActionRunAuthorizer,
+        actionID: string,
+    ): Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>> {
+        let byAction = actionRefusalsByAuthorizer.get(authorizer);
+        if (!byAction) {
+            byAction = new Map();
+            actionRefusalsByAuthorizer.set(authorizer, byAction);
+        }
+        const key = IsValidUUID(actionID) ? NormalizeUUID(actionID) : actionID;
+        let pending = byAction.get(key);
+        if (!pending) {
+            pending = authorizer.Refusal([actionID]).catch((err: unknown) => {
+                byAction.delete(key);
+                throw err;
+            });
+            byAction.set(key, pending);
+        }
+        return pending;
     }
 
     /**
@@ -3413,7 +3506,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         }
 
         const raw = task.ActionID
-            ? { ...await this.actionRunner!.RunActionForTask({
+            ? { ...await this.runAuthorizedAction({
                 TaskID: task.ID,
                 ActionID: task.ActionID,
                 InputPayload: effectiveInput,
@@ -3421,7 +3514,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 Provider: provider,
                 ContextUser: this.contextUser,
                 OnProgress: onProgress,
-            }), AgentRunID: null }
+            }, this.actionAuthorizer(provider, await this.graphContext(provider, task))), AgentRunID: null }
             : await this.runAgentNode(task, provider, effectiveInput, dependencyOutputs, onProgress);
 
         return {
@@ -3476,6 +3569,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         // loop bodies second-class in every dimension — and reopened the unbounded-recursion hole
         // THROUGH loops, since each spawned run restarted the chain at zero.
         const graphContext = await this.graphContext(provider, task);
+        const actionAuthorizer = task.ActionID ? this.actionAuthorizer(provider, graphContext) : null;
 
         // THE LOOP'S PAYLOAD ACCUMULATES. Each iteration's output merges in, and the next iteration
         // — and the While condition — sees it. Without this the condition closure re-read the
@@ -3574,14 +3668,14 @@ export class TaskGraphDispatcher implements IShutdownable {
             }
 
             if (task.ActionID) {
-                return absorb(await this.actionRunner!.RunActionForTask({
+                return absorb(await this.runAuthorizedAction({
                     TaskID: task.ID,
                     ActionID: task.ActionID,
                     InputPayload: resolved,
                     DependencyOutputs: dependencyOutputs,
                     Provider: provider,
                     ContextUser: this.contextUser,
-                }), resolved);
+                }, actionAuthorizer), resolved);
             }
 
             const agentInput = Object.keys(resolved).length > 0 ? resolved : iterationPayload;
