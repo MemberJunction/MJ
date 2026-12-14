@@ -1264,6 +1264,11 @@ export const GeneratedFormSectionType = {
 
 export type GeneratedFormSectionType = typeof GeneratedFormSectionType[keyof typeof GeneratedFormSectionType];
 
+/** Child lists accepted by EntityFieldInfo and preserved when a deferred field is serialized. */
+const entityFieldChildKeys: ReadonlySet<string> = new Set([
+    'EntityFieldValues', '_EntityFieldValues',
+    'EntityFieldPermissions', '_FieldPermissions', 'FieldPermissions',
+]);
 
 /**
  * Field information within an entity - object models data from the Entity Fields entity in the metadata
@@ -2937,15 +2942,10 @@ export class EntityFieldInfo extends BaseInfo {
         return FormatValue(this.Type, value, decimals, currency, maxLength, trailingChars);
     }
 
-    private static readonly CHILD_INIT_KEYS: ReadonlySet<string> = new Set([
-        'EntityFieldValues', '_EntityFieldValues',
-        'EntityFieldPermissions', '_FieldPermissions', 'FieldPermissions',
-    ]);
-
     constructor(initData: any = null) {
         super();
         if (initData) {
-            this.copyInitData(initData, EntityFieldInfo.CHILD_INIT_KEYS);
+            this.copyInitData(initData, entityFieldChildKeys);
 
             // Lazy-construct EntityFieldValueInfo objects — stash raw data now,
             // construct typed instances on first access via the getter.
@@ -4375,19 +4375,40 @@ export class EntityInfo extends BaseInfo {
             return super.toJSON();
         }
         const savedRaw = this._rawFields;
-        this._fieldsLoaded = true;
-        this._fields = [];
         let result: Record<string, unknown>;
         try {
+            // BaseInfo serializes the two backed flags through their getters. While Fields
+            // is hidden to avoid hydration, an empty array would permanently cache false
+            // for both. Supply the real answers for the snapshot and leave first access lazy.
+            this._hasInactiveFields = savedRaw?.some(EntityInfo.isInactiveField) ?? false;
+            this._hasSearchFields = savedRaw?.some(EntityInfo.isSearchField) ?? false;
+            this._fieldsLoaded = true;
             result = super.toJSON();
         } finally {
             this._fieldsLoaded = false;
-            this._rawFields = savedRaw;
+            this._hasInactiveFields = undefined;
+            this._hasSearchFields = undefined;
         }
-        result['Fields'] = savedRaw
-            ? savedRaw.map((item) => (item instanceof EntityFieldInfo ? item.toJSON() : item))
-            : [];
+        result['Fields'] = savedRaw?.map(EntityInfo.snapshotDeferredField) ?? [];
         return result;
+    }
+
+    /** A direct toJSON() caller can edit the snapshot before the live entity first reads Fields.
+     * Keep those edits away from the field rows and their value and permission lists. */
+    private static snapshotDeferredField(field: EntityFieldInfo | Record<string, unknown> | null): Record<string, unknown> | null {
+        if (field == null) return null;
+        const row = field instanceof EntityFieldInfo ? field.toJSON() : { ...field };
+        for (const key of entityFieldChildKeys) {
+            const children = row[key];
+            if (Array.isArray(children)) {
+                row[key] = children.map((item: EntityFieldPermissionInfo | EntityFieldValueInfo | Record<string, unknown>) =>
+                    item instanceof EntityFieldPermissionInfo || item instanceof EntityFieldValueInfo
+                        ? item.toJSON()
+                        : item && typeof item === 'object' ? { ...item } : item
+                );
+            }
+        }
+        return row;
     }
 
     /**
@@ -5068,6 +5089,15 @@ export class EntityInfo extends BaseInfo {
 
     private _hasInactiveFields: boolean | undefined = undefined;
     private _hasSearchFields: boolean | undefined = undefined;
+
+    private static isInactiveField(field: EntityFieldInfo | Record<string, unknown>): boolean {
+        return field?.Status === 'Deprecated' || field?.Status === 'Disabled';
+    }
+
+    private static isSearchField(field: EntityFieldInfo | Record<string, unknown>): boolean {
+        return Boolean(field?.IncludeInUserSearchAPI);
+    }
+
     /**
      * Returns true if ANY field on this entity is `Deprecated` or `Disabled` (i.e. not `Active`).
      *
@@ -5081,7 +5111,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasInactiveFields(): boolean {
         if (this._hasInactiveFields === undefined) {
-            this._hasInactiveFields = this.Fields.some(f => f.Status === 'Deprecated' || f.Status === 'Disabled');
+            this._hasInactiveFields = this.Fields.some(EntityInfo.isInactiveField);
         }
         return this._hasInactiveFields;
     }
@@ -5108,7 +5138,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasSearchFields(): boolean {
         if (this._hasSearchFields === undefined) {
-            this._hasSearchFields = this.Fields.some(f => f.IncludeInUserSearchAPI);
+            this._hasSearchFields = this.Fields.some(EntityInfo.isSearchField);
         }
         return this._hasSearchFields;
     }
