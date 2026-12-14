@@ -376,4 +376,112 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
     expect(badMetricsRes.Success).toBe(false);
     expect(badMetricsRes.ResultCode).toBe('INVALID_PARAMETER');
   });
+
+  it('returns INVALID_PARAMETER for unparseable or wrong-type numeric and boolean action parameters', async () => {
+    LoadSplitTestActions();
+    const user = CreateTestContextUser();
+    const provider = CreateInMemorySplitTestProvider();
+
+    const createAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Create And Partition',
+    )!;
+
+    // Test every numeric parameter on Create And Partition with unparseable string and wrong-type boolean inputs
+    const numericParams = [
+      'HoldoutPct',
+      'HoldoutCount',
+      'AttributionWindowHours',
+      'MinSampleSizePerVariant',
+      'ConfidenceThreshold',
+      'Seed',
+    ];
+    for (const paramName of numericParams) {
+      for (const badValue of ['not-a-number', true, Number.NaN, { nested: 1 }]) {
+        const p = new RunActionParams();
+        p.ContextUser = user;
+        p.Provider = provider;
+        p.Params = [
+          { Name: 'Name', Type: 'Input', Value: `Bad ${paramName}` },
+          { Name: 'Slug', Type: 'Input', Value: `bad-${paramName.toLowerCase()}` },
+          { Name: 'TargetKind', Type: 'Input', Value: 'Page' },
+          { Name: 'Variants', Type: 'Input', Value: JSON.stringify([{ VariantKey: 'control', Name: 'Control' }]) },
+          { Name: paramName, Type: 'Input', Value: badValue },
+        ];
+        const res = await createAction.Run(p);
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('INVALID_PARAMETER');
+        expect(res.Message).toContain(paramName);
+      }
+    }
+
+    // Test Seed on Compute Snapshots
+    const computeAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Compute Snapshots',
+    )!;
+    const badComputeSeed = new RunActionParams();
+    badComputeSeed.ContextUser = user;
+    badComputeSeed.Provider = provider;
+    badComputeSeed.Params = [
+      { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+      { Name: 'Seed', Type: 'Input', Value: 'abc' },
+    ];
+    const badComputeSeedRes = await computeAction.Run(badComputeSeed);
+    expect(badComputeSeedRes.Success).toBe(false);
+    expect(badComputeSeedRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    // Test boolean parameters on Assign Subject
+    const assignAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Assign Subject',
+    )!;
+    for (const boolParam of ['ThrowOnInvalidCarryoverToken', 'RecordExposureImmediately', 'IsMachineEvent']) {
+      for (const badValue of ['maybe', 42, { flag: true }]) {
+        const p = new RunActionParams();
+        p.ContextUser = user;
+        p.Provider = provider;
+        p.Params = [
+          { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+          { Name: 'SubjectKind', Type: 'Input', Value: 'Visitor' },
+          { Name: 'VisitorID', Type: 'Input', Value: '54000001-0000-0000-0000-000000000001' },
+          { Name: boolParam, Type: 'Input', Value: badValue },
+        ];
+        const res = await assignAction.Run(p);
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('INVALID_PARAMETER');
+        expect(res.Message).toContain(boolParam);
+      }
+    }
+
+    // Test boolean parameters + Seed on Get Results
+    const resultsAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Get Results',
+    )!;
+    for (const boolParam of ['RecomputeIfMissing', 'ForceRecompute']) {
+      const p = new RunActionParams();
+      p.ContextUser = user;
+      p.Provider = provider;
+      p.Params = [
+        { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+        { Name: boolParam, Type: 'Input', Value: 'not-a-bool' },
+      ];
+      const res = await resultsAction.Run(p);
+      expect(res.Success).toBe(false);
+      expect(res.ResultCode).toBe('INVALID_PARAMETER');
+      expect(res.Message).toContain(boolParam);
+    }
+
+    const badResultsSeed = new RunActionParams();
+    badResultsSeed.ContextUser = user;
+    badResultsSeed.Provider = provider;
+    badResultsSeed.Params = [
+      { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+      { Name: 'Seed', Type: 'Input', Value: false },
+    ];
+    const badResultsSeedRes = await resultsAction.Run(badResultsSeed);
+    expect(badResultsSeedRes.Success).toBe(false);
+    expect(badResultsSeedRes.ResultCode).toBe('INVALID_PARAMETER');
+  });
 });

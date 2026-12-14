@@ -24,31 +24,71 @@ export abstract class BaseSplitTestAction extends BaseAction {
     return trimmed.length > 0 ? trimmed : undefined;
   }
 
-  protected GetNumberParam(params: RunActionParams, name: string): number | undefined {
-    const param = this.FindParam(params, name);
-    if (!param || param.Value === undefined || param.Value === null || param.Value === '') {
-      return undefined;
-    }
-    const parsed = Number(param.Value);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-
-  protected GetBooleanParam(params: RunActionParams, name: string, defaultValue: boolean = false): boolean {
+  protected GetNumberParam(
+    params: RunActionParams,
+    name: string,
+  ):
+    | { Provided: false; Ok: true; Value: undefined }
+    | { Provided: true; Ok: true; Value: number }
+    | { Provided: true; Ok: false; Error: string } {
     const param = this.FindParam(params, name);
     if (!param || param.Value === undefined || param.Value === null) {
-      return defaultValue;
+      return { Provided: false, Ok: true, Value: undefined };
+    }
+    if (typeof param.Value === 'string') {
+      const trimmed = param.Value.trim();
+      if (trimmed.length === 0) {
+        return { Provided: false, Ok: true, Value: undefined };
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) {
+        return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a finite number.` };
+      }
+      return { Provided: true, Ok: true, Value: parsed };
+    }
+    if (typeof param.Value === 'number') {
+      if (!Number.isFinite(param.Value)) {
+        return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a finite number.` };
+      }
+      return { Provided: true, Ok: true, Value: param.Value };
+    }
+    return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a finite number.` };
+  }
+
+  protected GetBooleanParam(
+    params: RunActionParams,
+    name: string,
+    defaultValue: boolean = false,
+  ):
+    | { Provided: false; Ok: true; Value: boolean }
+    | { Provided: true; Ok: true; Value: boolean }
+    | { Provided: true; Ok: false; Error: string } {
+    const param = this.FindParam(params, name);
+    if (!param || param.Value === undefined || param.Value === null) {
+      return { Provided: false, Ok: true, Value: defaultValue };
     }
     if (typeof param.Value === 'boolean') {
-      return param.Value;
+      return { Provided: true, Ok: true, Value: param.Value };
     }
-    const lower = String(param.Value).trim().toLowerCase();
-    if (lower === 'true' || lower === '1' || lower === 'yes') {
-      return true;
+    if (typeof param.Value === 'number') {
+      if (param.Value === 1) return { Provided: true, Ok: true, Value: true };
+      if (param.Value === 0) return { Provided: true, Ok: true, Value: false };
+      return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a boolean (true/false).` };
     }
-    if (lower === 'false' || lower === '0' || lower === 'no') {
-      return false;
+    if (typeof param.Value === 'string') {
+      const lower = param.Value.trim().toLowerCase();
+      if (lower.length === 0) {
+        return { Provided: false, Ok: true, Value: defaultValue };
+      }
+      if (lower === 'true' || lower === '1' || lower === 'yes') {
+        return { Provided: true, Ok: true, Value: true };
+      }
+      if (lower === 'false' || lower === '0' || lower === 'no') {
+        return { Provided: true, Ok: true, Value: false };
+      }
+      return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a boolean (true/false).` };
     }
-    return defaultValue;
+    return { Provided: true, Ok: false, Error: `Parameter '${name}' must be a boolean (true/false).` };
   }
 
   protected GetValidatedJsonParam<T>(
@@ -90,14 +130,23 @@ export abstract class BaseSplitTestAction extends BaseAction {
     });
   }
 
-  protected BuildExecutionOptions(params: RunActionParams): SplitTestExecutionOptions {
+  protected ResolveExecutionOptions(
+    params: RunActionParams,
+  ): { Ok: true; Value: SplitTestExecutionOptions } | { Ok: false; Result: ActionResultSimple } {
     if (!params.ContextUser) {
       throw new Error('ContextUser is required to execute Split Tests actions.');
     }
+    const seedParam = this.GetNumberParam(params, 'Seed');
+    if (!seedParam.Ok) {
+      return { Ok: false, Result: this.InvalidParameterMessage(seedParam.Error) };
+    }
     return {
-      ContextUser: params.ContextUser,
-      Provider: params.Provider,
-      Seed: this.GetNumberParam(params, 'Seed'),
+      Ok: true,
+      Value: {
+        ContextUser: params.ContextUser,
+        Provider: params.Provider,
+        Seed: seedParam.Value,
+      },
     };
   }
 

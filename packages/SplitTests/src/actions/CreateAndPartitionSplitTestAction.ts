@@ -102,7 +102,24 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
       const stratifyParam = this.GetValidatedJsonParam(params, 'StratifyByFields', ValidateStratifyByFieldsParam);
       if (stratifyParam.Provided && !stratifyParam.Ok) return this.InvalidParameterMessage(stratifyParam.Error);
 
-      const options = this.BuildExecutionOptions(params);
+      const holdoutPctParam = this.GetNumberParam(params, 'HoldoutPct');
+      if (!holdoutPctParam.Ok) return this.InvalidParameterMessage(holdoutPctParam.Error);
+
+      const holdoutCountParam = this.GetNumberParam(params, 'HoldoutCount');
+      if (!holdoutCountParam.Ok) return this.InvalidParameterMessage(holdoutCountParam.Error);
+
+      const attributionWindowParam = this.GetNumberParam(params, 'AttributionWindowHours');
+      if (!attributionWindowParam.Ok) return this.InvalidParameterMessage(attributionWindowParam.Error);
+
+      const minSampleSizeParam = this.GetNumberParam(params, 'MinSampleSizePerVariant');
+      if (!minSampleSizeParam.Ok) return this.InvalidParameterMessage(minSampleSizeParam.Error);
+
+      const confidenceThresholdParam = this.GetNumberParam(params, 'ConfidenceThreshold');
+      if (!confidenceThresholdParam.Ok) return this.InvalidParameterMessage(confidenceThresholdParam.Error);
+
+      const optionsRes = this.ResolveExecutionOptions(params);
+      if (!optionsRes.Ok) return optionsRes.Result;
+
       const result = await SplitTestEngine.Instance.CreateAndPartition(
         {
           Name: name,
@@ -116,18 +133,18 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
           PartitionStrategy: partitionStrategyParam.Value,
           StratifyByFields: stratifyParam.Provided ? stratifyParam.Value : undefined,
           AllocationMode: allocationModeParam.Value,
-          HoldoutPct: this.GetNumberParam(params, 'HoldoutPct'),
-          HoldoutCount: this.GetNumberParam(params, 'HoldoutCount'),
-          AttributionWindowHours: this.GetNumberParam(params, 'AttributionWindowHours'),
-          MinSampleSizePerVariant: this.GetNumberParam(params, 'MinSampleSizePerVariant'),
-          ConfidenceThreshold: this.GetNumberParam(params, 'ConfidenceThreshold'),
+          HoldoutPct: holdoutPctParam.Value,
+          HoldoutCount: holdoutCountParam.Value,
+          AttributionWindowHours: attributionWindowParam.Value,
+          MinSampleSizePerVariant: minSampleSizeParam.Value,
+          ConfidenceThreshold: confidenceThresholdParam.Value,
           Configuration: configParam.Provided ? configParam.Value : undefined,
           Status: statusParam.Value,
           ListCategoryID: this.GetStringParam(params, 'ListCategoryID'),
           Variants: variantsParam.Value,
           Goals: goalsParam.Provided ? goalsParam.Value : undefined,
         },
-        options,
+        optionsRes.Value,
       );
 
       this.AddOutputParam(params, 'SplitTestID', result.SplitTestID);

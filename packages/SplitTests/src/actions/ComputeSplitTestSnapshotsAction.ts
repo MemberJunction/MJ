@@ -23,7 +23,8 @@ export class ComputeSplitTestSnapshotsAction extends BaseSplitTestAction {
         return this.MissingParameter('SplitTestID or Slug');
       }
 
-      const options = this.BuildExecutionOptions(params);
+      const optionsRes = this.ResolveExecutionOptions(params);
+      if (!optionsRes.Ok) return optionsRes.Result;
       const manualGoalMetricsParam = this.GetValidatedJsonParam(
         params,
         'ManualGoalMetrics',
@@ -39,7 +40,7 @@ export class ComputeSplitTestSnapshotsAction extends BaseSplitTestAction {
           Slug: slug,
           ManualGoalMetrics: manualGoalMetricsParam.Provided ? manualGoalMetricsParam.Value : undefined,
         },
-        options,
+        optionsRes.Value,
       );
 
       this.AddOutputParam(params, 'Status', result.Status);

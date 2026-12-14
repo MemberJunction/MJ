@@ -22,15 +22,23 @@ export class GetSplitTestResultsAction extends BaseSplitTestAction {
         return this.MissingParameter('SplitTestID or Slug');
       }
 
-      const options = this.BuildExecutionOptions(params);
+      const recomputeIfMissingParam = this.GetBooleanParam(params, 'RecomputeIfMissing', false);
+      if (!recomputeIfMissingParam.Ok) return this.InvalidParameterMessage(recomputeIfMissingParam.Error);
+
+      const forceRecomputeParam = this.GetBooleanParam(params, 'ForceRecompute', false);
+      if (!forceRecomputeParam.Ok) return this.InvalidParameterMessage(forceRecomputeParam.Error);
+
+      const optionsRes = this.ResolveExecutionOptions(params);
+      if (!optionsRes.Ok) return optionsRes.Result;
+
       const result = await SplitTestEngine.Instance.GetResults(
         {
           SplitTestID: splitTestId,
           Slug: slug,
-          RecomputeIfMissing: this.GetBooleanParam(params, 'RecomputeIfMissing', false),
-          ForceRecompute: this.GetBooleanParam(params, 'ForceRecompute', false),
+          RecomputeIfMissing: recomputeIfMissingParam.Value,
+          ForceRecompute: forceRecomputeParam.Value,
         },
-        options,
+        optionsRes.Value,
       );
 
       this.AddOutputParam(params, 'Status', result.Status);

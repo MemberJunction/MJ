@@ -59,7 +59,18 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
         return this.InvalidParameter('ExposureChannel', channelParam.InvalidValue, ALLOWED_CHANNELS);
       }
 
-      const options = this.BuildExecutionOptions(params);
+      const throwOnInvalidParam = this.GetBooleanParam(params, 'ThrowOnInvalidCarryoverToken', false);
+      if (!throwOnInvalidParam.Ok) return this.InvalidParameterMessage(throwOnInvalidParam.Error);
+
+      const recordExposureParam = this.GetBooleanParam(params, 'RecordExposureImmediately', false);
+      if (!recordExposureParam.Ok) return this.InvalidParameterMessage(recordExposureParam.Error);
+
+      const isMachineEventParam = this.GetBooleanParam(params, 'IsMachineEvent', false);
+      if (!isMachineEventParam.Ok) return this.InvalidParameterMessage(isMachineEventParam.Error);
+
+      const optionsRes = this.ResolveExecutionOptions(params);
+      if (!optionsRes.Ok) return optionsRes.Result;
+
       const result = await SplitTestEngine.Instance.Assign(
         {
           SplitTestID: splitTestId,
@@ -67,12 +78,12 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
           Subject: subjectResolution.Subject,
           AnonymousVisitorID: this.GetStringParam(params, 'AnonymousVisitorID'),
           CarryoverToken: this.GetStringParam(params, 'CarryoverToken'),
-          ThrowOnInvalidCarryoverToken: this.GetBooleanParam(params, 'ThrowOnInvalidCarryoverToken', false),
-          RecordExposureImmediately: this.GetBooleanParam(params, 'RecordExposureImmediately', false),
+          ThrowOnInvalidCarryoverToken: throwOnInvalidParam.Value,
+          RecordExposureImmediately: recordExposureParam.Value,
           ExposureChannel: channelParam.Value,
-          IsMachineEvent: this.GetBooleanParam(params, 'IsMachineEvent', false),
+          IsMachineEvent: isMachineEventParam.Value,
         },
-        options,
+        optionsRes.Value,
       );
 
       this.AddOutputParam(params, 'AssignmentID', result.AssignmentID);
