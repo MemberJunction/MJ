@@ -38,6 +38,29 @@ describe('EntityInfo serialization before field access', () => {
         expect(restored.PrimaryKeys.map(field => field.Name)).toEqual(['ID']);
     });
 
+    it.each([
+        ["('NULL')", 'NULL'],
+        ['(NULL)', null],
+        ["('((1))')", '((1))'],
+        ["(' A ')", ' A '],
+        ["('Open')", 'Open'],
+    ])('restores default %s and compact values equally before and after field access', (sql, expected) => {
+        const entity = new EntityInfo({ EntityFields: [{
+            Name: 'Status', Type: 'nvarchar', DefaultValue: sql,
+            EntityFieldValues: [{ ID: 'value-id', EntityFieldID: 'field-id', Sequence: 2, Value: 'Open', Code: 'O' }],
+        }] });
+        const restore = (source: EntityInfo) => new EntityInfo(JSON.parse(JSON.stringify(source)));
+        const lazy = restore(entity);
+        expect(entity.IsFieldsLoaded).toBe(false);
+        expect(entity.Fields[0].DefaultValue).toBe(expected);
+        const eager = restore(entity);
+        for (const state of [lazy, eager, restore(eager)]) {
+            const field = state.Fields[0];
+            expect(field.DefaultValue).toBe(expected);
+            expect(field.EntityFieldValues[0]).toMatchObject({ Value: 'Open', Code: 'O', ID: null, Sequence: null });
+        }
+    });
+
     it('keeps deferred typed fields intact when the snapshot is written before reading them', () => {
         const fields = fieldRows('Disabled', true).map(field => new EntityFieldInfo(field));
         const entity = new EntityInfo({ EntityFields: fields });

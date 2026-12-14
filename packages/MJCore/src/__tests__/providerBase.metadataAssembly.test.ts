@@ -97,8 +97,16 @@ describe('fresh metadata assembly', () => {
     });
 
     it('does not adopt entities returned by a custom post-processor', async () => {
+        const original = new FreshProvider();
         class Custom extends FreshProvider {
-            public readonly CustomEntity = new EntityInfo({ ID: 'a', Name: 'Custom' });
+            public readonly CustomEntity = new EntityInfo({
+                ID: 'a', Name: 'Custom',
+                EntityFields: [{
+                    ID: 'field', Name: 'Flag', Type: 'nvarchar', DefaultValue: "('NULL')",
+                    EntityFieldValues: [{ ID: 'v', Sequence: 7, Value: 'Open' }],
+                    EntityFieldPermissions: [this.Policy],
+                }],
+            }, original);
             protected override PostProcessEntityMetadata(): EntityInfo[] {
                 return [this.CustomEntity];
             }
@@ -109,5 +117,14 @@ describe('fresh metadata assembly', () => {
         expect(result.AllEntities[0].Name).toBe('Custom');
         expect(result.AllEntities[0]).not.toBe(provider.CustomEntity);
         expect(result.AllEntities[0].OwningProvider).toBe(provider);
+        const field = result.AllEntities[0].Fields[0];
+        const source = provider.CustomEntity.Fields[0];
+        expect(field).not.toBe(source);
+        expect(field.OwningProvider).toBe(provider);
+        expect(source.OwningProvider).toBe(original);
+        expect(field.DefaultValue).toBe('NULL');
+        expect(field.EntityFieldValues[0]).toMatchObject({ ID: 'v', Sequence: 7 });
+        expect(field.EntityFieldValues[0]).not.toBe(source.EntityFieldValues[0]);
+        expect(field.FieldPermissions[0]).not.toBe(source.FieldPermissions[0]);
     });
 });

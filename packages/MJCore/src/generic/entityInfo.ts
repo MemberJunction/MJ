@@ -6,7 +6,7 @@ import { RunViewParams } from "../views/runView"
 import { BaseEntity } from "./baseEntity"
 import { MarkupFilterOptions, RowFilterParameterBinder, RowLevelSecurityFilterInfo, UserInfo, UserRoleInfo } from "./securityInfo"
 import type { DatabasePlatform } from "./platformSQL"
-import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength, FormatValue, CodeNameFromString, CanonicalPrimaryKeyValue } from "./util"
+import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength, FormatValue, CodeNameFromString, CanonicalPrimaryKeyValue, ExtractActualDefaultValue } from "./util"
 import { IsFixedWidthStringSQLType } from "@memberjunction/sql-dialect"
 import { LogError } from "./logging"
 import { CompositeKey } from "./compositeKey"
@@ -2942,6 +2942,17 @@ export class EntityFieldInfo extends BaseInfo {
         return FormatValue(this.Type, value, decimals, currency, maxLength, trailingChars);
     }
 
+    /** A restored field parses its default as SQL again. Quote literals only when a
+     * second parse would change them (for example, the string 'NULL' or '(1)'). */
+    public override toJSON(): Record<string, unknown> {
+        const row = super.toJSON();
+        const value = this.DefaultValue;
+        if (value && ExtractActualDefaultValue(value) !== value) {
+            row.DefaultValue = `'${value}'`;
+        }
+        return row;
+    }
+
     constructor(initData: any = null) {
         super();
         if (initData) {
@@ -4401,11 +4412,15 @@ export class EntityInfo extends BaseInfo {
         for (const key of entityFieldChildKeys) {
             const children = row[key];
             if (Array.isArray(children)) {
-                row[key] = children.map((item: EntityFieldPermissionInfo | EntityFieldValueInfo | Record<string, unknown>) =>
-                    item instanceof EntityFieldPermissionInfo || item instanceof EntityFieldValueInfo
-                        ? item.toJSON()
-                        : item && typeof item === 'object' ? { ...item } : item
-                );
+                // Field values have a deliberately compact storage contract. Use the
+                // same projection for untouched raw rows and already constructed values.
+                if (key === 'EntityFieldValues' || key === '_EntityFieldValues') {
+                    row[key] = children.map((value: EntityFieldValueInfo | Record<string, unknown>) =>
+                        (value instanceof EntityFieldValueInfo ? value : new EntityFieldValueInfo(value)).toJSON());
+                } else {
+                    row[key] = children.map((rule: EntityFieldPermissionInfo | Record<string, unknown>) =>
+                        rule instanceof EntityFieldPermissionInfo ? rule.toJSON() : { ...rule });
+                }
             }
         }
         return row;
@@ -6661,7 +6676,15 @@ export class EntityInfo extends BaseInfo {
 
             const ef = initData.EntityFields || initData._Fields || initData.Fields;
             if (ef && ef.length > 0) {
-                this._rawFields = ef;
+                // Rebuilding another provider's EntityInfo must never reparent its
+                // typed fields. This is a live copy, so retain full value IDs and order.
+                this._rawFields = initData instanceof EntityInfo
+                    ? initData.Fields.map(field => ({
+                        ...field.toJSON(),
+                        EntityFieldValues: field.EntityFieldValues.map(value => ({ ...value })),
+                        FieldPermissions: field.FieldPermissions.map(rule => rule.toJSON()),
+                    }))
+                    : ef;
             } else {
                 this._rawFields = null;
                 this._fieldsLoaded = true;
