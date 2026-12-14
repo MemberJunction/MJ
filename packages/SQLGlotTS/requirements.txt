@@ -15,6 +15,6 @@
 #      unexpected changes before merging.
 
 sqlglot~=27.18.0     # SQL transpiler — core dependency
-fastapi~=0.118.0     # HTTP wrapper
+fastapi~=0.167.0     # HTTP wrapper
 uvicorn~=0.38.0      # ASGI server
 pydantic~=2.12.0     # Request/response models (FastAPI dep, pinned for clarity)

@@ -3,7 +3,7 @@
 # no source builds are needed (xgboost/lightgbm still need an OpenMP runtime:
 # libomp on macOS, libgomp1 on Linux — see README / Dockerfile).
 
-fastapi==0.111.0
+fastapi==0.167.0
 uvicorn[standard]==0.30.1
 pydantic==2.7.4
 xgboost==2.0.3
