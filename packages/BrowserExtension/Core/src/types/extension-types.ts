@@ -246,6 +246,8 @@ export interface BrowserExecutionGuard {
     IsCancelled?: () => boolean;
     /** Original browser tab ID captured when execution started; dispatch aborts if active tab diverges. */
     ExpectedTabId?: number;
+    /** Original normalized page URL captured when execution started; dispatch aborts on same-tab navigation. */
+    ExpectedUrl?: string;
 }
 
 /**

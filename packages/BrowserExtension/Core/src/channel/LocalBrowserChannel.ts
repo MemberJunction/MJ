@@ -842,6 +842,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 ? {
                       IsCancelled: isCancelled,
                       ExpectedTabId: executionGuard?.ExpectedTabId,
+                      ExpectedUrl: executionGuard?.ExpectedUrl,
                   }
                 : undefined;
 
