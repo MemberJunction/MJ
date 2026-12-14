@@ -700,6 +700,7 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
         ID: logId,
         EntityID: entityId,
         RecordID: recId,
+        CorrelationData: JSON.stringify({ SplitTestID: created.SplitTestID, SplitTestVariantID: variantId }),
       });
     }
 
@@ -1176,6 +1177,7 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
       ID: 'log-fail',
       EntityID: entityId,
       RecordID: 'contact-fail',
+      CorrelationData: JSON.stringify({ SplitTestID: failCreated.SplitTestID }),
     });
 
     await expect(
@@ -1184,6 +1186,97 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
         { ContextUser: contextUser, Provider: failingProvider, Now: clickAt },
       ),
     ).rejects.toThrow(/Failed to load communication activities/);
+  });
+
+  it('fails closed on unscoped Comms Activity goals by rejecting unrelated communication logs without matching CorrelationData.SplitTestID', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const startedAt = new Date('2026-12-14T10:00:00.000Z');
+    const clickAt = new Date('2026-12-14T11:30:00.000Z');
+    const entityId = TEST_ENTITY_IDS.Contacts;
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Unscoped Comms Fail Closed Test',
+        Slug: 'unscoped-comms-fail-closed-test',
+        TargetKind: 'Email',
+        AttributionWindowHours: 24,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Unscoped Click',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Direction: 'Maximize',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: startedAt },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    const altId = created.VariantIDsByKey['alt'];
+    for (const [variantId, recId] of [
+      [ctrlId, 'contact-unlinked-1'],
+      [ctrlId, 'contact-unlinked-2'],
+      [altId, 'contact-correlated-1'],
+    ] as const) {
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: variantId,
+        SubjectKind: 'Principal',
+        EntityID: entityId,
+        RecordID: recId,
+        SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: entityId, RecordID: recId }),
+        AssignmentSource: 'Audience Partition',
+        AssignedAt: startedAt,
+        FirstExposedAt: startedAt,
+        ExposureCount: 1,
+      });
+    }
+
+    // Unrelated password-reset email (CorrelationData null) + unrelated promo email (CorrelationData without SplitTestID)
+    provider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-unrelated-null',
+      EntityID: entityId,
+      RecordID: 'contact-unlinked-1',
+      CorrelationData: null,
+    });
+    provider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-unrelated-empty-json',
+      EntityID: entityId,
+      RecordID: 'contact-unlinked-2',
+      CorrelationData: JSON.stringify({ Campaign: 'transactional-reset' }),
+    });
+    // Explicitly correlated log for this split test on alt
+    provider.InsertRow('MJ: Communication Logs', {
+      ID: 'log-correlated-alt',
+      EntityID: entityId,
+      RecordID: 'contact-correlated-1',
+      CorrelationData: JSON.stringify({ SplitTestID: created.SplitTestID, SplitTestVariantID: altId }),
+    });
+
+    for (const logId of ['log-unrelated-null', 'log-unrelated-empty-json', 'log-correlated-alt']) {
+      provider.InsertRow('MJ: Communication Activities', {
+        CommunicationLogID: logId,
+        EventType: 'Clicked',
+        IsMachineEvent: false,
+        OccurredAt: clickAt,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: clickAt, Seed: 31 },
+    );
+
+    // Control's two unrelated logs MUST NOT be attributed (0 conversions); alt's correlated log IS attributed (1 conversion)
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'control')?.ConversionsCount).toBe(0);
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'alt')?.ConversionsCount).toBe(1);
   });
 
   it('distinguishes case-sensitive non-UUID record IDs in Entity Condition, Engagement Event, and Comms Activity goals', async () => {
