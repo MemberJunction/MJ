@@ -83,3 +83,4 @@ Reduce pivot aggregation work by reserving distinct-value sets for distinct coun
 
 Reuse number formatters across cells of the same pivot metric or custom grid column, checking the current style, decimals, grouping and currency on each call.
 Resolve map latitude and longitude fields once per health, bounds, polygon or unmapped scan and honor entity and setting changes on the next pass.
+Resolve Kanban display fields and date and number formats within each board build, so the next build picks up provider, permission and configuration changes.

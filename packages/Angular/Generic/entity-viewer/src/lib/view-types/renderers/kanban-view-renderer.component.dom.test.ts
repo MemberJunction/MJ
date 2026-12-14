@@ -174,6 +174,51 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         expect(cardTitles).toEqual(['Draft PRD', 'Build API', 'Ship MVP']);
     });
 
+    it('rechecks smart fields on a rebuild and uses one set of choices across cards', () => {
+        const entity = buildTaskEntity();
+        const provider = CreateFakeProvider({ entities: [entity] });
+        const user = makeFakeUser();
+        (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+        const denied = vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+        const fixture = renderKanban({ groupByField: 'Status' }, entity, SAMPLE_RECORDS, provider);
+        const component = fixture.componentInstance;
+        const groupField = vi.spyOn(component, 'EffectiveGroupByField', 'get');
+        try {
+            component.records = SAMPLE_RECORDS.slice(0, 1);
+            const firstReads = groupField.mock.calls.length;
+            expect(component.BoardCards[0].AvatarLabel).toBe('Maya Chen');
+            groupField.mockClear();
+            component.records = SAMPLE_RECORDS;
+            expect(groupField).toHaveBeenCalledTimes(firstReads);
+            expect(component.BoardCards.map(c => c.AvatarText)).toEqual(['MC', 'DL', 'AK']);
+            denied.mockReturnValue(new Set(['ownername']));
+            component.records = [...SAMPLE_RECORDS];
+            expect(component.BoardCards.every(c => !c.AvatarLabel && !c.AvatarText)).toBe(true);
+            expect(denied).toHaveBeenCalledWith(user);
+        } finally {
+            groupField.mockRestore();
+            denied.mockRestore();
+        }
+    });
+
+    it('keeps both currency precisions and local calendar dates across configuration changes', () => {
+        const config = {
+            groupByField: 'Status', dueDateField: 'Due', summaryField: 'TotalAmount',
+            summaryFormat: 'currency', currencyCode: 'EUR',
+        } satisfies KanbanViewConfig & { currencyCode: string };
+        const dates = ['2025-03-01T02:00:00Z', 'invalid', '2025-03-01T02:00:00Z'];
+        const records = SAMPLE_RECORDS.map((r, i) => ({ ...r, TotalAmount: [99.25, -100, -0.25][i], Due: dates[i] }));
+        const fixture = renderKanban(config, buildTaskEntity(), records);
+        const component = fixture.componentInstance;
+        expect(component.BoardCards.map(c => c.MetricText)).toEqual(['€99.25', '-€100', '-€0.25']);
+        const date = new Date(dates[0]).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        expect(component.BoardCards.map(c => c.DueDateText)).toEqual([date, undefined, date]);
+        const changed = { ...config, currencyCode: 'USD', dueDateField: '' };
+        component.config = changed;
+        expect(component.BoardCards.map(c => c.MetricText)).toEqual(['$99.25', '-$100', '-$0.25']);
+        expect(component.BoardCards.every(c => !c.DueDateText)).toBe(true);
+    });
+
     it('emits recordSelected on card click and recordOpened on double-click', () => {
         const fixture = renderKanban();
         const selected = Capture(fixture.componentInstance.recordSelected);

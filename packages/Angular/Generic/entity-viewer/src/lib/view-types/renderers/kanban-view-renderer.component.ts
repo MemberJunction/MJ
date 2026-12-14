@@ -38,7 +38,7 @@ import {
     KanbanSummaryOp,
     PivotNumberFormat,
     ResolveSmartViewDefaults,
-    SafeFormatCurrency,
+    CreateCurrencyFormatter,
     SaveInlineRecordPatch,
     ViewingFieldValue,
     ViewingRecord,
@@ -55,6 +55,24 @@ const COLUMN_ACCENT_PALETTE = [
     'var(--mj-viz-5)',
     'var(--mj-viz-6)',
 ] as const;
+
+/** Built once for the current entity, user and board settings. */
+interface CardDisplay {
+    Title: string;
+    Subtitle?: string;
+    Badge?: string;
+    DueDate?: string;
+    Avatar?: string;
+    DateFormat?: Intl.DateTimeFormat;
+    Numbers: SummaryFormatters;
+}
+
+interface SummaryFormatters {
+    LargeCurrency?: (value: number) => string;
+    SmallCurrency?: (value: number) => string;
+    Number?: Intl.NumberFormat;
+    Compact?: Intl.NumberFormat;
+}
 
 interface KanbanCardPayload {
     Record: ViewingRecord;
@@ -1347,15 +1365,28 @@ export class KanbanViewRendererComponent
         this.Cdr.markForCheck();
     }
 
+    private resolveCardDisplay(entity: EntityInfo): CardDisplay {
+        const titleField = this.resolveTitleField(entity);
+        const subtitleField = this.resolveEffectiveSubtitleField(entity, titleField);
+        const badgeField = this.resolveEffectiveBadgeField(entity, titleField, subtitleField);
+        const dueDateField = this.resolveEffectiveDueDateField(entity);
+        const avatarField = this.resolveEffectiveAvatarField(entity, titleField, subtitleField);
+
+        return { Title: titleField, Subtitle: subtitleField, Badge: badgeField, DueDate: dueDateField, Avatar: avatarField, Numbers: {} };
+    }
+
     private buildBoardCards(entity: EntityInfo): KanbanCardData<KanbanCardPayload>[] {
         const cards: KanbanCardData<KanbanCardPayload>[] = [];
+        if (this.Projection.TotalRecords === 0) return cards;
+        // The next rebuild rechecks field permissions, config and the local time zone.
+        const display = this.resolveCardDisplay(entity);
         const hasSwimlanes = this.Projection.Swimlanes.length > 0;
 
         if (hasSwimlanes) {
             this.Projection.Swimlanes.forEach((lane, laneIdx) => {
                 lane.Columns.forEach((col, colIdx) => {
                     col.Records.forEach((rec, recIdx) => {
-                        cards.push(this.mapRecordToCard(rec, entity, col.Key, colIdx, laneIdx * 1000 + recIdx, lane.Key));
+                        cards.push(this.mapRecordToCard(rec, entity, display, col.Key, colIdx, laneIdx * 1000 + recIdx, lane.Key));
                     });
                 });
             });
@@ -1364,7 +1395,7 @@ export class KanbanViewRendererComponent
 
         this.Projection.Columns.forEach((col, colIdx) => {
             col.Records.forEach((rec, recIdx) => {
-                cards.push(this.mapRecordToCard(rec, entity, col.Key, colIdx, recIdx));
+                cards.push(this.mapRecordToCard(rec, entity, display, col.Key, colIdx, recIdx));
             });
         });
         return cards;
@@ -1373,6 +1404,7 @@ export class KanbanViewRendererComponent
     private mapRecordToCard(
         rec: ViewingRecord,
         entity: EntityInfo,
+        display: CardDisplay,
         colKey: string,
         colIdx: number,
         recIdx: number,
@@ -1381,20 +1413,14 @@ export class KanbanViewRendererComponent
         const cardId = this.resolveCardId(rec, entity, colIdx, recIdx);
         this.cardRecordMap.set(cardId, rec);
 
-        const titleField = this.resolveTitleField(entity);
-        const subtitleField = this.resolveEffectiveSubtitleField(entity, titleField);
-        const badgeField = this.resolveEffectiveBadgeField(entity, titleField, subtitleField);
-        const dueDateField = this.resolveEffectiveDueDateField(entity);
-        const avatarField = this.resolveEffectiveAvatarField(entity, titleField, subtitleField);
-
-        const titleStr = this.readNonEmptyString(rec, titleField) || cardId;
-        const subtitleStr = this.readNonEmptyString(rec, subtitleField);
-        const badgeStr = this.readNonEmptyString(rec, badgeField);
+        const titleStr = this.readNonEmptyString(rec, display.Title) || cardId;
+        const subtitleStr = this.readNonEmptyString(rec, display.Subtitle);
+        const badgeStr = this.readNonEmptyString(rec, display.Badge);
         const priorityStr = this.readNonEmptyString(rec, this._config.priorityField);
-        const avatarRaw = this.readNonEmptyString(rec, avatarField);
-        const dueDateInfo = this.formatDueDate(dueDateField ? rec[dueDateField] : undefined);
+        const avatarRaw = this.readNonEmptyString(rec, display.Avatar);
+        const dueDateInfo = this.formatDueDate(display.DueDate ? rec[display.DueDate] : undefined, display);
         const progressNum = this.readNumericValue(rec, this._config.progressField);
-        const summaryMetricText = this.formatRecordMetric(rec);
+        const summaryMetricText = this.formatRecordMetric(rec, display.Numbers);
         const colColor =
             colKey === KANBAN_UNASSIGNED_KEY
                 ? 'var(--mj-border-strong)'
@@ -1533,28 +1559,27 @@ export class KanbanViewRendererComponent
         };
     }
 
-    private formatSummaryNumber(value: number): string {
+    private formatSummaryNumber(value: number, numbers: SummaryFormatters = {}): string {
         const format: PivotNumberFormat = this._config.summaryFormat ?? this.inferSummaryFormat();
         const configCurrencyCode = (this._config as KanbanViewConfig & { currencyCode?: string }).currencyCode;
         switch (format) {
-            case 'currency':
-                return SafeFormatCurrency(
-                    value,
-                    configCurrencyCode,
-                    'en-US',
-                    Math.abs(value) >= 100 ? 0 : 2,
-                );
+            case 'currency': {
+                if (!Number.isFinite(value)) return '—';
+                const large = Math.abs(value) >= 100;
+                const key = large ? 'LargeCurrency' : 'SmallCurrency';
+                numbers[key] ??= CreateCurrencyFormatter(configCurrencyCode, 'en-US', large ? 0 : 2);
+                return numbers[key]?.(value) ?? value.toLocaleString('en-US');
+            }
             case 'percent':
                 return `${(value * (Math.abs(value) <= 1 ? 100 : 1)).toFixed(1)}%`;
             case 'integer':
                 return Math.round(value).toLocaleString('en-US');
             case 'compact':
-                return new Intl.NumberFormat('en-US', {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                }).format(value);
+                numbers.Compact ??= new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+                return numbers.Compact.format(value);
             default:
-                return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+                numbers.Number ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+                return numbers.Number.format(value);
         }
     }
 
@@ -1574,11 +1599,11 @@ export class KanbanViewRendererComponent
         return 'compact';
     }
 
-    private formatRecordMetric(rec: ViewingRecord): string | undefined {
+    private formatRecordMetric(rec: ViewingRecord, numbers: SummaryFormatters): string | undefined {
         const summaryField = this._config.summaryField ?? this.Projection.SummaryField;
         if (!summaryField) return undefined;
         const num = this.readNumericValue(rec, summaryField);
-        return num !== null ? this.formatSummaryNumber(num) : undefined;
+        return num !== null ? this.formatSummaryNumber(num, numbers) : undefined;
     }
 
     private readNonEmptyString(rec: ViewingRecord, fieldName?: string | null): string | undefined {
@@ -1597,11 +1622,12 @@ export class KanbanViewRendererComponent
         return Number.isFinite(num) ? num : null;
     }
 
-    private formatDueDate(raw: ViewingRecord[string]): { Text: string; IsOverdue: boolean } | null {
+    private formatDueDate(raw: ViewingRecord[string], display: CardDisplay): { Text: string; IsOverdue: boolean } | null {
         if (raw == null || raw === '') return null;
         const date = raw instanceof Date ? raw : new Date(String(raw));
         if (Number.isNaN(date.getTime())) return null;
-        const text = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        display.DateFormat ??= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+        const text = display.DateFormat.format(date);
         return { Text: text, IsOverdue: date.getTime() < Date.now() };
     }
 
