@@ -115,5 +115,12 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         expect(source).toContain('SetPreActSupervisorHook');
         expect(source).toContain('RunPrivacyMode');
         expect(source).toContain("'EphemeralPayload'");
+
+        // CR-7: Zero unparameterized abbreviated 'MJ' UI badge or fallback strings
+        expect(source).not.toContain('✓ MJ Linked');
+        expect(source).not.toContain("'MJ Open App'");
+        expect(source).not.toContain('in MJ`');
+        expect(source).not.toContain("'MJ Live'");
+        expect(source).not.toContain("'MJ User'");
     });
 });

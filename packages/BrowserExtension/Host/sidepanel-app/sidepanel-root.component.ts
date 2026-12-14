@@ -749,7 +749,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                 } @else {
                   <strong>{{ PageDossier?.DisplayName || ActiveHostLabel }}</strong>
                   <span class="mj-agent-tools-count">
-                    · {{ GroundedElementCount }} els · 5 Tools@if (PageDossier?.MatchedInMJ) { · ✓ MJ Linked }
+                    · {{ GroundedElementCount }} els · 5 Tools@if (PageDossier?.MatchedInMJ) { · ✓ {{ PlatformDisplayName }} Linked }
                   </span>
                 }
               </span>
@@ -2168,6 +2168,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (clamped === 'none') {
         this.PageSnapshot = null;
         this.PageDossier = null;
+        this.browserChannel.ClearPageSnapshot();
         this.rebuildAgentAppContext();
       } else {
         void this.ScanActiveTab();
@@ -2243,7 +2244,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public GetInitials(label: string): string {
-    const cleaned = (label || 'MJ').trim();
+    const cleaned = (label || this.BrandInitials).trim();
     const parts = cleaned.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return (parts[0][0] + parts[1][0]).toUpperCase();
@@ -2359,15 +2360,33 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async OnDiscoverAuthProviders(): Promise<void> {
-    const defaultBase = (this.BrandProfile.DefaultServerUrl || '')
-      .replace(/\/graphql\/?$/, '')
-      .replace(/\/+$/, '');
-    const currentBase = (this.ConnectedServerUrl || '')
-      .replace(/\/graphql\/?$/, '')
-      .replace(/\/+$/, '');
-    const bases = [currentBase, defaultBase, 'http://localhost:4000'].filter(
-      (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
     );
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const rawCandidates = [
+      serverPolicy.EffectiveServerUrl || '',
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl || '',
+      ...(this.ManagedPolicy?.AllowedServerUrls ?? []),
+      ...(mdmEnforcingServerUrl ? [] : ['http://localhost:4000']),
+    ];
+    const bases: string[] = [];
+    for (const candidate of rawCandidates) {
+      const trimmed = candidate?.trim();
+      if (!trimmed || !this.isServerUrlAllowedByMdm(trimmed)) {
+        continue;
+      }
+      const base = trimmed.replace(/\/graphql\/?$/, '').replace(/\/+$/, '');
+      if (base && !bases.includes(base)) {
+        bases.push(base);
+      }
+    }
 
     for (const base of bases) {
       try {
@@ -2504,8 +2523,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           : ['openid', 'profile', 'email'];
     const scopes = rawScopes.join(' ');
 
-    let authorizeUrl = '';
+    let baseAuthUrl = '';
     let tokenEndpoint = '';
+    const pkceParams = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      scope: scopes,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      state: stateToken,
+      nonce: nonceToken,
+    });
 
     if (providerType === 'auth0') {
       const rawDomain = (catalogEntry?.Domain || catalogEntry?.Issuer || brandProvider?.Domain || '').trim();
@@ -2515,21 +2544,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `https://${cleanDomain}/oauth/token`;
-      const baseAuthUrl =
+      baseAuthUrl =
         catalogEntry?.AuthorizationEndpoint ||
         brandProvider?.AuthorizationEndpoint ||
         `https://${cleanDomain}/authorize`;
-      const params = new URLSearchParams({
-        client_id: clientId,
-        response_type: 'code',
-        redirect_uri: redirectUri,
-        scope: scopes,
-        code_challenge: codeChallenge,
-        code_challenge_method: 'S256',
-        state: stateToken,
-        nonce: nonceToken,
-      });
-      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
     } else if (providerType === 'msal') {
       const rawAuthority = (
         catalogEntry?.Authority ||
@@ -2538,23 +2556,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         'https://login.microsoftonline.com/common'
       ).replace(/\/+$/, '');
       tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `${rawAuthority}/oauth2/v2.0/token`;
-      const baseAuthUrl =
+      baseAuthUrl =
         catalogEntry?.AuthorizationEndpoint ||
         brandProvider?.AuthorizationEndpoint ||
         `${rawAuthority}/oauth2/v2.0/authorize`;
-      const params = new URLSearchParams({
-        client_id: clientId,
-        response_type: 'code',
-        redirect_uri: redirectUri,
-        response_mode: 'query',
-        scope: scopes,
-        code_challenge: codeChallenge,
-        code_challenge_method: 'S256',
-        state: stateToken,
-        nonce: nonceToken,
-        prompt: 'select_account',
-      });
-      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
+      pkceParams.set('response_mode', 'query');
+      pkceParams.set('prompt', 'select_account');
     } else {
       const issuerBase = (
         catalogEntry?.Authority ||
@@ -2563,27 +2570,30 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         brandProvider?.Domain ||
         ''
       ).replace(/\/+$/, '');
-      const baseAuthUrl =
+      baseAuthUrl =
         catalogEntry?.AuthorizationEndpoint ||
         brandProvider?.AuthorizationEndpoint ||
         (issuerBase ? `${issuerBase}/oauth2/v1/authorize` : '');
-      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || (issuerBase ? `${issuerBase}/oauth2/v1/token` : '');
+      tokenEndpoint =
+        catalogEntry?.TokenEndpoint ||
+        brandProvider?.TokenEndpoint ||
+        (issuerBase ? `${issuerBase}/oauth2/v1/token` : '');
       if (!baseAuthUrl || !tokenEndpoint) {
         this.showToast(`OIDC endpoints incomplete for ${catalogEntry?.Name || providerType}.`);
         return;
       }
-      const params = new URLSearchParams({
-        client_id: clientId,
-        response_type: 'code',
-        redirect_uri: redirectUri,
-        scope: scopes,
-        code_challenge: codeChallenge,
-        code_challenge_method: 'S256',
-        state: stateToken,
-        nonce: nonceToken,
-      });
-      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
     }
+
+    if (!this.isValidHttpUrl(baseAuthUrl) || !this.isValidHttpUrl(tokenEndpoint)) {
+      this.showToast(`Invalid OAuth endpoint URL for ${catalogEntry?.Name || providerType} (http/https required).`);
+      return;
+    }
+
+    const parsedAuthUrl = new URL(baseAuthUrl);
+    for (const [key, val] of pkceParams.entries()) {
+      parsedAuthUrl.searchParams.set(key, val);
+    }
+    const authorizeUrl = parsedAuthUrl.toString();
 
     this.LastOAuthUrl = authorizeUrl;
     this.LastOAuthProvider = providerType;
@@ -2642,6 +2652,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (this.ExposureMode === 'none') {
       this.PageSnapshot = null;
       this.PageDossier = null;
+      this.browserChannel.ClearPageSnapshot();
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return;
@@ -2654,9 +2665,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
+    const prevHostname = this.PageSnapshot?.Hostname ?? null;
+    const isInitialOrHostChange = prevHostname === null || prevHostname !== snap.Hostname;
+    const isNavigation = prevHostname !== null && prevHostname !== snap.Hostname;
+
     this.PageSnapshot = snap;
     this.ActiveTabUrl = snap.Url;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
+
+    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
+    if (isInitialOrHostChange) {
+      this.applyMdmPolicyPrecedence();
+    }
 
     const baseDossier = this.extractLivePageSignals(snap);
     this.PageDossier = await this.resolveLiveMjBraiding(baseDossier);
@@ -2963,6 +2983,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       GetPageState: async () => {
         const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
         if (snap) {
+          this.PageSnapshot = snap;
           void this.browserChannel.UpdatePageSnapshot(snap);
           return { Success: true, Data: snap, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
         }
@@ -2986,6 +3007,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Selector: req.Selector,
           Index: req.Index,
           Value: req.Value,
+          ClearFirst: req.ClearFirst,
+          PressEnter: req.PressEnter,
         });
         return {
           Success: Boolean(res?.Success),
@@ -3077,7 +3100,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const resolution = this.cascade.Resolve({
       BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
       DomainRuleBackend: savedDomain?.ControlBackend,
-      UserRuntimeOverride: this.ControlBackendMode,
+      UserRuntimeOverride: savedDomain?.ControlBackend ?? this.ControlBackendMode,
       AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
       ManagedPolicy: this.ManagedPolicy,
       UserRequestedExposure: savedDomain?.Exposure ?? this.ExposureMode,
@@ -3441,25 +3464,50 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             );
             return;
           }
-          const verbResult = await this.browserChannel.ApplyVerb(
-            mappedVerb,
-            {
-              selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
-              index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
-              label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
-              stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
-              value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
-              url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
-            },
-            'agent'
-          );
+          const verbArgs: Record<string, string | number | boolean | null> = {
+            selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+            index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+            label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
+            stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
+            value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
+            url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+            pressEnter: commandPayload['PressEnter'] === true,
+            clearFirst: typeof commandPayload['ClearFirst'] === 'boolean' ? commandPayload['ClearFirst'] : null,
+          };
+          const verbResult = await this.browserChannel.ApplyVerb(mappedVerb, verbArgs, 'agent');
+          const responseResult =
+            verbResult.Success && mappedVerb === 'GetPageContext'
+              ? (this.browserChannel.GetLastPageState() ?? this.PageSnapshot ?? verbResult.Result ?? { Success: true })
+              : verbResult.Success
+                ? (verbResult.Result ?? { Success: true })
+                : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error };
           document.dispatchEvent(
             new CustomEvent('mj-ext-response', {
               detail: {
                 RequestId: reqId,
-                Result: verbResult.Success
-                  ? (verbResult.Result ?? { Success: true })
-                  : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error },
+                Result: responseResult,
+              },
+            })
+          );
+          return;
+        }
+        const policyVerb = commandType === 'MJ_CS_SCROLL' ? 'Scroll' : commandType;
+        const policyArgs: Record<string, string | number | boolean | null> = {
+          selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+          index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+          url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+        };
+        const policyDenial = await this.browserChannel.EvaluatePreActPolicy(policyVerb, policyArgs, 'agent');
+        if (policyDenial) {
+          document.dispatchEvent(
+            new CustomEvent('mj-ext-response', {
+              detail: {
+                RequestId: reqId,
+                Result: {
+                  Success: false,
+                  ErrorCode: policyDenial.ErrorCode ?? 'support_permission_mutating_blocked',
+                  ErrorMessage: policyDenial.Error,
+                },
               },
             })
           );
@@ -3516,6 +3564,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         message.Payload
       ) {
         const p = message.Payload;
+        let runPrivacyUpdated = false;
+        if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
+          if (this.RunPrivacyMode !== p.RunPrivacyMode) {
+            runPrivacyUpdated = true;
+          }
+          this.RunPrivacyMode = p.RunPrivacyMode;
+          this.browserChannel.SetRunPrivacyMode(p.RunPrivacyMode);
+        }
         if (p.Origin || p.HostOrigin) {
           this.ExplorerOrigin = p.Origin || p.HostOrigin || this.ExplorerOrigin;
         }
@@ -3523,7 +3579,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Boolean(p.IdToken) &&
           !this.isJwtExpired(p.IdToken!) &&
           (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
-          if (shouldAcceptToken && p.IdToken) {
+        if (shouldAcceptToken && p.IdToken) {
           const claims = this.decodeJwtClaims(p.IdToken);
           void this.applyAuthenticatedSession({
             Provider: this.PortalDisplayName,
@@ -3558,7 +3614,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           }
           this.cdr.markForCheck();
         }
-        sendResponse({ Received: true });
+        if (runPrivacyUpdated) {
+          this.rebuildAgentAppContext();
+          this.cdr.markForCheck();
+        }
+        sendResponse({ Received: true, RunPrivacyMode: this.RunPrivacyMode });
       }
     });
   }
@@ -3768,7 +3828,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             if (hostSession.Origin) {
               this.ExplorerOrigin = hostSession.Origin;
             }
-            if (hostSession.GraphQLUrl) {
+            if (hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)) {
               this.ConnectedServerUrl = hostSession.GraphQLUrl;
             }
             if (hostSession.ConversationID) {
@@ -3787,7 +3847,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
                   claims.nickname ||
                   'Signed-In User',
                 Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
-                GraphQLUrl: hostSession.GraphQLUrl || this.ConnectedServerUrl,
+                GraphQLUrl:
+                  hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)
+                    ? hostSession.GraphQLUrl
+                    : this.ConnectedServerUrl,
                 ExplorerOrigin: hostSession.Origin || this.ExplorerOrigin,
                 ActiveConversationId: hostSession.ConversationID ?? undefined,
               });
@@ -3953,14 +4016,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private async probeLiveGraphQLEndpoint(idToken: string, preferredUrl: string): Promise<string> {
-    const candidates = [
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       preferredUrl,
-      'http://localhost:4115/',
-      'http://localhost:4115/graphql',
-      'http://localhost:4000/graphql',
-      'http://localhost:4000/',
-      'http://localhost:4103/',
-    ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const rawCandidates = [
+      serverPolicy.EffectiveServerUrl || '',
+      preferredUrl,
+      ...(mdmEnforcingServerUrl
+        ? (this.ManagedPolicy?.AllowedServerUrls ?? [])
+        : [
+            'http://localhost:4115/',
+            'http://localhost:4115/graphql',
+            'http://localhost:4000/graphql',
+            'http://localhost:4000/',
+            'http://localhost:4103/',
+          ]),
+    ];
+    const candidates = rawCandidates
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+      .filter((candidate) => this.isServerUrlAllowedByMdm(candidate));
 
     const authHeader = idToken.startsWith('Bearer ') ? idToken : `Bearer ${idToken}`;
     let firstReachableEndpoint: string | null = null;
@@ -3991,19 +4071,37 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         // Try next candidate
       }
     }
-    return firstReachableEndpoint || preferredUrl || 'http://localhost:4115/';
+    return (
+      firstReachableEndpoint ||
+      serverPolicy.EffectiveServerUrl ||
+      (this.isServerUrlAllowedByMdm(preferredUrl) ? preferredUrl : '') ||
+      'http://localhost:4115/'
+    );
   }
 
   private async executeRawGraphQL<TData>(
     query: string,
     variables: Record<string, object | string | number | boolean | null>
   ): Promise<TData | null> {
-    const candidates = [
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       this.ConnectedServerUrl,
-      'http://localhost:4115/',
-      'http://localhost:4000/graphql',
-      'http://localhost:4000/',
-    ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const rawCandidates = [
+      serverPolicy.EffectiveServerUrl || '',
+      this.ConnectedServerUrl,
+      ...(mdmEnforcingServerUrl
+        ? (this.ManagedPolicy?.AllowedServerUrls ?? [])
+        : ['http://localhost:4115/', 'http://localhost:4000/graphql', 'http://localhost:4000/']),
+    ];
+    const candidates = rawCandidates
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+      .filter((candidate) => this.isServerUrlAllowedByMdm(candidate));
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.ApiTokenInput) {
@@ -4136,7 +4234,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         continue;
       }
       if (typeof ext.AgentPromptInstructions === 'string' && ext.AgentPromptInstructions.trim().length > 0) {
-        promptInstructions.push(`[${appName || 'MJ App'}]: ${ext.AgentPromptInstructions.trim()}`);
+        promptInstructions.push(`[${appName || `${this.PlatformDisplayName} App`}]: ${ext.AgentPromptInstructions.trim()}`);
       }
       const rawRules = ext.ContextRules as Array<DynamicContextRuleEntry & { Key?: string; Name?: string }> | null | undefined;
       if (Array.isArray(rawRules)) {
@@ -4153,7 +4251,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         for (const f of rawFacets) {
           facets.push({
             ...f,
-            SourceApp: appName || 'MJ Open App',
+            SourceApp: appName || `${this.PlatformDisplayName} App`,
           });
         }
       }
@@ -4168,7 +4266,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               UrlPatterns: pb.UrlPatterns,
               PreferredBackend: pb.PreferredBackend,
               Steps: pb.Steps,
-              SourceApp: appName || 'MJ Open App',
+              SourceApp: appName || `${this.PlatformDisplayName} App`,
             });
           }
         }
@@ -4405,9 +4503,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             if (rv?.Success && rv.Results.length > 0) {
               const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
               facetGroups.push({
-                App: spec.ApplicationName || spec.SourceApp || 'MJ Open App',
+                App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
                 Header: spec.HeaderLabel || spec.Title || facetEntity,
-                Badge: `${rv.TotalRowCount} in MJ`,
+                Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
                 Items: rv.Results.map((row) => ({
                   RecordID: String(row['ID'] ?? ''),
                   EntityName: facetEntity,
@@ -4425,7 +4523,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
                       row['Title'] ??
                       facetEntity
                   ),
-                  Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? 'MJ Live'),
+                  Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? `${this.PlatformDisplayName} Live`),
                 })),
               });
             }
@@ -4454,6 +4552,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const code = queryParams.get('code') || hashParams.get('code');
     const directIdToken = hashParams.get('id_token') || queryParams.get('id_token');
     const oauthErr = queryParams.get('error') || hashParams.get('error');
+    const returnedState = queryParams.get('state') || hashParams.get('state');
 
     if (!code && !directIdToken && !oauthErr) {
       return;
@@ -4467,6 +4566,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       void chromeApi.windows.remove(flow.windowId).catch(() => {});
     }
 
+    if (!returnedState || returnedState !== flow.state) {
+      this.showToast('OAuth Sign-In rejected: state parameter mismatch.');
+      this.cdr.markForCheck();
+      return;
+    }
+
     if (oauthErr) {
       this.showToast(`OAuth Sign-In error: ${oauthErr}`);
       return;
@@ -4477,7 +4582,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       await this.applyAuthenticatedSession({
         Provider: flow.provider,
         IdToken: directIdToken,
-        UserName: claims.name || claims.preferred_username || 'MJ User',
+        UserName: claims.name || claims.preferred_username || 'Signed-In User',
         Email: claims.email || '',
       });
       return;
@@ -4510,7 +4615,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Provider: flow.provider,
             IdToken: jwt,
             AccessToken: tokenData.access_token,
-            UserName: claims.name || claims.preferred_username || 'MJ User',
+            UserName: claims.name || claims.preferred_username || 'Signed-In User',
             Email: claims.email || '',
           });
           this.showToast(`Signed in via ${flow.provider.toUpperCase()}!`);
@@ -4571,6 +4676,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
       }
       return null;
+    }
+  }
+
+  private isServerUrlAllowedByMdm(candidateUrl: string): boolean {
+    if (!candidateUrl || !candidateUrl.trim()) {
+      return false;
+    }
+    return ControlModeCascade.ResolveManagedServerUrlPolicy(
+      candidateUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    ).ServerUrlAllowed;
+  }
+
+  private isValidHttpUrl(rawUrl: string): boolean {
+    if (!rawUrl || !rawUrl.trim()) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
     }
   }
 

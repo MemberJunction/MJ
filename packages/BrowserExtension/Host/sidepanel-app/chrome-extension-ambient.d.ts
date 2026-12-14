@@ -147,6 +147,7 @@ export interface ChromeRuntimeInboundMessage {
     Origin?: string;
     IdToken?: string;
     GraphQLUrl?: string;
+    RunPrivacyMode?: ExtensionRunPrivacyMode;
   };
 }
 
