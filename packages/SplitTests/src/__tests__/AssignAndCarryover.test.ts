@@ -460,4 +460,184 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect(testBAssignments[0]['ExposureCount']).toBe(2);
     expect(testBAssignments[0]['PromotedFromVisitorID']).toBe(visitorId);
   });
+
+  it('does not carry a subject into a non-control variant of a Killed test via token or DB group lookup', async () => {
+    SetCarryoverTokenSecret('s3cret');
+    const groupId = '77777777-0000-0000-0000-000000000051';
+    const provider = CreateInMemorySplitTestProvider();
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Killed Carryover Group',
+      CohesionKey: 'grp',
+      Status: 'Active',
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const activeUpstream = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Upstream',
+        Slug: 'upstream-active',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Email',
+        Status: 'Running',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'bad', Name: 'B', TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+
+    const killedTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'K',
+        Slug: 'k',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Status: 'Killed',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'bad', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    // Token carryover branch on Killed test
+    const token = GenerateCarryoverToken('grp', 'bad');
+    const viaToken = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: killedTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000001-0000-0000-0000-000000000001' },
+        CarryoverToken: token,
+      },
+      opts,
+    );
+    expect(viaToken.VariantKey).toBe('control');
+    expect(viaToken.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+
+    // DB group-lookup carryover branch on Killed test
+    const principal = {
+      SubjectKind: 'Principal' as const,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-killed-db-1',
+    };
+    const upstreamAssign = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: activeUpstream.SplitTestID, Subject: principal },
+      opts,
+    );
+    expect(upstreamAssign.VariantKey).toBe('bad');
+
+    const viaDb = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: killedTest.SplitTestID, Subject: principal },
+      opts,
+    );
+    expect(viaDb.VariantKey).toBe('control');
+    expect(viaDb.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+  });
+
+  it('ignores carryover on Paused (routes to control) and Promoted tests (routes to WinnerVariantID)', async () => {
+    SetCarryoverTokenSecret('s3cret');
+    const groupId = '77777777-0000-0000-0000-000000000052';
+    const provider = CreateInMemorySplitTestProvider();
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Lifecycle Group',
+      CohesionKey: 'life-grp',
+      Status: 'Active',
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const upstream = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Upstream Active',
+        Slug: 'life-upstream',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+
+    const pausedTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Paused Test',
+        Slug: 'life-paused',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Status: 'Paused',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    const promotedTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Promoted Test',
+        Slug: 'life-promoted',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Status: 'Promoted',
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 25 },
+          { VariantKey: 'champ', Name: 'Champion', TrafficWeight: 25 },
+        ],
+      },
+      opts,
+    );
+    const savedPromoted = provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === promotedTest.SplitTestID)!;
+    savedPromoted['WinnerVariantID'] = promotedTest.VariantIDsByKey['champ'];
+
+    const altToken = GenerateCarryoverToken('life-grp', 'alt');
+    const pausedTokenRes = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pausedTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000001-0000-0000-0000-000000000002' },
+        CarryoverToken: altToken,
+      },
+      opts,
+    );
+    expect(pausedTokenRes.VariantKey).toBe('control');
+    expect(pausedTokenRes.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+
+    const promotedTokenRes = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: promotedTest.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000001-0000-0000-0000-000000000003' },
+        CarryoverToken: altToken,
+      },
+      opts,
+    );
+    expect(promotedTokenRes.VariantKey).toBe('champ');
+    expect(promotedTokenRes.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+
+    // Also verify DB group-lookup branch on Paused and Promoted tests
+    const principal = {
+      SubjectKind: 'Principal' as const,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-life-db-1',
+    };
+    await SplitTestEngine.Instance.Assign({ SplitTestID: upstream.SplitTestID, Subject: principal }, opts);
+
+    const pausedDbRes = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: pausedTest.SplitTestID, Subject: principal },
+      opts,
+    );
+    expect(pausedDbRes.VariantKey).toBe('control');
+    expect(pausedDbRes.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+
+    const promotedDbRes = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: promotedTest.SplitTestID, Subject: principal },
+      opts,
+    );
+    expect(promotedDbRes.VariantKey).toBe('champ');
+    expect(promotedDbRes.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+  });
 });

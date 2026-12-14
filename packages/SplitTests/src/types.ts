@@ -192,7 +192,8 @@ export type CarryoverTokenResolutionStatus =
   | 'GroupMismatch'
   | 'VariantFallback'
   | 'InvalidSignature'
-  | 'Expired';
+  | 'Expired'
+  | 'IgnoredLifecycle';
 
 /** Input contract for {@link SplitTestEngine.Assign}. */
 export interface AssignSubjectInput {

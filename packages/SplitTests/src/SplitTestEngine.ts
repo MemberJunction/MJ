@@ -282,25 +282,35 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
     }
 
-    // 3. Cross-channel carryover (HMAC token first, then O(1) SplitTestGroupID DB lookup)
-    const carryover = await this.resolveGroupCarryover(
-      rv,
-      splitTest,
-      group,
-      variants,
-      subjectKey,
-      input,
-      options,
-    );
+    // 3. Lifecycle gating before carryover resolution (Killed/Paused -> control; Promoted with winner -> winner)
+    let chosenVariant = this.resolveLifecycleOverrideVariant(splitTest, variants);
+    let assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] = 'Hash';
+    let carryoverStatus: CarryoverTokenResolutionStatus = 'NotProvided';
 
-    let chosenVariant = carryover.Variant;
-    let assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] = 'Group Carryover';
-
-    // 4. Fresh assignment via lifecycle state, bandit allocator, or deterministic hash
-    if (!chosenVariant) {
-      const fresh = await this.selectFreshVariant(rv, splitTest, variants, subjectKey, options);
-      chosenVariant = fresh.Variant;
-      assignmentSource = fresh.AssignmentSource;
+    if (chosenVariant) {
+      const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
+      carryoverStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
+    } else {
+      // 4. Cross-channel carryover (HMAC token first, then O(1) SplitTestGroupID DB lookup)
+      const carryover = await this.resolveGroupCarryover(
+        rv,
+        splitTest,
+        group,
+        variants,
+        subjectKey,
+        input,
+        options,
+      );
+      carryoverStatus = carryover.Status;
+      if (carryover.Variant) {
+        chosenVariant = carryover.Variant;
+        assignmentSource = 'Group Carryover';
+      } else {
+        // 5. Fresh assignment via bandit allocator or deterministic hash
+        const fresh = await this.selectFreshVariant(rv, splitTest, variants, subjectKey, options);
+        chosenVariant = fresh.Variant;
+        assignmentSource = fresh.AssignmentSource;
+      }
     }
 
     const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
@@ -338,7 +348,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return this.buildAssignResult(splitTest, assignment, chosenVariant, group, {
       WasExisting: false,
       WasPromoted: false,
-      CarryoverTokenStatus: carryover.Status,
+      CarryoverTokenStatus: carryoverStatus,
       Options: options,
     });
   }
@@ -1409,6 +1419,22 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return null;
   }
 
+  private resolveLifecycleOverrideVariant(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+  ): MJSplitTestVariantEntity | null {
+    if (splitTest.Status === 'Promoted' && splitTest.WinnerVariantID) {
+      const winner = variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''));
+      if (winner) {
+        return winner;
+      }
+    }
+    if (splitTest.Status === 'Killed' || splitTest.Status === 'Paused') {
+      return variants.find((v) => v.IsControl) ?? variants.find((v) => !v.IsHoldout) ?? variants[0];
+    }
+    return null;
+  }
+
   private async selectFreshVariant(
     rv: RunView,
     splitTest: MJSplitTestEntity,
@@ -1416,16 +1442,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<{ Variant: MJSplitTestVariantEntity; AssignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] }> {
-    if (splitTest.Status === 'Promoted' && splitTest.WinnerVariantID) {
-      const winner = variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''));
-      if (winner) {
-        return { Variant: winner, AssignmentSource: 'Hash' };
-      }
-    }
-
-    if (splitTest.Status === 'Killed' || splitTest.Status === 'Paused') {
-      const control = variants.find((v) => v.IsControl) ?? variants.find((v) => !v.IsHoldout) ?? variants[0];
-      return { Variant: control, AssignmentSource: 'Hash' };
+    const lifecycleOverride = this.resolveLifecycleOverrideVariant(splitTest, variants);
+    if (lifecycleOverride) {
+      return { Variant: lifecycleOverride, AssignmentSource: 'Hash' };
     }
 
     if (
