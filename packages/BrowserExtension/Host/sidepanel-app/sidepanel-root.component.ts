@@ -1988,6 +1988,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     ControlBackend: 0,
     SupportPermissionLevel: 0,
   };
+  private pendingDomainPreferences: {
+    Exposure?: {
+      Seq: number;
+      Value: RealtimeChannelExposure;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+    ControlBackend?: {
+      Seq: number;
+      Value: BrowserControlBackendMode;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+    SupportPermissionLevel?: {
+      Seq: number;
+      Value: SupportPermissionLevel;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+  } = {};
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
@@ -2148,6 +2171,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
     this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
+    this.pendingDomainPreferences = {};
     if (this.boundForwardListener && typeof document !== 'undefined') {
       document.removeEventListener('mj-ext-command', this.boundForwardListener);
       this.boundForwardListener = null;
@@ -2401,6 +2425,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
     this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
+    this.pendingDomainPreferences = {};
     this.IsConnectingProvider = false;
     this.DiscoveredProviders = [];
     this.clearPagePerceptionState({ keepDomainHostname: false });
@@ -3501,21 +3526,83 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private exposureRank(exposure: RealtimeChannelExposure): number {
+    switch (exposure) {
+      case 'none':
+        return 0;
+      case 'state':
+        return 1;
+      case 'pixels':
+        return 2;
+    }
+  }
+
+  private resolveEffectiveSavedDomainPreferences(
+    hostname: string,
+    savedDomain: ReturnType<DomainPolicyPreferencesStore['GetDomainPolicy']>
+  ): {
+    ControlBackend: BrowserControlBackendMode | undefined;
+    Exposure: RealtimeChannelExposure | undefined;
+    SupportPermissionLevel: SupportPermissionLevel | undefined;
+  } {
+    let effectiveExposure = savedDomain?.Exposure;
+    const pendingExposure = this.pendingDomainPreferences.Exposure;
+    if (
+      pendingExposure &&
+      pendingExposure.Seq === this.domainPreferenceWriteSeqByField.Exposure &&
+      pendingExposure.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      (pendingExposure.StartDomainHostname === hostname ||
+        (pendingExposure.StartDomainHostname === null && pendingExposure.StartActiveTabId === null))
+    ) {
+      const baselineExposure = effectiveExposure ?? this.ExposureMode;
+      if (this.exposureRank(pendingExposure.Value) <= this.exposureRank(baselineExposure)) {
+        effectiveExposure = pendingExposure.Value;
+      }
+    }
+
+    let effectiveSupport = savedDomain?.SupportPermissionLevel;
+    const pendingSupport = this.pendingDomainPreferences.SupportPermissionLevel;
+    if (
+      pendingSupport &&
+      pendingSupport.Seq === this.domainPreferenceWriteSeqByField.SupportPermissionLevel &&
+      pendingSupport.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      (pendingSupport.StartDomainHostname === hostname ||
+        (pendingSupport.StartDomainHostname === null && pendingSupport.StartActiveTabId === null))
+    ) {
+      const baselineSupport = effectiveSupport ?? this.SupportPermissionLevel;
+      if (
+        SupportPermissionLadder.RankOf(pendingSupport.Value) <=
+        SupportPermissionLadder.RankOf(baselineSupport)
+      ) {
+        effectiveSupport = pendingSupport.Value;
+      }
+    }
+
+    return {
+      ControlBackend: savedDomain?.ControlBackend,
+      Exposure: effectiveExposure,
+      SupportPermissionLevel: effectiveSupport,
+    };
+  }
+
   private applyMdmPolicyPrecedence(options?: { invalidateInFlightScans?: boolean }): void {
     const hostname = this.resolveCurrentDomainHostname() || '';
     const savedDomain = hostname
       ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
       : null;
+    const effectiveSaved = hostname
+      ? this.resolveEffectiveSavedDomainPreferences(hostname, savedDomain)
+      : null;
 
     const resolution = this.cascade.Resolve({
       BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
-      DomainRuleBackend: savedDomain?.ControlBackend,
-      UserRuntimeOverride: savedDomain?.ControlBackend ?? this.ControlBackendMode,
+      DomainRuleBackend: effectiveSaved?.ControlBackend,
+      UserRuntimeOverride: effectiveSaved?.ControlBackend ?? this.ControlBackendMode,
       AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
       ManagedPolicy: this.ManagedPolicy,
-      UserRequestedExposure: savedDomain?.Exposure ?? this.requestedExposureMode,
+      UserRequestedExposure: effectiveSaved?.Exposure ?? this.requestedExposureMode,
       UserRequestedSupportPermission:
-        savedDomain?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel,
+        effectiveSaved?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel,
       BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       RequestedServerUrl: this.ConnectedServerUrl,
     });
@@ -3582,90 +3669,169 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       ControlBackend?: number;
       SupportPermissionLevel?: number;
     } = {};
-    if (update.Exposure !== undefined) {
-      fieldTokens.Exposure = ++this.domainPreferenceWriteSeqByField.Exposure;
-    }
-    if (update.ControlBackend !== undefined) {
-      fieldTokens.ControlBackend = ++this.domainPreferenceWriteSeqByField.ControlBackend;
-    }
-    if (update.SupportPermissionLevel !== undefined) {
-      fieldTokens.SupportPermissionLevel = ++this.domainPreferenceWriteSeqByField.SupportPermissionLevel;
-    }
-
     const startTabActivatedEpoch = this.tabActivatedEpoch;
     const startActiveTabId = this.ActiveTabId;
     const startDomainHostname = this.activeDomainHostname;
-    const target = await this.resolveCurrentWindowActiveWebTabTarget();
-    const resolvedHostname = target ? this.extractHostnameSafe(target.TabUrl) : null;
-    if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target || !resolvedHostname) {
-      if (
-        (!target || !resolvedHostname) &&
-        startTabActivatedEpoch === this.tabActivatedEpoch &&
-        this.activeDomainHostname === startDomainHostname
-      ) {
+
+    if (update.Exposure !== undefined) {
+      fieldTokens.Exposure = ++this.domainPreferenceWriteSeqByField.Exposure;
+      this.pendingDomainPreferences.Exposure = {
+        Seq: fieldTokens.Exposure,
+        Value: update.Exposure,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+    if (update.ControlBackend !== undefined) {
+      fieldTokens.ControlBackend = ++this.domainPreferenceWriteSeqByField.ControlBackend;
+      this.pendingDomainPreferences.ControlBackend = {
+        Seq: fieldTokens.ControlBackend,
+        Value: update.ControlBackend,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+    if (update.SupportPermissionLevel !== undefined) {
+      fieldTokens.SupportPermissionLevel = ++this.domainPreferenceWriteSeqByField.SupportPermissionLevel;
+      this.pendingDomainPreferences.SupportPermissionLevel = {
+        Seq: fieldTokens.SupportPermissionLevel,
+        Value: update.SupportPermissionLevel,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+
+    try {
+      const target = await this.resolveCurrentWindowActiveWebTabTarget();
+      const resolvedHostname = target ? this.extractHostnameSafe(target.TabUrl) : null;
+      if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target || !resolvedHostname) {
         if (
-          previousRequested?.Exposure !== undefined &&
-          fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+          (!target || !resolvedHostname) &&
+          startTabActivatedEpoch === this.tabActivatedEpoch &&
+          this.activeDomainHostname === startDomainHostname
         ) {
-          this.requestedExposureMode = previousRequested.Exposure;
+          if (
+            previousRequested?.Exposure !== undefined &&
+            fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+          ) {
+            this.requestedExposureMode = previousRequested.Exposure;
+          }
+          if (
+            previousRequested?.SupportPermissionLevel !== undefined &&
+            fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+          ) {
+            this.requestedSupportPermissionLevel = previousRequested.SupportPermissionLevel;
+          }
+          if (
+            fieldTokens.Exposure !== undefined &&
+            this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+          ) {
+            delete this.pendingDomainPreferences.Exposure;
+          }
+          if (
+            fieldTokens.SupportPermissionLevel !== undefined &&
+            this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+          ) {
+            delete this.pendingDomainPreferences.SupportPermissionLevel;
+          }
+          if (this.resolveCurrentDomainHostname()) {
+            this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+          }
         }
-        if (
-          previousRequested?.SupportPermissionLevel !== undefined &&
-          fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
-        ) {
-          this.requestedSupportPermissionLevel = previousRequested.SupportPermissionLevel;
-        }
-        if (this.resolveCurrentDomainHostname()) {
-          this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
-        }
+        return false;
       }
-      return false;
-    }
-    if (
-      (this.ActiveTabId !== null &&
-        this.ActiveTabId !== startActiveTabId &&
-        this.ActiveTabId !== target.TabId) ||
-      (this.activeDomainHostname !== null &&
-        this.activeDomainHostname !== startDomainHostname &&
-        this.activeDomainHostname !== resolvedHostname)
-    ) {
-      return false;
-    }
+      if (
+        (this.ActiveTabId !== null &&
+          this.ActiveTabId !== startActiveTabId &&
+          this.ActiveTabId !== target.TabId) ||
+        (this.activeDomainHostname !== null &&
+          this.activeDomainHostname !== startDomainHostname &&
+          this.activeDomainHostname !== resolvedHostname)
+      ) {
+        return false;
+      }
 
-    const filteredUpdate: {
-      ControlBackend?: BrowserControlBackendMode;
-      Exposure?: RealtimeChannelExposure;
-      SupportPermissionLevel?: SupportPermissionLevel;
-    } = {};
-    if (
-      update.Exposure !== undefined &&
-      fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
-    ) {
-      filteredUpdate.Exposure = update.Exposure;
-    }
-    if (
-      update.ControlBackend !== undefined &&
-      fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
-    ) {
-      filteredUpdate.ControlBackend = update.ControlBackend;
-    }
-    if (
-      update.SupportPermissionLevel !== undefined &&
-      fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
-    ) {
-      filteredUpdate.SupportPermissionLevel = update.SupportPermissionLevel;
-    }
+      const filteredUpdate: {
+        ControlBackend?: BrowserControlBackendMode;
+        Exposure?: RealtimeChannelExposure;
+        SupportPermissionLevel?: SupportPermissionLevel;
+      } = {};
+      if (
+        update.Exposure !== undefined &&
+        fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+      ) {
+        filteredUpdate.Exposure = update.Exposure;
+      }
+      if (
+        update.ControlBackend !== undefined &&
+        fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
+      ) {
+        filteredUpdate.ControlBackend = update.ControlBackend;
+      }
+      if (
+        update.SupportPermissionLevel !== undefined &&
+        fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+      ) {
+        filteredUpdate.SupportPermissionLevel = update.SupportPermissionLevel;
+      }
 
-    if (
-      filteredUpdate.Exposure === undefined &&
-      filteredUpdate.ControlBackend === undefined &&
-      filteredUpdate.SupportPermissionLevel === undefined
-    ) {
-      return false;
-    }
+      if (
+        filteredUpdate.Exposure === undefined &&
+        filteredUpdate.ControlBackend === undefined &&
+        filteredUpdate.SupportPermissionLevel === undefined
+      ) {
+        return false;
+      }
 
-    DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
-    return true;
+      DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
+      if (
+        fieldTokens.Exposure !== undefined &&
+        this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+      ) {
+        delete this.pendingDomainPreferences.Exposure;
+      }
+      if (
+        fieldTokens.ControlBackend !== undefined &&
+        this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+      ) {
+        delete this.pendingDomainPreferences.ControlBackend;
+      }
+      if (
+        fieldTokens.SupportPermissionLevel !== undefined &&
+        this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+      ) {
+        delete this.pendingDomainPreferences.SupportPermissionLevel;
+      }
+      if (this.resolveCurrentDomainHostname() === resolvedHostname) {
+        this.applyMdmPolicyPrecedence({
+          invalidateInFlightScans:
+            filteredUpdate.Exposure === 'none' || filteredUpdate.SupportPermissionLevel === 'Disabled',
+        });
+      }
+      return true;
+    } finally {
+      if (
+        fieldTokens.Exposure !== undefined &&
+        this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+      ) {
+        delete this.pendingDomainPreferences.Exposure;
+      }
+      if (
+        fieldTokens.ControlBackend !== undefined &&
+        this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+      ) {
+        delete this.pendingDomainPreferences.ControlBackend;
+      }
+      if (
+        fieldTokens.SupportPermissionLevel !== undefined &&
+        this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+      ) {
+        delete this.pendingDomainPreferences.SupportPermissionLevel;
+      }
+    }
   }
 
   /**
