@@ -1,6 +1,7 @@
 import {
   AggregateExpression,
   BaseEntity,
+  BaseEntityResult,
   BaseEntityEvent,
   CompositeKey,
   DatabaseProviderBase,
@@ -18,6 +19,10 @@ import {
   ReadableFieldsTransportKey,
   RecordChangeFieldSecurityProjector,
   RecordChangePayloadFields,
+  RecordPassesReadHooks,
+  RowsPassingReadHooks,
+  LoadRecordPassingReadHooks,
+  ReadHooksApplyTo,
   RunView,
   RunViewParams,
   RunViewResult,
@@ -116,10 +121,14 @@ export class ResolverBase {
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
     deniedReadFields?: Set<string>,
-    recordChangeProjector?: RecordChangeFieldSecurityProjector
+    recordChangeProjector?: RecordChangeFieldSecurityProjector,
+    readHooksChecked = false
   ): Promise<any> {
     // Return null for empty objects (e.g. when no rows found due to RLS filtering)
     if (!dataObject || Object.keys(dataObject).length === 0) {
+      return null;
+    }
+    if (!readHooksChecked && !(await RecordPassesReadHooks(entityName, dataObject as Record<string, unknown>, contextUser, provider))) {
       return null;
     }
     // Shallow copy up front so every write below lands on our object, never the caller's.
@@ -297,6 +306,11 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
+    // Run the read hooks once for the whole array; the per-row mapper below then skips them.
+    dataObjectArray = await RowsPassingReadHooks(entityName, dataObjectArray as Record<string, unknown>[], contextUser, provider);
+    if (dataObjectArray.length === 0) {
+      return [];
+    }
     // Resolve the field-security denied set ONCE for the whole array and pass it into the
     // per-row mapper. MapFieldNamesToCodeNames runs once per row, so computing this inside
     // the loop would be fields x rows aggregations — 40,000 for a 1,000-row x 40-column
@@ -316,7 +330,7 @@ export class ResolverBase {
       : undefined;
     const mapped: any[] = [];
     for (const element of dataObjectArray) {
-      mapped.push(await this.MapFieldNamesToCodeNames(entityName, element, contextUser, provider, deniedReadFields, recordChangeProjector));
+      mapped.push(await this.MapFieldNamesToCodeNames(entityName, element, contextUser, provider, deniedReadFields, recordChangeProjector, true));
     }
     return mapped;
   }
@@ -1710,7 +1724,7 @@ export class ResolverBase {
           })
         );
 
-        if (await entityObject.InnerLoad(cKey)) {
+        if (await LoadRecordPassingReadHooks(entityObject, cKey, userInfo)) {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
@@ -1815,7 +1829,8 @@ export class ResolverBase {
       !input.OldValues___ ||
       hasDeniedReadFields ||
       hasNarrowedAuditPayload ||
-      entityInfo.EnableFieldLevelSecurity
+      entityInfo.EnableFieldLevelSecurity ||
+      ReadHooksApplyTo(entityInfo.Name)
     );
   }
 
@@ -2133,6 +2148,35 @@ export class ResolverBase {
     entityObject.SetMany(clientNewValues);
   }
 
+  /**
+   * Loads `entity` by `key` through the read hooks of its entity for `user`. Returns 'refused'
+   * when the record exists but the hooks remove it for `user`: the entity is then reset to a new
+   * record, so it holds no stored value, and holds a failed result with the not-found message.
+   * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
+   */
+  protected async LoadRecordForWrite(
+    entity: BaseEntity,
+    key: CompositeKey,
+    user: UserInfo,
+    operation: 'update' | 'delete'
+  ): Promise<'loaded' | 'missing' | 'refused'> {
+    if (await LoadRecordPassingReadHooks(entity, key, user)) {
+      return 'loaded';
+    }
+    if (!entity.IsSaved) {
+      return 'missing';
+    }
+    entity.NewRecord();
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = operation;
+    result.Message = 'Record not found or access denied';
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
+    return 'refused';
+  }
+
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -2151,7 +2195,7 @@ export class ResolverBase {
     if (await this.BeforeDelete(provider, key)) {
       // fire event and proceed if it wasn't cancelled
       const entityObject = await provider.GetEntityObject(entityName, this.GetUserFromPayload(userPayload));
-      const loadSuccess = await entityObject.InnerLoad(key);
+      const loadSuccess = await LoadRecordPassingReadHooks(entityObject, key, this.GetUserFromPayload(userPayload));
       if (!loadSuccess) {
         // Use a generic message to avoid leaking whether a record exists — distinguishing
         // "not found" from "access denied" would let an attacker enumerate valid record IDs.

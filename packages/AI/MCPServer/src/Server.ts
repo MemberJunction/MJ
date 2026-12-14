@@ -13,7 +13,7 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -2930,7 +2930,7 @@ function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
  * @param addToolWithFilter - Function to register tools with filter check
  * @param entity - The entity to create the tool for
  */
-function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
+export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const paramObject = getEntityParamObject(entity, true, true, true);
 
     addToolWithFilter({
@@ -2942,15 +2942,7 @@ function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
+            const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
                 // remove the primary keys from the props so we don't try to update them
                 const newProps = { ...props };
@@ -2975,7 +2967,7 @@ function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
  * @param addToolWithFilter - Function to register tools with filter check
  * @param entity - The entity to create the tool for
  */
-function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
+export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
     addToolWithFilter({
@@ -2987,15 +2979,7 @@ function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
+            const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
                 const savedRecordJSON = await convertEntityObjectToJSON(record);
                 const success = await record.Delete();
@@ -3127,6 +3111,11 @@ function addSingleParamToObject(
     }
 }
 
+/** The primary key of `entity` from the key values in a tool's input. */
+function primaryKeyOf(entity: EntityInfo, props: Record<string, unknown>): CompositeKey {
+    return new CompositeKey(entity.PrimaryKeys.map((pk) => ({ FieldName: pk.Name, Value: props[pk.Name] })));
+}
+
 /**
  * Builds a Zod parameter object containing only the primary key fields for an entity.
  * Used for Get and Delete operations that only need to identify the record.
@@ -3148,7 +3137,7 @@ function getEntityPrimaryKeyParamsObject(entity: EntityInfo): Record<string, z.Z
  * @param addToolWithFilter - Function to register tools with filter check
  * @param entity - The entity to create the tool for
  */
-function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
+export function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
 
     addToolWithFilter({
@@ -3160,13 +3149,11 @@ function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): voi
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
-            await record.InnerLoad(new CompositeKey(
-                entity.PrimaryKeys.map((pk) => ({
-                    FieldName: pk.Name,
-                    Value: props[pk.Name]
-                }))
-            ));
-            return await convertEntityObjectToJSON(record);
+            if (await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser)) {
+                return await convertEntityObjectToJSON(record);
+            }
+            // A record that is not found or that the read hooks remove: an unloaded record, so no value is returned.
+            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser));
         }
     });
 }

@@ -28,6 +28,9 @@ vi.mock('../generic/ResolverBase.js', () => ({
         protected GetScopePathForOperation(): string {
             return 'entity:update';
         }
+        protected async LoadRecordForWrite(): Promise<'loaded'> {
+            return 'loaded';
+        }
     },
 }));
 
