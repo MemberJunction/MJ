@@ -6598,6 +6598,56 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** A subclass can supply its own scheduling or key rules. Preserve its per-probe hooks. */
+    private static canIndexBatchedViews(provider: GenericDatabaseProvider): boolean {
+        const standard = GenericDatabaseProvider.prototype;
+        return provider.hasInFlightSingleFlightView === standard.hasInFlightSingleFlightView
+            && provider.canCoalesceRunViewInFlight === standard.canCoalesceRunViewInFlight
+            && provider.buildSingleFlightRunViewKey === standard.buildSingleFlightRunViewKey
+            && provider.runBatchedView === standard.runBatchedView
+            && provider.InternalRunView === standard.InternalRunView
+            && provider.RunViewCore === standard.RunViewCore;
+    }
+
+    /** Keep only a batch-local index of misses. A key used to decide whether
+     * to schedule a join must never substitute for the live execution key. */
+    private indexQueuedViews(
+        params: RunViewParams[], contextUser: UserInfo | undefined,
+        fromIndex: number, started: readonly boolean[], join: (index: number) => void,
+    ): Map<string, number[]> {
+        const pending = new Map<string, number[]>();
+        for (let i = fromIndex; i < params.length; i++) {
+            if (started[i] || !this.canCoalesceRunViewInFlight(params[i])) continue;
+            const key = this.buildSingleFlightRunViewKey(params[i], contextUser);
+            if (!key) continue;
+            if (GenericDatabaseProvider._inFlightRunViews.has(key)) {
+                join(i);
+            } else {
+                const group = pending.get(key);
+                if (group) group.push(i);
+                else pending.set(key, [i]);
+            }
+        }
+        return pending;
+    }
+
+    /** Scan the smaller set. When several groups match, launch the joiners in input order. */
+    private static activeBatchCandidates(pending: Map<string, number[]>): number[] {
+        const active = GenericDatabaseProvider._inFlightRunViews;
+        const keys = active.size <= pending.size ? active.keys() : pending.keys();
+        const matches: number[] = [];
+        for (const key of keys) {
+            const group = pending.get(key);
+            if (group && active.has(key)) {
+                pending.delete(key);
+                for (const index of group) {
+                    matches.push(index);
+                }
+            }
+        }
+        return matches.sort((a, b) => a - b);
+    }
+
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
         if (IsCoalescibleCountBatch(params)) {
             return this.RunCoalescedCountBatch<T>(params, contextUser);
@@ -6616,19 +6666,49 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const joinerPromises: Promise<void>[] = [];
         let cursor = 0;
 
+        const join = (index: number): void => {
+            started[index] = true;
+            const joined = this.runBatchedView<T>(params[index], contextUser).then(res => {
+                results[index] = res;
+            });
+            // A worker failure can exit before Promise.all observes the joiners.
+            // Observe now, retaining the original promise to propagate failures.
+            void joined.catch(() => {});
+            joinerPromises.push(joined);
+        };
+
+        let pending: Map<string, number[]> | undefined;
         const attachInFlightDuplicates = (fromIndex: number): void => {
             if (typeof this.hasInFlightSingleFlightView !== 'function') {
                 return;
             }
-            for (let j = fromIndex; j < params.length; j++) {
+            if (!GenericDatabaseProvider.canIndexBatchedViews(this)) {
+                pending = undefined;
+                for (let j = fromIndex; j < params.length; j++) {
+                    if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
+                        join(j);
+                    }
+                }
+                return;
+            }
+
+            // A provider transaction may end between worker turns. Ineligible
+            // reads must not leave an empty index behind for the next turn.
+            if (this.IsCallerInAmbientTransaction() || this.CurrentTransactionDepth > 0 || this.HasPhysicalTransaction) {
+                pending = undefined;
+                return;
+            }
+
+            // The first scan already builds each queued key. Keep misses as hints for later
+            // turns. Never dispatch on a saved key alone. If a queued view changes, it can
+            // miss an early join but still runs through the bounded worker with its live inputs.
+            if (!pending) {
+                pending = this.indexQueuedViews(params, contextUser, fromIndex, started, join);
+                return;
+            }
+            for (const j of GenericDatabaseProvider.activeBatchCandidates(pending)) {
                 if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
-                    started[j] = true;
-                    const joinIdx = j;
-                    joinerPromises.push(
-                        this.runBatchedView<T>(params[joinIdx], contextUser).then((res) => {
-                            results[joinIdx] = res;
-                        }),
-                    );
+                    join(j);
                 }
             }
         };
