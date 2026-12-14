@@ -3707,16 +3707,27 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return out;
         }
 
+        // A pending write may finish while storage is returning an older
+        // snapshot. Exclude it up front, then check for newly pending writes
+        // on receipt. Preseed the output to preserve first-request order.
+        const eligible: string[] = [];
+        for (const fp of fingerprints) {
+            if (out.has(fp)) continue;
+            out.set(fp, null);
+            if (this.isPendingInBatch(fp)) this._stats.misses++;
+            else eligible.push(fp);
+        }
+        if (!eligible.length) return out;
         try {
-            const raw = await this._storageProvider.GetItems<CachedRunViewData>(fingerprints, CacheCategory.RunViewCache);
-            for (const [fp, parsed] of raw) {
-                out.set(fp, this.isPendingInBatch(fp) ? null : this.materializeCachedRunViewResult(fp, parsed, 'serve'));
+            const raw = await this._storageProvider.GetItems<CachedRunViewData>(eligible, CacheCategory.RunViewCache);
+            for (const fp of eligible) {
+                if (this.isPendingInBatch(fp)) this._stats.misses++;
+                else out.set(fp, this.materializeCachedRunViewResult(fp, raw.get(fp), 'serve'));
             }
             return out;
         } catch (e) {
             LogError(`LocalCacheManager.GetRunViewResults failed: ${e}`);
-            // Defensive: count every requested key as a miss and return null entries.
-            for (const fp of new Set(fingerprints)) {
+            for (const fp of eligible) {
                 this._stats.misses++;
                 out.set(fp, null);
             }
