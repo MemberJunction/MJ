@@ -3458,8 +3458,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               playbookId: playbook.Id,
               stepId: step.StepId,
             },
-            'user'
+            'user',
+            undefined,
+            () => !isExecutionValid()
           );
+          if (!isExecutionValid() || verbRes.ErrorCode === 'operation_superseded') {
+            return;
+          }
           receipt = verbRes.Success
             ? { Success: true }
             : { Success: false, Error: verbRes.Error ?? `Playbook step "${step.Title}" failed.` };

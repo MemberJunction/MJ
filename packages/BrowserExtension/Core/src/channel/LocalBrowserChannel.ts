@@ -755,12 +755,23 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      * 1. Channels v2 exposure restrictions (`ReturnsChannelData`)
      * 2. Org-enforced {@link SupportPermissionLadder} deterministic mutating-verb block
      * 3. Zero-DOM, zero-pixel {@link PreActSupervisorHook} supervision
+     * 4. Optional pre-dispatch supersession check (`isSuperseded`) after async supervision
      */
     public override async ApplyVerb(
         verb: string,
         args: JSONObject,
-        actor: RealtimeChannelActor
+        actor: RealtimeChannelActor,
+        _instanceId?: string,
+        isSuperseded?: () => boolean
     ): Promise<RealtimeChannelVerbResult> {
+        if (isSuperseded?.()) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: `Verb "${verb}" was superseded or cancelled before evaluation.`,
+            };
+        }
+
         const declaredVerb = this.GetDescriptor().Verbs.find(
             (v) => v.Name.toLowerCase() === verb.trim().toLowerCase()
         );
@@ -778,6 +789,14 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         const policyDenial = await this.EvaluatePreActPolicy(verb, args, actor);
         if (policyDenial) {
             return policyDenial;
+        }
+
+        if (isSuperseded?.()) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: `Verb "${verb}" was superseded or cancelled before execution.`,
+            };
         }
 
         if (!this.adapter) {
