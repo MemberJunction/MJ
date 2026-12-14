@@ -249,6 +249,6 @@ describe('Split Tests Cross-Stack Integration Suite', () => {
     const provider = createSplitTestsWorldProvider();
     const report = await runSplitTestsSlice4Check(provider);
     assert.equal(report.passed, true);
-    assert.equal(report.assertionsPassed, 7);
+    assert.equal(report.assertionsPassed, 8);
   });
 });

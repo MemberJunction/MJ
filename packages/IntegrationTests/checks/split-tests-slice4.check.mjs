@@ -398,6 +398,19 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(ctrlSnap.ValueSum, 250);
     record('machine-event-exclusion-and-guardrail-kill-switch');
 
+    // Verify lifecycle gating on the newly Killed test: inbound valid ?mj_stg= carryover token MUST be ignored in favour of control
+    const postKillAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: emailPartition.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '51000000-0000-0000-0000-000000000099' },
+        CarryoverToken: stickyEmailAssign.CarryoverToken,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: conversionTime },
+    );
+    assert.equal(postKillAssign.VariantKey, 'control');
+    assert.equal(postKillAssign.CarryoverTokenStatus, 'IgnoredLifecycle');
+    record('post-kill-lifecycle-gates-carryover-to-control');
+
     const getResultsAction = MJGlobal.Instance.ClassFactory.CreateInstance(BaseAction, 'Split Tests: Get Results');
     assert.ok(getResultsAction);
     const resultsParams = new RunActionParams();
