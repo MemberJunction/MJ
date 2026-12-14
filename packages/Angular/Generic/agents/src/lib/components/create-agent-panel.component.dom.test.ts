@@ -2,7 +2,8 @@ import { describe, it, expect, expectTypeOf, vi, afterEach } from 'vitest';
 import { Component, Directive, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
-import type { RunViewParams, RunViewResult } from '@memberjunction/core';
+import { firstValueFrom, Subject } from 'rxjs';
+import type { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJActionEntity } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -16,7 +17,9 @@ const engine = vi.hoisted(() => ({
   AgentTypes: [{ ID: 'type-id', Name: 'Test Type' }]
 }));
 vi.mock('@memberjunction/ai-engine-base', () => ({
-  AIEngineBase: { GetProviderInstance: vi.fn(() => engine) }
+  AIEngineBase: { GetProviderInstance: vi.fn((provider: IMetadataProvider) => ({
+    ...engine, ProviderToUse: provider, ContextUser: provider.CurrentUser
+  })) }
 }));
 
 @Component({ standalone: true, selector: 'mj-accordion-panel', template: '<ng-content></ng-content>' })
@@ -244,5 +247,93 @@ describe('Create Agent prompt and action choices', () => {
     await panel.OnSelectAction(panel.FilteredActions[0]);
     expect(panel.LinkedActions).toEqual([action]);
     expect(provider.RunViews).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Create Agent provider changes', () => {
+  const priorPrompt = { ID: 'a', Name: 'Prior prompt', Description: null };
+  const currentAction = { ID: 'b', Name: 'Current action', Description: null };
+
+  it('ignores an earlier provider batch even if it completes last', async () => {
+    const prior = dataSource(result([priorPrompt]));
+    const current = dataSource(result([]), result([currentAction]));
+    const pending = new Subject<RunViewResult<Choice>[]>();
+    prior.provider.RunViews.mockReturnValueOnce(firstValueFrom(pending));
+    const fixture = render(prior.provider, true);
+    await settle(fixture);
+    expect(prior.provider.RunViews).toHaveBeenCalledOnce();
+    fixture.componentRef.setInput('Provider', current.provider);
+    await settle(fixture);
+    expect(fixture.componentInstance.AvailableActions).toEqual([currentAction]);
+    pending.next([result([priorPrompt]), result([])]);
+    await settle(fixture);
+    expect(fixture.componentInstance.AvailablePrompts).toEqual([]);
+    expect(fixture.componentInstance.AvailableActions).toEqual([currentAction]);
+    expect(prior.provider.GetEntityObject).not.toHaveBeenCalled();
+    expect(current.provider.GetEntityObject).toHaveBeenCalledOnce();
+  });
+
+  it('does not let an obsolete engine denial interrupt the new provider', async () => {
+    const pending = new Subject<void>();
+    engine.Config.mockReturnValueOnce(firstValueFrom(pending));
+    const prior = dataSource();
+    const current = dataSource(result([]), result([currentAction]));
+    const fixture = render(prior.provider, true);
+    fixture.componentRef.setInput('Provider', current.provider);
+    await settle(fixture);
+    pending.error(new Error('Previous provider denied read access'));
+    await settle(fixture);
+    expect(fixture.componentInstance.AvailableActions).toEqual([currentAction]);
+    expect(fixture.componentInstance.ErrorMessage).toBeNull();
+    expect(prior.provider.RunViews).not.toHaveBeenCalled();
+  });
+
+  it('discards pending links and submits only the new provider’s agent and action', async () => {
+    const prior = dataSource(result([priorPrompt]), result([currentAction]));
+    const current = dataSource(result([]), result([currentAction]));
+    const fixture = render(prior.provider, true);
+    await settle(fixture);
+    const panel = fixture.componentInstance;
+    const created = Capture(panel.Created);
+    await panel.OnSelectAction(panel.AvailableActions[0]);
+    const pending = new Subject<typeof prior.promptLink>();
+    prior.provider.GetEntityObject.mockReturnValueOnce(firstValueFrom(pending));
+    const selecting = panel.OnSelectPrompt(panel.AvailablePrompts[0]);
+    fixture.componentRef.setInput('Provider', current.provider);
+    await settle(fixture);
+    pending.next(prior.promptLink);
+    await selecting;
+    expect(prior.promptLink.NewRecord).not.toHaveBeenCalled();
+    expect(panel.LinkedActions).toEqual([]);
+    expect(panel.LinkedPrompts).toEqual([]);
+    await panel.OnSelectAction(panel.AvailableActions[0]);
+    panel.Form.patchValue({ name: 'New agent' });
+    panel.OnSubmit();
+    expect(created[0].Agent).toBe(current.agent);
+    expect(created[0].AgentPrompts).toBeUndefined();
+    expect(created[0].AgentActions?.[0]).toBe(current.actionLink);
+  });
+
+  it('keeps a new denial in force when the old provider returns an agent late', async () => {
+    const prior = dataSource(result([priorPrompt]));
+    const current = dataSource();
+    const pending = new Subject<typeof prior.agent>();
+    prior.provider.GetEntityObject.mockReturnValueOnce(firstValueFrom(pending));
+    const fixture = render(prior.provider, true);
+    await settle(fixture);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      engine.Config.mockRejectedValueOnce(new Error('Read denied'));
+      fixture.componentRef.setInput('Provider', current.provider);
+      await settle(fixture);
+      pending.next(prior.agent);
+      await settle(fixture);
+      expect(fixture.componentInstance.ErrorMessage).toContain('Failed to load');
+      expect(fixture.componentInstance.AvailablePrompts).toEqual([]);
+      expect(prior.agent.NewRecord).not.toHaveBeenCalled();
+      expect(current.provider.RunViews).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
   });
 });

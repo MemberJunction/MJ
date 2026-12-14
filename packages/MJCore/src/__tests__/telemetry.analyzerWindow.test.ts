@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WarningManager } from '@memberjunction/global';
+import { BaseEngineRegistry } from '../generic/baseEngineRegistry';
 import { TelemetryManager, type TelemetryAnalyzerContext, type TelemetryRunViewParams } from '../generic/telemetryManager';
 
 describe('TelemetryManager advisory analysis', () => {
@@ -27,6 +29,73 @@ describe('TelemetryManager advisory analysis', () => {
         const id = tm.StartEvent('RunView', operation, { EntityName: entity, ExtraFilter: filter, Exempt: exempt });
         tm.EndEvent(id, { cacheHit: true, resultCount: 100 });
     }
+
+    describe('engine overlap', () => {
+        const registry = BaseEngineRegistry.Instance;
+        const overlaps = () => tm.GetInsights().filter(insight => insight.analyzerName === 'EngineOverlapAnalyzer');
+
+        beforeEach(() => {
+            registry.ClearEntityLoadTracking();
+            registry.RecordEntityLoad('UsersEngine', entity);
+            registry.RecordEntityLoad('RolesEngine', 'MJ: Roles');
+        });
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            registry.ClearEntityLoadTracking();
+        });
+
+        it('looks up only the exact requested name, preserves load order and observes a subsequent clear', () => {
+            vi.spyOn(WarningManager.Instance, 'RecordRedundantLoadWarning').mockReturnValue(false);
+            registry.RecordEntityLoad('DirectoryEngine', entity);
+            const fullMap = vi.spyOn(registry, 'GetEntityLoadTrackingMap');
+            const byName = vi.spyOn(registry, 'GetEnginesLoadingEntity');
+
+            tm.RecordEvent('RunView', operation, { EntityName: 'mj: users' }, 0);
+            tm.RecordEvent('RunView', operation, { EntityName: 'MJ: Users ' }, 0);
+            tm.RecordEvent('RunView', operation, { EntityName: entity, _fromEngine: true }, 0);
+            tm.RecordEvent('RunView', 'ProviderBase.RunViews', { BatchSize: 1, Entities: [entity] }, 0);
+            read('a');
+            expect(byName.mock.calls).toEqual([['mj: users'], ['MJ: Users '], [entity]]);
+            expect(overlaps()).toHaveLength(1);
+            expect(overlaps()[0].message).toContain('UsersEngine, DirectoryEngine');
+            expect(overlaps()[0].suggestion).toContain('UsersEngine');
+
+            tm.ClearInsights();
+            registry.ClearEntityLoadTracking();
+            read('b');
+            expect(overlaps()).toEqual([]);
+            expect(fullMap).not.toHaveBeenCalled();
+        });
+
+        it('uses the full map from an older registry and tolerates a missing registry', () => {
+            vi.stubGlobal('__MJ_ENGINE_REGISTRY__', { GetEntityLoadTracking: () => registry.GetEntityLoadTrackingMap() });
+            read('old');
+            expect(overlaps()[0].message).toContain('UsersEngine');
+            tm.ClearInsights();
+            vi.stubGlobal('__MJ_ENGINE_REGISTRY__', undefined);
+            read('absent');
+            expect(overlaps()).toEqual([]);
+        });
+
+        it('keeps the complete, independently mutable tracking snapshot available to plugins', () => {
+            const snapshots: Map<string, string[]>[] = [];
+            tm.RegisterAnalyzer({
+                name: plugin,
+                category: 'test',
+                analyze: (_event, context) => {
+                    snapshots.push(context.getEngineLoadedEntities());
+                    return null;
+                },
+            });
+            read('a');
+            snapshots[0].get(entity)?.push('LocalEdit');
+            snapshots[0].delete('MJ: Roles');
+            read('b');
+            expect(snapshots[1]).toEqual(new Map([[entity, ['UsersEngine']], ['MJ: Roles', ['RolesEngine']]]));
+            expect(overlaps()).toHaveLength(1);
+        });
+    });
 
     function replay(useEagerContext: boolean) {
         tm.Reset();

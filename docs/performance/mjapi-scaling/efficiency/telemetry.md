@@ -10,7 +10,7 @@ For a repeated 100-row cache hit, the median paired reduction in CPU spent recor
 
 A bounded index of per-entity fingerprint counts was faster in an exploratory run. It could miss a real finding when a caller edited a previously recorded event's parameters. The chosen implementation reads the existing 1,000-completion window directly. It keeps no index between events. Exempt entries still occupy slots. Plugins receive the original eager snapshot, which also provides a reference implementation for comparison. Telemetry settings, redaction, listeners and reset behavior are unchanged.
 
-## Measurements
+## Event history measurements
 
 Apple M5 Max, macOS arm64, Node 24.14.0. Each cell in the middle columns is the median process CPU time in microseconds for one `StartEvent` and `EndEvent` pair. Each percentage is the median of seven paired percentage reductions, with process order reversed on alternate rounds. The two statistics need not give the same ratio. Each process warmed up for 12,000 events and timed 20,000 more with the default 10,000-event history full.
 
@@ -23,75 +23,126 @@ Apple M5 Max, macOS arm64, Node 24.14.0. Each cell in the middle columns is the 
 
 The control varied in both directions. Neither version runs the analysis code when analysis is disabled. The mixed trace repeatedly qualifies for both suggestions, so the early suppression check avoids more work there. These short, high-repetition traces favor suppression. A workload with infrequent calls, fresh entities or a custom analyzer may benefit less.
 
+## Engine registry measurements
+
+The first comparison used no registered engine loads. A separate comparison held the history optimization constant and populated [BaseEngineRegistry](../../../../packages/MJCore/src/generic/baseEngineRegistry.ts) with one engine per synthetic entity. Previously, each eligible single view requested a copy of the entire registry and then selected a single entry. The built-in overlap analyzer now asks for that entry directly. It preserves case-sensitive matching and engine order. Plugins and older registry bridges retain the full-map path.
+
+The same repeated single-view test ran in seven alternating pairs for each fixture. A match means the registry contained the queried entity, `MJ: Users`. All 21 pairs favored the targeted lookup. The selected registry sizes illustrate how cost changes with size. They are synthetic fixtures. The percentages from these two experiments cannot be added.
+
+| Tracked entities | Full map, µs | One lookup, µs | Paired reduction | Range | Insights per process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50, match | 25.09 | 22.29 | 10.1% | 5.3–15.3% | 3 |
+| 300, match | 35.66 | 21.99 | 36.8% | 33.3–40.4% | 3 |
+| 300, no match | 33.77 | 21.40 | 37.1% | 32.0–38.4% | 2 |
+
 ## Verify
 
-Run the [window regression tests](../../../../packages/MJCore/src/__tests__/telemetry.analyzerWindow.test.ts) with `cd packages/MJCore && pnpm exec vitest run src/__tests__/telemetry src/__tests__/providerBase.batchTelemetry`. They compare complete ordered findings, events, lifecycle notifications and patterns with the eager path, including trim, expiry, re-enabling, mutations and redaction.
+Run the [window regression tests](../../../../packages/MJCore/src/__tests__/telemetry.analyzerWindow.test.ts) with `cd packages/MJCore && pnpm exec vitest run src/__tests__/telemetry src/__tests__/providerBase.batchTelemetry src/__tests__/baseEngineRegistry`. They compare complete ordered findings, events, lifecycle notifications and patterns with the eager path, including trim, expiry, re-enabling, mutations and redaction.
 
-For the CPU comparison use a checkout with MJCore and its dependencies built. Run this Bash block from the repository root on Node 24. It loads the baseline and candidate TypeScript in separate processes with the same dependencies. The Node loader replaces only the telemetry module in memory. Suppression windows should outlast each process's workload. The assertions flag an unexpected insight count or retained event count.
+For the CPU comparison use a checkout with MJCore and its dependencies built. Run this Bash block from the repository root on Node 24. It loads the baseline and candidate TypeScript in separate processes with the same dependencies. The Node loader selects the telemetry and engine registry modules in memory. The two historical commits in the script must be available to Git. Suppression windows should outlast each process's workload. The assertions flag an unexpected insight count or retained event count.
 
 ```bash
 set -eu
 scratch=$(mktemp -d)
-source_file=packages/MJCore/src/generic/telemetryManager.ts
-git show "291006cbcc9d3008a1091685272f95241a7a40c2:$source_file" > "$scratch/before.ts"
 cat > "$scratch/run.mjs" <<'JS'
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { createRequire, registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
-const [file, mode] = process.argv.slice(2)
+// Run from the repository root with Node 24 and built MJCore dependencies.
+const [version, mode, count = '0', match = 'no'] = process.argv.slice(2)
+const revisions = {
+  original: '291006cbcc9d3008a1091685272f95241a7a40c2',
+  window: '7574a356414cf7da72f999a32c84170d0317215d',
+}
+assert(['original', 'window', 'current'].includes(version))
+assert(['single', 'mixed', 'batch', 'disabled'].includes(mode))
+const tracked = Number(count)
+const hit = match === 'yes'
+function read(name) {
+  const file = 'packages/MJCore/src/generic/' + name + '.ts'
+  return version === 'current'
+    ? readFileSync(file, 'utf8')
+    : execFileSync('git', ['show', revisions[version] + ':' + file], { encoding: 'utf8' })
+}
 const core = pathToFileURL(process.cwd() + '/packages/MJCore/dist/index.js')
 const ts = createRequire(core)('typescript')
 const compilerOptions = { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022, useDefineForClassFields: false }
-const source = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions }).outputText
+const source = ts.transpileModule(read('telemetryManager'), { compilerOptions }).outputText
+const regSource = ts.transpileModule(read('baseEngineRegistry'), { compilerOptions }).outputText
+const registryURL = new URL('generic/baseEngineRegistry.js', core).href
 registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL === registryURL && specifier.startsWith('.') && !specifier.endsWith('.js')) specifier += '.js'
+    return next(specifier, context)
+  },
   load(url, context, next) {
+    if (url === registryURL) return { format: 'module', source: regSource, shortCircuit: true }
     return url === new URL('generic/telemetryManager.js', core).href
       ? { format: 'module', source, shortCircuit: true } : next(url, context)
   }
 })
-const { TelemetryManager } = await import(core.href)
-const tm = TelemetryManager.Instance
-tm.Reset()
-tm.UpdateSettings({ enabled: true, analyzers: { enabled: mode !== 'disabled', dedupeWindowMs: 30000 } })
-console.info = () => {}
-const single = {
-  EntityName: 'MJ: Users', ViewID: undefined, ViewName: undefined, AlternateBaseView: undefined,
-  ExtraFilter: undefined, OrderBy: 'Name', ResultType: 'simple', MaxRows: 100, StartRow: 0,
-  AfterKey: undefined, CacheLocal: true, _fromEngine: undefined, Exempt: undefined, ExemptReason: undefined
-}
-const mixed = Array.from({ length: 16 }, (_, i) => ({
-  ...single, ExtraFilter: 'Status=' + i % 4, EntityName: i < 4 ? 'MJ: Users' : 'MJ: AI Prompts'
-}))
-const batch = { BatchSize: 1, Entities: ['MJ: Users'], OrderBys: ['Name'], StartRows: [0], Filters: [undefined] }
-function simulate(count) {
-  for (let i = 0; i < count; i++) {
-    const client = mode === 'batch'
-    const params = client ? batch : mode === 'mixed' ? mixed[i % 16] : single
-    const id = tm.StartEvent('RunView', client ? 'ProviderBase.RunViews' : 'ProviderBase.RunView', params, 'fixture')
-    tm.EndEvent(id, { cacheHit: true, cacheStatus: 'hit', resultCount: 100 })
+const { TelemetryManager, BaseEngineRegistry } = await import(core.href)
+if (tracked) {
+  const registry = BaseEngineRegistry.Instance
+  registry.ClearEntityLoadTracking()
+  for (let i = 0; i < tracked; i++) {
+    registry.RecordEntityLoad('Engine' + i, hit && i === 0 ? 'MJ: Users' : 'MJ: Fixture ' + i)
   }
+  assert.equal(registry.GetEntityLoadTrackingMap().size, tracked)
 }
-simulate(12000)
-global.gc()
-const start = process.cpuUsage()
-simulate(20000)
-const delta = process.cpuUsage(start)
-const stats = tm.GetStats()
-assert.equal(stats.activeEvents, 0)
-assert.equal(stats.totalEvents, 10000)
-assert.equal(stats.totalInsights, { single: 2, mixed: 5, batch: 1, disabled: 0 }[mode])
-tm.Reset()
-assert.equal(tm.GetStats().totalEvents, 0)
-console.log(file, mode, (delta.user + delta.system) / 20000)
+const tm = TelemetryManager.Instance
+measure()
+
+function measure() {
+  tm.Reset()
+  tm.UpdateSettings({ enabled: true, analyzers: { enabled: mode !== 'disabled', dedupeWindowMs: 30000 } })
+  console.info = () => {}
+  const single = {
+    EntityName: 'MJ: Users', ViewID: undefined, ViewName: undefined, AlternateBaseView: undefined,
+    ExtraFilter: undefined, OrderBy: 'Name', ResultType: 'simple', MaxRows: 100, StartRow: 0,
+    AfterKey: undefined, CacheLocal: true, _fromEngine: undefined, Exempt: undefined, ExemptReason: undefined
+  }
+  const mixed = Array.from({ length: 16 }, (_, i) => ({
+    ...single, ExtraFilter: 'Status=' + i % 4, EntityName: i < 4 ? 'MJ: Users' : 'MJ: AI Prompts'
+  }))
+  const batch = { BatchSize: 1, Entities: ['MJ: Users'], OrderBys: ['Name'], StartRows: [0], Filters: [undefined] }
+  function simulate(count) {
+    for (let i = 0; i < count; i++) {
+      const client = mode === 'batch'
+      const params = client ? batch : mode === 'mixed' ? mixed[i % 16] : single
+      const id = tm.StartEvent('RunView', client ? 'ProviderBase.RunViews' : 'ProviderBase.RunView', params, 'fixture')
+      tm.EndEvent(id, { cacheHit: true, cacheStatus: 'hit', resultCount: 100 })
+    }
+  }
+  simulate(12000)
+  global.gc()
+  const start = process.cpuUsage()
+  simulate(20000)
+  const delta = process.cpuUsage(start)
+  const stats = tm.GetStats()
+  assert.equal(stats.activeEvents, 0)
+  assert.equal(stats.totalEvents, 10000)
+  assert.equal(stats.totalInsights, { single: 2, mixed: 5, batch: 1, disabled: 0 }[mode] + (hit && mode === 'single' ? 1 : 0))
+  tm.Reset()
+  assert.equal(tm.GetStats().totalEvents, 0)
+  console.log(JSON.stringify({ version, mode, tracked, hit, cpuUs: (delta.user + delta.system) / 20000, insights: stats.totalInsights }))
+}
 JS
 for run in 1 2 3 4 5 6 7; do
-  files=("$scratch/before.ts" "$source_file")
-  if (( run % 2 == 0 )); then files=("$source_file" "$scratch/before.ts"); fi
+  window=(original window)
+  registry=(window current)
+  if (( run % 2 == 0 )); then window=(window original); registry=(current window); fi
   for mode in single mixed batch disabled; do
-    for file in "${files[@]}"; do
-      node --expose-gc "$scratch/run.mjs" "$file" "$mode"
+    for version in "${window[@]}"; do
+      node --expose-gc "$scratch/run.mjs" "$version" "$mode"
+    done
+  done
+  for fixture in '300 yes' '300 no' '50 yes'; do
+    for version in "${registry[@]}"; do
+      node --expose-gc "$scratch/run.mjs" "$version" single $fixture
     done
   done
 done

@@ -32,6 +32,7 @@
  */
 
 import { BaseSingleton, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
+import type { BaseEngineRegistry } from './baseEngineRegistry.js';
 import { Metadata } from './metadata.js';
 import { GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from './logging.js';
 
@@ -696,6 +697,14 @@ class BuiltInAnalyzerContext implements TelemetryAnalyzerContext {
     public get recentEvents(): TelemetryEvent[] {
         return this.events ??= this.snapshot();
     }
+
+    /** Older registry bridges expose only the full tracking map. Both lookups use exact names. */
+    public GetEnginesLoadingEntity(entityName: string): string[] | undefined {
+        const registry: Partial<Pick<BaseEngineRegistry, 'GetEnginesLoadingEntity'>> | undefined =
+            GetGlobalObjectStore()?.__MJ_ENGINE_REGISTRY__;
+        if (!registry) return undefined;
+        return registry.GetEnginesLoadingEntity?.(entityName) ?? this.getEngineLoadedEntities().get(entityName);
+    }
 }
 
 /**
@@ -723,8 +732,9 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
-        const loadedEntities = context.getEngineLoadedEntities();
-        const engines = loadedEntities.get(entityName);
+        const engines = context instanceof BuiltInAnalyzerContext
+            ? context.GetEnginesLoadingEntity(entityName)
+            : context.getEngineLoadedEntities().get(entityName);
 
         if (engines && engines.length > 0) {
             return {

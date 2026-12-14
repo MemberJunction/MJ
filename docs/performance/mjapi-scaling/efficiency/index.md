@@ -55,4 +55,4 @@ shasum -a 256 -c SHA256SUMS.txt
 node validate.cjs
 ```
 
-See the archive’s `README.md` for lab setup and provenance. The experiments used disposable process instrumentation and read-only fixture requests. This study changes documentation only.
+See the archive’s `README.md` for lab setup and provenance. The experiments used disposable process instrumentation and read-only fixture requests. The study above describes the documentation-only baseline from commit `291006cbcc`. Subsequent implementation results are tracked separately.

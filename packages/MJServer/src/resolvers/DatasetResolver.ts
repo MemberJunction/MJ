@@ -65,9 +65,14 @@ export abstract class DatasetResolverBase extends ResolverBase {
     user: UserInfo,
   ): DatasetItemFilterType[] | undefined {
     if (!itemFilters) return undefined;
+    // MJ_Metadata excludes several items with the exact same predicate. This
+    // screen depends on the clause, provider and principal, all fixed for the call.
+    // Keep every item for the subsequent per-entity checks and SQL scopes.
+    const checked = new Set<string>();
     itemFilters.forEach((itemFilter, index) => {
-      if (itemFilter) {
+      if (itemFilter && !checked.has(itemFilter.Filter)) {
         this.assertClientClauseUsesEntityBaseViews(itemFilter.Filter, `ItemFilters[${index}].Filter`, provider, user);
+        checked.add(itemFilter.Filter);
       }
     });
     return itemFilters.filter((itemFilter) => itemFilter != null);
