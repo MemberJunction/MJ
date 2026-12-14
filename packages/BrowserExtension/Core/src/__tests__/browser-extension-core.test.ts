@@ -950,6 +950,18 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(ack.RunPrivacyMode).toBe('EphemeralPayload');
             delete (globalThis as Record<string, unknown>)['__MJ_EXTENSION_BRAND_PROFILE__'];
         });
+
+        it('passes selector presence without selector contents to supervision', async () => {
+            const channel = new LocalBrowserChannel();
+            const seen: PreActSupervisorContext[] = [];
+            channel.SetPreActSupervisorHook((ctx) => {
+                seen.push(ctx);
+                return { Allow: false };
+            });
+            await channel.ApplyVerb('HighlightElement', { selector: 'button[data-label="Open"]' }, 'user');
+            expect(seen).toHaveLength(1);
+            expect(JSON.stringify(seen[0])).not.toContain('data-label');
+        });
     });
 
     describe('CR-4 LocalBrowserChannel MDM Exposure & Permission Ceiling Lifecycle', () => {

@@ -447,4 +447,17 @@ describe('@memberjunction/browser-extension-builder', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('requests Chromium identity for identity-based OAuth', () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        for (const target of ['chrome', 'edge'] as const) {
+            expect(builder.StampManifest({ ...profile, UseChromeIdentityRedirect: true }, target).permissions).toContain(
+                'identity'
+            );
+        }
+    });
 });
