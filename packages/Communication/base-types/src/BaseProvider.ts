@@ -41,6 +41,11 @@ export class MessageRecipient {
      * When using templates, this is the context data that is used to render the template for this recipient
      */
     public ContextData: any;
+
+    /**
+     * Optional per-recipient correlation metadata persisted on `MJ: Communication Logs`.`CorrelationData`.
+     */
+    public CorrelationData?: Record<string, unknown>;
 }
 
 
@@ -131,6 +136,11 @@ export class Message {
      * Optional CommunicationLog ID for provider webhook correlation (e.g., SendGrid customArgs).
      */
     public CorrelationLogID?: string;
+
+    /**
+     * Optional caller correlation metadata persisted as JSON on `MJ: Communication Logs`.`CorrelationData`.
+     */
+    public CorrelationData?: Record<string, unknown>;
 
     /**
      * When true, disables provider-side open/click tracking because MJ first-party tracking is active.

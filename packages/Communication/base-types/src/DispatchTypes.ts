@@ -1,4 +1,5 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { ExternalConsentBridgeDecision } from './BaseCommunicationConsentBridge';
 import type {
   MJCommunicationActivityEntity,
   MJCommunicationEndpointEntity,
@@ -137,6 +138,23 @@ export interface PrincipalRecordRef {
 }
 
 /**
+ * Structured machine-readable payload dispatched alongside (or instead of) human content
+ * when targeting an AI Agent endpoint (`MJCommunicationEndpointEntity.EndpointKind === 'Agent'`).
+ */
+export interface StructuredAgentPayload {
+  /** Optional schema URI or MIME type describing {@link Data} (for example JSON-LD / A2A schema URI). */
+  Schema?: string;
+  /** Target agent protocol hint derived from `MJ: Communication Endpoints`.`AgentProtocol`. */
+  Protocol?: MJCommunicationEndpointEntity['AgentProtocol'];
+  /** Optional semantic action/intent name for the receiving agent. */
+  Action?: string;
+  /** Structured machine-readable payload object. */
+  Data: Record<string, unknown>;
+  /** Optional correlation metadata attached to the structured agent envelope. */
+  CorrelationData?: Record<string, unknown>;
+}
+
+/**
  * The content of one message. Every field is optional so the same shape serves as the shared
  * payload and as a per-recipient override.
  */
@@ -160,6 +178,11 @@ export interface MessagePayload {
    * `List-Unsubscribe-Post` are overwritten whenever the gate requires the one-click header.
    */
   Headers?: Record<string, string>;
+  /**
+   * Optional structured payload for AI Agent endpoints (`EndpointKind = 'Agent'`). Dispatched in
+   * dual format alongside human HTML/text content (or standalone on structured agent protocols).
+   */
+  AgentPayload?: StructuredAgentPayload;
 }
 
 /**
@@ -327,9 +350,8 @@ export interface RecipientSendTarget {
    */
   PayloadOverride?: Partial<MessagePayload>;
   /**
-   * Per-recipient caller data. Carried on the type and through `comms.render` batches, but the
-   * dispatcher does not currently persist it; only `SendingEnvelope.CorrelationData` reaches the
-   * log.
+   * Per-recipient caller data. Merged on top of `SendingEnvelope.CorrelationData` (per-recipient
+   * keys take precedence) and persisted as JSON on each recipient's `MJ: Communication Logs` row.
    */
   CorrelationData?: Record<string, unknown>;
 }
@@ -613,6 +635,11 @@ export interface ComplianceAuditSnapshot {
    * preference overrode an earlier unsubscribe-all suppression.
    */
   OverrideApplied?: string;
+  /**
+   * External consent decisions returned by ClassFactory-registered `BaseCommunicationConsentBridge`
+   * subclasses evaluated during this compliance check.
+   */
+  ExternalBridgeDecisions?: ExternalConsentBridgeDecision[];
 }
 
 /** The gate's decision for one recipient. */
@@ -660,6 +687,16 @@ export interface ComplianceEvalContext {
    * global one. Absent when the principal has never chosen.
    */
   PrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
+  /**
+   * Owning human or organization principal represented by an AI Agent endpoint
+   * (`Endpoint.EndpointKind === 'Agent'`), used to inherit owner suppressions and opt-outs.
+   */
+  OwnerPrincipal?: PrincipalRecordRef;
+  /**
+   * The owning principal's preference row for an AI Agent endpoint, used to inherit opt-outs
+   * and pending double opt-in state from the owner principal.
+   */
+  OwnerPrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
   /** Attributes resolved for the principal. */
   PrincipalAttributes?: PrincipalAttributes;
   /**

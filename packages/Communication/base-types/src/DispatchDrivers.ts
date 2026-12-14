@@ -37,8 +37,8 @@ export interface PrincipalMessageContext {
    */
   SetHeader(name: string, value: string): void;
   /**
-   * Replaces the subject and/or preview text. `CorrelationData` is accepted by the type but the
-   * dispatcher does not currently apply it.
+   * Replaces the subject and/or preview text, or merges additional keys into `CorrelationData`
+   * persisted on the recipient's `MJ: Communication Logs` row.
    */
   RequestMutation(
     mutation: Partial<Pick<MessagePayload, 'Subject' | 'PreviewText'>> & {
