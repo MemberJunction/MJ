@@ -32,9 +32,8 @@ import {
     type DataSourceResult,
     type RLSEnforcementReconciliationResult,
 } from '@memberjunction/codegen-lib';
+import type { RLSEnforcementMode } from '@memberjunction/core';
 import { ReconcileFieldPermissions } from '@memberjunction/core-entities-server';
-
-export type RLSEnforcementMode = 'off' | 'sensitive' | 'all';
 
 /** What one field-security pass changed, and which entities it could not reconcile. */
 export interface FieldSecurityReconcileReport {
@@ -158,11 +157,13 @@ export async function ReconcileDerivedSecurity(cwd: string = process.cwd()): Pro
     const dataSource = await new RunCodeGenBase().SetupDataSource();
     try {
         const fieldSecurity = await ReconcileFieldSecurity(dataSource);
-        // Mode 'off' compiles nothing. Dropping live policies is `mj rls reconcile --mode off`'s
-        // job, an explicit recovery step; an app install must never do it as a side effect.
+        // Mode 'off' compiles nothing. Dropping a live policy is never this pass's job: with
+        // AllowDropPolicies the reconciler also drops the policy of any entity the config no longer
+        // enables (an override set to 'off', a lowered mode), in every mode. Like `mj codegen`, the
+        // pass refuses, warns and reports not-Ok; `mj rls reconcile` is the explicit step that drops.
         const rls = Mode === 'off'
             ? null
-            : await ReconcileRLSPolicies(dataSource, { Mode, BypassRoleName, AllowDropPolicies: true });
+            : await ReconcileRLSPolicies(dataSource, { Mode, BypassRoleName, AllowDropPolicies: false });
         const rlsOk = rls === null || (rls.Status === 'compiled' && rls.Result.Success && rls.Result.FailedApplyEntities.length === 0);
         return { FieldSecurity: fieldSecurity, RLSMode: Mode, RLS: rls, Ok: fieldSecurity.Failures.length === 0 && rlsOk };
     } finally {

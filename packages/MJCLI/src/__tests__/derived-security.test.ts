@@ -96,7 +96,7 @@ describe('ReconcileDerivedSecurity', () => {
     expect(report.Ok).toBe(false);
   });
 
-  it('compiles native RLS in the configured mode, with policy drops allowed as `mj rls reconcile` does', async () => {
+  it('compiles native RLS in the configured mode, and never lets the compile drop a live policy', async () => {
     mockConfigInfo.rlsEnforcement = { mode: 'all', bypassRoleName: 'custom_bypass' };
 
     const report = await ReconcileDerivedSecurity('/repo');
@@ -106,7 +106,9 @@ describe('ReconcileDerivedSecurity', () => {
     });
     const [, , config, , , options] = mockReconcileRLSEnforcement.mock.calls[0];
     expect(config).toMatchObject({ mode: 'all', bypassRoleName: 'custom_bypass', classifyFilters: true });
-    expect(options).toEqual({ AllowDropPolicies: true });
+    // An entity the config no longer enables keeps its live policy; the reconciler warns and the
+    // operator drops it with an explicit `mj rls reconcile`, as `mj codegen` requires (#7630 review).
+    expect(options).toEqual({ AllowDropPolicies: false });
     expect(report.RLS).toMatchObject({ Status: 'compiled' });
   });
 
