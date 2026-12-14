@@ -146,6 +146,11 @@ import { InitializeConversationDetailWritePermissionProviders } from './services
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
 import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
+import {
+  ConfigureEngagementWorkQueue,
+  ENGAGEMENT_BEACON_MOUNT_PATH,
+  MountEngagementBeaconRoute,
+} from './visitors/index.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBroadcast } from './generic/CacheInvalidationResolver.js';
@@ -1897,6 +1902,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   const oauthPublicUrl = ConfiguredPublicUrl();
   startupLog.LogIf('verbose', `[OAuth] publicUrl: ${oauthPublicUrl}`);
   const coreAuthenticatedRouters = MountPublicCoreRoutes(app, oauthPublicUrl, startupLog);
+  const engagementBeaconMountPath = MountEngagementBeaconRoute(app, {
+    ResolveProvider: () => Metadata.Provider, // global-provider-ok: server startup binds core engagement beacon route to the server provider
+    ResolveContextUser: () => getSystemUser(),
+  });
+  startupLog.LogIf('verbose', `[Visitors] Public engagement beacon registered at ${engagementBeaconMountPath}/events and ${engagementBeaconMountPath}/beacon`);
 
   // ─── Server extensions loader & shared service registry ───────────────────
   const extensionLoader = new ServerExtensionLoader();
@@ -2010,7 +2020,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (corsOwnedExtensionRoots.length > 0) {
     LogStatus(`Global CORS skips extension-owned roots: ${corsOwnedExtensionRoots.join(', ')}`);
   }
-  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts')]));
+  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)]));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
   // Slack uses HMAC signature verification, Teams uses Bot Framework JWT validation.
@@ -2437,6 +2447,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // Not awaited: a slow engine load must not delay readiness, and a failure never stops the API.
   // Configure Communications tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
+  ConfigureEngagementWorkQueue(Boolean(configInfo.workQueue?.enabled));
 
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
@@ -3199,3 +3210,4 @@ export {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 };
+export * from './visitors/index.js';

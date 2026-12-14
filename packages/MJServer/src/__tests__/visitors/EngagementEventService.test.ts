@@ -1,0 +1,508 @@
+import crypto from 'node:crypto';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import {
+    EntityInfo,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type RunViewParams,
+    type RunViewResult,
+    type UserInfo,
+} from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import { BaseWorkHandler } from '@memberjunction/work-queue-engine';
+import type { WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
+import { BotEventClassifier, ClassifyEngagementEvent } from '../../visitors/BotEventClassifier.js';
+import { CoreVisitorService, HashVisitorKey } from '../../visitors/CoreVisitorService.js';
+import {
+    BuildRetroactiveAttributionSQL,
+    ENGAGEMENT_INGEST_HANDLER_KEY,
+    EngagementEventService,
+    EngagementIngestWorkHandler,
+    ExtractReferrerHost,
+    SanitizePageURL,
+    type EngagementIngestWorkPayload,
+} from '../../visitors/EngagementEventService.js';
+
+interface MemoryRow {
+    ID: string;
+    [key: string]: unknown;
+}
+
+class MemoryEntityProxy {
+    public LatestResult: { CompleteMessage: string } = { CompleteMessage: '' };
+
+    public constructor(
+        private readonly entityName: string,
+        private readonly tables: Map<string, MemoryRow[]>,
+        private readonly state: MemoryRow,
+        private readonly failEntityName?: string,
+    ) {}
+
+    public NewRecord(): void {
+        if (!this.state.ID) {
+            this.state.ID = crypto.randomUUID();
+        }
+    }
+
+    public async Save(): Promise<boolean> {
+        if (this.failEntityName === this.entityName) {
+            this.LatestResult = { CompleteMessage: `Simulated persistence error for ${this.entityName}` };
+            return false;
+        }
+        const rows = this.tables.get(this.entityName) ?? [];
+        if (!this.state.ID) {
+            this.state.ID = crypto.randomUUID();
+        }
+        const idx = rows.findIndex((r) => r.ID.toLowerCase() === this.state.ID.toLowerCase());
+        if (idx >= 0) {
+            rows[idx] = { ...this.state };
+        } else {
+            rows.push({ ...this.state });
+        }
+        this.tables.set(this.entityName, rows);
+        return true;
+    }
+
+    public CreateProxy(): Record<string, unknown> {
+        return new Proxy(this as unknown as Record<string, unknown>, {
+            get: (target, prop: string) => {
+                if (prop in target) {
+                    const val = target[prop];
+                    return typeof val === 'function' ? val.bind(target) : val;
+                }
+                if (prop.endsWith('Object')) {
+                    const base = prop.slice(0, -6);
+                    const raw = this.state[base];
+                    return typeof raw === 'string' && raw.trim() ? JSON.parse(raw) : raw ?? null;
+                }
+                return this.state[prop] ?? null;
+            },
+            set: (target, prop: string, value: unknown) => {
+                if (prop in target) {
+                    target[prop] = value;
+                    return true;
+                }
+                this.state[prop] = value;
+                return true;
+            },
+        });
+    }
+}
+
+function evaluateClause(row: MemoryRow, clause: string): boolean {
+    const trimmed = clause.trim();
+    if (!trimmed) {
+        return true;
+    }
+    if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+        const inner = trimmed.slice(1, -1).trim();
+        const orSplit = inner.split(/\s+OR\s+/i);
+        if (orSplit.length > 1) {
+            return orSplit.some((branch) => evaluateFilter(row, branch));
+        }
+        return evaluateFilter(row, inner);
+    }
+    const isNullMatch = trimmed.match(/^([A-Za-z0-9_]+)\s+IS\s+NULL$/i);
+    if (isNullMatch) {
+        return row[isNullMatch[1]] == null;
+    }
+    const inMatch = trimmed.match(/^([A-Za-z0-9_]+)\s+IN\s*\(([^)]+)\)$/i);
+    if (inMatch) {
+        const vals = inMatch[2]
+            .split(',')
+            .map((v) => v.trim().replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase());
+        return vals.includes(String(row[inMatch[1]] ?? '').toLowerCase());
+    }
+    const eqStr = trimmed.match(/^([A-Za-z0-9_]+)\s*=\s*'((?:''|[^'])*)'$/i);
+    if (eqStr) {
+        return String(row[eqStr[1]] ?? '').toLowerCase() === eqStr[2].replace(/''/g, "'").toLowerCase();
+    }
+    const eqNum = trimmed.match(/^([A-Za-z0-9_]+)\s*=\s*(\d+)$/i);
+    if (eqNum) {
+        const raw = row[eqNum[1]];
+        const actual = typeof raw === 'boolean' ? (raw ? 1 : 0) : Number(raw ?? 0);
+        return actual === Number(eqNum[2]);
+    }
+    return true;
+}
+
+function evaluateFilter(row: MemoryRow, filter: string | undefined): boolean {
+    if (!filter || !filter.trim()) {
+        return true;
+    }
+    // Split top-level AND clauses while keeping parenthesized expressions intact
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    const upper = filter.toUpperCase();
+    for (let i = 0; i < filter.length; i++) {
+        if (filter[i] === '(') depth++;
+        else if (filter[i] === ')') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && upper.slice(i, i + 5) === ' AND ') {
+            parts.push(filter.slice(start, i));
+            i += 4;
+            start = i + 1;
+        }
+    }
+    parts.push(filter.slice(start));
+    return parts.every((p) => evaluateClause(row, p));
+}
+
+function createEventTestHarness(failEntityName?: string): {
+    Provider: IMetadataProvider & IRunViewProvider;
+    Tables: Map<string, MemoryRow[]>;
+    User: UserInfo;
+} {
+    const tables = new Map<string, MemoryRow[]>([
+        ['MJ: Visitors', []],
+        ['MJ: Engagement Events', []],
+        ['MJ: Jurisdictions', [
+            { ID: '10000000-0000-0000-0000-000000000001', Code: 'DE', Name: 'Germany', Type: 'Country', Status: 'Active' },
+            { ID: '10000000-0000-0000-0000-000000000002', Code: 'US', Name: 'United States', Type: 'Country', Status: 'Active' },
+        ]],
+    ]);
+
+    const entities: EntityInfo[] = [
+        new EntityInfo({ ID: '30000000-0000-0000-0000-000000000001', Name: 'MJ: Visitors', EntityFields: [] }),
+        new EntityInfo({ ID: '30000000-0000-0000-0000-000000000002', Name: 'MJ: Engagement Events', EntityFields: [] }),
+    ];
+
+    const provider = {
+        Entities: entities,
+        EntityByName(name: string): EntityInfo | undefined {
+            return entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+        },
+        async GetEntityObject<T>(entityName: string): Promise<T> {
+            return new MemoryEntityProxy(entityName, tables, { ID: '' }, failEntityName).CreateProxy() as T;
+        },
+        async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+            const rows = (tables.get(params.EntityName) ?? []).filter((r) => evaluateFilter(r, params.ExtraFilter));
+            const sliced = params.MaxRows ? rows.slice(0, params.MaxRows) : rows;
+            const results =
+                params.ResultType === 'entity_object'
+                    ? sliced.map((r) => new MemoryEntityProxy(params.EntityName, tables, { ...r }, failEntityName).CreateProxy() as T)
+                    : sliced.map((r) => ({ ...r }) as T);
+            return {
+                Success: true,
+                Results: results,
+                UserViewRunID: '',
+                RowCount: results.length,
+                TotalRowCount: results.length,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        },
+        async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
+            return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
+        },
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
+    return { Provider: provider, Tables: tables, User: user };
+}
+
+describe('BotEventClassifier — bots, link scanners, headless crawlers, and human browsers', () => {
+    it('classifies real human browsers with IsMachineEvent = false', () => {
+        const humanAgents = [
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+        ];
+        for (const ua of humanAgents) {
+            const res = BotEventClassifier.Classify({ UserAgent: ua });
+            expect(res.IsMachineEvent).toBe(false);
+            expect(res.Category).toBe('Human');
+        }
+    });
+
+    it('flags crawlers, email link scanners, headless browsers, HTTP libraries, prefetch headers, and missing UA with IsMachineEvent = true', () => {
+        expect(ClassifyEngagementEvent({ UserAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'Crawler',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Mozilla/5.0 AppleWebKit/537.36 (compatible; GPTBot/1.2)' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'Crawler',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Barracuda Sentinel Link Scanner' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'LinkScanner',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'LinkScanner',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Mozilla/5.0 HeadlessChrome/131.0.0.0 Safari/537.36' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'HeadlessBrowser',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'curl/8.7.1' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'HttpClient',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Mozilla/5.0 Chrome/131.0', IsWebDriver: true })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'HeadlessBrowser',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: 'Mozilla/5.0 Chrome/131.0', PurposeHeader: 'prefetch' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'Prefetch',
+        });
+        expect(ClassifyEngagementEvent({ UserAgent: '' })).toMatchObject({
+            IsMachineEvent: true,
+            Category: 'MissingUserAgent',
+        });
+    });
+});
+
+describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
+    beforeEach(() => {
+        EngagementEventService.Instance.ResetBufferForTesting();
+    });
+
+    it('registers EngagementIngestWorkHandler under engagement.ingest in ClassFactory', () => {
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseWorkHandler, ENGAGEMENT_INGEST_HANDLER_KEY);
+        expect(reg).toBeDefined();
+        expect(reg?.SubClass).toBe(EngagementIngestWorkHandler);
+    });
+
+    it('buffers high-throughput events, hashes mj_vid before queueing, classifies bots, and flushes via engagement.ingest publisher', async () => {
+        const publishedBatches: EngagementIngestWorkPayload[] = [];
+        EngagementEventService.Instance.Configure({
+            FlushIntervalMs: 60_000,
+            MaxBatchSize: 2,
+            MaxBufferedEvents: 100,
+            PublishBatch: async (payload) => {
+                publishedBatches.push(payload);
+            },
+        });
+
+        const rawKey = 'raw_cookie_never_in_queue_secret';
+        const batchRes = EngagementEventService.Instance.EnqueueBatch([
+            {
+                EventType: 'Page View',
+                Channel: 'Web',
+                RawVisitorKey: rawKey,
+                PageURL: 'https://user:pass@example.com/pricing?utm_source=google#secret-frag',
+                ReferrerHost: 'https://www.google.com/search?q=mj',
+                UTMSource: 'google',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36' },
+            },
+            {
+                EventType: 'Page CTA',
+                Channel: 'Web',
+                RawVisitorKey: rawKey,
+                PageURL: 'https://example.com/pricing',
+                BotSignals: { UserAgent: 'Proofpoint URL Defense' },
+            },
+            {
+                EventType: 'Form Start',
+                Channel: 'Web',
+                RawVisitorKey: rawKey,
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36' },
+            },
+        ]);
+
+        expect(batchRes.AcceptedCount).toBe(3);
+        expect(batchRes.RejectedCount).toBe(0);
+        expect(batchRes.MachineEventCount).toBe(1);
+
+        await EngagementEventService.Instance.Flush();
+
+        expect(publishedBatches.length).toBeGreaterThanOrEqual(2);
+        const allQueuedEvents = publishedBatches.flatMap((b) => b.Events);
+        expect(allQueuedEvents).toHaveLength(3);
+
+        // Raw cookie secret MUST NOT appear anywhere in WorkQueue payloads
+        expect(JSON.stringify(publishedBatches)).not.toContain(rawKey);
+        expect(allQueuedEvents[0].VisitorKeyHash).toBe(HashVisitorKey(rawKey));
+        expect(allQueuedEvents[0].IsMachineEvent).toBe(false);
+        expect(allQueuedEvents[0].PageURL).toBe('https://example.com/pricing?utm_source=google');
+        expect(allQueuedEvents[0].ReferrerHost).toBe('www.google.com');
+        expect(allQueuedEvents[1].IsMachineEvent).toBe(true);
+
+        expect(SanitizePageURL('javascript:alert(1)')).toBeNull();
+        expect(ExtractReferrerHost('https://News.YCombinator.com/item?id=1')).toBe('news.ycombinator.com');
+    });
+
+    it('processes engagement.ingest WorkQueue batches, enforces consent/erasure, and attributes pre-signup events retroactively via COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)', async () => {
+        const harness = createEventTestHarness();
+        const published: EngagementIngestWorkPayload[] = [];
+        EngagementEventService.Instance.Configure({
+            FlushIntervalMs: 60_000,
+            MaxBatchSize: 10,
+            AutoCreateVisitors: true,
+            PublishBatch: async (payload) => {
+                published.push(payload);
+            },
+        });
+
+        const rawKey = 'pre-signup-visitor-cookie';
+        EngagementEventService.Instance.EnqueueBatch([
+            {
+                EventType: 'Page View',
+                Channel: 'Web',
+                RawVisitorKey: rawKey,
+                PageURL: 'https://example.com/features',
+                UTMSource: 'google',
+                UTMCampaign: 'q4-launch',
+                JurisdictionCode: 'US',
+                OccurredAt: '2026-12-10T10:00:00.000Z',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0 Safari/537.36' },
+            },
+            {
+                EventType: 'Page CTA',
+                Channel: 'Web',
+                RawVisitorKey: rawKey,
+                PageURL: 'https://example.com/features',
+                JurisdictionCode: 'US',
+                OccurredAt: '2026-12-10T10:05:00.000Z',
+                BotSignals: { UserAgent: 'Googlebot/2.1' },
+            },
+            {
+                EventType: 'Page View',
+                Channel: 'Web',
+                RawVisitorKey: 'eu-no-consent-cookie',
+                JurisdictionCode: 'DE',
+                OccurredAt: '2026-12-10T10:06:00.000Z',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0 Safari/537.36' },
+            },
+        ]);
+        await EngagementEventService.Instance.Flush();
+        expect(published).toHaveLength(1);
+
+        // Execute the real EngagementIngestWorkHandler against the buffered WorkQueue payload
+        const handler = new EngagementIngestWorkHandler();
+        handler.BindExecutionContext({ ContextUser: harness.User, Provider: harness.Provider });
+        const mockContext: WorkContext = {
+            MessageID: 'msg-1',
+            DeliveryID: 'del-1',
+            SubscriptionName: 'engagement.ingest-worker',
+            Attempt: 1,
+            Signal: new AbortController().signal,
+            Log: {
+                Info: vi.fn(),
+                Warn: vi.fn(),
+                Error: vi.fn(),
+            },
+        };
+        const message: WorkMessage<EngagementIngestWorkPayload & WorkJson> = {
+            MessageID: 'msg-1',
+            TopicName: 'engagement.ingest',
+            Payload: published[0] as EngagementIngestWorkPayload & WorkJson,
+            PublishedAt: new Date(),
+        };
+
+        const outcome = await handler.Handle(message, mockContext);
+        expect(outcome.Kind).toBe('Complete');
+
+        // 2 US events persisted (1 human + 1 bot); 1 DE event without consent skipped
+        const storedEvents = harness.Tables.get('MJ: Engagement Events') ?? [];
+        expect(storedEvents).toHaveLength(2);
+        expect(storedEvents.filter((e) => e.IsMachineEvent === true)).toHaveLength(1);
+        expect(storedEvents.every((e) => e.PrincipalRecordID == null)).toBe(true);
+
+        // Now promote visitor to verified principal (simulating form signup / login)
+        const principal = {
+            EntityID: '30000000-0000-0000-0000-000000000009',
+            RecordID: '40000000-0000-0000-0000-000000000099',
+        };
+        const promoted = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { RawVisitorKey: rawKey, Principal: principal, ResolutionSource: 'Form Submit' },
+            harness.User,
+            harness.Provider,
+        );
+        expect(promoted.Success).toBe(true);
+
+        // Verify canonical retroactive SQL uses LEFT JOIN Visitor + COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)
+        const sqlText = BuildRetroactiveAttributionSQL({
+            SchemaName: '__mj',
+            PrincipalEntityID: principal.EntityID,
+            PrincipalRecordID: principal.RecordID,
+        });
+        expect(sqlText).toContain('LEFT JOIN __mj.Visitor AS v ON v.ID = e.VisitorID');
+        expect(sqlText).toContain('COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)');
+        expect(sqlText).toContain('e.IsMachineEvent = 0');
+
+        // QueryRetroactiveAttribution attributes the pre-signup human event retroactively and excludes the bot hit
+        const attributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
+            { Principal: principal, ExcludeMachineEvents: true },
+            harness.User,
+            harness.Provider,
+        );
+        expect(attributed).toHaveLength(1);
+        expect(attributed[0].EventType).toBe('Page View');
+        expect(attributed[0].EventPrincipalRecordID).toBeNull();
+        expect(attributed[0].EffectivePrincipalRecordID).toBe(principal.RecordID);
+        expect(attributed[0].AttributedRetroactively).toBe(true);
+        expect(attributed[0].IsMachineEvent).toBe(false);
+    });
+
+    it('dead-letters malformed payloads and retries transient persistence failures in EngagementIngestWorkHandler', async () => {
+        const harness = createEventTestHarness('MJ: Engagement Events');
+        const handler = new EngagementIngestWorkHandler();
+        handler.BindExecutionContext({ ContextUser: harness.User, Provider: harness.Provider });
+        const mockContext: WorkContext = {
+            MessageID: 'msg-err',
+            DeliveryID: 'del-err',
+            SubscriptionName: 'engagement.ingest-worker',
+            Attempt: 1,
+            Signal: new AbortController().signal,
+            Log: { Info: vi.fn(), Warn: vi.fn(), Error: vi.fn() },
+        };
+
+        const badOutcome = await handler.Handle(
+            {
+                MessageID: 'msg-bad',
+                TopicName: 'engagement.ingest',
+                Payload: {} as EngagementIngestWorkPayload & WorkJson,
+                PublishedAt: new Date(),
+            },
+            mockContext,
+        );
+        expect(badOutcome.Kind).toBe('DeadLetter');
+
+        const retryOutcome = await handler.Handle(
+            {
+                MessageID: 'msg-retry',
+                TopicName: 'engagement.ingest',
+                Payload: {
+                    BatchID: 'b-1',
+                    EnqueuedAt: new Date().toISOString(),
+                    Events: [
+                        {
+                            EventType: 'Page View',
+                            Channel: 'Web',
+                            VisitorID: null,
+                            VisitorKeyHash: null,
+                            PrincipalEntityID: null,
+                            PrincipalRecordID: null,
+                            SourceEntityID: null,
+                            SourceRecordID: null,
+                            SplitTestID: null,
+                            SplitTestVariantID: null,
+                            CampaignCode: null,
+                            UTMSource: null,
+                            UTMMedium: null,
+                            UTMCampaign: null,
+                            UTMTerm: null,
+                            UTMContent: null,
+                            ClickID: null,
+                            ReferrerHost: null,
+                            PageURL: 'https://example.com',
+                            SessionID: null,
+                            IsMachineEvent: false,
+                            Properties: null,
+                            OccurredAt: new Date().toISOString(),
+                            JurisdictionCode: 'US',
+                            GlobalPrivacyControl: false,
+                        },
+                    ],
+                } as EngagementIngestWorkPayload & WorkJson,
+                PublishedAt: new Date(),
+            },
+            mockContext,
+        );
+        expect(retryOutcome.Kind).toBe('Retry');
+    });
+});

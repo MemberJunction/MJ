@@ -1,0 +1,111 @@
+/**
+ * @fileoverview Barrel exports for MJServer's unified Anonymous Visitors (`CoreVisitorService`),
+ * Bot Classification (`BotEventClassifier`), High-Throughput Engagement Events
+ * (`EngagementEventService` + `engagement.ingest` WorkQueue handler), and Public Beacon Router
+ * (`EngagementBeaconRouter`).
+ *
+ * @module @memberjunction/server/visitors
+ */
+
+export {
+    VISITOR_COOKIE_NAME,
+    VISITOR_KEY_RANDOM_BYTES,
+    MAX_VISITOR_KEY_LENGTH,
+    MAX_VISITOR_MERGE_CHAIN_HOPS,
+    DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS,
+    OPT_IN_TRACKING_JURISDICTION_CODES,
+    HashVisitorKey,
+    IsValidVisitorKeyHash,
+    GenerateVisitorKey,
+    ExtractVisitorKeyFromCookieHeader,
+    BuildVisitorSetCookieHeader,
+    EvaluateVisitorConsent,
+    CoreVisitorService,
+    type VisitorIdentityConfidence,
+    type VisitorResolutionSource,
+    type VisitorTrackingConsentState,
+    type VisitorEnrichmentProfile,
+    type VisitorAttributionSnapshot,
+    type VisitorConfiguration,
+    type ResolvedVisitorPrincipal,
+    type VisitorIdentityResolutionTarget,
+    type VisitorCookieOptions,
+    type VisitorConsentReason,
+    type VisitorConsentEvaluationInput,
+    type VisitorConsentDecision,
+    type GetOrCreateVisitorInput,
+    type GetOrCreateVisitorResult,
+    type UpdateVisitorConsentInput,
+    type RecordVisitorEnrichmentInput,
+    type RecordVisitorEnrichmentResult,
+    type RecordSelfAssertedIdentityInput,
+    type PromoteVerifiedIdentityInput,
+    type PromoteVerifiedIdentityResult,
+    type MergeVisitorRecordsInput,
+    type MergeVisitorRecordsResult,
+    type MergeWidgetVisitorIdentityInput,
+    type MergeWidgetVisitorIdentityResult,
+    type ForgetVisitorInput,
+    type ForgetVisitorResult,
+} from './CoreVisitorService.js';
+
+export {
+    ClassifyEngagementEvent,
+    BotEventClassifier,
+    type BotClassificationCategory,
+    type BotClassificationSignals,
+    type BotClassificationResult,
+} from './BotEventClassifier.js';
+
+export {
+    ENGAGEMENT_INGEST_TOPIC,
+    ENGAGEMENT_INGEST_HANDLER_KEY,
+    DEFAULT_ENGAGEMENT_FLUSH_INTERVAL_MS,
+    DEFAULT_ENGAGEMENT_MAX_BATCH_SIZE,
+    DEFAULT_ENGAGEMENT_MAX_BUFFERED_EVENTS,
+    DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST,
+    VALID_ENGAGEMENT_EVENT_TYPES,
+    VALID_ENGAGEMENT_CHANNELS,
+    IsValidEngagementEventType,
+    IsValidEngagementChannel,
+    SanitizePageURL,
+    ExtractReferrerHost,
+    BuildRetroactiveAttributionSQL,
+    ConfigureEngagementWorkQueue,
+    EngagementEventService,
+    EngagementIngestWorkHandler,
+    type EngagementEventType,
+    type EngagementChannel,
+    type IngestEngagementEventInput,
+    type NormalizedEngagementEventItem,
+    type EngagementIngestWorkPayload,
+    type EnqueueEngagementEventResult,
+    type EnqueueEngagementBatchResult,
+    type EngagementBatchProcessResult,
+    type EngagementEventServiceConfig,
+    type RetroactiveAttributionSQLOptions,
+    type RetroactiveAttributionQueryParams,
+    type RetroactiveAttributedEvent,
+} from './EngagementEventService.js';
+
+export {
+    ENGAGEMENT_BEACON_MOUNT_PATH,
+    PUBLIC_ENDPOINT_KEY_HEADER,
+    DEFAULT_BEACON_MAX_BODY_BYTES,
+    DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
+    DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS,
+    DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS,
+    InMemorySlidingWindowRateLimiter,
+    CreatePublicEdgeGuardMiddleware,
+    CreateEngagementBeaconRouter,
+    MountEngagementBeaconWithResolver,
+    type PublicEdgePolicyRecord,
+    type PublicEdgeGuardContext,
+    type PublicEdgeRateLimitDecision,
+    type PublicEdgeRateLimiter,
+    type PublicEdgeEndpointResolver,
+    type PublicEdgeGuardOptions,
+    type EngagementBeaconRouterOptions,
+} from './EngagementBeaconRouter.js';
+
+export { MountEngagementBeaconRoute } from './MountEngagementBeaconRoute.js';

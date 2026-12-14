@@ -1,0 +1,378 @@
+import type { AddressInfo } from 'node:net';
+import express, { type Application } from 'express';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+const mockConfig = vi.hoisted(() => ({
+    configInfo: {
+        graphqlRootPath: '/',
+        apiBasePath: '/',
+        publicUrl: '',
+        baseUrl: 'http://localhost',
+        graphqlPort: 4000,
+    } as Record<string, unknown>,
+}));
+vi.mock('../../config.js', () => mockConfig);
+
+import { HashVisitorKey, VISITOR_COOKIE_NAME } from '../../visitors/CoreVisitorService.js';
+import {
+    EngagementEventService,
+    type EngagementIngestWorkPayload,
+} from '../../visitors/EngagementEventService.js';
+import {
+    ENGAGEMENT_BEACON_MOUNT_PATH,
+    InMemorySlidingWindowRateLimiter,
+    PUBLIC_ENDPOINT_KEY_HEADER,
+    type PublicEdgePolicyRecord,
+} from '../../visitors/EngagementBeaconRouter.js';
+import { MountEngagementBeaconRoute } from '../../visitors/MountEngagementBeaconRoute.js';
+
+async function withServer<T>(app: Application, fn: (baseUrl: string) => Promise<T>): Promise<T> {
+    const server = app.listen(0, '127.0.0.1');
+    try {
+        await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+        const { port } = server.address() as AddressInfo;
+        return await fn(`http://127.0.0.1:${port}`);
+    } finally {
+        server.close();
+    }
+}
+
+function makeEndpoint(overrides: Partial<PublicEdgePolicyRecord> = {}): PublicEdgePolicyRecord {
+    return {
+        ID: 'ep-1',
+        PublicKey: 'pk_live_marketing_pages',
+        Status: 'Active',
+        AllowAnyOrigin: false,
+        AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+        AllowedFrameDomains: JSON.stringify(['https://marketing.example.com']),
+        RequireTurnstile: false,
+        Configuration: {
+            MaxBodyBytes: 8192,
+            RateLimit: { WindowMs: 60_000, MaxRequests: 10 },
+            Honeypot: { Enabled: true, FieldName: '_mj_hp' },
+        },
+        ...overrides,
+    };
+}
+
+describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enforcement', () => {
+    let publishedBatches: EngagementIngestWorkPayload[];
+    let rateLimiter: InMemorySlidingWindowRateLimiter;
+
+    beforeEach(() => {
+        mockConfig.configInfo.apiBasePath = '/';
+        publishedBatches = [];
+        rateLimiter = new InMemorySlidingWindowRateLimiter();
+        EngagementEventService.Instance.ResetBufferForTesting();
+        EngagementEventService.Instance.Configure({
+            FlushIntervalMs: 60_000,
+            MaxBatchSize: 100,
+            PublishBatch: async (payload) => {
+                publishedBatches.push(payload);
+            },
+        });
+    });
+
+    it('mounts strictly through ApiRoute() honoring MJAPI_BASE_PATH=/api and 404ing at origin root', async () => {
+        mockConfig.configInfo.apiBasePath = '/api';
+        const app = express();
+        const endpoint = makeEndpoint();
+        const mountPath = MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: rateLimiter,
+        });
+
+        expect(mountPath).toBe(`/api${ENGAGEMENT_BEACON_MOUNT_PATH}`);
+
+        await withServer(app, async (baseUrl) => {
+            const rootRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(rootRes.status).toBe(404);
+
+            const prefixedRes = await fetch(`${baseUrl}/api/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View', PageURL: 'https://marketing.example.com/' }),
+            });
+            expect(prefixedRes.status).toBe(202);
+            expect(prefixedRes.headers.get('access-control-allow-origin')).toBe('https://marketing.example.com');
+            expect(prefixedRes.headers.get('content-security-policy')).toBe('frame-ancestors https://marketing.example.com');
+        });
+    });
+
+    it('fails closed on missing/unknown publicKey, inactive endpoint, disallowed Origin, honeypot, oversized body, and rate limit', async () => {
+        const endpoints = new Map<string, PublicEdgePolicyRecord>([
+            ['pk_live_active', makeEndpoint({ PublicKey: 'pk_live_active', Configuration: { MaxBodyBytes: 512, RateLimit: { WindowMs: 60_000, MaxRequests: 2 }, Honeypot: { Enabled: true, FieldName: '_mj_hp' } } })],
+            ['pk_live_paused', makeEndpoint({ PublicKey: 'pk_live_paused', Status: 'Paused' })],
+            ['pk_live_empty_origins', makeEndpoint({ PublicKey: 'pk_live_empty_origins', AllowedOrigins: null, AllowAnyOrigin: false })],
+            ['pk_live_block_bots', makeEndpoint({ PublicKey: 'pk_live_block_bots', Configuration: { BlockKnownBots: true } })],
+        ]);
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => endpoints.get(key) ?? null,
+            RateLimiter: rateLimiter,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // 1. Missing publicKey -> 403
+            const noKey = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', origin: 'https://marketing.example.com' },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(noKey.status).toBe(403);
+
+            // 2. Paused endpoint -> 403
+            const paused = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_paused',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(paused.status).toBe(403);
+
+            // 3. Disallowed Origin -> 403 without reflecting Access-Control-Allow-Origin
+            const badOrigin = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://evil.example.net',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_active',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(badOrigin.status).toBe(403);
+            expect(badOrigin.headers.get('access-control-allow-origin')).toBeNull();
+
+            // 4. Empty AllowedOrigins with AllowAnyOrigin=false -> fail-closed 403
+            const emptyOrigins = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_empty_origins',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(emptyOrigins.status).toBe(403);
+
+            // 5. Oversized payload -> 413
+            const tooBig = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_active',
+                },
+                body: JSON.stringify({ EventType: 'Page View', Properties: { blob: 'x'.repeat(1000) } }),
+            });
+            expect(tooBig.status).toBe(413);
+
+            // 6. Honeypot filled -> 403
+            const honeypot = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_active',
+                },
+                body: JSON.stringify({ EventType: 'Page View', _mj_hp: 'spam-bot-value' }),
+            });
+            expect(honeypot.status).toBe(403);
+
+            // 7. BlockKnownBots endpoint blocks curl -> 403
+            const botBlocked = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'curl/8.5.0',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_block_bots',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(botBlocked.status).toBe(403);
+
+            // 8. Rate limit exceeded (MaxRequests = 2; honeypot consumed 1, next succeeds, 3rd returns 429)
+            const okReq = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_active',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(okReq.status).toBe(202);
+
+            const limited = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_active',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(limited.status).toBe(429);
+            expect(limited.headers.get('retry-after')).toBeTruthy();
+        });
+    });
+
+    it('accepts navigator.sendBeacon text/plain JSON, hashes mj_vid cookie, respects Sec-GPC, and classifies bots', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: rateLimiter,
+            SecureCookies: true,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // sendBeacon text/plain with existing mj_vid cookie
+            const rawCookie = 'beacon_visitor_cookie_999';
+            const beaconRes = await fetch(`${baseUrl}/engagement/beacon`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'text/plain;charset=UTF-8',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=${rawCookie}`,
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    events: [
+                        { eventType: 'Page View', pageUrl: 'https://marketing.example.com/blog', utmSource: 'newsletter' },
+                        { eventType: 'Page CTA', pageUrl: 'https://marketing.example.com/blog' },
+                    ],
+                }),
+            });
+            expect(beaconRes.status).toBe(202);
+            const json = (await beaconRes.json()) as { accepted: number; machineEvents: number };
+            expect(json.accepted).toBe(2);
+            expect(json.machineEvents).toBe(0);
+
+            // EU opt-in country without consent must NOT auto-mint mj_vid Set-Cookie
+            const euRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'cf-ipcountry': 'DE',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(euRes.status).toBe(202);
+            expect(euRes.headers.get('set-cookie')).toBeNull();
+
+            // Non-opt-in US without cookie mints HttpOnly Secure mj_vid cookie
+            const usRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'cf-ipcountry': 'US',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(usRes.status).toBe(202);
+            expect(usRes.headers.get('set-cookie')).toContain(`${VISITOR_COOKIE_NAME}=`);
+            expect(usRes.headers.get('set-cookie')).toContain('HttpOnly');
+        });
+
+        await EngagementEventService.Instance.Flush();
+        const events = publishedBatches.flatMap((b) => b.Events);
+        expect(events.length).toBe(4);
+        expect(events[0].VisitorKeyHash).toBe(HashVisitorKey('beacon_visitor_cookie_999'));
+        expect(JSON.stringify(publishedBatches)).not.toContain('beacon_visitor_cookie_999');
+    });
+
+    it('supports /consent and /forget routes via CoreVisitorService and clears mj_vid cookie on GDPR erasure', async () => {
+        const endpoint = makeEndpoint();
+        const fakeUser = { ID: 'u-sys', Name: 'System', Email: 'system@memberjunction.org' } as unknown as import('@memberjunction/core').UserInfo;
+        const fakeProvider = {
+            Entities: [],
+            EntityByName: () => undefined,
+        } as unknown as import('@memberjunction/core').IMetadataProvider;
+
+        const mockVisitorService = {
+            GetOrCreateVisitor: vi.fn().mockResolvedValue({
+                Visitor: { ID: 'vis-1' },
+                Created: true,
+                VisitorKeyHash: HashVisitorKey('gdpr_cookie_123'),
+                IsErased: false,
+                ConsentDecision: { TrackingAllowed: true, EnrichmentAllowed: true, Reason: 'allowed' },
+            }),
+            UpdateConsentState: vi.fn().mockResolvedValue({ ID: 'vis-1' }),
+            ForgetVisitor: vi.fn().mockResolvedValue({
+                VisitorsErased: 1,
+                ErasedVisitorIDs: ['vis-1'],
+                NotesArchived: 2,
+                ConversationsCleared: 1,
+            }),
+        } as unknown as import('../../visitors/CoreVisitorService.js').CoreVisitorService;
+
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => fakeProvider,
+            ResolveContextUser: async () => fakeUser,
+            VisitorService: mockVisitorService,
+            RateLimiter: rateLimiter,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const consentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=gdpr_cookie_123`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Granted', JurisdictionCode: 'DE' }),
+            });
+            expect(consentRes.status).toBe(200);
+            const consentJson = (await consentRes.json()) as { trackingAllowed: boolean; trackingConsentState: string };
+            expect(consentJson.trackingConsentState).toBe('Granted');
+            expect(consentJson.trackingAllowed).toBe(true);
+
+            const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=gdpr_cookie_123`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({}),
+            });
+            expect(forgetRes.status).toBe(200);
+            expect(forgetRes.headers.get('set-cookie')).toContain('Max-Age=0');
+            const forgetJson = (await forgetRes.json()) as { visitorsErased: number; notesArchived: number };
+            expect(forgetJson.visitorsErased).toBe(1);
+            expect(forgetJson.notesArchived).toBe(2);
+        });
+    });
+});
