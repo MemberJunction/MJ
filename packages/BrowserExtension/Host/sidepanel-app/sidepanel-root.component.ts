@@ -2014,6 +2014,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
+  private handoffMetadataSeq = 0;
   private requestedExposureMode: RealtimeChannelExposure = 'state';
   private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
 
@@ -2421,6 +2422,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.activeScanSeq += 1;
     this.authDiscoverySeq += 1;
     this.sessionHydrationSeq += 1;
+    this.handoffMetadataSeq += 1;
     this.tabActivatedEpoch += 1;
     this.domainPreferenceWriteSeqByField.Exposure += 1;
     this.domainPreferenceWriteSeqByField.ControlBackend += 1;
@@ -4300,12 +4302,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async applyHandoffSessionPayload(
     p: PersistedHandoffSession,
-    options?: { fromBootstrap?: boolean }
+    options?: { fromBootstrap?: boolean; expectedHydrationSeq?: number }
   ): Promise<void> {
     if (!options?.fromBootstrap) {
-      this.sessionHydrationSeq += 1;
+      this.handoffMetadataSeq += 1;
     }
-    const hydrationSeq = this.sessionHydrationSeq;
+    const metadataSeq = this.handoffMetadataSeq;
     let runPrivacyUpdated = false;
     if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
       if (this.RunPrivacyMode !== p.RunPrivacyMode) {
@@ -4317,11 +4319,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (p.Origin || p.HostOrigin) {
       this.ExplorerOrigin = p.Origin || p.HostOrigin || this.ExplorerOrigin;
     }
+    const serverUrlChanged =
+      Boolean(p.GraphQLUrl) &&
+      this.isServerUrlAllowedByMdm(p.GraphQLUrl!) &&
+      p.GraphQLUrl !== this.ConnectedServerUrl;
     const shouldAcceptToken =
       Boolean(p.IdToken) &&
       !this.isJwtExpired(p.IdToken!) &&
-      (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
+      (!this.IsSignedIn ||
+        (!this.IsProviderReady && !this.IsConnectingProvider) ||
+        p.IdToken !== this.ApiTokenInput ||
+        serverUrlChanged);
     if (shouldAcceptToken && p.IdToken) {
+      const hydrationSeq = options?.fromBootstrap
+        ? (options.expectedHydrationSeq ?? this.sessionHydrationSeq)
+        : ++this.sessionHydrationSeq;
       const claims = this.decodeJwtClaims(p.IdToken);
       await this.applyAuthenticatedSession(
         {
@@ -4337,12 +4349,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
       return;
     }
+    const authSeq = this.sessionHydrationSeq;
     if (p.ConversationID && !UUIDsEqual(p.ConversationID, this.ActiveConversationId)) {
       this.ActiveConversationId = p.ConversationID;
       this.IsNewConversation = false;
       if (this.IsProviderReady) {
         void ConversationEngine.Instance.Config(true).then(() => {
-          if (hydrationSeq !== this.sessionHydrationSeq) {
+          if (authSeq !== this.sessionHydrationSeq || metadataSeq !== this.handoffMetadataSeq) {
             return;
           }
           const found = ConversationEngine.Instance.Conversations.find((c) =>
@@ -4355,8 +4368,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.cdr.markForCheck();
         });
       } else if (this.IsSignedIn) {
-        void this.loadLightweightConversationMessages(p.ConversationID).then(() => {
-          if (hydrationSeq !== this.sessionHydrationSeq) {
+        void this.loadLightweightConversationMessages(p.ConversationID, authSeq, metadataSeq).then(() => {
+          if (authSeq !== this.sessionHydrationSeq || metadataSeq !== this.handoffMetadataSeq) {
             return;
           }
           this.cdr.markForCheck();
@@ -4372,6 +4385,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async initializeSessionAndScan(expectedSeq?: number): Promise<void> {
     const hydrationSeq = expectedSeq ?? ++this.sessionHydrationSeq;
+    const metadataSeq = ++this.handoffMetadataSeq;
     try {
       if (hydrationSeq !== this.sessionHydrationSeq) {
         return;
@@ -4403,9 +4417,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
 
         // Apply any persisted handoff metadata (such as RunPrivacyMode or ConversationID)
-        // even when a live MJ Explorer tab already synced the auth token.
-        if (storedItems.handoff) {
-          await this.applyHandoffSessionPayload(storedItems.handoff, { fromBootstrap: true });
+        // only when no newer live handoff has superseded bootstrap metadata.
+        if (storedItems.handoff && metadataSeq === this.handoffMetadataSeq) {
+          await this.applyHandoffSessionPayload(storedItems.handoff, {
+            fromBootstrap: true,
+            expectedHydrationSeq: hydrationSeq,
+          });
           if (hydrationSeq !== this.sessionHydrationSeq) {
             return;
           }
@@ -4415,7 +4432,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         //    only when the stored JWT has not expired.
         if (!syncedFromLiveTab && storedItems.auth?.IdToken) {
           if (!this.isJwtExpired(storedItems.auth.IdToken)) {
-            await this.applyAuthenticatedSession(storedItems.auth, {
+            const authToApply: PersistedAuthSession =
+              metadataSeq === this.handoffMetadataSeq
+                ? storedItems.auth
+                : { ...storedItems.auth, ActiveConversationId: undefined };
+            await this.applyAuthenticatedSession(authToApply, {
               expectedHydrationSeq: hydrationSeq,
             });
             if (hydrationSeq !== this.sessionHydrationSeq) {
@@ -4752,32 +4773,38 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.IsConnectingProvider = true;
     this.cdr.markForCheck();
 
-    await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl, hydrationSeq);
-    if (hydrationSeq !== this.sessionHydrationSeq) {
-      return;
-    }
-
-    if (this.CurrentUser) {
-      this.SignedInUserDisplay = this.CurrentUser.Name || this.SignedInUserDisplay;
-      this.SignedInUserEmail = this.CurrentUser.Email || this.SignedInUserEmail;
-    }
-
-    this.IsConnectingProvider = false;
-    await this.loadInstalledOpenAppMetadata(hydrationSeq);
-    if (hydrationSeq !== this.sessionHydrationSeq) {
-      return;
-    }
-    if (!this.IsProviderReady && this.ActiveConversationId) {
-      await this.loadLightweightConversationMessages(this.ActiveConversationId, hydrationSeq);
+    try {
+      await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl, hydrationSeq);
       if (hydrationSeq !== this.sessionHydrationSeq) {
         return;
       }
+
+      if (this.CurrentUser) {
+        this.SignedInUserDisplay = this.CurrentUser.Name || this.SignedInUserDisplay;
+        this.SignedInUserEmail = this.CurrentUser.Email || this.SignedInUserEmail;
+      }
+
+      this.IsConnectingProvider = false;
+      await this.loadInstalledOpenAppMetadata(hydrationSeq);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+      if (!this.IsProviderReady && this.ActiveConversationId) {
+        await this.loadLightweightConversationMessages(this.ActiveConversationId, hydrationSeq);
+        if (hydrationSeq !== this.sessionHydrationSeq) {
+          return;
+        }
+      }
+      await this.ScanActiveTab();
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+      this.cdr.markForCheck();
+    } finally {
+      if (hydrationSeq === this.sessionHydrationSeq) {
+        this.IsConnectingProvider = false;
+      }
     }
-    await this.ScanActiveTab();
-    if (hydrationSeq !== this.sessionHydrationSeq) {
-      return;
-    }
-    this.cdr.markForCheck();
   }
 
   /**
@@ -5134,7 +5161,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async loadLightweightConversationMessages(
     conversationId: string,
-    expectedHydrationSeq?: number
+    expectedHydrationSeq?: number,
+    expectedMetadataSeq?: number
   ): Promise<void> {
     const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
     const safeId = conversationId.replace(/'/g, "''");
@@ -5150,7 +5178,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       ],
       hydrationSeq
     );
-    if (!res || hydrationSeq !== this.sessionHydrationSeq) {
+    if (
+      !res ||
+      hydrationSeq !== this.sessionHydrationSeq ||
+      (expectedMetadataSeq !== undefined && expectedMetadataSeq !== this.handoffMetadataSeq)
+    ) {
       return;
     }
     const convRow = res[0]?.Results?.[0];
