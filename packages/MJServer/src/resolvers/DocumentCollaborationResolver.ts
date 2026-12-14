@@ -5,7 +5,7 @@ import type { ChatMessage } from '@memberjunction/ai';
 import { AgentRunner, GovernedArtifactService } from '@memberjunction/ai-agents';
 import type { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -1853,8 +1853,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
             const errMsg = candidateVer.LatestResult?.CompleteMessage || 'Failed to save restored artifact version.';
             lastErrorMessage = errMsg;
+            // A concurrent save that took this version number is a unique violation, reported in
+            // the result's typed ConstraintViolation (its message is a caller-facing sentence, not
+            // the driver's text). The text match covers refusals from validation code, whose wording
+            // it was written for.
             const looksLikeVersionConflict =
-                /duplicate|unique|conflict|2601|2627|23505|versionnumber/i.test(errMsg);
+                IsUniqueViolation(candidateVer.LatestResult) || /duplicate|unique|conflict|versionnumber/i.test(errMsg);
             if (!looksLikeVersionConflict) {
                 break;
             }

@@ -1802,8 +1802,14 @@ export class ChartViewRendererComponent
       ComputeTrendline: this.EffectiveChartType === 'scatter' && this.EffectiveShowTrendline,
     };
 
-    const fullProjection = ChartSeriesEngine.Build(this._records, baseConfig, this._entity, this.currentUser);
-    this.Projection = this.applyTopNRollup(fullProjection, baseConfig);
+    // Group the tail while the engine still has the original bucket statistics.
+    // The renderer only needs the kept labels for drill-down, not a second full projection.
+    const topN = this.EffectiveChartType === 'scatter' ? null : this.EffectiveTopN;
+    const config = topN != null && this.EffectiveGroupOther
+      ? { ...baseConfig, MaxCategories: topN, GroupOverflowLabel: this.OverflowLabel }
+      : baseConfig;
+    const projection = ChartSeriesEngine.Build(this._records, config, this._entity, this.currentUser);
+    this.Projection = this.applyTopNRollup(projection, topN);
     this.buildVisualSeriesModels();
     this.syncDynamicChart();
     this.Cdr.markForCheck();
@@ -1835,43 +1841,26 @@ export class ChartViewRendererComponent
     this.Cdr.markForCheck();
   }
 
-  private applyTopNRollup(
-    fullProjection: ChartProjection,
-    baseConfig: Parameters<typeof ChartSeriesEngine.Build>[1]
-  ): ChartProjection {
-    const topN = this.EffectiveTopN;
-    if (
-      fullProjection.RestrictedByFls ||
-      this.EffectiveChartType === 'scatter' ||
-      topN == null ||
-      fullProjection.Categories.length <= topN
-    ) {
+  private applyTopNRollup(projection: ChartProjection, topN: number | null): ChartProjection {
+    if (projection.RestrictedByFls || topN == null || projection.Categories.length <= topN) {
       this.keptTopNCategories = [];
       this.hasOtherRollupSlice = false;
-      return fullProjection;
+      return projection;
     }
 
-    const keptCats = fullProjection.Categories.slice(0, topN);
-    const tailCount = fullProjection.Categories.length - topN;
+    const keptCats = projection.Categories.slice(0, topN);
     this.keptTopNCategories = keptCats;
-    this.hasOtherRollupSlice = this.EffectiveGroupOther;
+    this.hasOtherRollupSlice = projection.OverflowCategoryIndex >= 0;
+    if (this.hasOtherRollupSlice) return projection;
 
-    if (this.EffectiveGroupOther) {
-      return ChartSeriesEngine.Build(
-        this._records,
-        { ...baseConfig, MaxCategories: topN, GroupOverflowLabel: this.OverflowLabel },
-        this._entity,
-        this.currentUser
-      );
-    }
-
+    // With grouping disabled, hide the tail and retain the original grand total.
     return {
-      ...fullProjection,
+      ...projection,
       Categories: keptCats,
       CategoryIsOverflow: keptCats.map(() => false),
       OverflowCategoryIndex: -1,
-      Series: fullProjection.Series.map((s) => ({ ...s, Data: s.Data.slice(0, topN) })),
-      TruncatedCategoryCount: tailCount,
+      Series: projection.Series.map((s) => ({ ...s, Data: s.Data.slice(0, topN) })),
+      TruncatedCategoryCount: projection.Categories.length - topN,
     };
   }
 

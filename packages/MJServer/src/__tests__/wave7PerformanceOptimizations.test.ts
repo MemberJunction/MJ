@@ -56,7 +56,7 @@ import {
   IsRegisteredBroadcastExcludedEntity,
   ClearRegisteredBroadcastExcludedEntities,
 } from '../broadcast/broadcastExclusionRegistry.js';
-import { BaseCacheInvalidationBroadcastProvider } from '../broadcast/BaseCacheInvalidationBroadcastProvider.js';
+import { SequencedRoleBucketBroadcastProvider } from '../broadcast/providers/SequencedRoleBucketBroadcastProvider.js';
 import {
   RunWithServerTiming,
   RecordServerTiming,
@@ -70,16 +70,6 @@ import {
   PruneExpiredTokens,
   GetDataAccessToken,
 } from '../resolvers/GetDataResolver.js';
-
-class TestBroadcastProvider extends BaseCacheInvalidationBroadcastProvider {
-  public readonly Published: unknown[] = [];
-  protected async OnConnect(): Promise<void> {}
-  protected async OnDisconnect(): Promise<void> {}
-  protected async OnPublish(notification: unknown): Promise<void> {
-    this.Published.push(notification);
-  }
-  protected async OnSubscribe(): Promise<void> {}
-}
 
 describe('Wave 7 Server Performance Optimizations', () => {
   describe('2A. Columnar RunViews Wire Format', () => {
@@ -129,6 +119,20 @@ describe('Wave 7 Server Performance Optimizations', () => {
     });
   });
 
+  it('reads each present cell once and preserves sparse fields and explicit falsy values', () => {
+    let reads = 0;
+    const result = SerializeRowsColumnar([
+      { get Label() { reads++; return ''; }, Amount: 0, Enabled: false, DeletedAt: null },
+      { Amount: undefined, Enabled: true },
+    ], null, undefined);
+    expect(reads).toBe(1);
+    expect(result.Columns).toEqual(['Label', 'Amount', 'Enabled', 'DeletedAt']);
+    expect(JSON.parse(result.RowsJSON)).toEqual([
+      ['', 0, false, null],
+      [COLUMNAR_OMITTED_SENTINEL, COLUMNAR_OMITTED_SENTINEL, true, COLUMNAR_OMITTED_SENTINEL],
+    ]);
+  });
+
   describe('2B. Brotli Compression + Weak ETag / 304 + Precompressed Buffer Cache', () => {
     it('negotiates Brotli over gzip, computes matching weak ETags, and caches precompressed buffers', () => {
       expect(NegotiateContentEncoding('gzip, deflate, br')).toBe('br');
@@ -153,13 +157,31 @@ describe('Wave 7 Server Performance Optimizations', () => {
       expect(compressed.byteLength).toBeLessThan(payload.byteLength);
     });
 
-    it('serves Brotli on Accept-Encoding: br, returns 304 on If-None-Match, and skips SSE streams', async () => {
+    it('serves Brotli and 304 for JSON while preserving SSE, partial and encoded responses', async () => {
       const cache = new PrecompressedResponseCache();
       const middleware = CreateCompressionAndEtagMiddleware(cache);
       const bigBody = JSON.stringify({ data: { items: Array.from({ length: 80 }, (_, i) => ({ id: i, label: `item-${i}-payload` })) } });
+      const callbacks: string[] = [];
+      const preEncoded = zlib.gzipSync(bigBody);
 
       const server = http.createServer((req, res) => {
         middleware(req as never, res as never, () => {
+          if (req.url === '/partial' || req.url === '/range-header') {
+            res.setHeader('Content-Type', 'text/plain');
+            // A late status/header must drain earlier writes exactly once, in order.
+            res.write(bigBody.slice(0, 10), () => callbacks.push('first'));
+            if (req.url === '/partial') res.statusCode = 206;
+            else res.setHeader('Content-Range', `bytes 0-${bigBody.length - 1}/*`);
+            res.write(bigBody.slice(10, 20), () => callbacks.push('second'));
+            res.end(bigBody.slice(20), () => callbacks.push('end'));
+            return;
+          }
+          if (req.url === '/encoded') {
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Content-Encoding', 'gzip');
+            res.end(preEncoded);
+            return;
+          }
           if (req.url === '/sse') {
             res.setHeader('Content-Type', 'text/event-stream');
             res.statusCode = 200;
@@ -211,6 +233,18 @@ describe('Wave 7 Server Performance Optimizations', () => {
         expect(sseResp.status).toBe(200);
         expect(sseResp.headers['content-encoding']).toBeUndefined();
         expect(sseResp.body.toString('utf8')).toContain('data: {"ok":true}');
+
+        for (const path of ['/partial', '/range-header']) {
+          callbacks.length = 0;
+          const partial = await request(path, { 'Accept-Encoding': 'br, gzip' });
+          expect(partial.status).toBe(path === '/partial' ? 206 : 200);
+          expect(partial.headers['content-encoding']).toBeUndefined();
+          expect(partial.body.toString()).toBe(bigBody);
+          expect(callbacks).toEqual(['first', 'second', 'end']);
+        }
+        const encoded = await request('/encoded', { 'Accept-Encoding': 'br, gzip' });
+        expect(encoded.headers['content-encoding']).toBe('gzip');
+        expect(encoded.body.equals(preEncoded)).toBe(true);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
@@ -231,7 +265,7 @@ describe('Wave 7 Server Performance Optimizations', () => {
       expect(DEFAULT_BROADCAST_EXCLUDED_ENTITIES).toContain('MJ: AI Agent Run Steps');
       expect(DEFAULT_BROADCAST_EXCLUDED_ENTITIES).toContain('MJ: AI Prompt Runs');
 
-      const provider = new TestBroadcastProvider();
+      const provider = new SequencedRoleBucketBroadcastProvider();
       provider.Configure({
         excludedEntities: [...DEFAULT_BROADCAST_EXCLUDED_ENTITIES],
         additionalExcludedEntities: ['Custom: Telemetry Events'],
