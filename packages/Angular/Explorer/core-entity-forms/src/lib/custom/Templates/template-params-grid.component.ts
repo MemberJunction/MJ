@@ -41,6 +41,13 @@ interface ParamRowData {
     IsNew: boolean;
 }
 
+/** Returns a cell value as HTML text. */
+function asText(value: unknown): string {
+    const span = document.createElement('span');
+    span.textContent = String(value);
+    return span.innerHTML;
+}
+
 @Component({
     standalone: false,
     selector: 'mj-template-params-grid',
@@ -406,7 +413,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                 cellRenderer: (params: ICellRendererParams) => {
                     if (!params.value) return '';
                     const row = params.data as ParamRowData;
-                    let html = `<strong>${params.value}</strong>`;
+                    let html = `<strong>${asText(params.value)}</strong>`;
                     if (row.IsRequired) {
                         html += ` <span style="display: inline-flex; align-items: center; gap: 4px; background-color: var(--mj-status-error); color: var(--mj-text-inverse); padding: 2px 8px; border-radius: 12px; font-size: 0.75em; font-weight: 500;"><i class="fa-solid fa-asterisk" style="font-size: 0.6em;"></i> Required</span>`;
                     }
@@ -425,7 +432,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                 cellRenderer: (params: ICellRendererParams) => {
                     if (!params.value) return '';
                     const icon = self.getTypeIcon(params.value);
-                    return `<span style="display: flex; align-items: center; gap: 6px; color: var(--mj-text-secondary);"><i class="fa-solid ${icon}" style="color: var(--mj-text-muted);"></i> ${params.value}</span>`;
+                    return `<span style="display: flex; align-items: center; gap: 6px; color: var(--mj-text-secondary);"><i class="fa-solid ${icon}" style="color: var(--mj-text-muted);"></i> ${asText(params.value)}</span>`;
                 }
             },
             {
@@ -447,7 +454,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                 width: 300,
                 editable: this.editMode,
                 cellRenderer: (params: ICellRendererParams) => {
-                    return params.value || '<span style="color: var(--mj-text-muted); font-style: italic; font-size: 0.9em;">(No description)</span>';
+                    return params.value ? asText(params.value) : '<span style="color: var(--mj-text-muted); font-style: italic; font-size: 0.9em;">(No description)</span>';
                 }
             },
             {
@@ -457,7 +464,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                 editable: this.editMode,
                 cellRenderer: (params: ICellRendererParams) => {
                     if (params.value) {
-                        return `<code style="background-color: var(--mj-bg-surface-card); padding: 2px 6px; border-radius: 3px; font-size: 0.85em; color: var(--mj-text-secondary);">${params.value}</code>`;
+                        return `<code style="background-color: var(--mj-bg-surface-card); padding: 2px 6px; border-radius: 3px; font-size: 0.85em; color: var(--mj-text-secondary);">${asText(params.value)}</code>`;
                     }
                     return '<span style="color: var(--mj-text-muted); font-style: italic; font-size: 0.9em;">(No default)</span>';
                 }
