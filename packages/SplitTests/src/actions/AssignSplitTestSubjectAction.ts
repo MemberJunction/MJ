@@ -54,19 +54,8 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
         return this.MissingParameter('Subject (or SubjectKind + VisitorID/EntityID+RecordID)');
       }
 
-      const channelParam = this.GetAllowedStringParam(params, 'ExposureChannel', ALLOWED_CHANNELS);
-      if (channelParam.InvalidValue !== undefined) {
-        return this.InvalidParameter('ExposureChannel', channelParam.InvalidValue, ALLOWED_CHANNELS);
-      }
-
-      const throwOnInvalidParam = this.GetBooleanParam(params, 'ThrowOnInvalidCarryoverToken', false);
-      if (!throwOnInvalidParam.Ok) return this.InvalidParameterMessage(throwOnInvalidParam.Error);
-
-      const recordExposureParam = this.GetBooleanParam(params, 'RecordExposureImmediately', false);
-      if (!recordExposureParam.Ok) return this.InvalidParameterMessage(recordExposureParam.Error);
-
-      const isMachineEventParam = this.GetBooleanParam(params, 'IsMachineEvent', false);
-      if (!isMachineEventParam.Ok) return this.InvalidParameterMessage(isMachineEventParam.Error);
+      const flagsRes = this.parseAssignFlags(params);
+      if (!flagsRes.Ok) return flagsRes.Result;
 
       const optionsRes = this.ResolveExecutionOptions(params);
       if (!optionsRes.Ok) return optionsRes.Result;
@@ -78,10 +67,7 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
           Subject: subjectResolution.Subject,
           AnonymousVisitorID: this.GetStringParam(params, 'AnonymousVisitorID'),
           CarryoverToken: this.GetStringParam(params, 'CarryoverToken'),
-          ThrowOnInvalidCarryoverToken: throwOnInvalidParam.Value,
-          RecordExposureImmediately: recordExposureParam.Value,
-          ExposureChannel: channelParam.Value,
-          IsMachineEvent: isMachineEventParam.Value,
+          ...flagsRes.Value,
         },
         optionsRes.Value,
       );
@@ -94,14 +80,46 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
       this.AddOutputParam(params, 'CarryoverToken', result.CarryoverToken);
       this.AddOutputParam(params, 'Result', result);
 
-      return {
-        Success: true,
-        ResultCode: 'SUCCESS',
-        Message: JSON.stringify(result),
-      };
+      return { Success: true, ResultCode: 'SUCCESS', Message: JSON.stringify(result) };
     } catch (error) {
       return this.HandleActionError('Split Tests: Assign Subject', error);
     }
+  }
+
+  private parseAssignFlags(params: RunActionParams):
+    | {
+        Ok: true;
+        Value: {
+          ThrowOnInvalidCarryoverToken: boolean;
+          RecordExposureImmediately: boolean;
+          ExposureChannel?: MJEngagementEventEntity['Channel'];
+          IsMachineEvent: boolean;
+        };
+      }
+    | { Ok: false; Result: ActionResultSimple } {
+    const channelParam = this.GetAllowedStringParam(params, 'ExposureChannel', ALLOWED_CHANNELS);
+    if (channelParam.InvalidValue !== undefined) {
+      return { Ok: false, Result: this.InvalidParameter('ExposureChannel', channelParam.InvalidValue, ALLOWED_CHANNELS) };
+    }
+
+    const throwOnInvalidParam = this.GetBooleanParam(params, 'ThrowOnInvalidCarryoverToken', false);
+    if (!throwOnInvalidParam.Ok) return { Ok: false, Result: this.InvalidParameterMessage(throwOnInvalidParam.Error) };
+
+    const recordExposureParam = this.GetBooleanParam(params, 'RecordExposureImmediately', false);
+    if (!recordExposureParam.Ok) return { Ok: false, Result: this.InvalidParameterMessage(recordExposureParam.Error) };
+
+    const isMachineEventParam = this.GetBooleanParam(params, 'IsMachineEvent', false);
+    if (!isMachineEventParam.Ok) return { Ok: false, Result: this.InvalidParameterMessage(isMachineEventParam.Error) };
+
+    return {
+      Ok: true,
+      Value: {
+        ThrowOnInvalidCarryoverToken: throwOnInvalidParam.Value,
+        RecordExposureImmediately: recordExposureParam.Value,
+        ExposureChannel: channelParam.Value,
+        IsMachineEvent: isMachineEventParam.Value,
+      },
+    };
   }
 
   private resolveSubjectFromParams(

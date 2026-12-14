@@ -193,6 +193,15 @@ interface CommsSendLinkageScope {
   AllGoalsSpecifyRunScope: boolean;
 }
 
+interface ParsedCustomCommsLinkage {
+  RunIds: UUIDSet;
+  VariantRunIds: Map<string, string>;
+  SenderId: string | null;
+  ProviderId: string | null;
+  LogIds: UUIDSet;
+  TemplateId: string | null;
+}
+
 interface LifecycleServingPolicy {
   IsActive: boolean;
   EffectiveVariant: MJSplitTestVariantEntity | null;
@@ -1525,7 +1534,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         EntityName: 'MJ: Split Test Assignments',
         ExtraFilter: this.buildExistingAssignmentFilter(escapedTestId, subject, subjectKey),
         OrderBy: isVisitorLookup ? 'AssignedAt ASC' : undefined,
-        MaxRows: isVisitorLookup ? undefined : 1,
+        MaxRows: 1,
         ResultType: 'entity_object',
       },
     ];
@@ -2046,50 +2055,84 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<{ Variant: MJSplitTestVariantEntity | null; Status: CarryoverTokenResolutionStatus }> {
     const rawToken = input.CarryoverToken?.trim() || null;
-
     if (rawToken) {
-      const verified = VerifyCarryoverToken(rawToken, {
-        Secret: options.CarryoverSecret,
-        NowMs: options.Now?.getTime(),
-      });
-      if (!verified.Valid) {
-        const status: CarryoverTokenResolutionStatus =
-          verified.ErrorCode === 'EXPIRED_TOKEN' ? 'Expired' : 'InvalidSignature';
-        if (input.ThrowOnInvalidCarryoverToken) {
-          throw new Error(`Invalid carryover token (${verified.ErrorCode}): ${verified.ErrorMessage}`);
-        }
-        return { Variant: null, Status: status };
-      }
-
-      const matchesGroup =
-        splitTest.SplitTestGroupID != null &&
-        (UUIDsEqual(verified.GroupID ?? '', splitTest.SplitTestGroupID) ||
-          (group != null && group.CohesionKey.toLowerCase() === (verified.GroupID ?? '').toLowerCase()));
-
-      if (!matchesGroup) {
-        return { Variant: null, Status: 'GroupMismatch' };
-      }
-
-      const matchedVariant = variants.find(
-        (v) => v.VariantKey.toLowerCase() === (verified.VariantKey ?? '').toLowerCase(),
-      );
-      if (matchedVariant) {
-        return { Variant: matchedVariant, Status: 'Applied' };
-      }
-
-      const fallback = this.applyMissingVariantFallback(group, variants);
-      return { Variant: fallback, Status: 'VariantFallback' };
+      return this.resolveTokenCarryover(rawToken, splitTest, group, variants, input, options);
     }
-
     if (!splitTest.SplitTestGroupID) {
       return { Variant: null, Status: 'NotProvided' };
     }
+    return this.resolveDbGroupCarryover(rv, splitTest.SplitTestGroupID, group, variants, subjectKey, options);
+  }
 
+  private resolveTokenCarryover(
+    rawToken: string,
+    splitTest: MJSplitTestEntity,
+    group: MJSplitTestGroupEntity | null,
+    variants: readonly MJSplitTestVariantEntity[],
+    input: AssignSubjectInput,
+    options: SplitTestExecutionOptions,
+  ): { Variant: MJSplitTestVariantEntity | null; Status: CarryoverTokenResolutionStatus } {
+    const verified = VerifyCarryoverToken(rawToken, {
+      Secret: options.CarryoverSecret,
+      NowMs: options.Now?.getTime(),
+    });
+    if (!verified.Valid) {
+      const status: CarryoverTokenResolutionStatus =
+        verified.ErrorCode === 'EXPIRED_TOKEN' ? 'Expired' : 'InvalidSignature';
+      if (input.ThrowOnInvalidCarryoverToken) {
+        throw new Error(`Invalid carryover token (${verified.ErrorCode}): ${verified.ErrorMessage}`);
+      }
+      return { Variant: null, Status: status };
+    }
+
+    const matchesGroup =
+      splitTest.SplitTestGroupID != null &&
+      (UUIDsEqual(verified.GroupID ?? '', splitTest.SplitTestGroupID) ||
+        (group != null && group.CohesionKey.toLowerCase() === (verified.GroupID ?? '').toLowerCase()));
+    if (!matchesGroup) {
+      return { Variant: null, Status: 'GroupMismatch' };
+    }
+
+    const matchedVariant = variants.find(
+      (v) => v.VariantKey.toLowerCase() === (verified.VariantKey ?? '').toLowerCase(),
+    );
+    if (matchedVariant) {
+      return { Variant: matchedVariant, Status: 'Applied' };
+    }
+    return { Variant: this.applyMissingVariantFallback(group, variants), Status: 'VariantFallback' };
+  }
+
+  private async resolveDbGroupCarryover(
+    rv: RunView,
+    groupId: string,
+    group: MJSplitTestGroupEntity | null,
+    variants: readonly MJSplitTestVariantEntity[],
+    subjectKey: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ Variant: MJSplitTestVariantEntity | null; Status: CarryoverTokenResolutionStatus }> {
+    const priorVariantKey = await this.loadPriorGroupVariantKey(rv, groupId, subjectKey, options);
+    if (!priorVariantKey) {
+      return { Variant: null, Status: 'NotProvided' };
+    }
+    const carried = variants.find((v) => v.VariantKey.toLowerCase() === priorVariantKey.toLowerCase());
+    if (carried) {
+      return { Variant: carried, Status: 'Applied' };
+    }
+    const fallback = this.applyMissingVariantFallback(group, variants);
+    return { Variant: fallback, Status: fallback ? 'VariantFallback' : 'NotProvided' };
+  }
+
+  private async loadPriorGroupVariantKey(
+    rv: RunView,
+    groupId: string,
+    subjectKey: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<string | null> {
     // O(1) cross-channel carryover lookup by denormalized SplitTestGroupID + SubjectKey
     const groupRes = await rv.RunView<{ SplitTestVariantID: string }>(
       {
         EntityName: 'MJ: Split Test Assignments',
-        ExtraFilter: `SplitTestGroupID = '${EscapeSQLString(splitTest.SplitTestGroupID)}' AND SubjectKey = '${EscapeSQLString(subjectKey)}'`,
+        ExtraFilter: `SplitTestGroupID = '${EscapeSQLString(groupId)}' AND SubjectKey = '${EscapeSQLString(subjectKey)}'`,
         OrderBy: 'AssignedAt ASC',
         MaxRows: 1,
         Fields: ['SplitTestVariantID'],
@@ -2098,15 +2141,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       options.ContextUser,
     );
     if (!groupRes.Success) {
-      throw new Error(
-        `Failed to query group carryover assignments for group '${splitTest.SplitTestGroupID}': ${groupRes.ErrorMessage}`,
-      );
+      throw new Error(`Failed to query group carryover assignments for group '${groupId}': ${groupRes.ErrorMessage}`);
     }
-    if (groupRes.Results.length === 0) {
-      return { Variant: null, Status: 'NotProvided' };
+    const priorAssignment = groupRes.Results[0];
+    if (!priorAssignment) {
+      return null;
     }
 
-    const priorAssignment = groupRes.Results[0];
     const priorVariantRes = await rv.RunView<{ VariantKey: string }>(
       {
         EntityName: 'MJ: Split Test Variants',
@@ -2122,17 +2163,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         `Failed to load prior carryover variant '${priorAssignment.SplitTestVariantID}': ${priorVariantRes.ErrorMessage}`,
       );
     }
-    const priorVariantKey = priorVariantRes.Results[0]?.VariantKey;
-    if (!priorVariantKey) {
-      return { Variant: null, Status: 'NotProvided' };
-    }
-
-    const carried = variants.find((v) => v.VariantKey.toLowerCase() === priorVariantKey.toLowerCase());
-    if (carried) {
-      return { Variant: carried, Status: 'Applied' };
-    }
-    const fallback = this.applyMissingVariantFallback(group, variants);
-    return { Variant: fallback, Status: fallback ? 'VariantFallback' : 'NotProvided' };
+    return priorVariantRes.Results[0]?.VariantKey ?? null;
   }
 
   private applyMissingVariantFallback(
@@ -3117,10 +3148,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const testCustom = this.parseSplitTestConfig(splitTest)?.Custom;
-    if (testCustom) {
-      if (this.extractCustomLinkage(testCustom, runIds, senderIds, providerIds, logIds)) {
-        hasTestLevelRunScope = true;
-      }
+    if (testCustom && this.mergeCustomLinkageIntoScope(testCustom, runIds, senderIds, providerIds, logIds)) {
+      hasTestLevelRunScope = true;
     }
 
     const commsGoals = goals.filter((g) => g.GoalKind === 'Comms Activity');
@@ -3131,7 +3160,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         eventTypes.add(gCfg.CommsEventType);
       }
       const goalHasRunScope = gCfg?.Custom
-        ? this.extractCustomLinkage(gCfg.Custom, runIds, senderIds, providerIds, logIds)
+        ? this.mergeCustomLinkageIntoScope(gCfg.Custom, runIds, senderIds, providerIds, logIds)
         : false;
       if (!goalHasRunScope && !hasTestLevelRunScope) {
         allGoalsSpecifyRunScope = false;
@@ -3148,49 +3177,90 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     };
   }
 
-  private extractCustomLinkage(
+  private mergeCustomLinkageIntoScope(
     custom: Record<string, unknown>,
     runIds: UUIDSet,
     senderIds: UUIDSet,
     providerIds: UUIDSet,
     logIds: UUIDSet,
   ): boolean {
+    const linkage = this.parseCustomCommsLinkage(custom);
     let foundRun = false;
-    if (typeof custom['CommunicationRunID'] === 'string' && custom['CommunicationRunID'].trim().length > 0) {
-      runIds.Add(custom['CommunicationRunID'].trim());
+    for (const id of linkage.RunIds) {
+      runIds.Add(id);
       foundRun = true;
     }
-    if (Array.isArray(custom['CommunicationRunIDs'])) {
-      for (const id of custom['CommunicationRunIDs']) {
-        if (typeof id === 'string' && id.trim().length > 0) {
-          runIds.Add(id.trim());
-          foundRun = true;
-        }
-      }
+    for (const id of linkage.VariantRunIds.values()) {
+      runIds.Add(id);
+      foundRun = true;
     }
-    const variantRunMap = custom['VariantRunIDs'];
-    if (typeof variantRunMap === 'object' && variantRunMap !== null && !Array.isArray(variantRunMap)) {
-      for (const val of Object.values(variantRunMap)) {
-        if (typeof val === 'string' && val.trim().length > 0) {
-          runIds.Add(val.trim());
-          foundRun = true;
-        }
-      }
+    if (linkage.SenderId) {
+      senderIds.Add(linkage.SenderId);
     }
-    if (typeof custom['CommunicationSenderID'] === 'string' && custom['CommunicationSenderID'].trim().length > 0) {
-      senderIds.Add(custom['CommunicationSenderID'].trim());
+    if (linkage.ProviderId) {
+      providerIds.Add(linkage.ProviderId);
     }
-    if (typeof custom['CommunicationProviderID'] === 'string' && custom['CommunicationProviderID'].trim().length > 0) {
-      providerIds.Add(custom['CommunicationProviderID'].trim());
-    }
-    if (Array.isArray(custom['CommunicationLogIDs'])) {
-      for (const id of custom['CommunicationLogIDs']) {
-        if (typeof id === 'string' && id.trim().length > 0) {
-          logIds.Add(id.trim());
-        }
-      }
+    for (const id of linkage.LogIds) {
+      logIds.Add(id);
     }
     return foundRun;
+  }
+
+  private parseCustomCommsLinkage(custom: Record<string, unknown>): ParsedCustomCommsLinkage {
+    const runIds = new UUIDSet();
+    const singleRunId = this.readNonEmptyString(custom['CommunicationRunID']);
+    if (singleRunId) {
+      runIds.Add(singleRunId);
+    }
+    for (const id of this.readNonEmptyStringArray(custom['CommunicationRunIDs'])) {
+      runIds.Add(id);
+    }
+
+    const variantRunIds = new Map<string, string>();
+    const rawVariantRuns = custom['VariantRunIDs'];
+    if (typeof rawVariantRuns === 'object' && rawVariantRuns !== null && !Array.isArray(rawVariantRuns)) {
+      for (const [key, value] of Object.entries(rawVariantRuns)) {
+        const trimmed = this.readNonEmptyString(value);
+        if (trimmed) {
+          variantRunIds.set(key, trimmed);
+          if (UUID_SEGMENT_PATTERN.test(key)) {
+            variantRunIds.set(key.toLowerCase(), trimmed);
+          }
+        }
+      }
+    }
+
+    const logIds = new UUIDSet();
+    for (const id of this.readNonEmptyStringArray(custom['CommunicationLogIDs'])) {
+      logIds.Add(id);
+    }
+
+    return {
+      RunIds: runIds,
+      VariantRunIds: variantRunIds,
+      SenderId: this.readNonEmptyString(custom['CommunicationSenderID']),
+      ProviderId: this.readNonEmptyString(custom['CommunicationProviderID']),
+      LogIds: logIds,
+      TemplateId: this.readNonEmptyString(custom['TemplateID']),
+    };
+  }
+
+  private readNonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  }
+
+  private readNonEmptyStringArray(value: unknown): string[] {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+    const out: string[] = [];
+    for (const item of value) {
+      const trimmed = this.readNonEmptyString(item);
+      if (trimmed) {
+        out.push(trimmed);
+      }
+    }
+    return out;
   }
 
   private async loadScopedCommsLogs(
@@ -3532,85 +3602,62 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     variantConfig: MJSplitTestEntity_ISplitTestVariantConfiguration | null,
     goalConfig: MJSplitTestEntity_ISplitTestGoalConfiguration,
   ): boolean {
-    const custom = goalConfig.Custom;
-    const correlation = this.safeParseJson<Record<string, unknown>>(log.CorrelationData);
-
-    // If the log's CorrelationData carries an explicit SplitTestID or SplitTestVariantID, enforce it strictly.
-    if (correlation) {
-      const corrTestId = correlation['SplitTestID'];
-      if (typeof corrTestId === 'string' && corrTestId.trim().length > 0 && !UUIDsEqual(corrTestId, splitTest.ID)) {
-        return false;
-      }
-      const corrVariantId = correlation['SplitTestVariantID'];
-      if (
-        typeof corrVariantId === 'string' &&
-        corrVariantId.trim().length > 0 &&
-        !UUIDsEqual(corrVariantId, variant.ID)
-      ) {
-        return false;
-      }
-      const corrTemplateId = correlation['TemplateID'];
-      const expectedTemplateId =
-        (typeof custom?.['TemplateID'] === 'string' ? custom['TemplateID'] : undefined) ??
-        variantConfig?.TemplateID;
-      if (
-        expectedTemplateId &&
-        typeof corrTemplateId === 'string' &&
-        corrTemplateId.trim().length > 0 &&
-        !UUIDsEqual(corrTemplateId, expectedTemplateId)
-      ) {
-        return false;
-      }
+    const linkage = goalConfig.Custom ? this.parseCustomCommsLinkage(goalConfig.Custom) : null;
+    const expectedTemplateId = linkage?.TemplateId ?? variantConfig?.TemplateID ?? null;
+    if (!this.matchesCommsLogCorrelation(log, splitTest.ID, variant.ID, expectedTemplateId)) {
+      return false;
     }
+    return linkage ? this.matchesCommsLogCustomLinkage(log, variant, linkage) : true;
+  }
 
-    if (!custom) {
+  private matchesCommsLogCorrelation(
+    log: CommsLogProjection,
+    splitTestId: string,
+    variantId: string,
+    expectedTemplateId: string | null,
+  ): boolean {
+    const correlation = this.safeParseJson<Record<string, unknown>>(log.CorrelationData);
+    if (!correlation) {
       return true;
     }
+    const corrTestId = this.readNonEmptyString(correlation['SplitTestID']);
+    if (corrTestId && !UUIDsEqual(corrTestId, splitTestId)) {
+      return false;
+    }
+    const corrVariantId = this.readNonEmptyString(correlation['SplitTestVariantID']);
+    if (corrVariantId && !UUIDsEqual(corrVariantId, variantId)) {
+      return false;
+    }
+    const corrTemplateId = this.readNonEmptyString(correlation['TemplateID']);
+    if (expectedTemplateId && corrTemplateId && !UUIDsEqual(corrTemplateId, expectedTemplateId)) {
+      return false;
+    }
+    return true;
+  }
 
-    const allowedRunIds: string[] = [];
-    if (typeof custom['CommunicationRunID'] === 'string' && custom['CommunicationRunID'].trim().length > 0) {
-      allowedRunIds.push(custom['CommunicationRunID'].trim());
+  private matchesCommsLogCustomLinkage(
+    log: CommsLogProjection,
+    variant: MJSplitTestVariantEntity,
+    linkage: ParsedCustomCommsLinkage,
+  ): boolean {
+    const perVariantRun =
+      linkage.VariantRunIds.get(variant.VariantKey) ??
+      linkage.VariantRunIds.get(variant.ID) ??
+      linkage.VariantRunIds.get(variant.ID.toLowerCase());
+    if (perVariantRun && (!log.CommunicationRunID || !UUIDsEqual(log.CommunicationRunID, perVariantRun))) {
+      return false;
     }
-    if (Array.isArray(custom['CommunicationRunIDs'])) {
-      for (const id of custom['CommunicationRunIDs']) {
-        if (typeof id === 'string' && id.trim().length > 0) {
-          allowedRunIds.push(id.trim());
-        }
-      }
+    if (linkage.RunIds.Size > 0 && (!log.CommunicationRunID || !linkage.RunIds.Has(log.CommunicationRunID))) {
+      return false;
     }
-    const variantRunMap = custom['VariantRunIDs'];
-    if (typeof variantRunMap === 'object' && variantRunMap !== null && !Array.isArray(variantRunMap)) {
-      const perVariantRun =
-        Reflect.get(variantRunMap, variant.VariantKey) ?? Reflect.get(variantRunMap, variant.ID);
-      if (typeof perVariantRun === 'string' && perVariantRun.trim().length > 0) {
-        if (!log.CommunicationRunID || !UUIDsEqual(log.CommunicationRunID, perVariantRun.trim())) {
-          return false;
-        }
-      }
+    if (linkage.SenderId && (!log.CommunicationSenderID || !UUIDsEqual(log.CommunicationSenderID, linkage.SenderId))) {
+      return false;
     }
-    if (allowedRunIds.length > 0) {
-      if (!log.CommunicationRunID || !allowedRunIds.some((id) => UUIDsEqual(id, log.CommunicationRunID!))) {
-        return false;
-      }
+    if (linkage.ProviderId && (!log.CommunicationProviderID || !UUIDsEqual(log.CommunicationProviderID, linkage.ProviderId))) {
+      return false;
     }
-    if (typeof custom['CommunicationSenderID'] === 'string' && custom['CommunicationSenderID'].trim().length > 0) {
-      if (!log.CommunicationSenderID || !UUIDsEqual(log.CommunicationSenderID, custom['CommunicationSenderID'].trim())) {
-        return false;
-      }
-    }
-    if (typeof custom['CommunicationProviderID'] === 'string' && custom['CommunicationProviderID'].trim().length > 0) {
-      if (
-        !log.CommunicationProviderID ||
-        !UUIDsEqual(log.CommunicationProviderID, custom['CommunicationProviderID'].trim())
-      ) {
-        return false;
-      }
-    }
-    if (Array.isArray(custom['CommunicationLogIDs']) && custom['CommunicationLogIDs'].length > 0) {
-      const allowedLogs = custom['CommunicationLogIDs'].filter((id): id is string => typeof id === 'string');
-      if (allowedLogs.length > 0 && !allowedLogs.some((id) => UUIDsEqual(id, log.ID))) {
-        return false;
-      }
+    if (linkage.LogIds.Size > 0 && !linkage.LogIds.Has(log.ID)) {
+      return false;
     }
     return true;
   }
@@ -3900,7 +3947,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         EntityName: 'MJ: Split Test Assignments',
         ExtraFilter: this.buildExistingAssignmentFilter(escapedTestId, subject, subjectKey),
         OrderBy: isVisitorLookup ? 'AssignedAt ASC' : undefined,
-        MaxRows: isVisitorLookup ? undefined : 1,
+        MaxRows: 1,
         ResultType: 'entity_object',
       },
       options.ContextUser,
