@@ -5,7 +5,8 @@
     "A repository adopts it with one line in its own renovate.json: \"extends\": [\"local>MemberJunction/MJ//renovate/default\"].",
     "Policy, tiers and the adoption checklist: guides/DEPENDENCY_SECURITY_GUIDE.md. Change the policy here, once, for every repository.",
     "prHourlyLimit equals prConcurrentLimit, so one run inside the Monday window opens the whole weekly batch. Renovate's default of 2 an hour needed a run every hour to do that.",
-    "rebaseWhen is conflicted: Renovate rebuilds a pull request only when it conflicts with the base branch, or when a person ticks the rebase box in its body. The default rebuilt every open pull request on every run after the base branch moved, and each rebuild runs the full CI suite. The Tier 0 rules keep behind-base-branch, because a pull request that merges itself has to be current to merge."
+    "rebaseWhen is conflicted: Renovate rebuilds a pull request only when it conflicts with the base branch, or when a person ticks the rebase box in its body. The default rebuilt every open pull request on every run after the base branch moved, and each rebuild runs the full CI suite. The Tier 0 rules keep behind-base-branch, because a pull request that merges itself has to be current to merge.",
+    "A rule's rebaseWhen stays set for every later rule that matches the same update. So vulnerabilityAlerts, and each rule after Tier 0 that turns automerge off, sets rebaseWhen back to conflicted: otherwise a security fix for a development dependency, or a TypeScript or security-sensitive update declared as one, would still be rebuilt on every run. A test checks it."
   ],
   "extends": ["config:recommended"],
   "timezone": "America/Chicago",
@@ -26,7 +27,8 @@
     "schedule": ["at any time"],
     "minimumReleaseAge": null,
     "rangeStrategy": "bump",
-    "automerge": false
+    "automerge": false,
+    "rebaseWhen": "conflicted"
   },
   "toolSettings": {
     "pnpmMinimumReleaseAgeExcludeSecurityUpdates": true
@@ -88,6 +90,7 @@
       "matchUpdateTypes": ["digest", "minor", "patch"],
       "groupName": "container base images",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "labels": ["dependencies", "deps:tier-1"]
     },
     {
@@ -95,6 +98,7 @@
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true,
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "labels": ["dependencies", "deps:tier-2"]
     },
     {
@@ -130,6 +134,7 @@
       ],
       "groupName": "security-sensitive dependencies",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "labels": ["dependencies", "deps:tier-2"],
       "prBodyNotes": [
         "**Tier 2: security-sensitive.** These packages sit on identity, crypto, SQL or the request path. Read the changelog, not just the diff."
@@ -141,6 +146,7 @@
       "matchDepTypes": ["engines", "packageManager", "volta"],
       "dependencyDashboardApproval": true,
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "labels": ["dependencies", "deps:tier-2"]
     },
     {
@@ -149,6 +155,7 @@
       "matchManagers": ["npm", "nvm", "nodenv"],
       "dependencyDashboardApproval": true,
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "labels": ["dependencies", "deps:tier-2"]
     },
     {

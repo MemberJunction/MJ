@@ -550,6 +550,15 @@ describe('dependency security in this repository', () => {
         const selfMerging = preset.packageRules.filter((rule) => rule.automerge === true);
         expect(selfMerging.length).toBeGreaterThan(0);
         for (const rule of selfMerging) expect(rule.rebaseWhen, rule.description).toBe('behind-base-branch');
+        // A rule's rebaseWhen stays set for every later rule that matches the same update, and
+        // Renovate applies vulnerabilityAlerts last of all. Each of those that turns automerge off
+        // must also put rebaseWhen back, or its pull requests are rebuilt on every run.
+        expect(preset.vulnerabilityAlerts.automerge).toBe(false);
+        expect(preset.vulnerabilityAlerts.rebaseWhen).toBe('conflicted');
+        const firstSelfMerging = preset.packageRules.findIndex((rule) => rule.automerge === true);
+        const laterHeld = preset.packageRules.slice(firstSelfMerging + 1).filter((rule) => rule.automerge === false);
+        expect(laterHeld.length).toBeGreaterThan(0);
+        for (const rule of laterHeld) expect(rule.rebaseWhen, rule.description).toBe('conflicted');
         // One run in four hours, plus a single second pass on Monday inside the opening window.
         const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'renovate.yml'), 'utf8');
         const schedule = [...workflow.matchAll(/^ {4}- cron: '([^']+)'$/gm)].map((match) => match[1]);

@@ -35,8 +35,9 @@ on:
   # "before 6am on monday" window in both CDT (03:17) and CST (02:17), and `prHourlyLimit` in
   # renovate/default.json lets that one run open the whole weekly batch. Monday 10:17 UTC
   # (05:17 CDT, 04:17 CST) is a second pass inside the window, in case the first run fails.
-  # Every run rebuilds branches and each rebuilt branch runs the full CI suite, so add a run
-  # only when the schedule cannot do without it.
+  # A run rebuilds each branch that conflicts with the base branch and each Tier 0 branch that
+  # is behind it, and a rebuilt branch runs the full CI suite, so add a run only when the
+  # schedule cannot do without it.
   schedule:
     - cron: '17 */4 * * *'
     - cron: '17 10 * * 1'
