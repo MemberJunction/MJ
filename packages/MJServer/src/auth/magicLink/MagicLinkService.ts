@@ -730,13 +730,28 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
    * Verifies a short-lived HMAC-signed framing nonce produced by {@link SignEmbedFrameNonce}.
    */
   public VerifyEmbedFrameNonce(rawToken: string, nonceToken: string | undefined): boolean {
-    if (!rawToken || !rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX) || !nonceToken) {
-      return false;
-    }
-    if (!MagicLinkKeyManager.Instance.IsInitialized) {
-      return false;
-    }
-    return MagicLinkKeyManager.Instance.VerifyEmbedFrameNonce(nonceToken, HashToken(rawToken));
+    const hasValidPrefix = typeof rawToken === 'string' && rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX);
+    const tokenHash = hasValidPrefix ? HashToken(rawToken) : '';
+    const hmacMatches = MagicLinkKeyManager.Instance.VerifyEmbedFrameNonce(nonceToken, tokenHash);
+    return hasValidPrefix && hmacMatches;
+  }
+
+  /**
+   * Evaluates whether an anonymous-embed redemption request comes from an allowed
+   * framing origin or from a same-origin MJAPI landing form backed by a valid
+   * HMAC framing nonce. Evaluates the nonce check unconditionally to prevent
+   * user-controlled short-circuiting ahead of verification.
+   */
+  private evaluateEmbedFramePolicy(
+    rawToken: string,
+    allowedFrameDomains: string[],
+    audit?: RedeemAuditContext,
+  ): boolean {
+    const nonceValid = this.VerifyEmbedFrameNonce(rawToken, audit?.embedFrameNonce);
+    const sameOriginLanding = this.isSameOriginAsPublicUrl(audit?.origin, audit?.referer);
+    const candidateOrigin = audit?.origin?.trim() ? audit.origin : audit?.referer;
+    const originAllowed = DoesEmbedOriginMatchAllowedDomains(candidateOrigin, allowedFrameDomains);
+    return originAllowed || (sameOriginLanding && nonceValid);
   }
 
   /**
@@ -916,15 +931,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
             allowedFrameDomains: [],
           });
         }
-        const candidateOrigin = audit?.origin?.trim() ? audit.origin : audit?.referer;
-        const originAllowed = DoesEmbedOriginMatchAllowedDomains(candidateOrigin, allowedFrameDomains);
-        const isVerifiedLandingPost = Boolean(
-          !originAllowed &&
-            audit?.embedFrameNonce &&
-            this.isSameOriginAsPublicUrl(audit.origin, audit.referer) &&
-            this.VerifyEmbedFrameNonce(rawToken, audit.embedFrameNonce),
-        );
-        if (!originAllowed && !isVerifiedLandingPost) {
+        if (!this.evaluateEmbedFramePolicy(rawToken, allowedFrameDomains, audit)) {
           LogError(`[MagicLink] Anonymous-embed invite ${invite.ID} rejected: origin/referer '${audit?.origin ?? audit?.referer ?? '(none)'}' is not in MagicLinkInviteAllowedDomain.`);
           return done({
             success: false,
