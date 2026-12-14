@@ -85,7 +85,7 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
     const entities = buildVisitorWorldEntityInfos();
     const formatUuid = (id) => (platformKey === 'sqlserver' ? id.toUpperCase() : id.toLowerCase());
     const tables = {
-        Users: VISITORS_ENGAGEMENT_WORLD.users.map((u) => ({ ...u, ID: formatUuid(u.ID) })),
+        'MJ: Users': VISITORS_ENGAGEMENT_WORLD.users.map((u) => ({ ...u, ID: formatUuid(u.ID) })),
         'MJ: Jurisdictions': VISITORS_ENGAGEMENT_WORLD.jurisdictions.map((j) => ({ ...j, ID: formatUuid(j.ID) })),
         'MJ: Public Endpoints': VISITORS_ENGAGEMENT_WORLD.publicEndpoints.map((e) => ({ ...e, ID: formatUuid(e.ID) })),
         'MJ: Conversations': VISITORS_ENGAGEMENT_WORLD.widgetConversations.map((c) => ({ ...c, ID: formatUuid(c.ID) })),

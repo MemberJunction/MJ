@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { EntityInfo, UserInfo } from '../../MJCore/dist/index.js';
-import { UUIDsEqual } from '../../MJGlobal/dist/index.js';
+import { EntityInfo, RunView, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
+import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
+import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
+import '../../MJCoreEntities/dist/index.js';
+import { EscapeSQLString, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import {
     CoreVisitorService,
     HashVisitorKey,
@@ -26,6 +31,7 @@ import {
     countSeededVisitorWorldRecords,
 } from '../world/visitors-engagement-world.mjs';
 
+const require = createRequire(import.meta.url);
 const requireFromServer = createRequire(new URL('../../MJServer/package.json', import.meta.url));
 const express = requireFromServer('express');
 
@@ -51,7 +57,7 @@ export function buildVisitorWorldEntityInfos() {
         });
 
     return [
-        makeEntity(entities.Users, 'Users'),
+        makeEntity(entities.Users, 'MJ: Users'),
         makeEntity(entities.Visitors, 'MJ: Visitors'),
         makeEntity(entities.EngagementEvents, 'MJ: Engagement Events'),
         makeEntity(entities.Jurisdictions, 'MJ: Jurisdictions'),
@@ -433,4 +439,534 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assertionsPassed: assertions.length,
         assertions,
     };
+}
+
+async function createRealPlatformProvider() {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    const host = process.env.DB_HOST ?? process.env.PG_HOST ?? 'localhost';
+    const port = Number(process.env.DB_PORT ?? process.env.PG_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
+    const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
+    const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'mj_admin' : 'sa');
+    const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
+    const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
+
+    if (platform === 'postgresql') {
+        const cfg = new PostgreSQLProviderConfigData(
+            { Host: host, Port: port, Database: database, User: user, Password: password },
+            coreSchema,
+            30,
+            undefined,
+            undefined,
+            false,
+        );
+        const provider = new PostgreSQLDataProvider();
+        const configured = await provider.Config(cfg);
+        assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
+        return {
+            platform,
+            provider,
+            async close() {
+                if (typeof provider.Dispose === 'function') {
+                    await provider.Dispose();
+                } else if (typeof provider.Close === 'function') {
+                    await provider.Close();
+                } else if (provider.Pool && typeof provider.Pool.end === 'function') {
+                    await provider.Pool.end();
+                }
+            },
+        };
+    }
+
+    const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+    const pool = await new mssql.ConnectionPool({
+        server: host,
+        port,
+        database,
+        user,
+        password,
+        options: {
+            encrypt: false,
+            trustServerCertificate: true,
+        },
+    }).connect();
+    const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+    const provider = new SQLServerDataProvider();
+    await provider.Config(cfg);
+    return {
+        platform: 'sqlserver',
+        provider,
+        async close() {
+            await pool.close();
+        },
+    };
+}
+
+async function ensureActiveJurisdiction(provider, systemUser, code, name, trackCleanup) {
+    const rv = RunView.FromMetadataProvider(provider);
+    const existing = await rv.RunView(
+        {
+            EntityName: 'MJ: Jurisdictions',
+            ExtraFilter: `Code = '${EscapeSQLString(code)}' AND Status = 'Active'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+        },
+        systemUser,
+    );
+    if (existing.Success && existing.Results?.length > 0) {
+        return existing.Results[0];
+    }
+    const jur = await provider.GetEntityObject('MJ: Jurisdictions', systemUser);
+    jur.NewRecord();
+    jur.Code = code;
+    jur.Name = name;
+    jur.Type = 'Country';
+    jur.Status = 'Active';
+    assert.equal(await jur.Save(), true, `Failed seeding Jurisdiction ${code}: ${jur.LatestResult?.CompleteMessage}`);
+    trackCleanup('MJ: Jurisdictions', jur.ID);
+    return jur;
+}
+
+/**
+ * Live SQL Server / PostgreSQL dual-database integration check exercising the complete
+ * anonymous visitor -> PublicEdgeGuard beacon -> engagement.ingest WorkQueue batch ->
+ * bot filtering -> EU opt-in consent gating -> 3P enrichment isolation -> cross-device merge ->
+ * retroactive attribution -> GDPR ForgetVisitor erasure lifecycle against real database tables.
+ */
+export async function runVisitorEngagementLifecycleDbCheck(providerOverride = null) {
+    const conn = providerOverride
+        ? { platform: providerOverride.PlatformKey ?? 'custom', provider: providerOverride, close: async () => {} }
+        : await createRealPlatformProvider();
+    const { provider, platform } = conn;
+    const assertions = [];
+    const recordAssertion = (name) => assertions.push(name);
+    const createdRecords = [];
+    const createdVisitorIds = [];
+
+    const trackCleanup = (entityName, id) => {
+        if (id) createdRecords.push({ entityName, id });
+    };
+
+    try {
+        SetProvider(provider);
+        if (!providerOverride) {
+            await UserCache.Instance.Refresh(provider);
+        }
+
+        const systemUser =
+            UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+            UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+            provider.CurrentUser;
+        assert.ok(systemUser, 'Active Owner/System User must exist for live DB integration check');
+        assert.ok(systemUser.Email, 'Context user must have an Email for default MJ: Users resolution');
+
+        const visitorsEntity = provider.EntityByName('MJ: Visitors');
+        const usersEntity = provider.EntityByName('MJ: Users');
+        assert.ok(visitorsEntity, 'MJ: Visitors entity metadata must be loaded');
+        assert.ok(usersEntity, 'MJ: Users entity metadata must be loaded');
+
+        const tag = randomUUID().slice(0, 8);
+        const allowedOrigin = `https://visitors-${tag}.northstar.example`;
+        const activeKey = `pk_live_it_vis_${tag}`;
+        const pausedKey = `pk_live_it_vis_paused_${tag}`;
+
+        const usJur = await ensureActiveJurisdiction(provider, systemUser, 'US', 'United States', trackCleanup);
+        const deJur = await ensureActiveJurisdiction(provider, systemUser, 'DE', 'Germany', trackCleanup);
+        assert.ok(usJur?.ID && deJur?.ID);
+
+        // Seed throwaway Active and Paused MJ: Public Endpoints rows in the real database
+        const activeEp = await provider.GetEntityObject('MJ: Public Endpoints', systemUser);
+        activeEp.NewRecord();
+        activeEp.PublicKey = activeKey;
+        activeEp.Slug = `it-vis-active-${tag}`;
+        activeEp.ResourceType = 'Page';
+        activeEp.ResourceEntityID = visitorsEntity.ID;
+        activeEp.ResourceRecordID = randomUUID();
+        activeEp.Status = 'Active';
+        activeEp.AllowAnyOrigin = false;
+        activeEp.AllowedOrigins = JSON.stringify([allowedOrigin]);
+        activeEp.AllowedFrameDomains = JSON.stringify([allowedOrigin]);
+        activeEp.RequireTurnstile = false;
+        activeEp.Configuration = JSON.stringify({
+            MaxBodyBytes: 32768,
+            RateLimit: { WindowMs: 60000, MaxRequests: 50 },
+            Honeypot: { Enabled: true, FieldName: '_mj_hp' },
+        });
+        assert.equal(await activeEp.Save(), true, `Failed saving active PublicEndpoint: ${activeEp.LatestResult?.CompleteMessage}`);
+        trackCleanup('MJ: Public Endpoints', activeEp.ID);
+
+        const pausedEp = await provider.GetEntityObject('MJ: Public Endpoints', systemUser);
+        pausedEp.NewRecord();
+        pausedEp.PublicKey = pausedKey;
+        pausedEp.Slug = `it-vis-paused-${tag}`;
+        pausedEp.ResourceType = 'Page';
+        pausedEp.ResourceEntityID = visitorsEntity.ID;
+        pausedEp.ResourceRecordID = randomUUID();
+        pausedEp.Status = 'Paused';
+        pausedEp.AllowAnyOrigin = false;
+        pausedEp.AllowedOrigins = JSON.stringify([allowedOrigin]);
+        pausedEp.RequireTurnstile = false;
+        assert.equal(await pausedEp.Save(), true, `Failed saving paused PublicEndpoint: ${pausedEp.LatestResult?.CompleteMessage}`);
+        trackCleanup('MJ: Public Endpoints', pausedEp.ID);
+
+        const publishedBatches = [];
+        EngagementEventService.Instance.ResetBufferForTesting();
+        EngagementEventService.Instance.Configure({
+            FlushIntervalMs: 60_000,
+            MaxBatchSize: 25,
+            AutoCreateVisitors: true,
+            PublishBatch: async (payload) => {
+                publishedBatches.push(payload);
+            },
+        });
+
+        const rateLimiter = new InMemorySlidingWindowRateLimiter();
+        const app = express();
+        const mountPath = MountEngagementBeaconWithResolver(
+            app,
+            (subpath) => subpath,
+            {
+                ResolveProvider: () => provider,
+                ResolveContextUser: async () => systemUser,
+                RateLimiter: rateLimiter,
+                SecureCookies: true,
+            },
+        );
+        assert.equal(mountPath, '/engagement');
+        recordAssertion('db-beacon-mounted-via-api-route');
+
+        const desktopCookie = `mj_vid_db_desktop_${tag}`;
+        const mobileCookie = `mj_vid_db_mobile_${tag}`;
+        const euCookie = `mj_vid_db_eu_${tag}`;
+
+        await withEphemeralServer(app, async (baseUrl) => {
+            // 1. PublicEdgeGuard fail-closed boundary checks backed by live MJ: Public Endpoints rows
+            const badOriginRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://untrusted.attacker.invalid',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            assert.equal(badOriginRes.status, 403);
+            assert.equal(badOriginRes.headers.get('access-control-allow-origin'), null);
+
+            const pausedRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: pausedKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            assert.equal(pausedRes.status, 403);
+            recordAssertion('db-public-edge-guard-fail-closed');
+
+            // 2. Desktop (2 human + 1 Barracuda link-scanner), Mobile (sendBeacon text/plain), EU DE (unconsented)
+            const desktopRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                    'cf-ipcountry': 'US',
+                    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({
+                    events: [
+                        {
+                            EventType: 'Page View',
+                            Channel: 'Web',
+                            PageURL: `https://www.northstar.example/platform-${tag}`,
+                            UTMSource: 'google',
+                            UTMMedium: 'cpc',
+                            UTMCampaign: `q4-${tag}`,
+                            OccurredAt: '2026-12-10T09:00:00.000Z',
+                        },
+                        {
+                            EventType: 'Page CTA',
+                            Channel: 'Web',
+                            PageURL: `https://www.northstar.example/pricing-${tag}`,
+                            UTMSource: 'google',
+                            UTMCampaign: `q4-${tag}`,
+                            OccurredAt: '2026-12-10T09:05:00.000Z',
+                        },
+                    ],
+                }),
+            });
+            assert.equal(desktopRes.status, 202);
+
+            const botRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                    'cf-ipcountry': 'US',
+                    'user-agent': 'Barracuda Sentinel Link Scanner',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({
+                    EventType: 'Page View',
+                    Channel: 'Email',
+                    PageURL: `https://www.northstar.example/pricing-${tag}`,
+                    OccurredAt: '2026-12-10T09:06:00.000Z',
+                }),
+            });
+            assert.equal(botRes.status, 202);
+            const botJson = await botRes.json();
+            assert.equal(botJson.machineEvents, 1);
+
+            const mobileRes = await fetch(`${baseUrl}/engagement/beacon`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'text/plain',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${mobileCookie}`,
+                    'cf-ipcountry': 'US',
+                    'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Safari/604.1',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({
+                    EventType: 'Form Start',
+                    Channel: 'Web',
+                    PageURL: `https://www.northstar.example/demo-${tag}`,
+                    UTMSource: 'newsletter',
+                    UTMCampaign: `followup-${tag}`,
+                    OccurredAt: '2026-12-12T14:00:00.000Z',
+                }),
+            });
+            assert.equal(mobileRes.status, 202);
+
+            const euRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${euCookie}`,
+                    'cf-ipcountry': 'DE',
+                    'user-agent': 'Mozilla/5.0 Firefox/133.0',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({
+                    EventType: 'Page View',
+                    PageURL: `https://www.northstar.example/de-${tag}`,
+                    OccurredAt: '2026-12-12T15:00:00.000Z',
+                }),
+            });
+            assert.equal(euRes.status, 202);
+
+            // 3. Flush buffer & prove raw cookies NEVER enter WorkQueue payloads
+            await EngagementEventService.Instance.Flush();
+            assert.ok(publishedBatches.length >= 1);
+            const serialized = JSON.stringify(publishedBatches);
+            assert.equal(serialized.includes(desktopCookie), false);
+            assert.equal(serialized.includes(mobileCookie), false);
+            assert.equal(serialized.includes(euCookie), false);
+            recordAssertion('db-raw-cookies-absent-from-workqueue');
+
+            // 4. Persist through EngagementIngestWorkHandler against live DB
+            const handler = new EngagementIngestWorkHandler();
+            handler.BindExecutionContext({ ContextUser: systemUser, Provider: provider });
+            const workCtx = {
+                MessageID: `it-db-msg-${tag}`,
+                DeliveryID: `it-db-del-${tag}`,
+                SubscriptionName: 'engagement.ingest-worker',
+                Attempt: 1,
+                Signal: new AbortController().signal,
+                Log: { Info: () => undefined, Warn: () => undefined, Error: () => undefined },
+            };
+            for (const batch of publishedBatches) {
+                const outcome = await handler.Handle(
+                    {
+                        MessageID: batch.BatchID,
+                        TopicName: 'engagement.ingest',
+                        Payload: batch,
+                        PublishedAt: new Date(),
+                    },
+                    workCtx,
+                );
+                assert.equal(outcome.Kind, 'Complete');
+            }
+            recordAssertion('db-workqueue-ingest-persisted');
+
+            const desktopVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(desktopCookie, systemUser, provider);
+            const mobileVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(mobileCookie, systemUser, provider);
+            const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
+            assert.ok(desktopVisitor && mobileVisitor && euVisitor);
+            createdVisitorIds.push(desktopVisitor.ID, mobileVisitor.ID, euVisitor.ID);
+            assert.equal(desktopVisitor.VisitorKeyHash, HashVisitorKey(desktopCookie));
+            assert.equal(mobileVisitor.VisitorKeyHash, HashVisitorKey(mobileCookie));
+            assert.equal(UUIDsEqual(euVisitor.JurisdictionID, deJur.ID), true);
+
+            // 5. EU consent gate + isolated 3P enrichment inside Visitor.EnrichmentProfile
+            const euBlocked = await CoreVisitorService.Instance.RecordEnrichment(
+                {
+                    VisitorID: euVisitor.ID,
+                    EnrichmentProfile: {
+                        Provider: 'Clearbit',
+                        MatchedAt: '2026-12-12T15:05:00.000Z',
+                        Email: `eu-${tag}@example.org`,
+                    },
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(euBlocked.Success, false);
+            assert.equal(euBlocked.Reason, 'opt_in_jurisdiction_requires_consent');
+
+            const enriched = await CoreVisitorService.Instance.RecordEnrichment(
+                {
+                    VisitorID: desktopVisitor.ID,
+                    EnrichmentProfile: VISITORS_ENGAGEMENT_WORLD.enrichmentProfiles.elenaRb2b,
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(enriched.Success, true, enriched.Reason);
+            assert.equal(enriched.Visitor.IdentityConfidence, 'Enrichment Inferred');
+            assert.equal(enriched.Visitor.PrincipalEntityID, null);
+            assert.equal(enriched.Visitor.PrincipalRecordID, null);
+            assert.equal(enriched.Visitor.EnrichmentProfileObject?.Provider, 'RB2B');
+            recordAssertion('db-enrichment-isolated-and-eu-gated');
+
+            // 6. Default MJ: Users email resolution + cross-device merge inside real DB transaction
+            const resolvedPrincipal = await WidgetResolveIdentityByEmail(systemUser.Email, systemUser, provider);
+            assert.ok(resolvedPrincipal, 'Default MJ: Users email resolution must find active systemUser');
+            assert.equal(UUIDsEqual(resolvedPrincipal.entityId, usersEntity.ID), true);
+            assert.equal(UUIDsEqual(resolvedPrincipal.recordId, systemUser.ID), true);
+
+            const syntheticPrincipal = {
+                EntityID: usersEntity.ID,
+                RecordID: `it-principal-${tag}`,
+            };
+            const merged = await CoreVisitorService.Instance.MergeVisitorIdentity(
+                {
+                    SourceVisitorID: mobileVisitor.ID,
+                    TargetVisitorID: desktopVisitor.ID,
+                    Principal: syntheticPrincipal,
+                    IdentityConfidence: 'Verified',
+                    ResolutionSource: 'Form Submit',
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(merged.Success, true, merged.Reason);
+            assert.equal(merged.CanonicalVisitor.IdentityConfidence, 'Verified');
+            assert.equal(merged.CanonicalVisitor.FirstTouchAttributionObject?.UTMCampaign, `q4-${tag}`);
+            assert.equal(merged.CanonicalVisitor.LastTouchAttributionObject?.UTMCampaign, `followup-${tag}`);
+            recordAssertion('db-merge-and-default-user-resolution');
+
+            // 7. Retroactive attribution against real DB rows (3 human events, bot excluded)
+            const attributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
+                {
+                    Principal: syntheticPrincipal,
+                    ExcludeMachineEvents: true,
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(attributed.length, 3);
+            assert.ok(attributed.every((e) => e.AttributedRetroactively === true));
+            assert.ok(attributed.every((e) => e.IsMachineEvent === false));
+            recordAssertion('db-retroactive-attribution-and-bot-filtering');
+
+            // 8. GDPR ForgetVisitor via HTTP /engagement/forget erases merged cluster in live DB
+            const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${mobileCookie}`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({}),
+            });
+            assert.equal(forgetRes.status, 200);
+            assert.ok((forgetRes.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
+            const forgetJson = await forgetRes.json();
+            assert.equal(forgetJson.visitorsErased, 2);
+
+            const erasedDesktop = await CoreVisitorService.Instance.FindVisitorByID(desktopVisitor.ID, systemUser, provider);
+            const erasedMobile = await CoreVisitorService.Instance.FindVisitorByID(mobileVisitor.ID, systemUser, provider);
+            assert.equal(erasedDesktop.IsErased, true);
+            assert.equal(erasedDesktop.EnrichmentProfile, null);
+            assert.equal(erasedDesktop.PrincipalRecordID, null);
+            assert.equal(erasedMobile.IsErased, true);
+            assert.equal(erasedMobile.PrincipalRecordID, null);
+
+            const postForgetAttributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
+                {
+                    Principal: syntheticPrincipal,
+                    ExcludeMachineEvents: true,
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(postForgetAttributed.length, 0);
+            recordAssertion('db-gdpr-forget-visitor-erasure');
+        });
+
+        return {
+            check: 'visitors-engagement-lifecycle',
+            platform,
+            passed: true,
+            assertionsPassed: assertions.length,
+            assertions,
+        };
+    } finally {
+        try {
+            const cleanupUser =
+                UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+                UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+                provider.CurrentUser;
+            const rv = RunView.FromMetadataProvider(provider);
+
+            if (createdVisitorIds.length > 0) {
+                const inList = createdVisitorIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                const eventsRes = await rv.RunView(
+                    {
+                        EntityName: 'MJ: Engagement Events',
+                        ExtraFilter: `VisitorID IN (${inList})`,
+                        ResultType: 'entity_object',
+                    },
+                    cleanupUser,
+                );
+                if (eventsRes.Success && eventsRes.Results) {
+                    for (const ev of eventsRes.Results) {
+                        await ev.Delete();
+                    }
+                }
+
+                // Clear self-FK MergedIntoVisitorID before deleting Visitor rows
+                for (const vid of createdVisitorIds) {
+                    const v = await provider.GetEntityObject('MJ: Visitors', cleanupUser);
+                    if (await v.Load(vid) && v.MergedIntoVisitorID) {
+                        v.MergedIntoVisitorID = null;
+                        await v.Save();
+                    }
+                }
+                for (const vid of createdVisitorIds) {
+                    const v = await provider.GetEntityObject('MJ: Visitors', cleanupUser);
+                    if (await v.Load(vid)) {
+                        await v.Delete();
+                    }
+                }
+            }
+
+            for (let i = createdRecords.length - 1; i >= 0; i--) {
+                const rec = createdRecords[i];
+                const ent = await provider.GetEntityObject(rec.entityName, cleanupUser);
+                if (await ent.Load(rec.id)) {
+                    await ent.Delete();
+                }
+            }
+        } catch {
+            // best-effort test cleanup
+        }
+        await conn.close();
+    }
 }
