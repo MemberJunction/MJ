@@ -22,8 +22,10 @@ RUN corepack enable
 # pnpm workspace manifests. pnpm-workspace.yaml is load-bearing (linkWorkspacePackages,
 # onlyBuiltDependencies) and patches/ carries the type-graphql patch, so both must be
 # present before install or dependencies resolve from the registry instead of the workspace.
+# vendor/ carries the xlsx tarball the root override points at; install fails without it.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.angular.json tsconfig.server.json ./
 COPY patches/ ./patches/
+COPY vendor/ ./vendor/
 
 # Copy all packages before install (metadata is copied after open-apps.cjs so sync updates
 # never invalidate pnpm install or Open App package layers).
