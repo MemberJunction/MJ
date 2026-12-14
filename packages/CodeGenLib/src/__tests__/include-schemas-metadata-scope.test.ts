@@ -1,0 +1,274 @@
+/**
+ * Verifies that schema-scoped CodeGen runs (`includeSchemas` / `excludeSchemas`) do not emit
+ * metadata UPDATE/INSERT statements for entities outside the active schema scope into
+ * `CodeGen_Run_*.sql` (#7579).
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { EntityInfo, Metadata, UserInfo } from '@memberjunction/core';
+import { GetDialect } from '@memberjunction/sql-dialect';
+
+const state = vi.hoisted(() => ({
+    config: {
+        mjCoreSchema: '__mj',
+        includeSchemas: [] as string[],
+        excludeSchemas: [] as string[],
+    },
+    softPKFKConfig: null as Record<string, unknown> | null,
+}));
+
+vi.mock('@memberjunction/server-bootstrap-lite/mj-class-registrations', () => ({}));
+vi.mock('@memberjunction/aiengine', () => ({ AIEngine: class {} }));
+vi.mock('mssql', () => ({}));
+vi.mock('../Config/config', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../Config/config')>();
+    return {
+        ...actual,
+        configInfo: state.config,
+        MjCoreSchema: () => '__mj',
+        mj_core_schema: () => '__mj',
+    };
+});
+
+import { ManageMetadataBase } from '../Database/manage-metadata';
+import type { CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
+
+class ScopedMetadataHarness extends ManageMetadataBase {
+    public ProcessedVirtualEntities: string[] = [];
+    public LoggedSQL: Array<{ sql: string; description: string }> = [];
+    public AppliedSoftKeyTables: Array<{ SchemaName: string; TableName: string }> = [];
+    public VirtualEntityRows: Array<Record<string, unknown>> = [];
+    public ExternalEntityRows: Array<Record<string, unknown>> = [];
+    public QueriedSchemas: string[] = [];
+
+    protected override get dbProvider() {
+        return {
+            Dialect: GetDialect('postgresql'),
+            getViewExistsSQL: () => 'SELECT 1',
+        } as unknown as ManageMetadataBase['dbProvider'];
+    }
+
+    protected override async entityHasExternalDataSourceColumn(_pool: CodeGenConnection): Promise<boolean> {
+        return true;
+    }
+
+    protected override async runQuery(_pool: CodeGenConnection, sql: string): Promise<CodeGenQueryResult> {
+        if (sql.includes('VirtualEntity')) {
+            return { recordset: this.VirtualEntityRows };
+        }
+        if (sql.includes('ExternalDataSourceID IS NOT NULL')) {
+            return { recordset: this.ExternalEntityRows };
+        }
+        return { recordset: [] };
+    }
+
+    protected override async runQueryWithParams(
+        _pool: CodeGenConnection,
+        sql: string,
+        params: Record<string, unknown>,
+    ): Promise<CodeGenQueryResult> {
+        if (params.SchemaName) {
+            this.QueriedSchemas.push(String(params.SchemaName));
+        }
+        if (sql.includes('vwEntities') && params.BaseTable) {
+            return {
+                recordset: [
+                    {
+                        ID: `id-${params.SchemaName}-${params.BaseTable}`,
+                        Name: `${params.SchemaName}: ${params.BaseTable}`,
+                        TrackRecordChanges: false,
+                    },
+                ],
+            };
+        }
+        if (sql.includes('vwEntities') && params.ParentName) {
+            return {
+                recordset: [{ ID: 'parent-id', Name: String(params.ParentName) }],
+            };
+        }
+        if (sql.includes('vwEntities') && params.ChildName) {
+            return {
+                recordset: [
+                    {
+                        ID: `child-${params.ISASchemaName ?? 'unknown'}`,
+                        Name: String(params.ChildName),
+                        SchemaName: params.ISASchemaName ?? '__mj',
+                        ParentID: null,
+                    },
+                ],
+            };
+        }
+        return { recordset: [] };
+    }
+
+    protected override async logSQLAndExecute(
+        _pool: CodeGenConnection,
+        sql: string,
+        description: string,
+    ): Promise<CodeGenQueryResult['recordset']> {
+        this.LoggedSQL.push({ sql, description });
+        return [];
+    }
+
+    protected override async manageSingleVirtualEntity(
+        _pool: CodeGenConnection,
+        virtualEntity: EntityInfo,
+    ): Promise<{ success: boolean; updatedEntity: boolean }> {
+        this.ProcessedVirtualEntities.push(`${virtualEntity.SchemaName}.${virtualEntity.Name}`);
+        return { success: true, updatedEntity: true };
+    }
+
+    protected override async applySoftKeysToTables(
+        _pool: CodeGenConnection,
+        tables: Array<{ SchemaName: string; TableName: string }>,
+        _clearUniqueOnCompositeKey: boolean,
+    ): Promise<number> {
+        this.AppliedSoftKeyTables.push(...tables.map((t) => ({ SchemaName: t.SchemaName, TableName: t.TableName })));
+        return tables.length;
+    }
+
+    // Expose protected methods for direct unit testing.
+    public RunManageVirtualEntities(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { manageVirtualEntities: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; anyUpdates: boolean }> })
+            .manageVirtualEntities(pool, excludeSchemas);
+    }
+
+    public RunProcessEntityConfigs(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { processEntityConfigs: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; updatedCount: number }> })
+            .processEntityConfigs(pool, excludeSchemas);
+    }
+
+    public RunProcessVirtualEntityConfig(pool: CodeGenConnection, user: UserInfo, md: Metadata, excludeSchemas?: string[]) {
+        return (this as unknown as { processVirtualEntityConfig: (p: CodeGenConnection, u: UserInfo, m: Metadata, e?: string[]) => Promise<{ success: boolean; createdCount: number }> })
+            .processVirtualEntityConfig(pool, user, md, excludeSchemas);
+    }
+
+    public RunProcessISARelationshipConfig(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { processISARelationshipConfig: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; updatedCount: number }> })
+            .processISARelationshipConfig(pool, excludeSchemas);
+    }
+
+    public RunApplyVirtualEntitySoftKeys(pool: CodeGenConnection, excludeSchemas?: string[]) {
+        return (this as unknown as { applyVirtualEntitySoftKeys: (p: CodeGenConnection, e?: string[]) => Promise<{ success: boolean; writeCount: number }> })
+            .applyVirtualEntitySoftKeys(pool, excludeSchemas);
+    }
+
+    public RunManageExternalEntities(pool: CodeGenConnection, user: UserInfo, excludeSchemas?: string[]) {
+        return (this as unknown as { manageExternalEntities: (p: CodeGenConnection, u: UserInfo, e?: string[]) => Promise<{ success: boolean; anyUpdates: boolean }> })
+            .manageExternalEntities(pool, user, excludeSchemas);
+    }
+}
+
+const dummyPool = {} as CodeGenConnection;
+const dummyUser = {} as UserInfo;
+const dummyMd = { Entities: [] } as unknown as Metadata;
+
+beforeEach(() => {
+    state.config.includeSchemas = ['app_openapp'];
+    state.config.excludeSchemas = ['__mj', 'dbo'];
+    state.softPKFKConfig = null;
+    vi.restoreAllMocks();
+});
+
+describe('Schema scope enforcement in ManageMetadataBase (#7579)', () => {
+    it('manageVirtualEntities skips core MJ virtual entities outside includeSchemas / in excludeSchemas', async () => {
+        const harness = new ScopedMetadataHarness();
+        harness.VirtualEntityRows = [
+            { ID: 've-mj', Name: 'MJ: Latest Feature Values', SchemaName: '__mj', BaseView: 'vwLatestFeatureValues' },
+            { ID: 've-app', Name: 'App: Summary View', SchemaName: 'app_openapp', BaseView: 'vwAppSummary' },
+        ];
+
+        const result = await harness.RunManageVirtualEntities(dummyPool, state.config.excludeSchemas);
+
+        expect(result.success).toBe(true);
+        expect(harness.ProcessedVirtualEntities).toEqual(['app_openapp.App: Summary View']);
+    });
+
+    it('manageVirtualEntities enforces configInfo.includeSchemas even when excludeSchemas is empty', async () => {
+        const harness = new ScopedMetadataHarness();
+        harness.VirtualEntityRows = [
+            { ID: 've-mj', Name: 'MJ: Latest Feature Values', SchemaName: '__mj', BaseView: 'vwLatestFeatureValues' },
+            { ID: 've-app', Name: 'App: Summary View', SchemaName: 'app_openapp', BaseView: 'vwAppSummary' },
+        ];
+
+        const result = await harness.RunManageVirtualEntities(dummyPool, []);
+
+        expect(result.success).toBe(true);
+        expect(harness.ProcessedVirtualEntities).toEqual(['app_openapp.App: Summary View']);
+    });
+
+    it('processEntityConfigs skips Entity attribute updates for schemas outside scope', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+            Entities: [
+                { SchemaName: '__mj', BaseTable: 'AIAgentRun', TrackRecordChanges: true },
+                { SchemaName: 'app_openapp', BaseTable: 'CallSession', TrackRecordChanges: true },
+            ],
+        } as never);
+
+        const result = await harness.RunProcessEntityConfigs(dummyPool, state.config.excludeSchemas);
+
+        expect(result.success).toBe(true);
+        expect(result.updatedCount).toBe(1);
+        expect(harness.LoggedSQL).toHaveLength(1);
+        expect(harness.LoggedSQL[0].description).toContain('app_openapp: CallSession');
+        expect(harness.LoggedSQL[0].description).not.toContain('__mj');
+    });
+
+    it('processVirtualEntityConfig skips virtual entity declarations outside scope', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
+            VirtualEntities: [
+                { SchemaName: '__mj', ViewName: 'vwLatestFeatureValues', EntityName: 'MJ: Latest Feature Values' },
+                { SchemaName: 'app_openapp', ViewName: 'vwAppSummary', EntityName: 'App: Summary' },
+            ],
+        } as never);
+
+        await harness.RunProcessVirtualEntityConfig(dummyPool, dummyUser, dummyMd, state.config.excludeSchemas);
+
+        expect([...new Set(harness.QueriedSchemas)]).toEqual(['app_openapp']);
+    });
+
+    it('processISARelationshipConfig skips IS-A ParentID updates for schemas outside scope', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+            ISARelationships: [
+                { SchemaName: '__mj', ParentEntity: 'Parent', ChildEntity: 'CoreChild' },
+                { SchemaName: 'app_openapp', ParentEntity: 'Parent', ChildEntity: 'AppChild' },
+            ],
+        } as never);
+
+        const result = await harness.RunProcessISARelationshipConfig(dummyPool, state.config.excludeSchemas);
+
+        expect(result.success).toBe(true);
+        expect(result.updatedCount).toBe(1);
+        expect(harness.LoggedSQL).toHaveLength(1);
+        expect(harness.LoggedSQL[0].description).toContain('AppChild');
+    });
+
+    it('applyVirtualEntitySoftKeys skips out-of-scope virtual entities', async () => {
+        const harness = new ScopedMetadataHarness();
+        vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
+            VirtualEntities: [
+                { SchemaName: '__mj', ViewName: 'vwLatestFeatureValues', PrimaryKey: ['ID'] },
+                { SchemaName: 'app_openapp', ViewName: 'vwAppSummary', PrimaryKey: ['ID'] },
+            ],
+        } as never);
+
+        await harness.RunApplyVirtualEntitySoftKeys(dummyPool, state.config.excludeSchemas);
+
+        expect(harness.AppliedSoftKeyTables).toEqual([{ SchemaName: 'app_openapp', TableName: 'vwAppSummary' }]);
+    });
+
+    it('manageExternalEntities skips external entities outside scope without loading drivers', async () => {
+        const harness = new ScopedMetadataHarness();
+        harness.ExternalEntityRows = [
+            { ID: 'ext-mj', Name: 'MJ: External Core', SchemaName: '__mj', ExternalDataSourceID: 'ds-1' },
+        ];
+
+        const result = await harness.RunManageExternalEntities(dummyPool, dummyUser, state.config.excludeSchemas);
+
+        expect(result.success).toBe(true);
+        expect(result.anyUpdates).toBe(false);
+        expect(harness.LoggedSQL).toHaveLength(0);
+    });
+});
