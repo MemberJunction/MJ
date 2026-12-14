@@ -28,7 +28,7 @@ import { gql, GraphQLClient } from 'graphql-request'
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import { Client, createClient } from 'graphql-ws';
 import { FieldMapper } from './FieldMapper';
-import { DeserializeColumnarRows } from './columnarWireFormat';
+import { COLUMNAR_OMITTED_SENTINEL, DeserializeColumnarRows } from './columnarWireFormat';
 import { v4 as uuidv4 } from 'uuid';
 import { GraphQLTransactionGroup } from "./graphQLTransactionGroup";
 import { GraphQLAIClient } from "./graphQLAIClient";
@@ -250,6 +250,9 @@ type RunViewWireResult = Omit<RunViewResult, 'Results'> & {
     RowsJSON?: string | null;
     Results?: Array<Record<string, unknown>> | null;
 };
+
+/** Dense batches cross the worker boundary as tuples only. Other replies already contain Results. */
+type DenseKernelView = Omit<RunViewWireResult, 'Results' | 'RowsJSON'> & { RowsJSON: string };
 
 /** The RunQueriesWithCacheCheck response as it arrives over GraphQL. */
 interface RunQueriesCacheCheckGQLResponse {
@@ -1949,22 +1952,24 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 }
             }`;
 
-            const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewResult<T>[] | null> => {
+            const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewWireResult[] | null> => {
                 const viewData: { RunViews?: RunViewWireResult[] } = await this.ExecuteGQL(query, {input: subsetInnerParams});
-                return viewData?.RunViews?.map(result => this.decodeRunViewResult<T>(result)) ?? null;
+                return viewData?.RunViews ?? null;
             };
 
             const kernel = params.length > 0 ? await this.getReadySharedTabKernel() : null;
             if (kernel && params.some((p) => this.canUseKernelForRunViewItem(p))) {
                 const kernelItems = params.map((param, idx) => ({
                     Eligible: this.canUseKernelForRunViewItem(param),
-                    CacheKey: CanonicalizeKernelRequestKey('rvs', {
+                    // Older tabs expect decoded Results and may share the same running worker.
+                    CacheKey: CanonicalizeKernelRequestKey('rvs2', {
                         innerParam: innerParams[idx],
                         resultType: param.ResultType ?? 'simple',
                     }),
                     EntityNames: this.collectEntityNamesForKernel(entityInfos[idx]?.Name ?? ''),
                 }));
-                return await this.executeBatchWithKernelCoalescing<RunViewResult<T>>(
+                const owned = new WeakMap<DenseKernelView, RunViewResult<T>>();
+                const batch = await this.executeBatchWithKernelCoalescing<RunViewResult<T> | DenseKernelView>(
                     kernel,
                     kernelItems,
                     async (indices) => {
@@ -1973,13 +1978,20 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         if (!subsetResults) {
                             throw new Error('RunViews returned empty response');
                         }
-                        return subsetResults;
+                        return subsetResults.map((wire, offset) => this.prepareKernelView<T>(
+                            wire, kernelItems[indices[offset]]?.Eligible === true, owned
+                        ));
                     },
                     (result) => result.Success !== false
                 );
+                return batch.map(item => {
+                    if (item == null) return undefined;
+                    return 'RowsJSON' in item ? owned.get(item) ?? this.decodeRunViewResult<T>(item) : item;
+                });
             }
 
-            return await executeRunViewsSubset(innerParams);
+            const results = await executeRunViewsSubset(innerParams);
+            return results?.map(result => this.decodeRunViewResult<T>(result)) ?? null;
 
         }
         catch (e) {
@@ -3669,10 +3681,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }
     }
 
-    /**
-     * Keep only decoded rows in the provider and shared worker caches. Retaining RowsJSON
-     * alongside Results also copies the entire wire string on every cross-tab read.
-     */
+    /** Decode before publishing so malformed responses fail for the owner and all waiters.
+     * Retain that decode only for this caller. Sparse tuples can cost more to transfer
+     * than their decoded rows because each missing cell carries a long sentinel. */
+    private prepareKernelView<T>(
+        wire: RunViewWireResult, eligible: boolean, owned: WeakMap<DenseKernelView, RunViewResult<T>>
+    ): RunViewResult<T> | DenseKernelView {
+        const decoded = this.decodeRunViewResult<T>(wire);
+        if (!eligible || !wire.Success || !wire.RowsJSON || wire.RowsJSON.includes(COLUMNAR_OMITTED_SENTINEL)) {
+            return decoded;
+        }
+        const { Results, ...metadata } = decoded;
+        const compact = { ...metadata, RowsJSON: wire.RowsJSON };
+        owned.set(compact, decoded);
+        return compact;
+    }
+
+    /** Provider callers receive only decoded rows. Never retain both forms in a cache. */
     private decodeRunViewResult<T>({ RowsJSON, Results, ...metadata }: RunViewWireResult): RunViewResult<T> {
         const rows = RowsJSON != null
             ? DeserializeColumnarRows<T>(metadata.Columns, RowsJSON, col => SharedFieldMapper.ReverseMapFieldName(col))

@@ -46,6 +46,7 @@ import type {
     TabInvalidationMessage,
     WebLocksLike,
 } from '../ClientTabInvalidationMultiplexer';
+import { COLUMNAR_OMITTED_SENTINEL } from '../columnarWireFormat';
 import { GraphQLWire } from './support/graphQLWire';
 import { FakeCreateClient, GraphQLWsWire } from './support/graphQLWs';
 import {
@@ -1286,7 +1287,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         }
     });
 
-    it('gives each batch caller an isolated decoded result and reuses the client copy on a warm hit', async () => {
+    it('keeps only the dense wire representation in the worker and isolates decoded rows and aggregates', async () => {
         const { tabs, host } = await createRunViewTabs(3);
         const aggregate = { expression: 'COUNT(*)', alias: 'total' };
         const metadata = {
@@ -1315,16 +1316,42 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         const acquire = vi.spyOn(tabs[1].SharedTabKernel!, 'AcquireRunViewSlot');
         const [warm] = await read(tabs[1]);
         const hit = acquire.mock.settledResults[0];
+        const key = acquire.mock.calls[0][0];
         acquire.mockRestore();
+        expect(key).toMatch(/^rvs2:/);
         expect(hit.type).toBe('fulfilled');
         if (hit.type === 'fulfilled') {
             expect(hit.value.Outcome).toBe('l1_hit');
-            expect(warm).toBe(hit.value.Data);
+            expect(hit.value.Data).toStrictEqual({ ...metadata, RowsJSON: JSON.stringify([[row.ID, row.Profile]]) });
+            expect(warm).not.toHaveProperty('RowsJSON');
         }
         expect(warm).toStrictEqual(expected);
         warm.Results.splice(0);
         warm.AggregateResults!.splice(0);
         expect(await read(tabs[2])).toStrictEqual([expected]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+    });
+
+    it('keeps sparse, failed and legacy items decoded while compacting dense views in the same batch', async () => {
+        const { tabs: [owner, reader] } = await createRunViewTabs(2);
+        const users = { EntityName: 'Users' };
+        const inputs = ['dense', 'sparse', 'legacy', 'failed'].map(ExtraFilter => ({ ...users, ExtraFilter }));
+        const metadata = { Success: true, RowCount: 1, Columns: ['ID', 'RowsJSON'] };
+        GraphQLWire.EnqueueResponse({ RunViews: [
+            { ...metadata, RowsJSON: '[[1,"row value"]]' },
+            { ...metadata, RowsJSON: JSON.stringify([[2, COLUMNAR_OMITTED_SENTINEL]]) },
+            { ...metadata, Results: [{ Data: '{"ID":3}' }] },
+            { ...metadata, Success: false, RowsJSON: '[]', ErrorMessage: 'failed' },
+        ] });
+        const complete = vi.spyOn(owner.SharedTabKernel!, 'CompleteRunViewSlot');
+        const first = await owner.CallInternalRunViews(inputs);
+        const messages = complete.mock.calls.map(call => call[5]);
+        complete.mockRestore();
+        expect(messages[0]).toEqual({ Success: true, Data: { ...metadata, RowsJSON: '[[1,"row value"]]' } });
+        expect(messages.slice(1)).toEqual(first.slice(1).map(Data => ({ Success: true, Data })));
+        expect(first.map(item => item.Results)).toEqual([[{ ID: 1, RowsJSON: 'row value' }], [{ ID: 2 }], [{ ID: 3 }], []]);
+        const warm = await reader.CallInternalRunViews(inputs.slice(0, 3));
+        expect(warm).toStrictEqual(first.slice(0, 3));
         expect(GraphQLWire.Requests).toHaveLength(1);
     });
 
