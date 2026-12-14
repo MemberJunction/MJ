@@ -2,6 +2,16 @@ import { NormalizeUUID, ScanSQLForScreening, SQLScreeningDialect, SQLScreeningTo
 import { AutoQuoteLeavesWordBare, GetDialect, IdentifierMatches } from '@memberjunction/sql-dialect';
 import { CurrentFieldSecurityGeneration, EntityInfo, FieldSecurityError, FieldSecurityUserRolesKey } from './entityInfo';
 import { UserInfo } from './securityInfo';
+import { DeclaredQueryRelation, GetDeclaredQueryRelation } from './dataHooks';
+
+/** Options for {@link FieldSecuritySQLGate.RelationEntities}. */
+export interface RelationEntitiesOptions {
+    /**
+     * Also count the entities read by each schema-qualified view or table function the statement
+     * reads that is declared with `RegisterDeclaredQueryRelation`. For a saved query's SQL only.
+     */
+    IncludeDeclaredRelations?: boolean;
+}
 
 /** Why {@link FieldSecuritySQLGate} refuses a piece of SQL. */
 export type FieldSecurityViolationKind = 'DeniedField' | 'WholeRow' | 'Unresolvable' | 'UnknownRelation';
@@ -42,6 +52,13 @@ export interface FieldSecuritySQLContext {
      * database), and `EXEC`/`CALL`. What such a relation reads cannot be checked.
      */
     RefuseUnknownRelations?: boolean;
+    /**
+     * With {@link RefuseUnknownRelations}, for a saved query's SQL: a schema-qualified view or table
+     * function declared with `RegisterDeclaredQueryRelation` is not unknown, when the user is denied
+     * no field on any entity it reads. When the user is, it is refused all the same: the object can
+     * return a denied column under another name, so its output cannot be checked by name (#7624).
+     */
+    AllowDeclaredRelations?: boolean;
     /**
      * For a saved query's rendered SQL: the character offsets of `*` tokens that a structural
      * reading of the whole statement has shown reach the caller only as output columns (a plain
@@ -224,7 +241,7 @@ export class FieldSecuritySQLGate {
         if (scan.Tokens.some((t) => t.Kind !== 'string' && INVISIBLE_CHARACTER.test(t.Text))) {
             return { Kind: 'Unresolvable', Reference: 'a name contains an invisible character', Entity: null };
         }
-        const unknownRelation = context.RefuseUnknownRelations ? FieldSecuritySQLGate.findUnknownRelation(scan.Tokens, context.Catalog) : null;
+        const unknownRelation = context.RefuseUnknownRelations ? FieldSecuritySQLGate.findUnknownRelation(scan.Tokens, context) : null;
         if (unknownRelation) {
             return { Kind: 'UnknownRelation', Reference: unknownRelation, Entity: null };
         }
@@ -320,8 +337,16 @@ export class FieldSecuritySQLGate {
      * shared by entities in several schemas yields each of them, so the set never misses a read.
      * A relation inside a parenthesized join and PostgreSQL's `FROM ONLY x` count too. Null when
      * the text cannot be read the way the database reads it.
+     *
+     * With `options.IncludeDeclaredRelations`, the entities each declared view or table function in
+     * the text reads count too; null when a declaration names an entity the catalog does not hold.
      */
-    public static RelationEntities(sql: string | null | undefined, catalog: readonly EntityInfo[], dialect: SQLScreeningDialect): EntityInfo[] | null {
+    public static RelationEntities(
+        sql: string | null | undefined,
+        catalog: readonly EntityInfo[],
+        dialect: SQLScreeningDialect,
+        options?: RelationEntitiesOptions,
+    ): EntityInfo[] | null {
         if (typeof sql !== 'string' || sql.trim().length === 0) {
             return [];
         }
@@ -335,6 +360,15 @@ export class FieldSecuritySQLGate {
             if (!FieldSecuritySQLGate.isName(token) || !FieldSecuritySQLGate.isRelationDeclaration(scan.Tokens, i)) return;
             index.get(FoldIdentifier(token.Text))?.forEach((entity) => found.add(entity));
         });
+        if (options?.IncludeDeclaredRelations) {
+            for (let i = 0; i < scan.Tokens.length; i++) {
+                const declared = FieldSecuritySQLGate.declaredRelationAt(scan.Tokens, i);
+                if (!declared) continue;
+                const entities = FieldSecuritySQLGate.declaredRelationEntities(declared, catalog);
+                if (!entities) return null;
+                entities.forEach((entity) => found.add(entity));
+            }
+        }
         return [...found];
     }
 
@@ -667,18 +701,53 @@ export class FieldSecuritySQLGate {
      * a schema no entity of that name lives in, or by a database, is unknown; so is a function in
      * a relation position (`FROM f(…)`).
      */
-    private static findUnknownRelation(tokens: SQLScreeningToken[], catalog: readonly EntityInfo[]): string | null {
+    private static findUnknownRelation(tokens: SQLScreeningToken[], context: FieldSecuritySQLContext): string | null {
         const procedure = tokens.find(
             (t, i) => t.Kind === 'word' && PROCEDURE_CALL_WORDS.has(t.Text.toLowerCase()) && !FieldSecuritySQLGate.isSymbol(tokens[i - 1], '.'),
         );
         if (procedure) return procedure.Text;
-        const index = FieldSecuritySQLGate.relationIndex(catalog);
+        const index = FieldSecuritySQLGate.relationIndex(context.Catalog);
         const cteNames = FieldSecuritySQLGate.cteNames(tokens);
         for (let i = 0; i < tokens.length; i++) {
             if (!FieldSecuritySQLGate.isRelationTarget(tokens, i)) continue;
-            if (!FieldSecuritySQLGate.isKnownRelation(tokens, i, index, cteNames)) return tokens[i].Text;
+            if (FieldSecuritySQLGate.isKnownRelation(tokens, i, index, cteNames)) continue;
+            if (context.AllowDeclaredRelations && FieldSecuritySQLGate.isCheckableDeclaredRelation(tokens, i, context)) continue;
+            return tokens[i].Text;
         }
         return null;
+    }
+
+    /**
+     * Whether the relation at `i` is a declared view or table function whose entities all exist and
+     * carry no field denial for the user. Only then is what it returns safe without reading its body.
+     */
+    private static isCheckableDeclaredRelation(tokens: SQLScreeningToken[], i: number, context: FieldSecuritySQLContext): boolean {
+        const declared = FieldSecuritySQLGate.declaredRelationAt(tokens, i);
+        if (!declared) return false;
+        const entities = FieldSecuritySQLGate.declaredRelationEntities(declared, context.Catalog);
+        return !!entities && !FieldSecuritySQLGate.UserCarriesDenials(entities, context.User);
+    }
+
+    /**
+     * The declaration of the relation whose last name part is at `i`, when it is a relation the
+     * statement reads, qualified by exactly one schema, and declared under that schema.
+     */
+    private static declaredRelationAt(tokens: SQLScreeningToken[], i: number): DeclaredQueryRelation | undefined {
+        if (!FieldSecuritySQLGate.isRelationTarget(tokens, i)) return undefined;
+        if ((i - FieldSecuritySQLGate.qualifierStart(tokens, i)) / 2 !== 1) return undefined;
+        return GetDeclaredQueryRelation(FoldIdentifier(tokens[i - 2].Text), FoldIdentifier(tokens[i].Text));
+    }
+
+    /** The catalog entities a declaration says it reads; null when one of them is not in the catalog. */
+    private static declaredRelationEntities(declared: DeclaredQueryRelation, catalog: readonly EntityInfo[]): EntityInfo[] | null {
+        const entities: EntityInfo[] = [];
+        for (const name of declared.ReadsEntities) {
+            const folded = name.trim().toLowerCase();
+            const entity = catalog.find((e) => e.Name.trim().toLowerCase() === folded);
+            if (!entity) return null;
+            entities.push(entity);
+        }
+        return entities;
     }
 
     /**
