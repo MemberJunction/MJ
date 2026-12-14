@@ -41,6 +41,10 @@ class FakeDatabase {
     FailFilteredUserReads = 0;
     FailFullUserReads = 0;
     FailStampReads = 0;
+    /** Unfiltered user reads that resolve to nothing, as a provider whose read failed without throwing does. */
+    EmptyFullUserReads = 0;
+    /** Runs once, right after the next stamp read: a write that commits between the stamp and the delta read. */
+    AfterNextStampRead: (() => void) | null = null;
     /** While set, an unfiltered user read returns what the table held when it was issued, but only once this settles. */
     HoldFullUserRead: Promise<void> | null = null;
     private clock = Date.UTC(2026, 11, 1);
@@ -70,10 +74,16 @@ class FakeDatabase {
     get FilteredUserReads(): string[] { return this.Statements.filter((s) => /^SELECT \* FROM .*vwUsers\]? WHERE /.test(s)); }
     get DeltaReads(): string[] { return this.Statements.filter((s) => s.includes('>=')); }
 
-    Execute(sql: string): Row[] {
+    Execute(sql: string): Row[] | undefined {
         this.Statements.push(sql);
         if (sql.includes('>=')) return this.changedSince(sql);
-        if (sql.includes('UNION ALL')) return this.stamp();
+        if (sql.includes('UNION ALL')) {
+            const rows = this.stamp();
+            const after = this.AfterNextStampRead;
+            this.AfterNextStampRead = null;
+            after?.();
+            return rows;
+        }
         const quoted = [...sql.matchAll(/'([^']*)'/g)].map((m) => m[1].toLowerCase());
         if (sql.includes('vwUserRoles')) {
             const rows = sql.includes(' WHERE ') ? this.Roles.filter((r) => quoted.includes(r.UserID.toLowerCase())) : this.Roles;
@@ -81,6 +91,7 @@ class FakeDatabase {
         }
         if (!sql.includes(' WHERE ')) {
             if (this.FailFullUserReads > 0) { this.FailFullUserReads -= 1; throw new Error('full read failed'); }
+            if (this.EmptyFullUserReads > 0) { this.EmptyFullUserReads -= 1; return undefined; }
             return [...this.Users.values()].map((u) => ({ ...u }));
         }
         if (this.FailFilteredUserReads > 0) { this.FailFilteredUserReads -= 1; throw new Error('read failed'); }
@@ -155,7 +166,7 @@ function fakeProvider(): RefreshProvider {
         EntityByName: (): undefined => undefined,
         QuoteIdentifier: (name: string): string => `[${name}]`,
         QuoteSchemaAndView: (schema: string, view: string): string => `[${schema}].[${view}]`,
-        ExecuteSQL: async (sql: string): Promise<Row[]> => {
+        ExecuteSQL: async (sql: string): Promise<Row[] | undefined> => {
             const rows = db.Execute(sql); // the snapshot is taken now
             if (db.HoldFullUserRead !== null && /vwUsers\]?$/.test(sql)) await db.HoldFullUserRead; // and delivered later, as a long read is
             return rows;
@@ -691,6 +702,28 @@ describe('UserCache staleness check after per-user reloads (MJ-126)', () => {
         expect(db.FullUserReads).toBe(0);
     });
 
+    it('a user created between the stamp read and the delta read is a per-user reload, not a full one (F-022)', async () => {
+        db.PutUser(B, 'grace@example.org', false); // the change the stamp reports
+        db.AfterNextStampRead = (): void => { db.PutUser(D, 'new@example.org'); }; // commits after the stamp was read
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(0);
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('a user appended by a concurrent per-user reload during the delta check does not force a full reload (F-022)', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        let concurrent: Promise<void> = Promise.resolve();
+        db.AfterNextStampRead = (): void => {
+            db.PutUser(D, 'new@example.org');
+            concurrent = cache.RefreshUsers([D]); // a peer's message applied while the check is between its awaits
+        };
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        await concurrent;
+        expect(db.FullUserReads).toBe(0);
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+    });
+
     it('a role deleted on X and a role inserted on Y in one interval: the counts disagree, so the tick reloads everything', async () => {
         db.Revoke(A, MEMBER_ROLE);
         db.Grant(C, STAFF_ROLE, 'Staff'); // the role count is unchanged
@@ -755,6 +788,23 @@ describe('UserCache staleness check after per-user reloads (MJ-126)', () => {
         expect(db.FullUserReads).toBe(1);
         expect(db.DeltaReads).toHaveLength(0);
         expect(db.Statements.some((s) => s.includes(">= ''"))).toBe(false);
+    });
+});
+
+describe('A full reload whose read returns nothing (F-023)', () => {
+    it('is retried, and the change is announced only after a reload that read the users', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        db.EmptyFullUserReads = 1;
+        raise('MJ: Users', 'save', { Name: 'no id' }); // names no user: every user is reloaded, and the stamp announces it
+        await until(() => store.StampWrites === 1, 'announcement after the retried reload');
+        expect(db.FullUserReads).toBe(2); // the empty read, then the retry; announced only after the second
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('RefreshNow rejects, as it does when the read throws', async () => {
+        db.EmptyFullUserReads = 1;
+        await expect(cache.RefreshNow()).rejects.toThrow(/returned nothing/);
+        expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org']); // left as it was
     });
 });
 

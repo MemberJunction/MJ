@@ -864,7 +864,8 @@ export class UserCache extends BaseSingleton<UserCache> {
     /**
      * Reloads the cache from the provider it was last refreshed through. Concurrent calls share one
      * read. Does nothing when this process never had a provider (a host that only calls
-     * {@link SetUsers}).
+     * {@link SetUsers}). Rejects when the read fails, whether it throws or resolves to nothing; the
+     * cache is then left as it was.
      */
     public async RefreshNow(): Promise<void> {
       if (!this._provider) {
@@ -877,7 +878,11 @@ export class UserCache extends BaseSingleton<UserCache> {
       this.subscribeToUserChanges();
       this._refreshInFlight = (async () => {
         try {
-          await this.reloadEveryUser(provider, 'RefreshNow');
+          // A read that resolves to nothing failed as surely as one that throws: reject the same way,
+          // so a pending change is put back and retried instead of announced as if it was applied.
+          if (!(await this.reloadEveryUser(provider, 'RefreshNow'))) {
+            throw new Error('UserCache: the full user read returned nothing; the cache was left as it was');
+          }
         } finally {
           this._refreshInFlight = null;
         }
@@ -1292,7 +1297,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         return this.fullReloadFor('staleness check: the database changed, and no changed row names a user');
       }
       await this.RefreshUsers(ids);
-      if (!this.cacheMatchesCounts(stamp)) {
+      if (!this.cacheMatchesCounts(stamp) && !(await this.cacheMatchesFreshCounts(provider))) {
         return this.fullReloadFor('staleness check: the user or role count differs from the database (a row was deleted)');
       }
       if (this._lastStamp === last) {
@@ -1309,6 +1314,19 @@ export class UserCache extends BaseSingleton<UserCache> {
     private watermarkWithLookback(stamp: UserDatabaseStamp | null): string | null {
       const at = stamp?.MaxUpdatedAt ? Date.parse(stamp.MaxUpdatedAt) : NaN;
       return Number.isFinite(at) ? new Date(at - UserCache.StalenessLookbackMs).toISOString() : null;
+    }
+
+    /**
+     * Compares the cache with a stamp read now. `stamp` was read before two awaits (the delta read
+     * and the per-user reload), so a user or role created after it, and already in the cache by the
+     * time the counts are compared, makes the cache look bigger than the database: the delta read
+     * itself names it, a concurrent per-user reload applies it, or {@link FindUser} appends it on a
+     * miss. That is a create, not a delete, and must not cost a full reload. A fresh read that still
+     * disagrees is a real delete. A failed read counts as disagreeing.
+     */
+    private async cacheMatchesFreshCounts(provider: DatabaseProviderBase): Promise<boolean> {
+      const fresh = await this.readDatabaseStamp(provider);
+      return !!fresh && this.cacheMatchesCounts(fresh);
     }
 
     /** Whether the cache holds as many users, and as many roles in all, as `stamp` reports. */
