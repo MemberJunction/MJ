@@ -100,6 +100,22 @@ describe('CarryoverToken (?mj_stg=<groupId>:<variantKey>:<sig>)', () => {
     expect(tampered.ErrorCode).toBe('INVALID_SIGNATURE');
   });
 
+  it('rejects every single-character signature mutation including base64url trailing padding-bit malleability', () => {
+    const token = GenerateCarryoverToken('grp-malleability', 'variant-a', { Secret: TEST_SECRET });
+    const [groupId, variantKey, sig] = token.split(':');
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+    // Sweep every character position in the signature including the final 43rd char whose low 2 bits are base64 padding.
+    for (let pos = 0; pos < sig.length; pos++) {
+      const originalChar = sig[pos];
+      const nextChar = alphabet[(alphabet.indexOf(originalChar) + 1) % alphabet.length];
+      const mutatedSig = `${sig.slice(0, pos)}${nextChar}${sig.slice(pos + 1)}`;
+      const res = VerifyCarryoverToken(`${groupId}:${variantKey}:${mutatedSig}`, { Secret: TEST_SECRET });
+      expect(res.Valid).toBe(false);
+      expect(res.ErrorCode).toBe('INVALID_SIGNATURE');
+    }
+  });
+
   it('builds and verifies ?mj_stg= URLs cleanly', () => {
     const url = BuildCarryoverURL('https://meridian.test/demo?utm_source=email', 'grp-demo', 'variant-b', {
       Secret: TEST_SECRET,

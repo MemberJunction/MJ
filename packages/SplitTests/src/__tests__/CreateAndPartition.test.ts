@@ -277,5 +277,21 @@ describe('SplitTestEngine.CreateAndPartition', () => {
         { ContextUser: contextUser, Provider: provider },
       ),
     ).rejects.toThrow(/Duplicate VariantKey/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Holdout Key Collision',
+          Slug: 'holdout-key-collision',
+          TargetKind: 'Page',
+          HoldoutPct: 10,
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'holdout', Name: 'Accidental Non-Holdout', IsHoldout: false, TrafficWeight: 50 },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/reserved when auto-creating a holdout arm/);
   });
 });

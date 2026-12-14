@@ -7,6 +7,24 @@ import type { SplitTestSubjectRef } from '@memberjunction/split-tests-client';
 import { SplitTestEngine } from '../SplitTestEngine';
 import { BaseSplitTestAction } from './BaseSplitTestAction';
 
+const ALLOWED_SUBJECT_KINDS: readonly MJSplitTestAssignmentEntity['SubjectKind'][] = [
+  'Principal',
+  'User',
+  'Visitor',
+];
+
+const ALLOWED_CHANNELS: readonly MJEngagementEventEntity['Channel'][] = [
+  'Ad',
+  'Agent',
+  'Email',
+  'Other',
+  'Product',
+  'SMS',
+  'Social',
+  'Video',
+  'Web',
+];
+
 /**
  * Core Action: `"Split Tests: Assign Subject"`
  *
@@ -24,9 +42,17 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
         return this.MissingParameter('SplitTestID or Slug');
       }
 
-      const subject = this.resolveSubjectFromParams(params);
-      if (!subject) {
+      const subjectResolution = this.resolveSubjectFromParams(params);
+      if (subjectResolution.InvalidSubjectKind !== undefined) {
+        return this.InvalidParameter('SubjectKind', subjectResolution.InvalidSubjectKind, ALLOWED_SUBJECT_KINDS);
+      }
+      if (!subjectResolution.Subject) {
         return this.MissingParameter('Subject (or SubjectKind + VisitorID/EntityID+RecordID)');
+      }
+
+      const channelParam = this.GetAllowedStringParam(params, 'ExposureChannel', ALLOWED_CHANNELS);
+      if (channelParam.InvalidValue !== undefined) {
+        return this.InvalidParameter('ExposureChannel', channelParam.InvalidValue, ALLOWED_CHANNELS);
       }
 
       const options = this.BuildExecutionOptions(params);
@@ -34,14 +60,12 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
         {
           SplitTestID: splitTestId,
           Slug: slug,
-          Subject: subject,
+          Subject: subjectResolution.Subject,
           AnonymousVisitorID: this.GetStringParam(params, 'AnonymousVisitorID'),
           CarryoverToken: this.GetStringParam(params, 'CarryoverToken'),
           ThrowOnInvalidCarryoverToken: this.GetBooleanParam(params, 'ThrowOnInvalidCarryoverToken', false),
           RecordExposureImmediately: this.GetBooleanParam(params, 'RecordExposureImmediately', false),
-          ExposureChannel: this.GetStringParam(params, 'ExposureChannel') as
-            | MJEngagementEventEntity['Channel']
-            | undefined,
+          ExposureChannel: channelParam.Value,
           IsMachineEvent: this.GetBooleanParam(params, 'IsMachineEvent', false),
         },
         options,
@@ -63,22 +87,31 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
     }
   }
 
-  private resolveSubjectFromParams(params: RunActionParams): SplitTestSubjectRef | null {
+  private resolveSubjectFromParams(
+    params: RunActionParams,
+  ): { Subject: SplitTestSubjectRef | null; InvalidSubjectKind?: string } {
     const explicit = this.GetJsonParam<SplitTestSubjectRef>(params, 'Subject');
     if (explicit && explicit.SubjectKind) {
-      return explicit;
+      const valid = ALLOWED_SUBJECT_KINDS.includes(explicit.SubjectKind);
+      if (!valid) {
+        return { Subject: null, InvalidSubjectKind: String(explicit.SubjectKind) };
+      }
+      return { Subject: explicit };
     }
-    const kind = this.GetStringParam(params, 'SubjectKind') as
-      | MJSplitTestAssignmentEntity['SubjectKind']
-      | undefined;
-    if (!kind) {
-      return null;
+    const kindParam = this.GetAllowedStringParam(params, 'SubjectKind', ALLOWED_SUBJECT_KINDS);
+    if (kindParam.InvalidValue !== undefined) {
+      return { Subject: null, InvalidSubjectKind: kindParam.InvalidValue };
+    }
+    if (!kindParam.Value) {
+      return { Subject: null };
     }
     return {
-      SubjectKind: kind,
-      EntityID: this.GetStringParam(params, 'EntityID') ?? null,
-      RecordID: this.GetStringParam(params, 'RecordID') ?? null,
-      VisitorID: this.GetStringParam(params, 'VisitorID') ?? null,
+      Subject: {
+        SubjectKind: kindParam.Value,
+        EntityID: this.GetStringParam(params, 'EntityID') ?? null,
+        RecordID: this.GetStringParam(params, 'RecordID') ?? null,
+        VisitorID: this.GetStringParam(params, 'VisitorID') ?? null,
+      },
     };
   }
 }

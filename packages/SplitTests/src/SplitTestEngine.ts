@@ -8,6 +8,7 @@ import {
 } from '@memberjunction/core';
 import {
   MJCommunicationActivityEntity,
+  MJCommunicationLogEntity,
   MJEngagementEventEntity,
   MJSplitTestAssignmentEntity,
   MJSplitTestEntity,
@@ -520,10 +521,19 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       this.loadAssignments(rv, splitTest.ID, options),
     ]);
 
-    const { humanEvents, excludedMachineCount } = await this.loadHumanEngagementEvents(rv, splitTest.ID, options);
-    const commsActivities = goals.some((g) => g.GoalKind === 'Comms Activity')
-      ? await this.loadCommsActivities(rv, options)
-      : [];
+    const { humanEvents, excludedMachineCount: engagementMachineExcluded } = await this.loadHumanEngagementEvents(
+      rv,
+      splitTest.ID,
+      options,
+    );
+    const {
+      activities: commsActivities,
+      logsById: commsLogsById,
+      excludedMachineCount: commsMachineExcluded,
+    } = goals.some((g) => g.GoalKind === 'Comms Activity')
+      ? await this.loadHumanCommsActivities(rv, options)
+      : { activities: [], logsById: new UUIDMap<MJCommunicationLogEntity>(), excludedMachineCount: 0 };
+    const excludedMachineCount = engagementMachineExcluded + commsMachineExcluded;
 
     const assignmentsByVariant = GroupByUUID(assignments, (a) => a.SplitTestVariantID);
     const persistedSnapshots: VariantGoalSnapshotDTO[] = [];
@@ -532,13 +542,17 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     let primaryGoalDirection: MJSplitTestGoalEntity['Direction'] = 'Maximize';
 
     for (const goal of goals) {
-      const metricInputs = this.buildGoalMetricInputs(
+      const metricInputs = await this.buildGoalMetricInputs(
+        md,
+        rv,
         splitTest,
         variants,
         goal,
         assignmentsByVariant,
         humanEvents,
         commsActivities,
+        commsLogsById,
+        options,
         input.ManualGoalMetrics,
       );
 
@@ -577,14 +591,20 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     const config = this.parseSplitTestConfig(splitTest);
     const breachedGuardrails = EvaluateGuardrailBreaches(guardrailInputs);
-    let killed = false;
+    const wasAlreadyTerminal =
+      splitTest.Status === 'Killed' || splitTest.Status === 'Completed' || splitTest.Status === 'Promoted';
+    let killed = splitTest.Status === 'Killed';
     let killReason: string | null = splitTest.KillReason ?? null;
 
-    if (breachedGuardrails.length > 0 && config?.AutoKillOnGuardrailBreach !== false) {
+    if (
+      breachedGuardrails.length > 0 &&
+      config?.AutoKillOnGuardrailBreach !== false &&
+      !wasAlreadyTerminal
+    ) {
       killReason = FormatGuardrailKillReason(breachedGuardrails);
       splitTest.Status = 'Killed';
       splitTest.KillReason = killReason;
-      splitTest.EndedAt = now;
+      splitTest.EndedAt = splitTest.EndedAt ?? now;
       await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
       killed = true;
     }
@@ -597,8 +617,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     let banditWeightsUpdated = false;
     let updatedWeights: BanditWeightUpdateInfo[] = [];
 
+    const canMutateActiveTest = !killed && !wasAlreadyTerminal;
     if (
-      !killed &&
+      canMutateActiveTest &&
       (splitTest.PartitionStrategy === 'Thompson Sampling' ||
         splitTest.PartitionStrategy === 'Upper Confidence Bound')
     ) {
@@ -615,7 +636,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       updatedWeights = banditResult.UpdatedWeights;
     }
 
-    if (!killed && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
+    if (canMutateActiveTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
       await this.tryAutoPromoteWinner(splitTest, activeVariants, primaryGoalStats, now);
     }
 
@@ -843,6 +864,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (v.IsControl && v.IsHoldout) {
         throw new Error(`Variant '${key}' cannot have both IsControl and IsHoldout set to true.`);
       }
+    }
+    const hasExplicitHoldout = input.Variants.some((v) => v.IsHoldout === true);
+    const needsAutoHoldout = !hasExplicitHoldout && (holdoutPct > 0 || (input.HoldoutCount ?? 0) > 0);
+    if (needsAutoHoldout && seenKeys.has(DEFAULT_HOLDOUT_VARIANT_KEY)) {
+      throw new Error(
+        `VariantKey '${DEFAULT_HOLDOUT_VARIANT_KEY}' is reserved when auto-creating a holdout arm. Set IsHoldout: true on that variant or choose a different VariantKey.`,
+      );
     }
   }
 
@@ -1409,17 +1437,43 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const salt = this.parseSplitTestConfig(splitTest)?.HashSalt ?? splitTest.Slug;
-    const picked = PickVariantByHash(
-      salt,
-      subjectKey,
-      variants.map((v) => ({
+    const weightedCandidates = this.computeNormalizedHashCandidates(splitTest, variants);
+    const picked = PickVariantByHash(salt, subjectKey, weightedCandidates);
+    return { Variant: picked.Entity, AssignmentSource: 'Hash' };
+  }
+
+  private computeNormalizedHashCandidates(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+  ): Array<{ VariantID: string; VariantKey: string; TrafficWeight: number; Entity: MJSplitTestVariantEntity }> {
+    const holdoutPct = Math.max(0, Math.min(100, splitTest.HoldoutPct ?? 0));
+    const holdoutVariants = variants.filter((v) => v.IsHoldout);
+    const activeVariants = variants.filter((v) => !v.IsHoldout);
+
+    if (holdoutPct <= 0 || holdoutVariants.length === 0 || activeVariants.length === 0) {
+      return variants.map((v) => ({
         VariantID: v.ID,
         VariantKey: v.VariantKey,
         TrafficWeight: v.TrafficWeight,
         Entity: v,
-      })),
-    );
-    return { Variant: picked.Entity, AssignmentSource: 'Hash' };
+      }));
+    }
+
+    const holdoutShare = holdoutPct / 100;
+    const activeBudget = Math.max(0, 1 - holdoutShare);
+    const activeWeightSum = activeVariants.reduce((sum, v) => sum + Math.max(0, v.TrafficWeight), 0);
+    const holdoutPerArm = holdoutShare / holdoutVariants.length;
+
+    return variants.map((v) => {
+      if (v.IsHoldout) {
+        return { VariantID: v.ID, VariantKey: v.VariantKey, TrafficWeight: holdoutPerArm, Entity: v };
+      }
+      const share =
+        activeWeightSum > 0
+          ? activeBudget * (Math.max(0, v.TrafficWeight) / activeWeightSum)
+          : activeBudget / activeVariants.length;
+      return { VariantID: v.ID, VariantKey: v.VariantKey, TrafficWeight: share, Entity: v };
+    });
   }
 
   private async selectBanditVariantOnline(
@@ -1569,7 +1623,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<{ humanEvents: MJEngagementEventEntity[]; excludedMachineCount: number }> {
     const escapedId = EscapeSQLString(splitTestId);
-    const [humanRes, machineCountRes] = await rv.RunViews(
+    const [humanRes, machineCountRes] = await rv.RunViews<MJEngagementEventEntity>(
       [
         {
           EntityName: 'MJ: Engagement Events',
@@ -1589,10 +1643,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     // Defense-in-depth: also filter out any IsMachineEvent = true rows in memory in case a custom provider ignores SQL filters.
-    const rawRows = humanRes.Results as MJEngagementEventEntity[];
     const humanEvents: MJEngagementEventEntity[] = [];
     let inMemoryExcluded = 0;
-    for (const event of rawRows) {
+    for (const event of humanRes.Results) {
       if (event.IsMachineEvent) {
         inMemoryExcluded += 1;
       } else {
@@ -1607,33 +1660,94 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     };
   }
 
-  private async loadCommsActivities(
+  private async loadHumanCommsActivities(
     rv: RunView,
     options: SplitTestExecutionOptions,
-  ): Promise<MJCommunicationActivityEntity[]> {
-    const res = await rv.RunView<MJCommunicationActivityEntity>(
-      {
-        EntityName: 'MJ: Communication Activities',
-        ResultType: 'entity_object',
-      },
+  ): Promise<{
+    activities: MJCommunicationActivityEntity[];
+    logsById: UUIDMap<MJCommunicationLogEntity>;
+    excludedMachineCount: number;
+  }> {
+    const [humanRes, machineCountRes] = await rv.RunViews<MJCommunicationActivityEntity>(
+      [
+        {
+          EntityName: 'MJ: Communication Activities',
+          ExtraFilter: 'IsMachineEvent = 0',
+          ResultType: 'entity_object',
+        },
+        {
+          EntityName: 'MJ: Communication Activities',
+          ExtraFilter: 'IsMachineEvent = 1',
+          ResultType: 'count_only',
+        },
+      ],
       options.ContextUser,
     );
-    return res.Success ? res.Results : [];
+    if (!humanRes.Success) {
+      return { activities: [], logsById: new UUIDMap<MJCommunicationLogEntity>(), excludedMachineCount: 0 };
+    }
+
+    // Defense-in-depth: strictly exclude machine opens/clicks even if a provider skips SQL IsMachineEvent filtering.
+    const activities: MJCommunicationActivityEntity[] = [];
+    const logIds = new UUIDSet();
+    let inMemoryExcluded = 0;
+    for (const act of humanRes.Results) {
+      if (act.IsMachineEvent) {
+        inMemoryExcluded += 1;
+      } else {
+        activities.push(act);
+        if (act.CommunicationLogID) {
+          logIds.Add(act.CommunicationLogID);
+        }
+      }
+    }
+
+    const logsById = new UUIDMap<MJCommunicationLogEntity>();
+    const uniqueLogIds = Array.from(logIds);
+    for (let offset = 0; offset < uniqueLogIds.length; offset += STRATA_BATCH_SIZE) {
+      const batch = uniqueLogIds.slice(offset, offset + STRATA_BATCH_SIZE);
+      const idList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const logRes = await rv.RunView<MJCommunicationLogEntity>(
+        {
+          EntityName: 'MJ: Communication Logs',
+          ExtraFilter: `ID IN (${idList})`,
+          ResultType: 'entity_object',
+        },
+        options.ContextUser,
+      );
+      if (logRes.Success) {
+        for (const log of logRes.Results) {
+          logsById.Set(log.ID, log);
+        }
+      }
+    }
+
+    const sqlMachineCount = machineCountRes?.Success ? (machineCountRes.TotalRowCount ?? 0) : 0;
+    return {
+      activities,
+      logsById,
+      excludedMachineCount: inMemoryExcluded > 0 ? inMemoryExcluded : sqlMachineCount,
+    };
   }
 
-  private buildGoalMetricInputs(
+  private async buildGoalMetricInputs(
+    md: IMetadataProvider,
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
     goal: MJSplitTestGoalEntity,
     assignmentsByVariant: UUIDMap<MJSplitTestAssignmentEntity[]>,
     humanEvents: readonly MJEngagementEventEntity[],
     commsActivities: readonly MJCommunicationActivityEntity[],
+    commsLogsById: UUIDMap<MJCommunicationLogEntity>,
+    options: SplitTestExecutionOptions,
     manualGoalMetrics?: Record<string, { ConversionsCount: number; ValueSum?: number }>,
-  ): VariantGoalMetricInput[] {
+  ): Promise<VariantGoalMetricInput[]> {
     const goalConfig = this.parseGoalConfig(goal);
     const windowMs = (splitTest.AttributionWindowHours ?? DEFAULT_ATTRIBUTION_WINDOW_HOURS) * MS_PER_HOUR;
 
-    return variants.map((variant) => {
+    const results: VariantGoalMetricInput[] = [];
+    for (const variant of variants) {
       const variantAssignments = assignmentsByVariant.Get(variant.ID) ?? [];
       const exposedAssignments = variantAssignments.filter((a) => (a.ExposureCount ?? 0) > 0);
       const exposedCount = exposedAssignments.length;
@@ -1658,12 +1772,28 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         conversionsCount = matched.ConversionsCount;
         valueSum = matched.ValueSum;
       } else if (goal.GoalKind === 'Comms Activity') {
-        const matched = this.countCommsGoalConversions(commsActivities, goalConfig, exposedCount);
+        const matched = this.countCommsGoalConversions(
+          exposedAssignments,
+          commsActivities,
+          commsLogsById,
+          goalConfig,
+          windowMs,
+        );
+        conversionsCount = matched.ConversionsCount;
+        valueSum = matched.ValueSum;
+      } else if (goal.GoalKind === 'Entity Condition') {
+        const matched = await this.countEntityConditionConversions(
+          md,
+          rv,
+          exposedAssignments,
+          goalConfig,
+          options,
+        );
         conversionsCount = matched.ConversionsCount;
         valueSum = matched.ValueSum;
       }
 
-      return {
+      results.push({
         VariantID: variant.ID,
         VariantKey: variant.VariantKey,
         IsControl: variant.IsControl,
@@ -1674,8 +1804,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         ValueSum: valueSum,
         AlphaPrior: variant.AlphaPrior,
         BetaPrior: variant.BetaPrior,
-      };
-    });
+      });
+    }
+    return results;
   }
 
   private countEngagementGoalConversions(
@@ -1760,24 +1891,34 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     exposedBySubject: Map<string, MJSplitTestAssignmentEntity>,
     exposedByVisitor: UUIDMap<MJSplitTestAssignmentEntity>,
   ): MJSplitTestAssignmentEntity | undefined {
-    if (event.PrincipalEntityID && event.PrincipalRecordID) {
-      const principalKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'Principal',
-        EntityID: event.PrincipalEntityID,
-        RecordID: event.PrincipalRecordID,
-      }).toLowerCase();
-      const byPrincipal = exposedBySubject.get(principalKey);
-      if (byPrincipal) {
-        return byPrincipal;
+    if (event.PrincipalRecordID) {
+      if (event.PrincipalEntityID) {
+        const principalKey = FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: event.PrincipalEntityID,
+          RecordID: event.PrincipalRecordID,
+        }).toLowerCase();
+        const byPrincipal = exposedBySubject.get(principalKey);
+        if (byPrincipal) {
+          return byPrincipal;
+        }
+        const userWithEntityKey = FormatCanonicalSubjectKey({
+          SubjectKind: 'User',
+          EntityID: event.PrincipalEntityID,
+          RecordID: event.PrincipalRecordID,
+        }).toLowerCase();
+        const byUserWithEntity = exposedBySubject.get(userWithEntityKey);
+        if (byUserWithEntity) {
+          return byUserWithEntity;
+        }
       }
-      const userKey = FormatCanonicalSubjectKey({
+      const bareUserKey = FormatCanonicalSubjectKey({
         SubjectKind: 'User',
-        EntityID: event.PrincipalEntityID,
         RecordID: event.PrincipalRecordID,
       }).toLowerCase();
-      const byUser = exposedBySubject.get(userKey);
-      if (byUser) {
-        return byUser;
+      const byBareUser = exposedBySubject.get(bareUserKey);
+      if (byBareUser) {
+        return byBareUser;
       }
     }
     if (event.VisitorID) {
@@ -1791,22 +1932,127 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private countCommsGoalConversions(
+    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
     activities: readonly MJCommunicationActivityEntity[],
+    logsById: UUIDMap<MJCommunicationLogEntity>,
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
-    exposedCount: number,
+    windowMs: number,
   ): { ConversionsCount: number; ValueSum: number } {
-    if (!config?.CommsEventType) {
+    if (!config?.CommsEventType || exposedAssignments.length === 0) {
       return { ConversionsCount: 0, ValueSum: 0 };
     }
-    const matching = activities.filter((a) => a.EventType === config.CommsEventType);
-    const uniqueEndpoints = new UUIDSet();
-    for (const act of matching) {
-      if (act.CommunicationEndpointID) {
-        uniqueEndpoints.Add(act.CommunicationEndpointID);
+    const exposedBySubject = new Map<string, MJSplitTestAssignmentEntity>();
+    for (const assignment of exposedAssignments) {
+      exposedBySubject.set(assignment.SubjectKey.toLowerCase(), assignment);
+    }
+
+    const convertedSubjects = new Set<string>();
+    for (const act of activities) {
+      if (act.IsMachineEvent || act.EventType !== config.CommsEventType || !act.CommunicationLogID) {
+        continue;
       }
+      const log = logsById.Get(act.CommunicationLogID);
+      if (!log || !log.EntityID || !log.RecordID) {
+        continue;
+      }
+      const principalKey = FormatCanonicalSubjectKey({
+        SubjectKind: 'Principal',
+        EntityID: log.EntityID,
+        RecordID: log.RecordID,
+      }).toLowerCase();
+      const userKey = FormatCanonicalSubjectKey({
+        SubjectKind: 'User',
+        EntityID: log.EntityID,
+        RecordID: log.RecordID,
+      }).toLowerCase();
+      const matched = exposedBySubject.get(principalKey) ?? exposedBySubject.get(userKey);
+      if (!matched) {
+        continue;
+      }
+      if (matched.FirstExposedAt && act.OccurredAt) {
+        const deltaMs = new Date(act.OccurredAt).getTime() - new Date(matched.FirstExposedAt).getTime();
+        if (deltaMs < 0 || deltaMs > windowMs) {
+          continue;
+        }
+      }
+      convertedSubjects.add(matched.SubjectKey.toLowerCase());
     }
     return {
-      ConversionsCount: Math.min(exposedCount, uniqueEndpoints.Size),
+      ConversionsCount: convertedSubjects.size,
+      ValueSum: 0,
+    };
+  }
+
+  private async countEntityConditionConversions(
+    md: IMetadataProvider,
+    rv: RunView,
+    exposedAssignments: readonly MJSplitTestAssignmentEntity[],
+    config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ ConversionsCount: number; ValueSum: number }> {
+    if (!config?.EntityName || exposedAssignments.length === 0) {
+      return { ConversionsCount: 0, ValueSum: 0 };
+    }
+    const entityInfo = md.EntityByName(config.EntityName);
+    if (!entityInfo) {
+      return { ConversionsCount: 0, ValueSum: 0 };
+    }
+
+    const candidateRecordIds: string[] = [];
+    const subjectByRecordId = new Map<string, string>();
+    for (const assignment of exposedAssignments) {
+      if (!assignment.RecordID) {
+        continue;
+      }
+      const matchesEntity = assignment.EntityID
+        ? UUIDsEqual(assignment.EntityID, entityInfo.ID)
+        : assignment.SubjectKind === 'User' && entityInfo.Name.toLowerCase() === 'mj: users';
+      if (!matchesEntity) {
+        continue;
+      }
+      const normalizedRecordId = assignment.RecordID.toLowerCase();
+      if (!subjectByRecordId.has(normalizedRecordId)) {
+        subjectByRecordId.set(normalizedRecordId, assignment.SubjectKey.toLowerCase());
+        candidateRecordIds.push(assignment.RecordID);
+      }
+    }
+
+    if (candidateRecordIds.length === 0) {
+      return { ConversionsCount: 0, ValueSum: 0 };
+    }
+
+    const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
+    const convertedSubjects = new Set<string>();
+
+    for (let offset = 0; offset < candidateRecordIds.length; offset += STRATA_BATCH_SIZE) {
+      const batch = candidateRecordIds.slice(offset, offset + STRATA_BATCH_SIZE);
+      const pkFilter = this.buildPrimaryKeyFilter(entityInfo, batch);
+      const extraFilter = config.EntityFilter?.trim()
+        ? `(${pkFilter}) AND (${config.EntityFilter.trim()})`
+        : pkFilter;
+      const res = await rv.RunView<Record<string, unknown>>(
+        {
+          EntityName: entityInfo.Name,
+          ExtraFilter: extraFilter,
+          Fields: pkNames,
+          ResultType: 'simple',
+        },
+        options.ContextUser,
+      );
+      if (!res.Success) {
+        continue;
+      }
+      for (const row of res.Results) {
+        const compactKey = CompositeKey.FromEntityRecord(entityInfo, row).ToCompactURLSegment().toLowerCase();
+        const subjectKey = subjectByRecordId.get(compactKey);
+        if (subjectKey) {
+          convertedSubjects.add(subjectKey);
+        }
+      }
+    }
+
+    return {
+      ConversionsCount: convertedSubjects.size,
       ValueSum: 0,
     };
   }
@@ -2113,7 +2359,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     for (const snap of snapshots) {
       const key = this.snapshotPairKey(snap.SplitTestVariantID, snap.SplitTestGoalID);
       const existing = latest.get(key);
-      if (!existing || new Date(snap.SnapshotAt).getTime() >= new Date(existing.SnapshotAt).getTime()) {
+      if (!existing || new Date(snap.SnapshotAt).getTime() > new Date(existing.SnapshotAt).getTime()) {
         latest.set(key, snap);
       }
     }

@@ -633,4 +633,199 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(results.WinnerVariantID).toBe(champId);
     expect(results.RecommendedWinnerVariantID).toBe(champId);
   });
+
+  it('attributes Comms Activity goals per variant via Communication Logs while excluding IsMachineEvent = 1 and enforcing attribution window', async () => {
+    const provider = CreateInMemorySplitTestProvider({ IgnoreMachineEventSqlFilter: true });
+    const contextUser = CreateTestContextUser();
+    const exposedAt = new Date('2026-12-14T10:00:00.000Z');
+    const validClickAt = new Date('2026-12-14T11:00:00.000Z');
+    const lateClickAt = new Date('2026-12-18T11:00:00.000Z'); // > 24h window
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Email Click Comms Activity Test',
+        Slug: 'email-click-comms-activity-test',
+        TargetKind: 'Email',
+        AttributionWindowHours: 24,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'new-copy', Name: 'New Copy', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Human Click',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Direction: 'Maximize',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: exposedAt },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    const copyId = created.VariantIDsByKey['new-copy'];
+    const entityId = '10000000-0000-0000-0000-000000000012'; // Contacts
+
+    // 2 exposed principals on control, 2 exposed principals on new-copy
+    for (const [variantId, recId, logId] of [
+      [ctrlId, 'contact-c1', 'log-c1'],
+      [ctrlId, 'contact-c2', 'log-c2'],
+      [copyId, 'contact-n1', 'log-n1'],
+      [copyId, 'contact-n2', 'log-n2'],
+    ] as const) {
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: variantId,
+        SubjectKind: 'Principal',
+        EntityID: entityId,
+        RecordID: recId,
+        SubjectKey: `p:${entityId}:${recId}`,
+        AssignmentSource: 'Audience Partition',
+        AssignedAt: exposedAt,
+        FirstExposedAt: exposedAt,
+        ExposureCount: 1,
+      });
+      provider.InsertRow('MJ: Communication Logs', {
+        ID: logId,
+        EntityID: entityId,
+        RecordID: recId,
+      });
+    }
+
+    // Control: 1 bot click (IsMachineEvent=true) + 1 expired click (>24h) -> MUST be 0 conversions
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-c1',
+      EventType: 'Clicked',
+      IsMachineEvent: true,
+      OccurredAt: validClickAt,
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-c2',
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: lateClickAt,
+    });
+
+    // New Copy: 2 human clicks in-window -> MUST be 2 conversions (and NOT leaked to control!)
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-n1',
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: validClickAt,
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: 'log-n2',
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: validClickAt,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: validClickAt, Seed: 19 },
+    );
+
+    expect(snap.ExcludedMachineEventCount).toBe(1);
+    const ctrlSnap = snap.Snapshots.find((s) => s.VariantKey === 'control')!;
+    const copySnap = snap.Snapshots.find((s) => s.VariantKey === 'new-copy')!;
+    expect(ctrlSnap.ConversionsCount).toBe(0);
+    expect(copySnap.ConversionsCount).toBe(2);
+  });
+
+  it('evaluates Entity Condition goals per variant and does not mutate terminal Killed tests on re-snapshot', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const entityId = '10000000-0000-0000-0000-000000000012'; // Contacts
+
+    provider.InsertRow('Contacts', { ID: 'c-1', Name: 'Alice', Tier: 'Enterprise', Region: 'NA' });
+    provider.InsertRow('Contacts', { ID: 'c-2', Name: 'Bob', Tier: 'Growth', Region: 'NA' });
+    provider.InsertRow('Contacts', { ID: 'c-3', Name: 'Cara', Tier: 'Enterprise', Region: 'EMEA' });
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Entity Condition Goal Test',
+        Slug: 'entity-condition-goal-test',
+        TargetKind: 'Email',
+        PartitionStrategy: 'Thompson Sampling',
+        MinSampleSizePerVariant: 1,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'vip', Name: 'VIP', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Upgraded To Enterprise',
+            GoalRole: 'Primary',
+            GoalKind: 'Entity Condition',
+            Direction: 'Maximize',
+            Configuration: { EntityName: 'Contacts', EntityFilter: "Tier = 'Enterprise'" },
+          },
+          {
+            Name: 'Min Enterprise Floor',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Entity Condition',
+            Direction: 'Maximize',
+            GuardrailKillThreshold: 0.6,
+            Configuration: { EntityName: 'Contacts', EntityFilter: "Tier = 'Enterprise'" },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const ctrlId = created.VariantIDsByKey['control'];
+    const vipId = created.VariantIDsByKey['vip'];
+
+    // Control has c-1 (Enterprise) + c-2 (Growth) -> 1/2 = 0.50 (< 0.60 Maximize guardrail -> KILLED!)
+    for (const recId of ['c-1', 'c-2']) {
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: ctrlId,
+        SubjectKind: 'Principal',
+        EntityID: entityId,
+        RecordID: recId,
+        SubjectKey: `p:${entityId}:${recId}`,
+        AssignmentSource: 'Audience Partition',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        ExposureCount: 1,
+      });
+    }
+    // VIP has c-3 (Enterprise) -> 1/1 = 1.00
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: vipId,
+      SubjectKind: 'Principal',
+      EntityID: entityId,
+      RecordID: 'c-3',
+      SubjectKey: `p:${entityId}:c-3`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      ExposureCount: 1,
+    });
+
+    const firstSnap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t0, Seed: 31 },
+    );
+    expect(firstSnap.Killed).toBe(true);
+    expect(firstSnap.Status).toBe('Killed');
+    expect(firstSnap.Snapshots.find((s) => s.VariantKey === 'control' && s.GoalName === 'Upgraded To Enterprise')?.ConversionsCount).toBe(1);
+    expect(firstSnap.Snapshots.find((s) => s.VariantKey === 'vip' && s.GoalName === 'Upgraded To Enterprise')?.ConversionsCount).toBe(1);
+
+    // Re-running ComputeSnapshots later must NOT overwrite EndedAt or shift bandit weights on the Killed test
+    const secondSnap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 31 },
+    );
+    expect(secondSnap.Status).toBe('Killed');
+    expect(secondSnap.BanditWeightsUpdated).toBe(false);
+    const savedTest = provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === created.SplitTestID);
+    expect(savedTest?.['EndedAt']).toEqual(t0);
+  });
 });

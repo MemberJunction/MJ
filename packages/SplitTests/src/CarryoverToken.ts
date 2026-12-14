@@ -83,14 +83,7 @@ function bufferToBase64Url(buf: Buffer): string {
   return TrimTrailingChars(buf.toString('base64'), '=').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-function base64UrlToBuffer(encoded: string): Buffer | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) {
-    return null;
-  }
-  const padded = encoded + '='.repeat((4 - (encoded.length % 4)) % 4);
-  const standard = padded.replace(/-/g, '+').replace(/_/g, '/');
-  return Buffer.from(standard, 'base64');
-}
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 function computeHmacDigest(secret: string, signingInput: string): Buffer {
   return createHmac('sha256', secret).update(signingInput, 'utf8').digest();
@@ -199,8 +192,7 @@ export function VerifyCarryoverToken(
     signingInput = `${HMAC_DOMAIN_PREFIX}:${GroupID}:${VariantKey}:${expHex}`;
   }
 
-  const providedDigest = base64UrlToBuffer(sigBase64Url);
-  if (!providedDigest) {
+  if (!BASE64URL_PATTERN.test(sigBase64Url)) {
     return {
       Valid: false,
       ErrorCode: 'INVALID_SIGNATURE',
@@ -208,10 +200,13 @@ export function VerifyCarryoverToken(
     };
   }
 
-  const expectedDigest = computeHmacDigest(secret, signingInput);
+  // Compare canonical base64url strings in constant time so even unused trailing base64 bit mutations are rejected.
+  const expectedBase64Url = bufferToBase64Url(computeHmacDigest(secret, signingInput));
+  const providedBytes = Buffer.from(sigBase64Url, 'utf8');
+  const expectedBytes = Buffer.from(expectedBase64Url, 'utf8');
   if (
-    providedDigest.length !== expectedDigest.length ||
-    !timingSafeEqual(Uint8Array.from(providedDigest), Uint8Array.from(expectedDigest))
+    providedBytes.length !== expectedBytes.length ||
+    !timingSafeEqual(Uint8Array.from(providedBytes), Uint8Array.from(expectedBytes))
   ) {
     return {
       Valid: false,

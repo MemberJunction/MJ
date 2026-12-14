@@ -45,6 +45,7 @@ export const TEST_ENTITY_IDS = {
   UserViews: '10000000-0000-0000-0000-000000000010',
   CommunicationActivities: '10000000-0000-0000-0000-000000000011',
   Contacts: '10000000-0000-0000-0000-000000000012',
+  CommunicationLogs: '10000000-0000-0000-0000-000000000013',
 } as const;
 
 export function CreateTestContextUser(id: string = '99999999-0000-0000-0000-000000000001'): UserInfo {
@@ -311,6 +312,7 @@ export function CreateInMemorySplitTestProvider(
     makeEntityInfo(TEST_ENTITY_IDS.ListDetails, 'MJ: List Details'),
     makeEntityInfo(TEST_ENTITY_IDS.UserViews, 'MJ: User Views'),
     makeEntityInfo(TEST_ENTITY_IDS.CommunicationActivities, 'MJ: Communication Activities'),
+    makeEntityInfo(TEST_ENTITY_IDS.CommunicationLogs, 'MJ: Communication Logs'),
     makeEntityInfo(TEST_ENTITY_IDS.Contacts, 'Contacts', ['ID'], ['Name', 'Region', 'Tier', 'Email']),
   ];
 

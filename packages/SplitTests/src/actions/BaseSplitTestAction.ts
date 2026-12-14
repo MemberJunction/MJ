@@ -85,11 +85,35 @@ export abstract class BaseSplitTestAction extends BaseAction {
     };
   }
 
+  protected GetAllowedStringParam<T extends string>(
+    params: RunActionParams,
+    name: string,
+    allowedValues: readonly T[],
+  ): { Value: T | undefined; InvalidValue?: string } {
+    const raw = this.GetStringParam(params, name);
+    if (raw === undefined) {
+      return { Value: undefined };
+    }
+    const matched = allowedValues.find((candidate) => candidate === raw);
+    if (matched === undefined) {
+      return { Value: undefined, InvalidValue: raw };
+    }
+    return { Value: matched };
+  }
+
   protected MissingParameter(name: string): ActionResultSimple {
     return {
       Success: false,
       ResultCode: 'MISSING_PARAMETER',
       Message: `Required parameter '${name}' was not provided.`,
+    };
+  }
+
+  protected InvalidParameter(name: string, value: string, allowedValues: readonly string[]): ActionResultSimple {
+    return {
+      Success: false,
+      ResultCode: 'INVALID_PARAMETER',
+      Message: `Invalid value '${value}' for parameter '${name}'. Allowed values: ${allowedValues.join(', ')}.`,
     };
   }
 

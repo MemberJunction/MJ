@@ -198,24 +198,52 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
 
     const parsedResults = JSON.parse(getResultsRes.Message ?? '{}') as {
       SplitTestID: string;
-      Goals: Array<{ Variants: Array<{ PredictedScore: number | null; VariantKey: string }> }>;
+      Goals: Array<{ Variants: Array<{ PredictedScore: number | null; VariantKey: string; ConversionsCount: number }> }>;
     };
     expect(parsedResults.SplitTestID).toBe(splitTestId);
     const conciseSummary = parsedResults.Goals[0].Variants.find((v) => v.VariantKey === 'concise-tour');
     expect(conciseSummary?.PredictedScore).toBe(0.72);
+    const tourVariantSummary = parsedResults.Goals[0].Variants.find((v) => v.VariantKey === tourEval.Assignment.VariantKey);
+    expect(tourVariantSummary?.ConversionsCount).toBe(1);
   });
 
-  it('returns MISSING_PARAMETER when required action parameters are omitted', async () => {
+  it('returns MISSING_PARAMETER when required action parameters are omitted and INVALID_PARAMETER on bad value-list inputs', async () => {
     LoadSplitTestActions();
-    const action = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+    const createAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
       BaseAction,
       'Split Tests: Create And Partition',
     )!;
-    const params = new RunActionParams();
-    params.ContextUser = CreateTestContextUser();
-    params.Params = [];
-    const res = await action.Run(params);
-    expect(res.Success).toBe(false);
-    expect(res.ResultCode).toBe('MISSING_PARAMETER');
+    const missingParams = new RunActionParams();
+    missingParams.ContextUser = CreateTestContextUser();
+    missingParams.Params = [];
+    const missingRes = await createAction.Run(missingParams);
+    expect(missingRes.Success).toBe(false);
+    expect(missingRes.ResultCode).toBe('MISSING_PARAMETER');
+
+    const badTargetParams = new RunActionParams();
+    badTargetParams.ContextUser = CreateTestContextUser();
+    badTargetParams.Params = [
+      { Name: 'Name', Type: 'Input', Value: 'Invalid Target Test' },
+      { Name: 'Slug', Type: 'Input', Value: 'invalid-target-test' },
+      { Name: 'TargetKind', Type: 'Input', Value: 'NotARealSurface' },
+      { Name: 'Variants', Type: 'Input', Value: JSON.stringify([{ VariantKey: 'control', Name: 'Control' }]) },
+    ];
+    const badTargetRes = await createAction.Run(badTargetParams);
+    expect(badTargetRes.Success).toBe(false);
+    expect(badTargetRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    const assignAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Assign Subject',
+    )!;
+    const badSubjectParams = new RunActionParams();
+    badSubjectParams.ContextUser = CreateTestContextUser();
+    badSubjectParams.Params = [
+      { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+      { Name: 'SubjectKind', Type: 'Input', Value: 'BogusKind' },
+    ];
+    const badSubjectRes = await assignAction.Run(badSubjectParams);
+    expect(badSubjectRes.Success).toBe(false);
+    expect(badSubjectRes.ResultCode).toBe('INVALID_PARAMETER');
   });
 });
