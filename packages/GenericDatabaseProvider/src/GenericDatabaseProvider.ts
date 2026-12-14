@@ -7727,10 +7727,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 fingerprint?: string;
             }> = [];
 
-            for (const { index, item, entityInfo } of itemsNeedingValidation) {
+            await this.readServerCacheSlots(itemsNeedingValidation, contextUser, ({ index, item, entityInfo }, slot) => {
                 const entityLabel = item.params.EntityName || 'unknown';
-                const resolved = await this.resolveFromServerCache(item, index, entityLabel, contextUser);
-                if (resolved) {
+                if (slot) {
+                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached);
+                    if (resolved.status === 'evict') {
+                        serverCacheMissItems.push({ index, item, entityInfo });
+                        return 'evict';
+                    }
                     if (resolved.status === 'current') {
                         currentResults.push(resolved.result);
                     } else if (resolved.status === 'needs_verification') {
@@ -7739,7 +7743,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             item,
                             entityInfo,
                             serverCached: resolved.serverCached,
-                            fingerprint: resolved.fingerprint,
+                            fingerprint: slot.fingerprint,
                         });
                     } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                         // PostRunView-protected entities bypass differential / cached delta transport and run full query + PostRunView.
@@ -7755,7 +7759,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 } else {
                     serverCacheMissItems.push({ index, item, entityInfo });
                 }
-            }
+            });
 
             // Phase 2: For server cache misses and TTL-expired server slots, validate against DB
             const differentialItems: Array<{
@@ -7873,34 +7877,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const noCacheStatusServedFromCache: Array<{ index: number; params: RunViewParams; serverCached: CachedRunViewResult }> = [];
             const noCacheStatusNeedsDB: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
 
-            for (const entry of itemsWithoutCacheCheck) {
-                // A param carrying BypassCache (or any cache-ineligible request such as an AlternateBaseView
-                // with CachePolicy === 'Bypass', an unknown/disabled AlternateBaseView, or a view-only request
-                // denied by the read-permission gate) lands here because it is ineligible for a cache status,
-                // NOT because the caller has nothing cached — and those two must not be treated alike.
-                if (
-                    entry.item.params.BypassCache ||
-                    !this.runViewCacheEligible(entry.item.params) ||
-                    this.cacheDeniedForViewOnlyRequest(entry.item.params, contextUser)
-                ) {
-                    LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${entry.item.params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+            // Phase 2 may have evicted a slot requested here, so read this group only now.
+            await this.readServerCacheSlots(itemsWithoutCacheCheck, user, (entry, slot) => {
+                if (slot) {
+                    const entityLabel = entry.item.params.EntityName || 'unknown';
+                    LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${slot.cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
+                    noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: slot.cached });
+                } else {
                     noCacheStatusNeedsDB.push(entry);
-                    continue;
                 }
-                // A saved-view request without an entity name had no Read check above; only the
-                // database leg resolves its entity and checks it, so it never reads the cache here.
-                if (LocalCacheManager.Instance.IsInitialized && !this.cacheDeniedForViewOnlyRequest(entry.item.params, user)) {
-                    const fingerprint = this.ComputeRunViewCacheFingerprint(entry.item.params, user);
-                    const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-                    if (cached) {
-                        const entityLabel = entry.item.params.EntityName || 'unknown';
-                        LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
-                        noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: cached });
-                        continue;
-                    }
-                }
-                noCacheStatusNeedsDB.push(entry);
-            }
+            });
 
             // Phase 4: Run queries in parallel for items needing data.
             // Every leg that returns rows projects them down to the caller's requested
@@ -8491,34 +8477,60 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Checks the server's LocalCacheManager for cached data matching the client's request.
-     * Returns the resolution if found ('current', 'stale' when the server slot is newer than the client's copy, or
-     * 'needs_verification' when the server slot's freshness window has elapsed),
-     * or null if the server cache doesn't have this data (or was evicted due to client monotonicity).
+     * Read one phase in order, batching only distinct eligible keys. Repeated keys need
+     * independent reads: an earlier item may evict the slot, and a storage provider may
+     * return private mutable copies. Consume the batch synchronously until an eviction.
      */
-    private async resolveFromServerCache(
+    private async readServerCacheSlots<T extends { item: RunViewWithCacheCheckParams }>(
+        entries: T[],
+        user: UserInfo | undefined,
+        visit: (entry: T, slot: { fingerprint: string; cached: CachedRunViewResult } | null) => 'evict' | void,
+    ): Promise<void> {
+        if (!entries.length) return;
+        const cache = LocalCacheManager.Instance;
+        const keyFor = ({ item: { params } }: T): string | undefined => {
+            // A missing client status is not permission to read a bypassed or unresolved saved view.
+            if (params.BypassCache || !this.runViewCacheEligible(params) ||
+                this.cacheDeniedForViewOnlyRequest(params, user ?? this.CurrentUser) ||
+                (params.EntityName && this.IsPostRunViewProtectedEntity(params.EntityName))) {
+                LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+                return undefined;
+            }
+            if (!cache.IsInitialized) return undefined;
+            return this.ComputeRunViewCacheFingerprint(params, user);
+        };
+        const fingerprints = entries.map(keyFor);
+        const keys = fingerprints.filter((key): key is string => key !== undefined);
+        let hits = keys.length > 1 && new Set(keys).size === keys.length
+            ? await cache.GetRunViewResults(keys)
+            : undefined;
+        for (const [i, entry] of entries.entries()) {
+            // After a scalar read or invalidation, an earlier gate or key may no longer apply.
+            const fingerprint = hits || i === 0 ? fingerprints[i] : keyFor(entry);
+            if (fingerprint === undefined) {
+                visit(entry, null);
+                continue;
+            }
+            const cached = hits ? hits.get(fingerprint) : await cache.GetRunViewResult(fingerprint);
+            if (visit(entry, cached ? { fingerprint, cached } : null) === 'evict') {
+                await cache.InvalidateRunViewResult(fingerprint);
+                // Other slots could have changed during the await. Resume with fresh reads.
+                hits = undefined;
+            }
+        }
+    }
+
+    /** Classify one server-cache hit against the client's status. */
+    private resolveFromServerCache(
         item: RunViewWithCacheCheckParams,
         index: number,
         entityLabel: string,
-        contextUser?: UserInfo,
-    ): Promise<
+        cached: CachedRunViewResult,
+    ):
         | { status: 'current'; result: RunViewWithCacheCheckResult<never> }
         | { status: 'stale'; serverCached: CachedRunViewResult }
-        | { status: 'needs_verification'; serverCached: CachedRunViewResult; fingerprint: string }
-        | null
-    > {
-        if (!LocalCacheManager.Instance.IsInitialized) return null;
-        if (item.params.EntityName && this.IsPostRunViewProtectedEntity(item.params.EntityName)) {
-            return null;
-        }
-        if (!this.runViewCacheEligible(item.params) || this.cacheDeniedForViewOnlyRequest(item.params, contextUser)) {
-            return null;
-        }
-
-        const fingerprint = this.ComputeRunViewCacheFingerprint(item.params, contextUser);
-        const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-        if (!cached) return null;
-
+        | { status: 'needs_verification'; serverCached: CachedRunViewResult }
+        | { status: 'evict' } {
         // 1. Client Monotonicity Guard:
         // If the client's cacheStatus has a timestamp newer than the server's cached slot,
         // the server slot is provably stale (e.g., client received a newer write from another
@@ -8537,8 +8549,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 message: `    ⚠️ [SmartCache MONOTONICITY-EVICT] "${entityLabel}" — client timestamp (${item.cacheStatus!.maxUpdatedAt}) is newer than server cache (${cached.maxUpdatedAt}); evicting stale server slot`,
                 verboseOnly: true,
             });
-            await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
-            return null;
+            return { status: 'evict' };
         }
 
         // 2. Bounded Server-Slot Freshness Window:
@@ -8553,7 +8564,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot verification TTL expired, routing to batched DB status check`,
                 verboseOnly: true,
             });
-            return { status: 'needs_verification', serverCached: cached, fingerprint };
+            return { status: 'needs_verification', serverCached: cached };
         }
 
         const serverStatus = { maxUpdatedAt: cached.maxUpdatedAt, rowCount: serverCachedRowCount };

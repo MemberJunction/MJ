@@ -161,15 +161,166 @@ function buildDatasetItemRow(overrides: Partial<Record<string, unknown>> = {}): 
 
 describe('Zero-Restart Cache Auto-Reconciliation (RunViewsWithCacheCheck & GetDatasetByName)', () => {
     let provider: ReconcileTestProvider;
+    let storage: InMemoryLocalStorageProvider;
 
     beforeEach(async () => {
         delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
         provider = new ReconcileTestProvider();
-        await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), { verboseLogging: false });
+        storage = new InMemoryLocalStorageProvider();
+        await LocalCacheManager.Instance.Initialize(storage, { verboseLogging: false });
     });
 
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    describe('RunViewsWithCacheCheck ordered storage reads', () => {
+        const stamp = '2026-04-20T12:00:00.000Z';
+        const newer = '2026-04-20T12:05:00.000Z';
+        const status = (maxUpdatedAt = stamp) => ({ maxUpdatedAt, rowCount: 1 });
+        const view = (MaxRows: number): RunViewParams => ({ EntityName: 'Customers', MaxRows, CacheLocal: true });
+        const key = (limit: number) => provider.ComputeRunViewCacheFingerprint(view(limit), testUser);
+        const fresh = [{ ID: 'db', Name: 'Database', __mj_UpdatedAt: newer }];
+
+        async function seed(limit: number, updatedAt = stamp): Promise<void> {
+            const rows = [{ ID: String(limit), Name: 'Cached', __mj_UpdatedAt: updatedAt }];
+            await LocalCacheManager.Instance.SetRunViewResult(key(limit), view(limit), rows, updatedAt, undefined, 1, provider);
+        }
+
+        it('batches each phase after authorization, excluding bypasses and preserving mixed response order', async () => {
+            await Promise.all([seed(1), seed(2), seed(3, newer)]);
+            provider.RowsFromDatabase = fresh;
+            vi.spyOn(provider, 'CheckUserReadPermissions').mockImplementationOnce(() => { throw new Error('No Read'); });
+            const batch = vi.spyOn(storage, 'GetItems');
+            const single = vi.spyOn(LocalCacheManager.Instance, 'GetRunViewResult');
+            const result = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: view(5), cacheStatus: status() },
+                { params: view(2) },
+                { params: view(1), cacheStatus: status() },
+                { params: { ...view(2), BypassCache: true } },
+                { params: view(3), cacheStatus: status() },
+                { params: view(4) },
+            ], testUser);
+
+            expect(batch.mock.calls.map(([keys]) => keys)).toEqual([[key(1), key(3)], [key(2), key(4)]]);
+            expect(single).not.toHaveBeenCalled();
+            expect(result.results.map(r => [r.viewIndex, r.status, r.results?.[0]?.ID])).toEqual([
+                [0, 'error', undefined], [1, 'stale', '2'], [2, 'current', undefined],
+                [3, 'stale', 'db'], [4, 'stale', '3'], [5, 'stale', 'db'],
+            ]);
+            expect(provider.FullViewReads.map(p => p.MaxRows)).toEqual([2, 4]);
+            expect(provider.ExecutedSQLStatements).toHaveLength(0);
+        });
+
+        it('rereads the remaining keys when another slot changes during a monotonicity eviction', async () => {
+            await Promise.all([seed(1), seed(2)]);
+            const cache = LocalCacheManager.Instance;
+            const invalidate = cache.InvalidateRunViewResult.bind(cache);
+            vi.spyOn(cache, 'InvalidateRunViewResult').mockImplementationOnce(async fingerprint => {
+                await invalidate(fingerprint);
+                await seed(2, newer);
+            });
+            provider.queueSQLResults([[{ TotalRows: 1, MaxUpdatedAt: newer }]]);
+            const result = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: view(1), cacheStatus: status(newer) },
+                { params: view(2), cacheStatus: status() },
+            ], testUser);
+
+            expect(result.results.map(r => r.status)).toEqual(['current', 'stale']);
+            expect(result.results[1].results?.[0].__mj_UpdatedAt).toBe(newer);
+            expect(provider.ExecutedSQLStatements).toHaveLength(1);
+            expect(provider.FullViewReads).toHaveLength(0);
+        });
+
+        it('does not reuse an evicted slot for a repeated fingerprint with different requested fields', async () => {
+            await Promise.all([seed(1), seed(2)]);
+            provider.queueSQLResults([[{ TotalRows: 1, MaxUpdatedAt: newer }], [{ TotalRows: 1, MaxUpdatedAt: newer }]]);
+            provider.RowsFromDatabase = fresh;
+            const result = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: view(1), cacheStatus: status(newer) },
+                { params: view(2), cacheStatus: status() },
+                { params: { ...view(1), Fields: ['Name'] }, cacheStatus: status() },
+            ], testUser);
+
+            expect(result.results.map(r => r.status)).toEqual(['current', 'current', 'stale']);
+            expect(result.results[2].results?.[0]?.Name).toBe('Database');
+            expect(provider.ExecutedSQLStatements).toHaveLength(2);
+        });
+
+        it('uses the current provider user with no explicit user and preserves totals, aggregates and projections', async () => {
+            Object.defineProperty(provider, 'CurrentUser', { value: testUser });
+            const totals = [{ alias: 'Count', expression: 'COUNT(*)', value: 38 }];
+            const rows = [{ ID: 'first', Name: 'Cached', __mj_UpdatedAt: stamp }];
+            await LocalCacheManager.Instance.SetRunViewResult(key(1), view(1), rows, stamp, totals, 38, provider);
+            await Promise.all([seed(2), seed(3), seed(4)]);
+            const read = vi.spyOn(storage, 'GetItems');
+            const results = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: { ...view(1), Fields: ['Name'] } }, { params: view(2) },
+                { params: view(3), cacheStatus: status() }, { params: view(4), cacheStatus: status() },
+            ]);
+            expect(read.mock.calls.map(([keys]) => keys)).toEqual([[key(3), key(4)], [key(1), key(2)]]);
+            expect(results.results[0]).toMatchObject({ rowCount: 38, aggregateResults: totals });
+            expect(results.results[0].results).toEqual([{ ID: 'first', Name: 'Cached' }]);
+            expect(provider.FullViewReads).toEqual([]);
+        });
+
+        it('keeps separate mutable copies for duplicate keys with a serializing provider', async () => {
+            class CopyingStorage extends InMemoryLocalStorageProvider {
+                public override async GetItem<T>(k: string, category?: string): Promise<T | null> {
+                    return structuredClone(await super.GetItem<T>(k, category));
+                }
+            }
+            delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+            const copying = new CopyingStorage();
+            await LocalCacheManager.Instance.Initialize(copying, { verboseLogging: false });
+            await seed(1);
+            const batch = vi.spyOn(copying, 'GetItems');
+            const single = vi.spyOn(copying, 'GetItem');
+            const results = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: view(1) }, { params: view(1) },
+            ], testUser);
+            expect(single).toHaveBeenCalledTimes(2);
+            expect(batch).not.toHaveBeenCalled();
+            const [a, b] = results.results;
+            expect(a.results![0]).not.toBe(b.results![0]);
+            a.results![0].Name = 'Edited';
+            expect(b.results![0].Name).toBe('Cached');
+        });
+
+        it('never prefetches unresolved saved views or entities with a post-read hook', async () => {
+            class ProtectedProvider extends ReconcileTestProvider {
+                protected override IsPostRunViewProtectedEntity(entity: string): boolean {
+                    return entity === 'Customers';
+                }
+            }
+            const protectedReader = new ProtectedProvider();
+            protectedReader.RowsFromDatabase = fresh;
+            await Promise.all([seed(1), seed(2)]);
+            const batch = vi.spyOn(storage, 'GetItems');
+            const one = vi.spyOn(LocalCacheManager.Instance, 'GetRunViewResult');
+            const results = await protectedReader.RunViewsWithCacheCheck<TestRow>([
+                { params: view(1) }, { params: view(2), cacheStatus: status() }, { params: { ViewName: 'Unresolved' } },
+            ], testUser);
+            expect(batch).not.toHaveBeenCalled();
+            expect(one).not.toHaveBeenCalled();
+            expect(results.results[0].results?.[0]?.Name).toBe('Database');
+        });
+
+        it('reads no-status items only after SQL reconciliation has invalidated a matching slot', async () => {
+            await Promise.all([seed(1), seed(2), seed(3)]);
+            LocalCacheManager.Instance.TouchRunViewResultVerifiedAt(key(1), Date.now() - 2 * provider.ServerCacheVerificationTTL);
+            provider.queueSQLResults([[{ TotalRows: 1, MaxUpdatedAt: newer }]]);
+            provider.RowsFromDatabase = fresh;
+            const batch = vi.spyOn(storage, 'GetItems');
+            const result = await provider.RunViewsWithCacheCheck<TestRow>([
+                { params: view(1) }, { params: view(1), cacheStatus: status() },
+                { params: view(2), cacheStatus: status() }, { params: view(3) },
+            ], testUser);
+
+            expect(batch.mock.calls.map(([keys]) => keys)).toEqual([[key(1), key(2)], [key(1), key(3)]]);
+            expect(result.results.map(r => r.results?.[0]?.ID)).toEqual(['db', 'db', undefined, '3']);
+            expect(provider.ExecutedSQLStatements).toHaveLength(1);
+        });
     });
 
     describe('Scenario 1: Client Monotonicity Guard (Part 2)', () => {
