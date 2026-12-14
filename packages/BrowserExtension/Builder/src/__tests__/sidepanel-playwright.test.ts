@@ -792,6 +792,9 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                                         },
                                     }),
                                 set: async (items: Record<string, { ConversationID?: string }>) => {
+                                    if (!('mj_ext_handoff_session' in items)) {
+                                        return;
+                                    }
                                     const convId = items['mj_ext_handoff_session']?.ConversationID ?? '';
                                     if (convId === 'conv-superseded-A') {
                                         await firstWriteGate;
@@ -837,7 +840,8 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
 
                 await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
                 await page.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
-                await page.waitForSelector('#mj-signed-in-user-bar', { timeout: 5000 });
+                await page.waitForSelector('.mj-auth-pill-name', { timeout: 5000 });
+                await page.waitForSelector('#mj-signed-in-user-bar', { state: 'attached', timeout: 5000 });
 
                 // Evaluate the generated service-worker bundle in the same runtime so both real listeners share chrome.storage & chrome.runtime
                 const history = await page.evaluate(async (swCode: string) => {
@@ -879,6 +883,111 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                 expect(history.persistedIds).toEqual(['conv-superseded-A', 'conv-winner-C']);
                 expect(history.observedPanelHandoffs).toEqual(['conv-winner-C']);
                 expect(history.observedPanelFetchedConvs).toEqual(['conv-winner-C']);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'renders valid discovered OAuth providers from mixed malformed and wrong-type /auth/providers metadata with zero page or console errors',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth-malformed-render-'));
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'oauth-catalog-brand',
+                    BrandName: 'OAuth Catalog Agent',
+                    ShortName: 'OC',
+                    Version: '1.0.0',
+                    Description: 'OAuth catalog resilience verification',
+                    AssistantDisplayName: 'OC',
+                    Tagline: 'OC Tagline',
+                    DefaultServerUrl: 'https://catalog.acme.example.com/graphql',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(built.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+                await page.route('https://catalog.acme.example.com/auth/providers', async (route) => {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({
+                            providers: [
+                                null,
+                                { name: 99, driverClass: 'okta', clientId: 'bad-1', domain: 'bad.okta.com' },
+                                { name: 'BadDriver', driverClass: 123, clientId: 'bad-2', domain: 'bad.okta.com' },
+                                { name: 'BadClientId', driverClass: 'okta', clientId: { id: 'x' }, domain: 'bad.okta.com' },
+                                { name: 'BadScopes', driverClass: 'okta', clientId: 'bad-3', domain: 'bad.okta.com', scopes: ['openid', 42] },
+                                { name: 'BadEndpoint', driverClass: 'custom-oidc', clientId: 'bad-4', clientConfiguration: { authorizationEndpoint: 777, tokenEndpoint: 'https://idp.acme.example.com/token' } },
+                                {
+                                    name: 'Valid Okta',
+                                    displayName: 'Acme Okta',
+                                    driverClass: 'okta',
+                                    clientId: 'okta-live-client',
+                                    domain: 'acme.okta.com',
+                                    scopes: ['openid', 'profile'],
+                                },
+                                {
+                                    name: 'Valid Entra',
+                                    displayName: 'Microsoft Entra',
+                                    driverClass: 'msal',
+                                    clientId: 'entra-live-client',
+                                },
+                            ],
+                        }),
+                    });
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: { get: (_k: string[], cb: (v: object) => void) => cb({}), set: () => {}, remove: () => {} },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [],
+                            sendMessage: async () => null,
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('mj-extension-sidepanel-app', { timeout: 10000 });
+                await page.click('#mj-auth-advanced-details > summary');
+                await page.click('#mj-btn-discover-catalog');
+                await page.waitForSelector('[data-discovered-provider="okta"]', { timeout: 5000 });
+                const renderedProviders = await page.locator('[data-discovered-provider]').allTextContents();
+                expect(renderedProviders).toHaveLength(2);
+                expect(renderedProviders.join(' ')).toContain('Acme Okta');
+                expect(renderedProviders.join(' ')).toContain('Microsoft Entra');
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
             } finally {
                 await browser.close();
                 srv.close();
