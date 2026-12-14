@@ -61,3 +61,5 @@ Skip unneeded conversation window counts and recover only the newest agent run a
 Reuse the original immutable rows on read-only columnar cache hits when the caller requests every column. Check each row’s shape, retain per-request field checks and hooks, and keep ordinary field projections mutable.
 
 Refresh the chat window once for a successful loaded completion and merge delegated replies from the current snapshot. Use the already loaded detail to validate conversation membership. Keep retry, reconciliation and stale-view checks. Reduce redundant artifact refreshes when a continuation appears.
+
+Share one verified narrow projection per immutable source on repeated read-only requests within the existing server memory budget.

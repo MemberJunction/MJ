@@ -9,6 +9,18 @@ export interface NativeViewBudget {
     TryReserveNativeShape(bytes: number, dependent?: readonly object[]): boolean;
 }
 
+/**
+ * Node 24 heap probes showed a jump to dictionary storage above 1,020 named
+ * properties. Integer names can allocate a sparse backing array even on tiny
+ * records. Neither fits our compact-row estimate. Still return the result,
+ * but do not keep an extra long-lived copy under that estimate.
+ */
+export function FitsCompactRowEstimate(keys: readonly PropertyKey[]): boolean {
+    const largestMeasuredCompactShape = 1020;
+    return keys.length <= largestMeasuredCompactShape &&
+        keys.every(key => typeof key === 'string' && !/^(?:0|[1-9]\d*)$/.test(key));
+}
+
 interface NormalizedSnapshot {
     Rows: Rows;
     Shape: string;
@@ -124,7 +136,9 @@ export class FrozenViewNormalization {
             if (!slot || !('value' in slot)) return undefined;
             const row = source[i];
             if (!row || Object.getPrototypeOf(row) !== Object.prototype || !Object.isFrozen(row)) return undefined;
-            for (const key of Reflect.ownKeys(row)) {
+            const keys = Reflect.ownKeys(row);
+            if (!FitsCompactRowEstimate(keys)) return undefined;
+            for (const key of keys) {
                 bytes += bytesPerCell;
                 const cell = Object.getOwnPropertyDescriptor(row, key);
                 if (typeof key !== 'string' || !cell?.enumerable || !('value' in cell)) return undefined;

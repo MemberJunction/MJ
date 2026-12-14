@@ -313,6 +313,17 @@ describe('Read-only columnar normalization', () => {
         expect(read(rows)).not.toBe(read(rows));
     });
 
+    it('skips retention for sparse integer keys and dictionary-sized conversions', () => {
+        const sparse = [{ '1000': 1, OrderDate: timestamp }];
+        const names = Array.from({ length: 1020 }, (_, i) => ['Col' + i, i]);
+        const wide = [{ ...Object.fromEntries(names), OrderDate: timestamp }];
+        for (const rows of [sparse, wide]) {
+            LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+            read(rows);
+            expect(read(rows)).not.toBe(read(rows));
+        }
+    });
+
     it('rejects shallow freezes, accessors, nested objects and local-time dates', () => {
         let amount = 0;
         const shallow = [{ OrderDate: timestamp }];

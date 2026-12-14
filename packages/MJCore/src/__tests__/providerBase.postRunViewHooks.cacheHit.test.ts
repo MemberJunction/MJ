@@ -169,6 +169,7 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
     });
 
     afterEach(() => {
+        ProviderBase.ConfigureColumnarNormalization();
         ClearAllDataHooks();
         ProviderBase.DedupLingerMs = originalLingerMs;
         vi.restoreAllMocks();
@@ -176,6 +177,33 @@ describe('PostRunView hooks run on cache-HIT paths', () => {
     });
 
     describe('singular server path', () => {
+        it('rechecks narrow fields and runs hooks after projecting a shared wire subset', async () => {
+            const reserve = vi.fn(() => true);
+            ProviderBase.ConfigureColumnarNormalization(() => true, {
+                HasEncodedView: () => false, TryReserveNativeShape: reserve
+            });
+            vi.spyOn(provider as never, 'InternalRunView')
+                .mockResolvedValue(makeRunViewResult(makeRows('hc')) as never);
+            const params = { EntityName: 'Hit Customers', ResultType: 'simple' as const };
+            await provider.RunView(params, user);
+            const wire = { ...params, ReadOnlyColumnarResult: true, Fields: ['Name'] };
+            await provider.RunView(wire, user);
+            const second = await provider.RunView(wire, user);
+            const third = await provider.RunView(wire, user);
+            expect(second.Results).toBe(third.Results);
+            expect(Object.isFrozen(second.Results)).toBe(true);
+            expect(third.Results[0]).toEqual({ ID: 'hc-1', Name: 'Alice' });
+            const editable = await provider.RunView({ ...params, Fields: ['Name'] }, user);
+            expect(Object.isFrozen(editable.Results[0])).toBe(false);
+            const different = await provider.RunView({ ...wire, Fields: ['__mj_UpdatedAt'] }, user);
+            expect(different.Results[0]).not.toHaveProperty('Name');
+            RegisterDataHook('PostRunView', copyMaskingHook);
+            const masked = await provider.RunView(wire, user);
+            expect(masked.Results[0]).toMatchObject({ Name: 'MASKED' });
+            expect(second.Results[0]).toEqual({ ID: 'hc-1', Name: 'Alice' });
+            expect(reserve).toHaveBeenCalledTimes(1);
+        });
+
         it('applies the hook chain to rows served from cache, not only from the database', async () => {
             const internalSpy = vi
                 .spyOn(provider as never, 'InternalRunView')

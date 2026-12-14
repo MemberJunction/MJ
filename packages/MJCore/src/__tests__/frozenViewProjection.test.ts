@@ -51,6 +51,61 @@ describe('Exhaustive wire projection on cache hits', () => {
         expect(FrozenViewProjection.Find(rows, fields)).toBeUndefined();
     });
 
+    it('charges one repeated subset per source and never widens it for another caller', () => {
+        const rows = [{ ID: 1, Name: 'A', Extra: 2 }, { ID: 2, Name: 'B', Extra: 3 }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const reserve = vi.fn(() => true);
+        const budget = { HasEncodedView: () => false, TryReserveNativeShape: reserve };
+        FrozenViewProjection.Configure(budget);
+        expect(FrozenViewProjection.Find(rows, ['Name', 'ID'])).toBeUndefined();
+        expect(reserve).not.toHaveBeenCalled();
+        const subset = FrozenViewProjection.Find(rows, ['Name', 'ID'])!;
+        expect(subset).toEqual([{ ID: 1, Name: 'A' }, { ID: 2, Name: 'B' }]);
+        expect(Object.keys(subset[0])).toEqual(['ID', 'Name']);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(subset)).toBe(true);
+        expect(FrozenViewProjection.Find(rows, [' id ', 'nAME'])).toBe(subset);
+        expect(FrozenViewProjection.Find(rows, ['ID', 'Extra'])).toBeUndefined();
+        expect(FrozenViewProjection.Find(rows, ['ID'])).toBeUndefined();
+        expect(FrozenViewProjection.Find(rows, ['ID', 'Name', 'Extra'])).toBe(rows);
+        expect(reserve).toHaveBeenCalledTimes(1);
+        expect(reserve).toHaveBeenCalledWith(expect.any(Number), subset);
+        FrozenViewProjection.Configure(budget);
+        expect(FrozenViewProjection.Find(rows, ['ID', 'Name'])).toBeUndefined();
+    });
+
+    it('copies each wide row independently, retaining the original field order and values', () => {
+        const fields = Array.from({ length: 44 }, (_, i) => 'F' + i);
+        const rows = [0, 1, 2].map(n => Object.fromEntries([['Extra', n], ...fields.map(key => [key, n + key])]));
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        FrozenViewProjection.Configure({ HasEncodedView: () => false, TryReserveNativeShape: () => true });
+        FrozenViewProjection.Find(rows, fields);
+        const found = FrozenViewProjection.Find(rows, fields.slice().reverse())!;
+        expect(found).toEqual(rows.map(({ Extra, ...kept }) => kept));
+        expect(Object.keys(found[0])).toEqual(fields);
+        expect(Object.isFrozen(found[2])).toBe(true);
+    });
+
+    it('declines unsafe subsets and never retries a refused allocation before rotation', () => {
+        const first = { ID: 1, Name: 'A', Extra: 0 };
+        const reserve = vi.fn(() => false);
+        FrozenViewProjection.Configure({ HasEncodedView: () => false, TryReserveNativeShape: reserve });
+        function declined(rows: Record<string, unknown>[], fields: string[] = ['ID', 'Name']): void {
+            LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+            for (let i = 0; i < 4; i++) expect(FrozenViewProjection.Find(rows, fields)).toBeUndefined();
+        }
+        declined([first, { ID: 2, Extra: 0, Other: 'B' }]);
+        declined([first, { ID: 2, get Name() { return 'B'; }, Extra: 0 }]);
+        declined([first, { Name: 'B', ID: 2, Extra: 1 }]);
+        declined([first], ['missing']);
+        declined([first], []);
+        declined([{ ID: 1, '1000': 2, Extra: 3 }], ['ID', '1000']);
+        const wide = Array.from({ length: 1021 }, (_, i) => 'Field' + i);
+        declined([{ Extra: 1, ...Object.fromEntries(wide.map(name => [name, 0])) }], wide);
+        expect(reserve).not.toHaveBeenCalled();
+        declined([first]);
+        expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects extra or changed keys on later rows, regardless of width', () => {
         const first = { ID: 'one', Name: 'first' };
         expect(eligible([first, { ID: 'two', Other: 'second' }])).toBe(false);
