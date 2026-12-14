@@ -25,7 +25,10 @@ vi.mock('../config.js', () => ({
     },
 }));
 
-import { parse, getOperationAST, type ExecutionArgs } from 'graphql';
+import { EventEmitter } from 'node:events';
+import { buildSchema, parse, getOperationAST, subscribe, type ExecutionArgs } from 'graphql';
+import { PubSub, withFilter } from 'graphql-subscriptions';
+import { GRAPHQL_TRANSPORT_WS_PROTOCOL, makeServer } from 'graphql-ws';
 import type { Request, Response, NextFunction } from 'express';
 import { GetAPIKeyEngine, type APIKeyEngine } from '@memberjunction/api-keys';
 import {
@@ -33,6 +36,7 @@ import {
     AuthorizationRoleInfo,
     BaseEntity,
     EntityInfo,
+    RLSSessionContext,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
@@ -440,8 +444,8 @@ function createHarness(opts: HarnessOptions = {}) {
         if (opts.runViewHandler) {
             return opts.runViewHandler(params);
         }
+        const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : params.ExtraFilter?.default ?? '';
         if (params.EntityName === 'MJ: Users') {
-            const filter = params.ExtraFilter ?? '';
             const idMatch = filter.match(/ID\s*=\s*'([^']+)'/i);
             if (idMatch) {
                 const found = defaultUsers.filter((u) => u.ID.toLowerCase() === idMatch[1].toLowerCase());
@@ -454,7 +458,6 @@ function createHarness(opts: HarnessOptions = {}) {
             } as RunViewResult<unknown>;
         }
         if (params.EntityName === 'MJ: User Roles') {
-            const filter = params.ExtraFilter ?? '';
             const idMatch = filter.match(/UserID\s*=\s*'([^']+)'/i);
             const rows = idMatch
                 ? defaultUserRoles.filter((r) => r.UserID.toLowerCase() === idMatch[1].toLowerCase())
@@ -485,7 +488,6 @@ function createHarness(opts: HarnessOptions = {}) {
             } as RunViewResult<unknown>;
         }
         if (params.EntityName === 'MJ: API Keys') {
-            const filter = params.ExtraFilter ?? '';
             const idMatch = filter.match(/ID\s*=\s*'([^']+)'/i);
             if (idMatch) {
                 const rows = defaultApiKeys.filter((k) => k.ID.toLowerCase() === idMatch[1].toLowerCase());
@@ -979,11 +981,12 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             // 5. Apollo plugin throws on didResolveOperation for mutations
             const plugin = CreateImpersonationApolloPlugin();
             const hooks = await plugin.requestDidStart!({} as Parameters<NonNullable<typeof plugin.requestDidStart>>[0]);
+            if (!hooks || !hooks.didResolveOperation) throw new Error('Missing impersonation operation hook');
             await expect(
-                hooks!.didResolveOperation!({
+                hooks.didResolveOperation({
                     operation: mutOp!,
                     contextValue: { userPayload } as AppContext,
-                } as Parameters<NonNullable<NonNullable<typeof hooks>['didResolveOperation']>>[0])
+                } as Parameters<typeof hooks.didResolveOperation>[0])
             ).rejects.toThrow(/Read-Only/);
 
             // 6. WebSocket graphql-ws onSubscribe blocks mutation over WebSocket
@@ -1920,25 +1923,6 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             ): void {
                 this.screenClientViewClauses({ extraFilter }, provider, user);
             }
-
-            public async CallCreateAuditLogRecord(
-                provider: DatabaseProviderBase,
-                userPayload: UserPayload,
-                description: string,
-                details: string | null
-            ): Promise<void> {
-                await this.createAuditLogRecord(
-                    provider,
-                    userPayload,
-                    null,
-                    'Record Updated',
-                    'Success',
-                    description,
-                    USERS_ENTITY_ID,
-                    'rec-1',
-                    details
-                );
-            }
         }
 
         function syntheticViewNameFor(entityName: string): string {
@@ -2763,6 +2747,70 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             for (const sql of forbiddenQueries) {
                 expect(IsSavedQueryForbiddenDuringImpersonation({ SQL: sql }, entities), `Expected blocked: ${sql}`).toBe(true);
             }
+        });
+
+        it.each([
+            { impersonating: false, complete: true },
+            { impersonating: false, complete: false },
+            { impersonating: true, complete: true },
+            { impersonating: true, complete: false },
+        ])('releases a pending subscription on teardown (impersonation=$impersonating, complete=$complete)', async ({ impersonating, complete }) => {
+            const target = makeUser({ id: TARGET_USER_ID, name: 'Bob', email: 'bob@example.com' });
+            const session = impersonating ? StampImpersonationSession(target, {
+                apiKeyId: MINTED_KEY_ID,
+                mode: 'ViewAs',
+                readOnly: true,
+                actorUserId: ACTOR_USER_ID,
+                targetUserId: TARGET_USER_ID,
+                expiresAtMs: Date.now() + 60_000,
+            }) : undefined;
+            const emitter = new EventEmitter();
+            const bus = new PubSub({ eventEmitter: emitter });
+            const schema = buildSchema('type Query { ready: Boolean } type Subscription { updates: Int }');
+            const field = schema.getSubscriptionType()?.getFields().updates;
+            if (!field) throw new Error('Missing subscription field');
+            field.subscribe = withFilter(() => bus.asyncIterator('updates'), () => true);
+            const onRemove = vi.fn(() => ({
+                user: RLSSessionContext.Instance.GetAmbientUser(),
+                session: GetActiveRequestImpersonationSession(),
+            }));
+            emitter.on('removeListener', onRemove);
+
+            // Use the real transport's cancellation logic. Calling return on the inner
+            // iterator in the test would miss a wrapper that hides it from graphql-ws.
+            const server = makeServer({
+                // Build the document and schema with the same GraphQL module in Vitest.
+                onSubscribe: (_ctx, message) => ({ schema, document: parse(message.payload.query) }),
+                context: { userPayload: { userRecord: target, impersonationSession: session } },
+                subscribe: args => RunGraphQLOperationWithImpersonationSession(args, subscribe),
+            });
+            let receive: (message: string) => Promise<void> = async () => { throw new Error('Socket did not open'); };
+            const sent: string[] = [];
+            const close = server.opened({
+                protocol: GRAPHQL_TRANSPORT_WS_PROTOCOL,
+                onMessage: handler => { receive = handler; },
+                send: data => { sent.push(data); },
+                close: () => { throw new Error('Unexpected server close'); },
+            }, {});
+            await receive(JSON.stringify({ type: 'connection_init' }));
+            const subscription = receive(JSON.stringify({
+                id: '1', type: 'subscribe', payload: { query: 'subscription { updates }' },
+            }));
+            await vi.waitFor(() => expect(emitter.listenerCount('updates')).toBe(1));
+            await bus.publish('updates', { updates: 42 });
+            await vi.waitFor(() => expect(sent.some(data => data.includes('"updates":42'))).toBe(true));
+            // No further publications. Cancellation must unblock an outstanding next().
+            if (complete) {
+                await receive(JSON.stringify({ type: 'complete', id: '1' }));
+                expect(emitter.listenerCount('updates')).toBe(0);
+            }
+            await close();
+            expect(emitter.listenerCount('updates')).toBe(0);
+            await subscription;
+            expect(onRemove).toHaveBeenCalledTimes(1);
+            expect(onRemove.mock.results[0].value.user).toBe(target);
+            expect(onRemove.mock.results[0].value.session).toBe(session);
+            expect(GetActiveRequestImpersonationSession()).toBeUndefined();
         });
 
         it('wraps WebSocket execute and subscribe (including yielded async-iterable steps) inside request-scoped AsyncLocalStorage', async () => {

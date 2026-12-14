@@ -1,0 +1,184 @@
+# .github/workflows/dependency-security.yml
+#
+# The weekly dependency-security report. Runs `pnpm audit --prod` (or `npm audit --omit=dev`
+# in an npm repository), turns hundreds of advisories into one row per package, and keeps a
+# single open issue, "Dependency security report", current. The person on dependency duty
+# works that issue top down once a week. Policy: guides/DEPENDENCY_SECURITY_GUIDE.md.
+#
+# REUSABLE. Every MemberJunction / BizApps repository calls this same file, so the report looks
+# the same everywhere and the policy changes in one place:
+#
+#   jobs:
+#     report:
+#       uses: MemberJunction/MJ/.github/workflows/dependency-security.yml@next
+#       permissions:
+#         contents: read
+#         issues: write
+#
+# It checks the report tool out of MJ (sparse, one file), so a caller needs nothing installed.
+# Accepted risks live in the caller's .github/dependency-exceptions.json; a missing file means none.
+#
+# WHAT FAILS THE RUN: an exception that is expired or malformed (always), and open advisories at
+# or above `fail-on` (default `none`, so the existing backlog reports instead of turning every
+# run red). An audit that did not run, such as a registry outage or a wrong directory, exits 2
+# and never updates the issue: a scan that inspected nothing has not passed.
+
+name: Dependency security report
+
+on:
+  schedule:
+    # Mondays 11:17 UTC (05:17 US Central), before Renovate's Monday window opens at 06:00.
+    - cron: '17 11 * * 1'
+  workflow_dispatch:
+    inputs:
+      fail-on:
+        description: 'Fail when an open advisory is at or above this severity'
+        type: choice
+        options: [none, low, moderate, high, critical]
+        default: none
+  workflow_call:
+    inputs:
+      fail-on:
+        description: 'Fail when an open advisory is at or above this severity: none, low, moderate, high or critical.'
+        type: string
+        default: none
+      tool-ref:
+        description: 'The MJ ref to take the report tool from.'
+        type: string
+        default: next
+      report-issue:
+        description: 'Keep the "Dependency security report" issue current.'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-security-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Dependency security report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Inside MJ the tool comes from the commit being run; a caller gets it from `tool-ref`.
+      - name: Check out the report tool
+        uses: actions/checkout@v7
+        with:
+          repository: MemberJunction/MJ
+          ref: ${{ github.repository == 'MemberJunction/MJ' && github.sha || inputs.tool-ref || 'next' }}
+          path: .mj-dependency-security
+          sparse-checkout: .github/scripts/dependency-security.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Detect the package manager
+        id: manager
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            echo "name=pnpm" >> "$GITHUB_OUTPUT"
+          elif [ -f package-lock.json ]; then
+            echo "name=npm" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No pnpm-lock.yaml or package-lock.json at the repository root, so there is nothing to scan."
+            exit 2
+          fi
+
+      - name: Set up pnpm
+        if: steps.manager.outputs.name == 'pnpm'
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      # Both audits exit non-zero whenever they find anything, so the exit code says nothing about
+      # whether the scan ran. The report step decides that from the JSON itself.
+      - name: Run the audit
+        env:
+          MANAGER: ${{ steps.manager.outputs.name }}
+        run: |
+          if [ "$MANAGER" = pnpm ]; then
+            pnpm audit --prod --json > "$RUNNER_TEMP/audit.json" || true
+          else
+            npm audit --omit=dev --package-lock-only --json > "$RUNNER_TEMP/audit.json" || true
+          fi
+
+      - name: Build the report
+        id: report
+        env:
+          FAIL_ON: ${{ inputs.fail-on || 'none' }}
+        run: |
+          set +e
+          node .mj-dependency-security/.github/scripts/dependency-security.mjs audit \
+            --input "$RUNNER_TEMP/audit.json" \
+            --exceptions .github/dependency-exceptions.json \
+            --fail-on "$FAIL_ON" \
+            --markdown "$RUNNER_TEMP/report.md" \
+            --json "$RUNNER_TEMP/report.json"
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ -f "$RUNNER_TEMP/report.md" ]; then cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit 0
+
+      - name: Upload the report
+        if: steps.report.outputs.status != '2'
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-security-report
+          path: |
+            ${{ runner.temp }}/report.md
+            ${{ runner.temp }}/report.json
+          retention-days: 90
+
+      # One open issue per repository, edited in place every week, so there is one place to look
+      # and no pile of stale reports. `format()` because a scheduled run has no inputs at all.
+      - name: Update the report issue
+        if: steps.report.outputs.status != '2' && format('{0}', inputs.report-issue) != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          label=dependency-security
+          title='Dependency security report'
+          gh label create "$label" --repo "$REPO" --color B60205 \
+            --description 'Weekly dependency-security report' 2>/dev/null || true
+          body="$RUNNER_TEMP/issue.md"
+          {
+            echo "_Updated $(date -u +%F) by [this run]($RUN_URL). Policy: [Dependency Security Guide](https://github.com/MemberJunction/MJ/blob/next/guides/DEPENDENCY_SECURITY_GUIDE.md)._"
+            echo
+            cat "$RUNNER_TEMP/report.md"
+          } > "$body"
+          number=$(gh issue list --repo "$REPO" --label "$label" --state open --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$REPO" --body-file "$body"
+          else
+            gh issue create --repo "$REPO" --title "$title" --label "$label" --body-file "$body"
+          fi
+
+      - name: Apply the policy result
+        if: steps.report.outputs.status != '0'
+        env:
+          STATUS: ${{ steps.report.outputs.status }}
+        run: |
+          if [ "$STATUS" = 2 ]; then
+            echo "::error::The audit did not produce a report it could trust. See the 'Build the report' step."
+          else
+            echo "::error::The report found something that needs action. See the job summary."
+          fi
+          exit "$STATUS"

@@ -7,7 +7,7 @@ import { MJDropdownComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { AfterRowClickEventArgs } from '../../entity-data-grid/events/grid-events';
-import { ChartDateBucket } from '@memberjunction/viewing-core';
+import { ChartDateBucket, ChartSeriesEngine } from '@memberjunction/viewing-core';
 import { ChartViewConfig } from './chart-view-prop-sheet.component';
 import { ChartDrilldownFilterRequest, ChartViewRendererComponent } from './chart-view-renderer.component';
 
@@ -598,6 +598,36 @@ describe('ChartViewRendererComponent (DOM)', () => {
       fixture.componentRef.setInput('config', mixedHiddenConfig);
       fixture.detectChanges();
     }).not.toThrow();
+  });
+
+  it.each([true, false])('builds the projection once per Top-N refresh with groupOther=%s', groupOther => {
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_inst, ref) => {
+        ref.setInput('entity', buildDealsEntity());
+        ref.setInput('config', {
+          chartType: 'pie', categoryField: 'Stage', valueField: 'Amount',
+          op: 'sum', sortBy: 'value_desc', topN: 1, groupOther,
+        });
+      },
+    });
+    const build = vi.spyOn(ChartSeriesEngine, 'Build');
+    try {
+      fixture.componentRef.setInput('records', [
+        { ID: 'a', Stage: 'Other', Amount: 100 },
+        { ID: 'b', Stage: 'B', Amount: 30 },
+        { ID: 'c', Stage: 'C', Amount: 20 },
+      ]);
+      fixture.detectChanges();
+      const projection = fixture.componentInstance.Projection;
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(projection.Series[0].Data).toEqual(groupOther ? [100, 50] : [100]);
+      expect(projection.TruncatedCategoryCount).toBe(2);
+      expect(projection.OverflowCategoryIndex).toBe(groupOther ? 1 : -1);
+      expect(projection.GrandTotal).toBe(150);
+    } finally {
+      build.mockRestore();
+    }
   });
 
   it('P1-I: distinguishes real "Other" category (index 0) from synthetic overflow "Other" bucket (index 1) on drill-down', () => {
