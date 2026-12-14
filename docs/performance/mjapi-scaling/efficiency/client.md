@@ -299,3 +299,37 @@ The last two columns differ slightly when observed. Listeners still get their ow
 A set for one selected key cost 0.241 ms against 0.193 ms in the pilot. The final version compares a singleton directly, indexes larger lists and filters records in display order. Empty selection keeps the whole-view path. Duplicate keys still copy one displayed record.
 
 The same probe measured four footer summaries at 0.231 ms for two passes and 0.116 ms for one. Calculate them once per template check, retaining no stale result across checks. A closed bulk editor needlessly gathered all selected records on every check, about 0.097 ms here. Keep it mounted to preserve edit state and only supply the rows while open. DOM tests check closed, open and reopened bindings, footer calculation, summary operations, duplicate selection and TSV ordering. The time saved per check is small. Repeat frequency will determine the visible effect.
+
+## Kanban during interaction · `9c788931cf` and `c2d12b17cd`
+
+A 2,000-card selection took 23.4 ms to check in a warm Chrome tab. That one check exceeded a 60 Hz frame interval before layout or paint. Rebuilding a case-insensitive selection index once per checked render cut the check to 1.2 ms. Across swimlanes, the next cost was scanning every card for every cell. The board now groups cards once, counts hidden lanes and keeps the input order within each visible cell. Flat columns still use the original filters. A normal click skips building a traversal order. Shift selection with an anchor still follows visible lanes and columns.
+
+### Default card template
+
+| Warm Angular check | Prior ms | Selection index only ms | Both ms | Both faster |
+| --- | ---: | ---: | ---: | ---: |
+| 2,000 cards, all selected | 23.4 | 1.2 | 1.2 | 39/39 |
+| 500 of 1,000 selected, 10 lanes × 8 columns | 5.23 | 1.0 | 0.53 | 39/39 |
+| 2,000 cards, 24 lanes × 12 columns, none selected | 2.6 | 2.5 | 1.0 | 39/39 |
+| 500 cards, 12 lanes × 8 columns, none selected | 0.51 | 0.51 | 0.25 | 39/39 |
+| 100 of 500 selected, flat | 0.70 | 0.20 | 0.21 | 39/39 |
+| One of 500, flat | 0.175 | 0.175 | 0.188 | 9/39 |
+| None of 60, flat | 0.020 | 0.020 | 0.022 | 7/39 |
+
+Treat the last two as small regressions. The extra maps live for a checked render and its bindings, with one entry per distinct selected ID and one reference per grouped card. No long-lived invalidation contract is imposed on input arrays. The public selection method remains a unary callback. Tests cover sparse slots, empty lane keys, case-sensitive grouping, trimmed IDs, missing columns, collapsed lanes and changing cards and IDs in place.
+
+### Projected Explorer controls and summary formatting
+
+An automatically chosen group field used to trigger repeated field ranking in the projected card template. With 500 cards and 41 fields, the initial check triggered 1,004 calls to the synthetic denied-read lookup in that exercise. The shared read-only binding triggered one. Action-time edit checks stay separate. Numeric and currency formatters now last one projection rebuild across column, lane and cell summaries.
+
+| Chrome scenario | Prior ms | New ms | Faster |
+| --- | ---: | ---: | ---: |
+| Automatic grouping, 60 cards | 1.80 | 0.050 | 39/39 |
+| Automatic grouping, 500 cards | 14.20 | 0.200 | 39/39 |
+| Denied edit, 500 cards | 13.70 | 0.133 | 39/39 |
+| Explicit group, 500 cards | 0.167 | 0.150 | 25/39 |
+| Dragging disabled, 500 cards | 0.133 | 0.133 | 18/39 |
+| 324 compact header values | 2.70 | 0.092 | 39/39 |
+| 324 currency header values | 3.80 | 0.113 | 39/39 |
+
+Each table reports medians of 13 paired rounds across three fresh offline Chrome launches. The first uses full Angular compiler output for the reusable board. The second mounts a minimal host with Explorer's projected card template, a prebuilt eligibility cache, production ranking methods and the compiled board. Its summary rows time just the mapping of 12 columns, 24 lanes and their 288 cells. The summaries-off control fell below timing resolution. Slow paths use one iteration per sample and fast paths up to 24 for the second table. The browser checks rendered IDs, labels or selection before reporting. No scroll, layout, paint, network or complete Explorer time is claimed. The two tables overlap and cannot be added. Package builds, type checks, 30 board and 727 entity-viewer tests passed.
