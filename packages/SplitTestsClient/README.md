@@ -57,6 +57,8 @@ const decorated = AppendCarryoverTokenToURL('https://example.com/checkout', toke
 const extracted = ExtractCarryoverTokenFromURL(decorated);
 ```
 
+> **Canonical Keys & Lifecycle Metadata:** `FormatCanonicalSubjectKey` lowercases UUID-shaped `RecordID` segments for case-sensitive database stickiness while preserving exact case for non-UUID keys. `SplitTestAssignmentSummary` also carries `SplitTestStatus`, `LifecycleOverridden`, and `PersistedVariantKey` so adapters and exposure telemetry can inspect lifecycle overrides when a test is killed, paused, completed, or promoted.
+>
 > **Security Note:** `ParseCarryoverTokenParts` performs structural parsing only. Always verify HMAC signatures server-side with `VerifyCarryoverToken` from `@memberjunction/split-tests` before honoring a carried-over variant.
 
 ## Building & Testing

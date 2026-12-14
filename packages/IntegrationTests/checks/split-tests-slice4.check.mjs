@@ -398,7 +398,8 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(ctrlSnap.ValueSum, 250);
     record('machine-event-exclusion-and-guardrail-kill-switch');
 
-    // Verify lifecycle gating on the newly Killed test: inbound valid ?mj_stg= carryover token MUST be ignored in favour of control
+    // Verify lifecycle gating on the newly Killed test:
+    // (a) inbound valid ?mj_stg= carryover token MUST be ignored in favour of control
     const postKillAssign = await SplitTestEngine.Instance.Assign(
       {
         SplitTestID: emailPartition.SplitTestID,
@@ -408,7 +409,28 @@ export async function runSplitTestsSlice4Check(provider) {
       { ContextUser: contextUser, Provider: provider, Now: conversionTime },
     );
     assert.equal(postKillAssign.VariantKey, 'control');
+    assert.equal(postKillAssign.SplitTestStatus, 'Killed');
+    assert.equal(postKillAssign.LifecycleOverridden, true);
     assert.equal(postKillAssign.CarryoverTokenStatus, 'IgnoredLifecycle');
+
+    // (b) pre-partitioned treatment subject MUST also serve control while keeping their persisted treatment row intact
+    const prePartitionedAfterKill = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: emailPartition.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: SPLIT_TESTS_WORLD.entities.People,
+          RecordID: roiPersonId,
+        },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: conversionTime },
+    );
+    assert.equal(prePartitionedAfterKill.WasExisting, true);
+    assert.equal(prePartitionedAfterKill.SplitTestStatus, 'Killed');
+    assert.equal(prePartitionedAfterKill.LifecycleOverridden, true);
+    assert.equal(prePartitionedAfterKill.VariantKey, 'control');
+    assert.equal(prePartitionedAfterKill.PersistedVariantKey, 'roi-angle');
     record('post-kill-lifecycle-gates-carryover-to-control');
 
     const getResultsAction = MJGlobal.Instance.ClassFactory.CreateInstance(BaseAction, 'Split Tests: Get Results');
