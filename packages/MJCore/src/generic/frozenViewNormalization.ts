@@ -6,6 +6,7 @@ type Rows = Row[];
 /** @internal Shared allowance for a shape check on a previously encoded result. */
 export interface NativeViewBudget {
     HasEncodedView(rows: readonly object[]): boolean;
+    NoteRepeatedProjection?(rows: readonly object[]): void;
     TryReserveNativeShape(bytes: number, dependent?: readonly object[]): boolean;
 }
 

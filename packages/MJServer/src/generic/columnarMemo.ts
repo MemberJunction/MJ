@@ -23,7 +23,7 @@ interface DateSnapshot {
 }
 
 type ResultArray = readonly object[];
-type State<T> = 'seen' | 'bypass' | (T & DateSnapshot);
+type State<T> = 'seen' | 'projected' | 'bypass' | (T & DateSnapshot);
 type Row = Record<string, unknown>;
 type RowData = { Data: string[] };
 
@@ -44,10 +44,9 @@ export class ColumnarMemo {
     private readonly dependentRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
     private datasetBytes = 0;
-    // The last mapped hit is only a hint for the HTTP serializer. The weak
-    // reference points at a value already owned by mappedEntries. Interleaved
-    // requests can miss the hint, never select a reply by request order.
-    private recentMapped?: WeakRef<EncodedRows>;
+    // A single weak hint points to an existing raw or mapped entry. An
+    // interleaved request can cause a miss, never authorize a different body.
+    private recentView?: { Entry: WeakRef<EncodedRows>; Mapped: boolean };
     private replies?: WeakMap<EncodedRows, ViewReplies>;
     private replyBytes = 0;
 
@@ -90,7 +89,7 @@ export class ColumnarMemo {
         if (this.estimatedBytes + bytes > this.budgetBytes) {
             this.entries = new WeakMap();
             this.mappedEntries = new WeakMap();
-            this.recentMapped = undefined;
+            this.recentView = undefined;
             this.rowEntries = undefined;
             this.datasetEntries = undefined;
             this.estimatedBytes = 0;
@@ -101,12 +100,20 @@ export class ColumnarMemo {
         return true;
     }
 
+    /** Only the raw cache-check map accepts a repeat hint. Its next use
+     * must still pass reserveSnapshot's complete row and cell validation.
+     * Never re-arm a bypass or mark this array as generally frozen. */
+    public NoteRepeatedProjection(rows: ResultArray): void {
+        if (this.budgetBytes > 0 && !this.entries.has(rows) && Object.isFrozen(rows)) this.entries.set(rows, 'projected');
+    }
+
     /** A single read pays no descriptor walk. A second read can admit the result.
      * Revalidate Date slots on every hit because Object.freeze permits setTime(). */
     private lookup<T>(entries: WeakMap<ResultArray, State<T>>, rows: ResultArray): State<T> | undefined {
-        if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) return 'bypass';
+        if (this.budgetBytes <= 0) return 'bypass';
         const state = entries.get(rows);
         if (state === undefined) {
+            if (!LocalCacheManager.IsFullyFrozenResultArray(rows)) return 'bypass';
             entries.set(rows, 'seen');
         } else if (typeof state === 'object' &&
             !state.Dates.every((date, i) => Object.is(date.getTime(), state.Timestamps[i]))) {
@@ -119,22 +126,27 @@ export class ColumnarMemo {
     public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
         const state = this.lookup(mapped ? this.mappedEntries : this.entries, rows);
         if (typeof state === 'object') {
-            if (mapped && this.recentMapped?.deref() !== state) this.recentMapped = new WeakRef(state);
+            if (this.recentView?.Entry.deref() !== state) {
+                this.recentView = { Entry: new WeakRef(state), Mapped: mapped };
+            }
             return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
         }
         const body = encode();
-        if (state === 'seen') this.admit(rows, body, mapped);
+        if (state === 'seen' || state === 'projected') {
+            this.admit(rows, body, mapped ? 'mapped' : state === 'projected' ? 'projected' : 'raw');
+        }
         return body;
     }
 
     /** Only a validated, identical envelope around identical row bytes can
      * reuse text. Borrow spare bytes without rotating or retaining source rows. */
-    public TryStringifyView(signatureFor: (rowsJSON: string, columns: readonly string[]) => ViewSignature | undefined, serialize: () => string): string | undefined {
-        const state = this.recentMapped?.deref();
-        if (!state) return;
+    public TryStringifyView(signatureFor: (rowsJSON: string, columns: readonly string[], mapped: boolean) => ViewSignature | undefined, serialize: () => string): string | undefined {
+        const hint = this.recentView;
+        const state = hint?.Entry.deref();
+        if (!hint || !state) return;
         const replies = this.replies?.get(state);
         if (!replies && this.estimatedBytes + 2 * state.RowsJSON.length > this.budgetBytes) return;
-        const shape = signatureFor(state.RowsJSON, state.Columns);
+        const shape = signatureFor(state.RowsJSON, state.Columns, hint.Mapped);
         if (!shape) return;
         // Direct GraphQL callers and Explorer's one-item batches can share
         // the exact same source. One must not permanently crowd out the other.
@@ -161,7 +173,7 @@ export class ColumnarMemo {
     /** Issue an opaque identity only for the identical final text. The HTTP
      * layer cannot see or modify any retained rows, metadata or response. */
     public ReplyIdentity(text: string): object | undefined {
-        const state = this.recentMapped?.deref();
+        const state = this.recentView?.Entry.deref();
         const replies = state && this.replies?.get(state);
         if (replies?.Batch?.Text === text) return replies.Batch.Identity;
         if (replies?.Single?.Text === text) return replies.Single.Identity;
@@ -206,22 +218,22 @@ export class ColumnarMemo {
         entries.set(rows, snapshot ? { ...snapshot, Data: body.map(row => row.Data) } : 'bypass');
     }
 
-    private admit(rows: ResultArray, body: EncodedRows, mapped: boolean): void {
+    private admit(rows: ResultArray, body: EncodedRows, format: 'raw' | 'mapped' | 'projected'): void {
         // Estimate UTF-16 storage, column references and fixed entry/array overhead.
         // Each Date also needs a reference and a timestamp, with room for array growth.
         const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
-        const snapshot = this.reserveSnapshot(rows, bytes, mapped ? 'mapped' : 'raw', body.Columns);
-        (mapped ? this.mappedEntries : this.entries).set(rows, snapshot
+        const snapshot = this.reserveSnapshot(rows, bytes, format, body.Columns);
+        (format === 'mapped' ? this.mappedEntries : this.entries).set(rows, snapshot
             ? { ...snapshot, Columns: body.Columns.slice(), RowsJSON: body.RowsJSON }
             : 'bypass');
     }
 
-    private reserveSnapshot(rows: ResultArray, bytes: number, format: 'raw' | 'mapped' | 'dataset', columns?: string[]): DateSnapshot | undefined {
+    private reserveSnapshot(rows: ResultArray, bytes: number, format: 'raw' | 'mapped' | 'projected' | 'dataset', columns?: string[]): DateSnapshot | undefined {
         // A reference, timestamp and room for array growth per Date.
         const bytesPerDate = 32;
-        // Dataset bodies may only borrow spare space. Refuse before a descriptor
+        // Checked subsets and dataset bodies only borrow spare space. Refuse before a descriptor
         // walk when the JSON alone would overflow the remaining allowance.
-        const available = format === 'dataset' ? this.budgetBytes - this.estimatedBytes : this.budgetBytes;
+        const available = format === 'dataset' || format === 'projected' ? this.budgetBytes - this.estimatedBytes : this.budgetBytes;
         if (bytes > available) return;
         const dates = this.collectDates(rows, columns, (available - bytes) / bytesPerDate, format === 'mapped');
         if (!dates) return;

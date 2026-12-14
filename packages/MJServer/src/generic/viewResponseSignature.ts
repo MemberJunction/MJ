@@ -48,10 +48,38 @@ export interface ViewSignature {
     readonly IsBatch: boolean;
 }
 
+// Only the ordered selection used by the cache-check client is eligible.
+// Verify every key before reading it. Extra selections and other statuses
+// fall through to Apollo, even when the selected row text is identical.
+const checkedKeys = ['success', 'errorMessage', 'results'];
+const checkedItemKeys = ['viewIndex', 'status', 'maxUpdatedAt', 'rowCount', 'aggregateResults',
+    'errorMessage', 'Columns', 'RowsJSON', 'differentialData'];
+
+function exactFields(value: unknown, expected: readonly string[]): value is Record<string, unknown> {
+    if (!plain(value)) return false;
+    const keys = Object.keys(value);
+    return keys.length === expected.length && keys.every((key, i) => key === expected[i]);
+}
+
+function checkedSignature(
+    payload: unknown, rowsJSON: string, columns: readonly string[]
+): ViewSignature | undefined {
+    if (!exactFields(payload, checkedKeys) || payload.success !== true || payload.errorMessage !== null) return;
+    const item = onlyBatchItem(payload.results);
+    if (!exactFields(item, checkedItemKeys) || item.viewIndex !== 0 || item.status !== 'stale' ||
+        item.errorMessage !== null || item.aggregateResults !== null || item.differentialData !== null ||
+        item.RowsJSON !== rowsJSON || !simpleField(item.Columns, columns) ||
+        (item.maxUpdatedAt !== null && typeof item.maxUpdatedAt !== 'string') ||
+        typeof item.rowCount !== 'number' || !Number.isSafeInteger(item.rowCount) || item.rowCount < 0) return;
+    // With fixed field order, the timestamp and count are the only varying
+    // values outside the verified tuple snapshot. Raw and mapped slots are separate.
+    return { Text: JSON.stringify([item.maxUpdatedAt, item.rowCount]), IsBatch: true };
+}
+
 /** The shape includes every ordered key and its current value, except the
  * rows and ordered column names checked in full against the same memo entry. */
 export function ViewResponseSignature(
-    result: FormattedExecutionResult, rowsJSON: string, columns: readonly string[]
+    result: FormattedExecutionResult, rowsJSON: string, columns: readonly string[], mapped: boolean
 ): ViewSignature | undefined {
     if (!plain(result) || !Object.prototype.propertyIsEnumerable.call(result, 'data') ||
         Object.keys(result).some(k => k !== 'data' && result[k] !== undefined)) return;
@@ -60,6 +88,9 @@ export function ViewResponseSignature(
     const keys = Object.keys(data);
     if (keys.length !== 1) return;
     const name = keys[0];
+    if (!mapped) {
+        return name === 'RunViewsWithCacheCheck' ? checkedSignature(data[name], rowsJSON, columns) : undefined;
+    }
     const batch = name === 'RunViews';
     if (!batch && name !== 'RunDynamicView' && name !== 'RunViewByName' && name !== 'RunViewByID') return;
     const view = batch ? onlyBatchItem(data[name]) : data[name];

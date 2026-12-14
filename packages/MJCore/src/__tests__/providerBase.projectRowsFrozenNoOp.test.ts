@@ -13,7 +13,9 @@
  * The fast path is preserved where it is free of consequence (unfrozen, DB-miss input).
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { FrozenViewProjection } from '../generic/frozenViewProjection';
+import { LocalCacheManager } from '../generic/localCacheManager';
 import { CanonicalFieldsKey, ProjectRowsToFields } from '../generic/providerBase';
 
 function rows(): Record<string, unknown>[] {
@@ -159,5 +161,53 @@ describe('ProjectRowsToFields — PreserveFrozen (server wire / L1 CoW path)', (
         const frozenWireAgain = ProjectRowsToFields(input, ['name', 'id'], { PreserveFrozen: true });
         expect(frozenWireAgain).toBe(frozenWire);
         expect(frozenWireAgain[0].Name).toBe('First');
+    });
+});
+
+describe('ProjectRowsToFields checked projection hints', () => {
+    afterEach(() => FrozenViewProjection.Configure());
+
+    it('signals only repeats from a fully frozen source and never grants the copy a freeze proof', () => {
+        const note = vi.fn();
+        FrozenViewProjection.Configure({
+            HasEncodedView: () => false,
+            TryReserveNativeShape: () => { throw new Error('No second projection should be created'); },
+            NoteRepeatedProjection: note,
+        });
+        const source = [{ ID: 1, Name: 'A', Category: 'other' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        const project = (fields: string[]) => ProjectRowsToFields(source, fields, { PreserveFrozen: true });
+        const first = project(['ID', 'Name']);
+        expect(note).not.toHaveBeenCalled();
+        expect(project([' name ', 'id'])).toBe(first);
+        expect(note).toHaveBeenCalledTimes(1);
+        expect(note.mock.calls[0][0]).toBe(first);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(first)).toBe(false);
+        expect(project(['ID'])).toEqual([{ ID: 1 }]);
+        expect(project(['ID', 'Name', 'Category'])).toBe(source);
+        expect(ProjectRowsToFields(source, ['ID', 'Name'])).not.toBe(first);
+        const shallow = [{ ID: 2, Name: 'B' }];
+        Object.freeze(shallow[0]);
+        Object.freeze(shallow);
+        for (let i = 0; i < 3; i++) ProjectRowsToFields(shallow, ['ID'], { PreserveFrozen: true });
+        expect(note).toHaveBeenCalledTimes(1);
+    });
+
+    it('never freezes new values returned by an array getter on a frozen source', () => {
+        FrozenViewProjection.Configure({
+            HasEncodedView: () => false,
+            TryReserveNativeShape: () => false,
+            NoteRepeatedProjection: vi.fn(),
+        });
+        const source: Array<{ ID: number; Other?: number; Extra?: object }> = [];
+        Object.defineProperty(source, 0, { enumerable: true, get: () => ({ ID: 1, Other: 2 }) });
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        const project = () => ProjectRowsToFields(source, ['ID'], { PreserveFrozen: true });
+        const first = project();
+        const owned = {};
+        first[0].Extra = owned;
+        expect(project()).toBe(first);
+        expect(Object.isFrozen(first[0])).toBe(false);
+        expect(Object.isFrozen(owned)).toBe(false);
     });
 });

@@ -26,6 +26,16 @@ export class FrozenViewProjection {
         this.budget = budget;
     }
 
+    /** The checked-view path already retains this copy. Signal repeat
+     * demand without certifying the array or retaining a second projection.
+     * The encoder must still see these exact rows after protection and hooks. */
+    public static NoteRepeatedProjection(source: object, projected: object): void {
+        if (this.budget?.NoteRepeatedProjection && Array.isArray(source) && Array.isArray(projected) &&
+            LocalCacheManager.IsFullyFrozenResultArray(source)) {
+            this.budget.NoteRepeatedProjection(projected);
+        }
+    }
+
     /** Only rows built from the same fixed list of keys pass this check. */
     public static IsUniformSubset(rows: Rows): boolean {
         return this.compactRows.has(rows);

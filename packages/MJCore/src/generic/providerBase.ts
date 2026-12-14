@@ -305,6 +305,7 @@ export function ProjectRowsToFields<T = Record<string, unknown>>(
     if (preserveFrozen && rowsAreFrozen && canonicalKey.length > 0) {
         const cachedArray = FrozenProjectedArrayCache.get(rows)?.get(canonicalKey);
         if (cachedArray) {
+            FrozenViewProjection.NoteRepeatedProjection(rows, cachedArray);
             return cachedArray as T[];
         }
     }

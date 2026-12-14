@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { EntityInfo, InMemoryLocalStorageProvider, LocalCacheManager, ProjectEntityValueRowsForUser, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { EntityInfo, InMemoryLocalStorageProvider, LocalCacheManager, ProjectRowsToFields, ProjectEntityValueRowsForUser, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { RedisLocalStorageProvider, TwoTierCacheStorageProvider } from '@memberjunction/redis-provider';
 import { ColumnarMemo } from '../generic/columnarMemo.js';
@@ -21,6 +21,73 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
     beforeAll(async () => {
         ConfigureColumnarMemo(1);
         await cache.Initialize(new InMemoryLocalStorageProvider(), { enabled: true, evictionSweepIntervalMs: 0 });
+    });
+
+    it('reuses a checked subset only if the exact protected result reaches the raw encoder', async () => {
+        const date = Object.assign(new Date('2026-01-01T00:00:00Z'), { nanosecondsDelta: 0.0001 });
+        const source = await cacheRows([{ ID: 1, Updated: date, Private: 'omit' }]);
+        const project = () => ProjectRowsToFields(source, ['ID', 'Updated'], { PreserveFrozen: true });
+        const rows = project();
+        const run = () => SerializeRowsColumnar(rows, null, null);
+        const first = run();
+        expect(first.Columns).toEqual(['ID', 'Updated']);
+        expect(project()).toBe(rows);
+        expect(run()).toEqual(first);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(rows)).toBe(false);
+        expect(PrepareMappedView(rows, entity('ID'))).toBeUndefined();
+        const stringify = vi.spyOn(JSON, 'stringify');
+        try {
+            const hit = run();
+            expect(stringify).not.toHaveBeenCalled();
+            expect(hit).toEqual(first);
+        } finally {
+            stringify.mockRestore();
+        }
+        const masked = [{ ID: 1 }];
+        expect(SerializeRowsColumnar(masked, null, null).Columns).toEqual(['ID']);
+        date.setTime(date.getTime() + 1000);
+        expect(project()).toBe(rows);
+        expect(run().RowsJSON).toBe(JSON.stringify([[1, date]]));
+        expect(run().RowsJSON).not.toBe(first.RowsJSON);
+    });
+
+    it('requires fixed scalar data and does not re-arm a rejected checked projection', () => {
+        const memo = new ColumnarMemo(8192);
+        const nested = Object.freeze({ ID: Object.freeze({ value: 1 }) });
+        const getter = vi.fn(() => 1);
+        for (const items of [
+            [{ ID: 1 }], Object.freeze([{ ID: 1 }]), Object.freeze([nested]),
+            Object.freeze([Object.freeze({ ID: new Uint8Array([1]) })]),
+            Object.freeze([Object.freeze({ get ID() { return getter(); } })]),
+        ]) {
+            const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+            for (let i = 0; i < 4; i++) {
+                memo.NoteRepeatedProjection(items);
+                memo.GetOrEncode(items, encode);
+            }
+            expect(encode).toHaveBeenCalledTimes(4);
+            expect(memo.HasEncodedView(items)).toBe(false);
+        }
+        expect(getter).not.toHaveBeenCalled();
+    });
+
+    it('keeps the first hot subset when two cannot fit together', () => {
+        const rotate = vi.fn();
+        const memo = new ColumnarMemo(1024, rotate);
+        const first = Object.freeze([Object.freeze({ ID: 'a'.repeat(240) })]);
+        const second = Object.freeze([Object.freeze({ ID: 'b'.repeat(240) })]);
+        const encode = vi.fn((id: string) => ({ Columns: ['ID'], RowsJSON: JSON.stringify([[id]]) }));
+        for (let i = 0; i < 5; i++) {
+            for (const rows of [first, second]) {
+                memo.NoteRepeatedProjection(rows);
+                const body = memo.GetOrEncode(rows, () => encode(rows[0].ID));
+                expect(body.RowsJSON).toBe(JSON.stringify([[rows[0].ID]]));
+            }
+        }
+        expect(rotate).not.toHaveBeenCalled();
+        expect(encode).toHaveBeenCalledTimes(6);
+        expect(memo.HasEncodedView(first)).toBe(true);
+        expect(memo.HasEncodedView(second)).toBe(false);
     });
 
     it('only lends spare bytes to native type checks on admitted views', async () => {

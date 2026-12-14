@@ -6,7 +6,7 @@ import { buffer } from 'node:stream/consumers';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { LocalCacheManager, EntityInfo } from '@memberjunction/core';
 import { ColumnarMemo } from '../generic/columnarMemo.js';
-import { ConfigureColumnarMemo, GraphQLReplyIdentity, PrepareMappedView, StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
+import { ConfigureColumnarMemo, GraphQLReplyIdentity, PrepareMappedView, SerializeRowsColumnar, StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
 import { ApolloServer } from '@apollo/server';
 import { expressMiddleware } from '@as-integrations/express5';
 import {
@@ -32,10 +32,29 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         const body = PrepareMappedView(rows, info)!();
         return { Success: true, ...body, ExecutionTime: 1, RowsJSON: marker === 'A' ? body.RowsJSON : JSON.stringify([[42, marker + payload]]) };
     };
+    const checked = (records = rows) => {
+        calls++;
+        const { Columns, RowsJSON } = SerializeRowsColumnar(records, null, info);
+        const item = {
+            viewIndex: 0, status: 'stale', maxUpdatedAt: '2026-01-01T12:00:00Z', rowCount: 1,
+            aggregateResults: null, errorMessage: null, Columns, RowsJSON, differentialData: null,
+        };
+        return { success: true, errorMessage: null, results: [item] };
+    };
+    const checkDocument = [
+        '{ RunViewsWithCacheCheck { success errorMessage results { viewIndex status maxUpdatedAt rowCount',
+        'aggregateResults { expression alias value error } errorMessage Columns RowsJSON',
+        'differentialData { Columns RowsJSON deletedRecordIDs } } } }',
+    ].join(' ');
     const api = new ApolloServer({
-        typeDefs: 'type Query { content: String!, RunDynamicView: View, RunViews: [View!]! } type View { PrimaryKeyColumnIndices: [Int!], EntityID: ID, UserViewRunID: ID, RowCount: Int, TotalRowCount: Int, ErrorMessage: String, Success:Boolean!, Columns:[String!]!, RowsJSON:String!, ExecutionTime: Int! }',
+        typeDefs: `type Query { content: String!, RunDynamicView: View, RunViews: [View!]!, RunViewsWithCacheCheck: Checked! }
+            type Checked { success:Boolean! errorMessage:String results:[CheckedItem!]! }
+            type CheckedItem { viewIndex:Int! status:String! maxUpdatedAt:String rowCount:Int aggregateResults:[Aggregate!] errorMessage:String Columns:[String!] RowsJSON:String differentialData:Differential }
+            type Aggregate { expression:String alias:String value:String error:String }
+            type Differential { Columns:[String!] RowsJSON:String deletedRecordIDs:[String!] }
+            type View { PrimaryKeyColumnIndices: [Int!], EntityID: ID, UserViewRunID: ID, RowCount: Int, TotalRowCount: Int, ErrorMessage: String, Success:Boolean!, Columns:[String!]!, RowsJSON:String!, ExecutionTime: Int! }`,
         stringifyResult: StringifyGraphQLResult,
-        resolvers: { Query: { RunDynamicView: view, RunViews: () => [view()], content: () => { calls++; return marker + payload; } } },
+        resolvers: { Query: { RunViewsWithCacheCheck: () => checked(), RunDynamicView: view, RunViews: () => [view()], content: () => { calls++; return marker + payload; } } },
     });
 
     beforeEach(async () => {
@@ -130,6 +149,95 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         } finally {
             serializer.mockRestore();
         }
+    });
+
+    it.each(['br', 'gzip'])('reuses the checked refresh only after resolving and checking the entire %s response', async encoding => {
+        const options = { 'x-query': checkDocument };
+        const original = await query(encoding, { ...options, 'x-control': '1' });
+        expect(JSON.parse(original.raw.toString()).data.RunViewsWithCacheCheck.results[0].status).toBe('stale');
+        for (let i = 0; i < 3; i++) await query(encoding, options);
+        const stringify = vi.spyOn(JSON, 'stringify');
+        const utf8 = vi.spyOn(Buffer, 'from');
+        try {
+            const hit = await query(encoding, options);
+            expect(stringify.mock.calls.filter(([value]) =>
+                value && typeof value === 'object' && Object.hasOwn(value, 'data'))).toHaveLength(0);
+            expect(utf8.mock.calls.filter(([value]) => value === original.raw.toString())).toHaveLength(0);
+            expect(hit.bytes.equals(original.bytes)).toBe(true);
+            expect(hit.headers.etag).toBe(original.headers.etag);
+            expect(hit.headers['content-encoding']).toBe(encoding);
+            expect(calls).toBe(5);
+        } finally {
+            stringify.mockRestore();
+            utf8.mockRestore();
+        }
+    });
+
+    it('does not substitute another checked result if snapshots finish out of order', () => {
+        const other = [{ ID: 43, Name: 'B' + payload }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: other });
+        const prepare = (values: typeof rows) => ({ data: { RunViewsWithCacheCheck: checked(values) } });
+        const promote = (values: typeof rows) => {
+            for (let i = 0; i < 3; i++) StringifyGraphQLResult(prepare(values));
+            const value = prepare(values);
+            const text = JSON.stringify(value) + '\n';
+            const identity = GraphQLReplyIdentity(text);
+            expect(identity).toBeDefined();
+            return { value, text, identity };
+        };
+        const a = promote(rows);
+        const b = promote(other);
+        expect(a.identity).not.toBe(b.identity);
+        expect(StringifyGraphQLResult(a.value)).toBe(a.text);
+        expect(GraphQLReplyIdentity(a.text)).toBeUndefined();
+        expect(GraphQLReplyIdentity(b.text)).toBe(b.identity);
+        prepare(rows);
+        expect(StringifyGraphQLResult(b.value)).toBe(b.text);
+        expect(GraphQLReplyIdentity(b.text)).toBeUndefined();
+        expect(GraphQLReplyIdentity(a.text)).toBe(a.identity);
+    });
+
+    it('keeps storage-name replies separate and declines changed cache-check fields, partial updates and other selections', () => {
+        const response = (value: object) => ({ data: { RunViewsWithCacheCheck: value } });
+        const native = (value: object) => JSON.stringify(value) + '\n';
+        const base = checked();
+        const item = base.results[0];
+        const original = response(base);
+        const expected = native(original);
+        for (let i = 0; i < 3; i++) view();
+        expect(StringifyGraphQLResult(original)).toBe(expected);
+        expect(GraphQLReplyIdentity(expected)).toBeUndefined();
+        checked();
+        checked();
+        expect(StringifyGraphQLResult(original)).toBe(expected);
+        const identity = GraphQLReplyIdentity(expected);
+        expect(identity).toBeDefined();
+        const changed = [
+            { ...item, maxUpdatedAt: null }, { ...item, rowCount: 2 }, { ...item, RowsJSON: '[]' },
+            { ...item, Columns: ['ID', 'Other'] }, { ...item, status: 'current' }, { ...item, viewIndex: 1 },
+            { ...item, errorMessage: 'error' }, { ...item, aggregateResults: [] },
+            { ...item, status: 'differential', differentialData: { deletedRecordIDs: ['42'] } },
+            { ...item, differentialData: {} }, { ...item, extra: null },
+            Object.fromEntries(Object.entries(item).reverse()),
+        ].map(result => response({ ...base, results: [result] }));
+        for (const value of [
+            ...changed, response({ ...base, success: false }), response({ ...base, errorMessage: 'error' }),
+            response({ ...base, results: [item, item] }), response({ ...base, results: [] }),
+            { data: { aliased: base } }, { ...original, extensions: { value: 1 } },
+        ]) {
+            const text = StringifyGraphQLResult(value);
+            expect(text).toBe(native(value));
+            expect(GraphQLReplyIdentity(text)).toBeUndefined();
+        }
+        const accessor = vi.fn(() => 2);
+        const itemWithGetter = Object.defineProperty({ ...item }, 'rowCount', { get: accessor });
+        const dynamic = response({ ...base, results: [itemWithGetter] });
+        expect(StringifyGraphQLResult(dynamic)).toBe(native(response({ ...base, results: [{ ...item, rowCount: 2 }] })));
+        expect(accessor).toHaveBeenCalledTimes(1);
+        view();
+        expect(GraphQLReplyIdentity(expected)).toBeUndefined();
+        checked();
+        expect(GraphQLReplyIdentity(expected)).toBe(identity);
     });
 
     it('reserializes changed timings, fields, rows, reordered data, aliases and extensions', () => {
