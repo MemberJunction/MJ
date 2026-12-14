@@ -178,6 +178,8 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     );
     expect(botExposure.Recorded).toBe(false);
     expect(botExposure.SkippedAsMachineEvent).toBe(true);
+    expect(botExposure.SkipReason).toBe('MachineEvent');
+    expect(botExposure.SplitTestStatus).toBe('Running');
     expect(botExposure.ExposureCount).toBe(0);
     expect(botExposure.FirstExposedAt).toBeNull();
 
@@ -187,6 +189,8 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
       { ContextUser: contextUser, Provider: provider, Now: t0 },
     );
     expect(exp1.Recorded).toBe(true);
+    expect(exp1.SkipReason).toBeNull();
+    expect(exp1.SplitTestStatus).toBe('Running');
     expect(exp1.ExposureCount).toBe(1);
     expect(exp1.FirstExposedAt).toEqual(t0);
 
@@ -1439,5 +1443,99 @@ describe('visitor stickiness after promotion', () => {
     expect(afterKill.VariantKey).toBe('control');
     expect(afterKill.PersistedVariantKey).toBe('challenger');
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+  });
+});
+
+describe('RecordExposure lifecycle gating', () => {
+  it('skips exposure mutation and engagement event emission on Killed and other non-Running tests by AssignmentID and by Subject', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:10:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Exposure Lifecycle Gate Test',
+        Slug: 'exposure-lifecycle-gate-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'treatment', Name: 'Treatment', TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+
+    const subject = {
+      SubjectKind: 'Principal' as const,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-lifecycle-exp-1',
+    };
+    const assigned = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: subject, RecordExposureImmediately: true },
+      opts,
+    );
+    expect(assigned.VariantKey).toBe('treatment');
+
+    const eventsBeforeKill = provider.GetTableRows('MJ: Engagement Events').length;
+    expect(eventsBeforeKill).toBe(1);
+
+    // Kill the test and verify RecordExposure by AssignmentID and by Subject both no-op
+    const testRow = provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!;
+    testRow['Status'] = 'Killed';
+
+    const byId = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: assigned.AssignmentID, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(byId.Recorded).toBe(false);
+    expect(byId.SkippedAsMachineEvent).toBe(false);
+    expect(byId.SkipReason).toBe('LifecycleNotRunning');
+    expect(byId.SplitTestStatus).toBe('Killed');
+    expect(byId.ExposureCount).toBe(1);
+    expect(byId.LastExposedAt).toEqual(t0);
+
+    const byIdMachine = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: assigned.AssignmentID, Channel: 'Web', IsMachineEvent: true },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(byIdMachine.Recorded).toBe(false);
+    expect(byIdMachine.SkippedAsMachineEvent).toBe(false);
+    expect(byIdMachine.SkipReason).toBe('LifecycleNotRunning');
+    expect(byIdMachine.SplitTestStatus).toBe('Killed');
+    expect(byIdMachine.ExposureCount).toBe(1);
+
+    const bySubject = await SplitTestEngine.Instance.RecordExposure(
+      { SplitTestID: created.SplitTestID, Subject: subject, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(bySubject.Recorded).toBe(false);
+    expect(bySubject.SkippedAsMachineEvent).toBe(false);
+    expect(bySubject.SkipReason).toBe('LifecycleNotRunning');
+    expect(bySubject.SplitTestStatus).toBe('Killed');
+    expect(bySubject.ExposureCount).toBe(1);
+    expect(bySubject.LastExposedAt).toEqual(t0);
+
+    // Verify all other non-Running statuses also block exposure mutation and event emission
+    for (const status of ['Paused', 'Draft', 'Scheduled', 'Completed', 'Promoted']) {
+      testRow['Status'] = status;
+      const res = await SplitTestEngine.Instance.RecordExposure(
+        { Slug: created.Slug, Subject: subject, Channel: 'Web' },
+        { ContextUser: contextUser, Provider: provider, Now: t1 },
+      );
+      expect(res.Recorded).toBe(false);
+      expect(res.SkipReason).toBe('LifecycleNotRunning');
+      expect(res.SplitTestStatus).toBe(status);
+      expect(res.ExposureCount).toBe(1);
+    }
+
+    // Persisted ExposureCount and engagement event count must remain completely unchanged
+    const persistedAssignment = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === assigned.AssignmentID)!;
+    expect(persistedAssignment['ExposureCount']).toBe(1);
+    expect(persistedAssignment['LastExposedAt']).toEqual(t0);
+    expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(eventsBeforeKill);
   });
 });

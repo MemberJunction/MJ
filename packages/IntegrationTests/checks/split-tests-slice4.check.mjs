@@ -444,6 +444,17 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(prePartitionedAfterKill.VariantKey, 'control');
     assert.equal(prePartitionedAfterKill.PersistedVariantKey, 'roi-angle');
 
+    // (b2) direct RecordExposure on Killed test MUST skip with LifecycleNotRunning and emit no engagement events
+    const engagementEventsBeforePostKillExposure = provider.GetTableRows('MJ: Engagement Events').length;
+    const postKillExposure = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: prePartitionedAfterKill.AssignmentID, Channel: 'Email' },
+      { ContextUser: contextUser, Provider: provider, Now: conversionTime },
+    );
+    assert.equal(postKillExposure.Recorded, false);
+    assert.equal(postKillExposure.SkipReason, 'LifecycleNotRunning');
+    assert.equal(postKillExposure.SplitTestStatus, 'Killed');
+    assert.equal(provider.GetTableRows('MJ: Engagement Events').length, engagementEventsBeforePostKillExposure);
+
     // (c) pre-partitioned holdout subject MUST remain suppressed in holdout after kill (never exposed to control)
     const holdoutListDetails = provider
       .GetTableRows('MJ: List Details')

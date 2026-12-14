@@ -83,6 +83,7 @@ import type {
   PromoteVisitorResult,
   RecordExposureInput,
   RecordExposureResult,
+  RecordExposureSkipReason,
   SplitTestExecutionOptions,
   SplitTestResultsDTO,
   VariantGoalSnapshotDTO,
@@ -418,8 +419,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   /**
-   * Records a confirmed exposure on an existing sticky assignment.
-   * Machine/bot hits (`IsMachineEvent === true`) never increment exposure counts.
+   * Records a confirmed exposure on an existing sticky assignment when its owning
+   * split test is in `'Running'` status. Non-`Running` tests return `Recorded: false`
+   * with `SkipReason: 'LifecycleNotRunning'` without mutating the assignment or
+   * emitting an engagement event; machine/bot hits (`IsMachineEvent === true`) on
+   * active tests never increment exposure counts (`SkipReason: 'MachineEvent'`).
    */
   public async RecordExposure(
     input: RecordExposureInput,
@@ -428,10 +432,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
-    const assignment = await this.resolveAssignmentForExposure(md, rv, input, options);
+    const { Assignment: assignment, SplitTestStatus: splitTestStatus } =
+      await this.resolveAssignmentAndStatusForExposure(md, rv, input, options);
 
+    if (splitTestStatus !== 'Running') {
+      return this.buildSkippedExposureResult(assignment, splitTestStatus, 'LifecycleNotRunning');
+    }
     if (input.IsMachineEvent === true) {
-      return this.recordSkippedMachineExposure(md, assignment, input, now, options);
+      return this.recordSkippedMachineExposure(md, assignment, splitTestStatus, input, now, options);
     }
 
     if (!assignment.FirstExposedAt) {
@@ -442,20 +450,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
 
     if (input.EmitEngagementEvent !== false) {
-      await this.emitExposureEngagementEvent(
-        md,
-        assignment,
-        input.Channel ?? 'Web',
-        now,
-        input.Properties,
-        options,
-        false,
-      );
+      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, false);
     }
 
     return {
       Recorded: true,
       SkippedAsMachineEvent: false,
+      SkipReason: null,
+      SplitTestStatus: splitTestStatus,
       AssignmentID: assignment.ID,
       SplitTestID: assignment.SplitTestID,
       SplitTestVariantID: assignment.SplitTestVariantID,
@@ -1795,19 +1797,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return assignment;
   }
 
-  private async recordSkippedMachineExposure(
-    md: IMetadataProvider,
+  private buildSkippedExposureResult(
     assignment: MJSplitTestAssignmentEntity,
-    input: RecordExposureInput,
-    now: Date,
-    options: SplitTestExecutionOptions,
-  ): Promise<RecordExposureResult> {
-    if (input.EmitEngagementEvent !== false) {
-      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, true);
-    }
+    splitTestStatus: MJSplitTestEntity['Status'],
+    skipReason: RecordExposureSkipReason,
+  ): RecordExposureResult {
     return {
       Recorded: false,
-      SkippedAsMachineEvent: true,
+      SkippedAsMachineEvent: skipReason === 'MachineEvent',
+      SkipReason: skipReason,
+      SplitTestStatus: splitTestStatus,
       AssignmentID: assignment.ID,
       SplitTestID: assignment.SplitTestID,
       SplitTestVariantID: assignment.SplitTestVariantID,
@@ -1815,6 +1814,20 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       FirstExposedAt: assignment.FirstExposedAt ?? null,
       LastExposedAt: assignment.LastExposedAt ?? null,
     };
+  }
+
+  private async recordSkippedMachineExposure(
+    md: IMetadataProvider,
+    assignment: MJSplitTestAssignmentEntity,
+    splitTestStatus: MJSplitTestEntity['Status'],
+    input: RecordExposureInput,
+    now: Date,
+    options: SplitTestExecutionOptions,
+  ): Promise<RecordExposureResult> {
+    if (input.EmitEngagementEvent !== false) {
+      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, true);
+    }
+    return this.buildSkippedExposureResult(assignment, splitTestStatus, 'MachineEvent');
   }
 
   private async loadVisitorAssignmentsForPromotion(
@@ -2473,12 +2486,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     };
   }
 
-  private async resolveAssignmentForExposure(
+  private async resolveAssignmentAndStatusForExposure(
     md: IMetadataProvider,
     rv: RunView,
     input: RecordExposureInput,
     options: SplitTestExecutionOptions,
-  ): Promise<MJSplitTestAssignmentEntity> {
+  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; SplitTestStatus: MJSplitTestEntity['Status'] }> {
     if (input.AssignmentID) {
       const entity = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
         'MJ: Split Test Assignments',
@@ -2488,7 +2501,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!loaded) {
         throw new Error(`Split test assignment '${input.AssignmentID}' not found.`);
       }
-      return entity;
+      const status = await this.loadSplitTestStatus(rv, entity.SplitTestID, options);
+      return { Assignment: entity, SplitTestStatus: status };
     }
 
     if (!input.Subject) {
@@ -2500,7 +2514,31 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!existing) {
       throw new Error(`No split test assignment found for subject '${subjectKey}' in test '${splitTest.Slug}'.`);
     }
-    return existing;
+    return { Assignment: existing, SplitTestStatus: splitTest.Status };
+  }
+
+  private async loadSplitTestStatus(
+    rv: RunView,
+    splitTestId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestEntity['Status']> {
+    const res = await rv.RunView<{ ID: string; Status: MJSplitTestEntity['Status'] }>(
+      {
+        EntityName: 'MJ: Split Tests',
+        ExtraFilter: `ID = '${EscapeSQLString(splitTestId)}'`,
+        MaxRows: 1,
+        Fields: ['ID', 'Status'],
+        ResultType: 'simple',
+      },
+      options.ContextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed to load status for split test '${splitTestId}': ${res.ErrorMessage}`);
+    }
+    if (res.Results.length === 0) {
+      throw new Error(`Split test '${splitTestId}' not found.`);
+    }
+    return res.Results[0].Status;
   }
 
   private async emitExposureEngagementEvent(

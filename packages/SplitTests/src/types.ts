@@ -295,12 +295,19 @@ export interface RecordExposureInput {
   Properties?: Record<string, unknown>;
 }
 
+/** Reason an exposure was not recorded by {@link SplitTestEngine.RecordExposure}. */
+export type RecordExposureSkipReason = 'MachineEvent' | 'LifecycleNotRunning';
+
 /** Result returned by {@link SplitTestEngine.RecordExposure}. */
 export interface RecordExposureResult {
   /** True when a non-machine exposure was recorded on the assignment. */
   Recorded: boolean;
-  /** True when skipped because `IsMachineEvent` was true. */
+  /** True when skipped because `IsMachineEvent` was true on an active test. */
   SkippedAsMachineEvent: boolean;
+  /** Explicit reason exposure recording was skipped, or `null` when recorded. */
+  SkipReason: RecordExposureSkipReason | null;
+  /** Lifecycle status of the owning split test at evaluation time. */
+  SplitTestStatus: MJSplitTestEntity['Status'];
   /** Assignment ID. */
   AssignmentID: string;
   /** Split test ID. */
