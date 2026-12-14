@@ -1,0 +1,6 @@
+---
+"@memberjunction/core": patch
+"@memberjunction/codegen-lib": patch
+---
+
+PostgreSQL: repair existing installs that run `mj migrate` without `mj codegen` (#6570). `R__RefreshMetadata.pg-only.sql` now installs CodeGen's current metadata support objects (generated from CodeGenLib and checked in CI) and runs the same metadata refresh as SQL Server's `R__RefreshMetadata.sql`: views are recompiled, and entity, schema and field metadata are synced from the live schema. Fields that CodeGen parked at `Sequence + 100000` are numbered again, and generated columns no longer report their expression as a default (#6511). A new PG-only migration restores 8 hierarchy EntityField rows that upgraded databases lost, gives back `AllowsNull = false` on the 7 fields of `MJ: Latest Feature Values` that the old refresh set to true, and recreates 25 unique indexes with `NULLS NOT DISTINCT` so they refuse the same duplicates SQL Server does (#5194). An index whose table already holds such duplicates is left as it is, and a WARNING in the PostgreSQL server log names it. The PostgreSQL migrations workflow now also checks the migrate-only invariants on a fresh install and on an upgrade from the latest stable release.
