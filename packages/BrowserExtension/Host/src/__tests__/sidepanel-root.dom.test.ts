@@ -1064,10 +1064,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             change('ActSupervised');
             await panel.ScanActiveTab();
             expect(
-                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab1.example.org')?.SupportPermissionLevel
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab1.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel
             ).toBe('Disabled');
             expect(
-                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab2.example.org')?.SupportPermissionLevel
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab2.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel
             ).toBe('ActSupervised');
         } finally {
             panel.ngOnDestroy();
@@ -1121,10 +1121,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             changeExposure('state');
             await panel.ScanActiveTab();
             expect(
-                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab1.example.org')?.Exposure
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab1.example.org', panel.Provider, panel.CurrentUser)?.Exposure
             ).toBe('none');
             expect(
-                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab2.example.org')?.Exposure
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab2.example.org', panel.Provider, panel.CurrentUser)?.Exposure
             ).toBe('state');
         } finally {
             panel.ngOnDestroy();
@@ -1445,7 +1445,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
         const store = DomainPolicyPreferencesStore.Instance;
-        store.SetDomainPolicy('one.example.org', { SupportPermissionLevel: 'Disabled' });
+        store.SetDomainPolicy('one.example.org', { SupportPermissionLevel: 'Disabled' }, panel.Provider, panel.CurrentUser);
         let id = 1;
         vi.stubGlobal('chrome', {
             tabs: {
@@ -1462,9 +1462,9 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             input.onchange = (e) => panel.OnSupportPermissionChange(e);
             input.dispatchEvent(new Event('change'));
             await pending;
-            expect(store.GetDomainPolicy('one.example.org')?.SupportPermissionLevel).toBe('Disabled');
+            expect(store.GetDomainPolicy('one.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel).toBe('Disabled');
             await vi.waitFor(() =>
-                expect(store.GetDomainPolicy('two.example.org')?.SupportPermissionLevel).toBe('ActSupervised')
+                expect(store.GetDomainPolicy('two.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel).toBe('ActSupervised')
             );
         } finally {
             panel.ngOnDestroy();
@@ -1483,7 +1483,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
         const store = DomainPolicyPreferencesStore.Instance;
-        store.SetDomainPolicy('exp-one.example.org', { Exposure: 'none' });
+        store.SetDomainPolicy('exp-one.example.org', { Exposure: 'none' }, panel.Provider, panel.CurrentUser);
         let id = 1;
         vi.stubGlobal('chrome', {
             tabs: {
@@ -1502,8 +1502,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             input.onchange = (e) => panel.OnExposureChange(e);
             input.dispatchEvent(new Event('change'));
             await pending;
-            expect(store.GetDomainPolicy('exp-one.example.org')?.Exposure).toBe('none');
-            await vi.waitFor(() => expect(store.GetDomainPolicy('exp-two.example.org')?.Exposure).toBe('state'));
+            expect(store.GetDomainPolicy('exp-one.example.org', panel.Provider, panel.CurrentUser)?.Exposure).toBe('none');
+            await vi.waitFor(() => expect(store.GetDomainPolicy('exp-two.example.org', panel.Provider, panel.CurrentUser)?.Exposure).toBe('state'));
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();
@@ -1521,8 +1521,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
         const store = DomainPolicyPreferencesStore.Instance;
-        store.SetDomainPolicy('first.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' });
-        store.SetDomainPolicy('second.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' });
+        store.SetDomainPolicy('first.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' }, panel.Provider, panel.CurrentUser);
+        store.SetDomainPolicy('second.example.org', { SupportPermissionLevel: 'ActSupervised', Exposure: 'state' }, panel.Provider, panel.CurrentUser);
 
         let resolveDelayedQuery: ((tabs: Array<{ id: number; url: string }>) => void) | null = null;
         let queryCount = 0;
@@ -1560,8 +1560,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             await Promise.resolve();
             await Promise.resolve();
 
-            expect(store.GetDomainPolicy('first.example.org')?.SupportPermissionLevel).toBe('ActSupervised');
-            expect(store.GetDomainPolicy('second.example.org')?.SupportPermissionLevel).toBe('ActSupervised');
+            expect(store.GetDomainPolicy('first.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel).toBe('ActSupervised');
+            expect(store.GetDomainPolicy('second.example.org', panel.Provider, panel.CurrentUser)?.SupportPermissionLevel).toBe('ActSupervised');
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();
@@ -2086,7 +2086,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             },
         });
         try {
-            store.SetDomainPolicy('paused.example.org', { SupportPermissionLevel: 'Disabled' });
+            store.SetDomainPolicy('paused.example.org', { SupportPermissionLevel: 'Disabled' }, p.Provider, p.CurrentUser);
             await p.ScanActiveTab();
             active = b;
             const pending = p.ScanActiveTab();
@@ -2096,7 +2096,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             input.dispatchEvent(new Event('change'));
             await pending;
             await new Promise<void>((resolve) => setTimeout(resolve, 0));
-            expect(store.GetDomainPolicy('paused.example.org')?.SupportPermissionLevel).toBe('Disabled');
+            expect(store.GetDomainPolicy('paused.example.org', p.Provider, p.CurrentUser)?.SupportPermissionLevel).toBe('Disabled');
         } finally {
             p.ngOnDestroy();
             store.ClearCache();
@@ -2124,7 +2124,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             },
         });
         try {
-            store.SetDomainPolicy('paused-exp.example.org', { Exposure: 'none' });
+            store.SetDomainPolicy('paused-exp.example.org', { Exposure: 'none' }, p.Provider, p.CurrentUser);
             await p.ScanActiveTab();
             active = b;
             const pending = p.ScanActiveTab();
@@ -2134,7 +2134,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             input.dispatchEvent(new Event('change'));
             await pending;
             await new Promise<void>((resolve) => setTimeout(resolve, 0));
-            expect(store.GetDomainPolicy('paused-exp.example.org')?.Exposure).toBe('none');
+            expect(store.GetDomainPolicy('paused-exp.example.org', p.Provider, p.CurrentUser)?.Exposure).toBe('none');
         } finally {
             p.ngOnDestroy();
             store.ClearCache();
@@ -2267,7 +2267,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         }));
         vi.stubGlobal('chrome', { tabs: { query, sendMessage } });
         try {
-            store.SetDomainPolicy('pause.example.org', { Exposure: 'state' });
+            store.SetDomainPolicy('pause.example.org', { Exposure: 'state' }, p.Provider, p.CurrentUser);
             await p.ScanActiveTab();
             sendMessage.mockClear();
             let finish!: (value: typeof rows) => void;
@@ -2317,7 +2317,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         }));
         vi.stubGlobal('chrome', { tabs: { query, sendMessage } });
         try {
-            store.SetDomainPolicy('pause-perm.example.org', { SupportPermissionLevel: 'ActSupervised' });
+            store.SetDomainPolicy('pause-perm.example.org', { SupportPermissionLevel: 'ActSupervised' }, p.Provider, p.CurrentUser);
             await p.ScanActiveTab();
             sendMessage.mockClear();
             let finish!: (value: typeof rows) => void;
@@ -2339,7 +2339,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(p.SupportPermissionLevel).toBe('Disabled');
             expect(sendMessage).not.toHaveBeenCalled();
             expect(p.PageSnapshot).toBeNull();
-            expect(store.GetDomainPolicy('pause-perm.example.org')?.SupportPermissionLevel).toBe('Disabled');
+            expect(store.GetDomainPolicy('pause-perm.example.org', p.Provider, p.CurrentUser)?.SupportPermissionLevel).toBe('Disabled');
         } finally {
             p.ngOnDestroy();
             store.ClearCache();
@@ -2710,7 +2710,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             dispatchSelect((e) => panel.OnSupportPermissionChange(e), 'SeeOnly');
             dispatchSelect((e) => panel.OnBackendModeChange(e), 'auto');
             await vi.waitFor(() => {
-                const saved = store.GetDomainPolicy('custom.example.org');
+                const saved = store.GetDomainPolicy('custom.example.org', panel.Provider, panel.CurrentUser);
                 expect(saved?.Exposure).toBe('pixels');
                 expect(saved?.SupportPermissionLevel).toBe('SeeOnly');
                 expect(saved?.ControlBackend).toBe('auto');
@@ -2722,7 +2722,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(panel.ExposureMode).toBe('state');
             expect(panel.SupportPermissionLevel).toBe('ActSupervised');
             expect(panel.ControlBackendMode).toBe('content-script');
-            expect(store.GetDomainPolicy('unconfigured.example.org')).toBeNull();
+            expect(store.GetDomainPolicy('unconfigured.example.org', panel.Provider, panel.CurrentUser)).toBeNull();
 
             // Switch back to custom.example.org -> customized settings must restore
             activeTab = { id: 1, url: 'https://custom.example.org/app' };
@@ -2839,7 +2839,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             sel.onchange = (e) => panel.OnExposureChange(e);
             sel.dispatchEvent(new Event('change'));
             await new Promise<void>((resolve) => setTimeout(resolve, 0));
-            expect(store.GetDomainPolicy('background.example.org')).toBeNull();
+            expect(store.GetDomainPolicy('background.example.org', panel.Provider, panel.CurrentUser)).toBeNull();
         } finally {
             panel.ngOnDestroy();
             store.ClearCache();
