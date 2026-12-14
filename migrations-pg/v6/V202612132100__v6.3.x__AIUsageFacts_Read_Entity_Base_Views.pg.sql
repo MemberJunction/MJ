@@ -12,18 +12,27 @@
 -- applies.
 --
 -- Why: row-level security's default 'sensitive' rollout protects all three entities, and a base
--- table skips what an entity's base view applies (the filtering view wrapper in View enforcement,
--- the column DENYs of field-level security). The saved-query relation gate therefore refused the
--- view for every non-Owner. At startup the server reads this view's direct references from
--- pg_depend and admits it only while they are entity base views
--- (GenericDatabaseProvider.RefreshDeclaredQueryRelationReferences).
+-- table skips what an entity's base view applies (the filtering view wrapper in View enforcement).
+-- The saved-query relation gate therefore refused the view for every non-Owner. At startup the
+-- server reads this view's direct references from pg_depend and admits it only while they are
+-- entity base views
+-- (GenericDatabaseProvider.RefreshDeclaredQueryRelationReferences), and only while the view keeps
+-- security_invoker and security_barrier (set below).
+--
+-- Field-level security is enforced by the server, not by column grants: a saved query over a
+-- declared view runs only for a user denied no field on the entities the view reads
+-- (FieldSecuritySQLGate, AllowDeclaredRelations), because the view renames columns (Cost -> OwnCost).
 --
 -- CodeGen never regenerates this view (it is not an entity base view). It regenerates the three
 -- base views with CREATE OR REPLACE; when that fails with 42P16 it drops them CASCADE and replays
 -- the dependent views it captured first, this one included.
 SET search_path TO __mj, public;
 
+-- WITH (...) is required: CREATE OR REPLACE VIEW resets reloptions, and without security_invoker
+-- the view would read the base views as its owner, so a BYPASSRLS owner would skip native
+-- row-level security on the three tables beneath them.
 CREATE OR REPLACE VIEW __mj."vwAIUsageFacts"
+WITH (security_invoker = true, security_barrier = true)
 AS
 SELECT
     -- Keys
@@ -111,4 +120,4 @@ LEFT JOIN __mj."vwAIAgentRuns" r ON r."ID" = ar."AgentRunID";
 
 GRANT SELECT ON __mj."vwAIUsageFacts" TO "cdp_UI", "cdp_Developer", "cdp_Integration";
 
-COMMENT ON VIEW __mj."vwAIUsageFacts" IS 'Normalized fact view: one row per AI prompt run, with standardized time buckets, attribution dimensions, usage measures, and accounting flags. Reads the AI Prompt Runs, AI Agent Run Steps and AI Agent Runs base views, so their row-level and field-level security applies. The agent run is resolved through the step whose TargetLogID names the prompt run (self, then ParentID ancestry). Not an entity base view.';
+COMMENT ON VIEW __mj."vwAIUsageFacts" IS 'Normalized fact view: one row per AI prompt run, with standardized time buckets, attribution dimensions, usage measures, and accounting flags. Reads the AI Prompt Runs, AI Agent Run Steps and AI Agent Runs base views, so their row-level security applies; field-level security is enforced by the server. The agent run is resolved through the step whose TargetLogID names the prompt run (self, then ParentID ancestry). Not an entity base view.';

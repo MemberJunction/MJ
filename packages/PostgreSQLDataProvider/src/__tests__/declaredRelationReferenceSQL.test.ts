@@ -16,6 +16,11 @@ describe('BuildPostgreSQLDeclaredRelationReferencesSQL', () => {
         expect(sql).toContain("dep.refclassid = 'pg_catalog.pg_proc'::regclass THEN pp.proname");
     });
 
+    it('marks a view readable only when it runs with the caller\'s rights behind a security barrier (#7624 review)', () => {
+        const sql = BuildPostgreSQLDeclaredRelationReferencesSQL([{ SchemaName: '__mj', ObjectName: 'v', ReadsEntities: ['X'] }]);
+        expect(sql).toContain("COALESCE(c.reloptions, ARRAY[]::text[]) @> ARRAY['security_invoker=true', 'security_barrier=true']::text[]");
+    });
+
     it('refuses an empty relation list', () => {
         expect(() => BuildPostgreSQLDeclaredRelationReferencesSQL([])).toThrow(/at least one/);
     });

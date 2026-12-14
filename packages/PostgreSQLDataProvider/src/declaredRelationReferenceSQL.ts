@@ -6,7 +6,11 @@ import { EscapeSQLString } from '@memberjunction/global';
  * each declared query relation reads directly, from the `pg_depend` rows of its view rule, one row
  * per referenced object, in the shape `ParseDeclaredRelationReferenceRows` reads.
  *
- * `Readable` is 1 only for a plain view (`relkind = 'v'`). PostgreSQL records no dependencies for a
+ * `Readable` is 1 only for a plain view (`relkind = 'v'`) created `WITH (security_invoker = true,
+ * security_barrier = true)`. Without `security_invoker` the view reads its base views as its owner,
+ * so a `BYPASSRLS` owner skips native row-level security beneath it; a view created or replaced
+ * without the options is therefore left unread, and the gate refuses it over a protected entity.
+ * PostgreSQL records no dependencies for a
  * function with a string body, so a table function stays unread, and a materialized view holds rows
  * copied at refresh time without the reader's row-level security, so it stays unread too. The
  * saved-query relation gate keeps refusing an unread relation over a protected entity.
@@ -26,7 +30,9 @@ export function BuildPostgreSQLDeclaredRelationReferencesSQL(relations: readonly
         .join(', ');
     return `
 SELECT d.rel_schema AS "RelSchema", d.rel_object AS "RelObject",
-       CASE WHEN c.oid IS NOT NULL THEN 1 ELSE 0 END AS "Readable",
+       CASE WHEN c.oid IS NOT NULL
+                 AND COALESCE(c.reloptions, ARRAY[]::text[]) @> ARRAY['security_invoker=true', 'security_barrier=true']::text[]
+            THEN 1 ELSE 0 END AS "Readable",
        NULL::text AS "RefServer", NULL::text AS "RefDatabase",
        ref.ref_schema AS "RefSchema", ref.ref_object AS "RefObject"
 FROM (VALUES ${values}) AS d(rel_schema, rel_object)
