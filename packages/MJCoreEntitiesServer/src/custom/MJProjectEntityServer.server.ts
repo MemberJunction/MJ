@@ -80,10 +80,23 @@ export class MJProjectEntityServer extends MJProjectEntityExtended {
         if (!this.EntityInfo.GetUserPermisions(user).CanDelete) {
             return false;
         }
-        const filter = this.EntityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Delete, '');
-        if (!filter) {
+        const rawFilter = this.EntityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Delete, '');
+        if (!rawFilter) {
             return true;
         }
+        const rewritingProvider = this.RunViewProviderToUse as {
+            RewriteRowFilterForTargetRelation?: (
+                clause: string,
+                entityInfo: typeof this.EntityInfo,
+                targetRelationName: string,
+                targetSchemaName?: string,
+                contextUser?: UserInfo
+            ) => string;
+        } | null;
+        const filter =
+            typeof rewritingProvider?.RewriteRowFilterForTargetRelation === 'function' && this.EntityInfo.BaseView
+                ? rewritingProvider.RewriteRowFilterForTargetRelation(rawFilter, this.EntityInfo, this.EntityInfo.BaseView, this.EntityInfo.SchemaName, user)
+                : rawFilter;
         const read = await new RunView(this.RunViewProviderToUse).RunView<{ ID: string }>(
             { EntityName: 'MJ: Projects', ExtraFilter: `ID='${EscapeSQLString(this.ID)}' AND (${filter})`, Fields: ['ID'], ResultType: 'simple' },
             systemUser,

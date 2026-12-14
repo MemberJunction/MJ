@@ -24,7 +24,11 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
-import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
+    MJArtifactEntity,
+    MJConversationDetailEntity,
+} from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
@@ -89,13 +93,14 @@ interface ConversationDetailHistoryRow {
     AgentID: string | null;
 }
 
-/** Stored thread-to-conversation mapping with sliding idle timestamp and last answering agent. */
+/** Stored thread-to-conversation mapping with sliding idle timestamp, timeout, last answering agent, and owning user. */
 interface ThreadConversationEntry {
     conversationId: string;
     lastActivityAt: number;
     /** Idle time (ms) after which this entry expires. */
     idleTimeoutMs: number;
     lastAgentId?: string;
+    ownerUserId?: string;
 }
 
 /** Parsed result of checking whether a message starts with `/new`. */
@@ -359,14 +364,6 @@ export abstract class BaseMessagingAdapter {
         let effectiveMessage = message;
         let effectiveThreadHistory = threadHistory;
         if (newCmd.isNewCommand) {
-            if (!this.isFallbackServiceAccount(contextUser)) {
-                // Mapped users always continue their home conversation with the agent.
-                await this.sendRefusal(
-                    message,
-                    'This chat always continues your MemberJunction conversation with this agent. To start a new conversation, use MemberJunction.'
-                );
-                return;
-            }
             this.clearThreadConversation(threadKey);
             if (!newCmd.remainingText) {
                 await this.sendRefusal(
@@ -384,13 +381,15 @@ export abstract class BaseMessagingAdapter {
             effectiveThreadHistory = [];
         }
 
-        // 6. Look up the thread's MJ Conversation entry (honoring sliding idle rollover). It remembers
-        //    the agent that answered last, and holds the conversation of the fallback service account.
+        // 6. Look up active MJ Conversation for this thread (honoring sliding idle rollover)
         const idleTimeoutMs = this.resolveIdleTimeoutMs(effectiveMessage);
         const existingEntry = this.getThreadConversationEntry(threadKey, idleTimeoutMs);
 
-        // 7. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun)
-        const rememberedAgentId = effectiveThreadHistory.length === 0 ? existingEntry?.lastAgentId : undefined;
+        // 7. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun).
+        //    Always pass the remembered agent when available — regardless of who owned the prior turn —
+        //    so replies in a thread served by a restricted agent are refused without leaking the agent's
+        //    name instead of falling through to the default agent.
+        const rememberedAgentId = existingEntry?.lastAgentId;
         const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(
             effectiveMessage,
             contextUser,
@@ -405,7 +404,7 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 8. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
+        // 7b. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
         const messagingPolicyDenial = await this.checkMessagingChannelPolicy(agent, contextUser);
         if (messagingPolicyDenial) {
             const denialResponse = await this.formatResponse(null, agent, messagingPolicyDenial);
@@ -413,18 +412,20 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 9. Resolve the MJ Conversation: a mapped user's home conversation with this agent,
-        //    else the thread's conversation.
-        const conversationId = await this.resolveConversationIdForMessage(existingEntry?.conversationId, agent, contextUser);
-
-        // 10. When the platform does not provide thread history (e.g., Teams without Graph API),
-        //     load prior turns from MJ's own `MJ: Conversation Details` as `contextUser`.
+        // 8. Reuse the thread-map conversation (and load DB history from it) only when the cached
+        //    entry belongs to the calling user and the resolved agent. In shared threads or when
+        //    switching agents, fall through to resolveConversationIdForMessage so each user runs
+        //    in their own per-(user, agent) home conversation.
+        const callerEntry = this.isEntryOwnedByUser(existingEntry, contextUser.ID, agent.ID)
+            ? existingEntry
+            : undefined;
         let dbHistoryMessages: ChatMessage[] | null = null;
-        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && conversationId) {
-            dbHistoryMessages = (await this.loadConversationHistoryFromDB(conversationId, contextUser)).messages;
+        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && callerEntry?.conversationId) {
+            const loaded = await this.loadConversationHistoryFromDB(callerEntry.conversationId, contextUser);
+            dbHistoryMessages = loaded.messages;
         }
 
-        // 11. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
+        // 9. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
         if (this.settings.ShowTypingIndicator !== false) {
             await this.safeShowTypingIndicator(effectiveMessage, agent);
         }
@@ -445,7 +446,8 @@ export abstract class BaseMessagingAdapter {
             contextUser,
             conversationMessages,
             multiAgentNote,
-            conversationId
+            callerEntry?.conversationId,
+            newCmd.isNewCommand
         );
     }
 
@@ -685,27 +687,28 @@ export abstract class BaseMessagingAdapter {
      * @param text - The raw message text.
      * @returns Array of matched agent names.
      */
-    protected matchAgentMentions(text: string): string[] {
+    protected matchAgentMentions(text: string, candidateAgents?: MJAIAgentEntityExtended[]): string[] {
         const cleanText = this.stripBotMention(text);
+        const agents = candidateAgents ?? this.availableAgents;
 
         // Pass 1: Exact full-name match with @ prefix (longest-first)
-        const exactMatched = this.matchExactAgentNames(cleanText);
+        const exactMatched = this.matchExactAgentNames(cleanText, agents);
         if (exactMatched.length > 0) return exactMatched;
 
         // Pass 2: First-word prefix match with @ prefix — "@Codesmith" matches "Codesmith Agent"
-        const prefixMatched = this.matchPrefixAgentNames(cleanText);
+        const prefixMatched = this.matchPrefixAgentNames(cleanText, agents);
         if (prefixMatched.length > 0) return prefixMatched;
 
         // Pass 3: Bare name match (no @ required) — handles "@Bot marketing agent help"
         // where the @ was consumed by the bot mention. Only matches at the start of
         // the message to avoid false positives in regular text.
-        const bareMatched = this.matchBareAgentNames(cleanText);
+        const bareMatched = this.matchBareAgentNames(cleanText, agents);
         if (bareMatched.length > 0) return bareMatched;
 
         // Pass 4: Agent name anywhere in the message — handles "write a blog for me marketing agent"
         // where the agent name is at the end or middle. Only matches full agent names
         // with word boundaries, longest-first, to avoid false positives.
-        const anywhereMatched = this.matchAnywhereAgentNames(cleanText);
+        const anywhereMatched = this.matchAnywhereAgentNames(cleanText, agents);
         if (anywhereMatched.length > 0) return anywhereMatched;
 
         return [];
@@ -714,9 +717,9 @@ export abstract class BaseMessagingAdapter {
     /**
      * Match @mentions against full agent names (exact match, case-insensitive).
      */
-    private matchExactAgentNames(text: string): string[] {
+    private matchExactAgentNames(text: string, agents: MJAIAgentEntityExtended[]): string[] {
         const matched: string[] = [];
-        for (const agent of this.availableAgents) {
+        for (const agent of agents) {
             const agentName = agent.Name;
             if (!agentName) continue;
             const pattern = new RegExp(`@${this.escapeRegex(agentName)}(?:\\b|$)`, 'i');
@@ -733,7 +736,7 @@ export abstract class BaseMessagingAdapter {
      * Extracts all `@word` tokens from the text and checks if any agent name starts with
      * that word. Only matches if exactly one agent matches to avoid ambiguity.
      */
-    private matchPrefixAgentNames(text: string): string[] {
+    private matchPrefixAgentNames(text: string, agents: MJAIAgentEntityExtended[]): string[] {
         // Extract @word tokens (single words after @)
         const mentionPattern = /@(\w+)/gi;
         const mentions: string[] = [];
@@ -744,7 +747,7 @@ export abstract class BaseMessagingAdapter {
 
         const matched: string[] = [];
         for (const mention of mentions) {
-            const candidates = this.availableAgents.filter(
+            const candidates = agents.filter(
                 a => a.Name != null && a.Name.toLowerCase().startsWith(mention.toLowerCase())
             );
             // Only accept unambiguous prefix matches
@@ -764,10 +767,10 @@ export abstract class BaseMessagingAdapter {
      * longest-first to avoid prefix collisions), or with the agent's command
      * (`marketing-agent` or `/marketing-agent`, see {@link AgentCommandName}).
      */
-    private matchBareAgentNames(text: string): string[] {
+    private matchBareAgentNames(text: string, agents: MJAIAgentEntityExtended[]): string[] {
         const trimmed = text.trim().toLowerCase();
         const firstWord = /^\/?(\S+)/.exec(trimmed)?.[1];
-        for (const agent of this.availableAgents) {
+        for (const agent of agents) {
             const agentName = agent.Name;
             if (!agentName) continue;
             const lowerName = agentName.toLowerCase();
@@ -793,10 +796,10 @@ export abstract class BaseMessagingAdapter {
      *
      * Only returns a match if exactly one agent is found, to avoid ambiguity.
      */
-    private matchAnywhereAgentNames(text: string): string[] {
+    private matchAnywhereAgentNames(text: string, agents: MJAIAgentEntityExtended[]): string[] {
         const lowerText = text.trim().toLowerCase();
         const matched: string[] = [];
-        for (const agent of this.availableAgents) {
+        for (const agent of agents) {
             const agentName = agent.Name;
             if (!agentName || agentName.length < 3) continue; // Skip very short names
             const lowerName = agentName.toLowerCase();
@@ -953,7 +956,37 @@ export abstract class BaseMessagingAdapter {
         if (this.settings.LockToDefaultAgent) {
             return this.resolveRememberedOrDefaultAgent(contextUser, rememberedAgentId);
         }
-        const mentionedNames = message.MentionedAgentNames ?? [];
+
+        const rawType = message.RawEvent?.['type'];
+        const isProgrammaticMention = rawType === 'slash_command' || rawType === 'form_submit';
+        let mentionedNames = message.MentionedAgentNames ?? [];
+
+        // Re-evaluate text mentions strictly against agents this user can view so:
+        // 1. Unviewable agents never match or leak their resolved names via any matcher pass.
+        // 2. Hidden agents never interfere with prefix/anywhere ambiguity counts for visible agents.
+        // Programmatic mentions (slash commands, form submits) and explicitly supplied unknown or
+        // non-discoverable names (not drawn from availableAgents) are preserved for authorization.
+        if (!isProgrammaticMention && message.Text) {
+            const allFromAvailable = mentionedNames.every(name =>
+                this.availableAgents.some(a => a.Name != null && a.Name.toLowerCase() === name.trim().toLowerCase())
+            );
+            if (mentionedNames.length === 0 || allFromAvailable) {
+                const viewableAgents = await this.getViewableAvailableAgents(contextUser);
+                const viewableMatches = this.matchAgentMentions(message.Text, viewableAgents);
+                if (viewableMatches.length > 0 || mentionedNames.length > 0) {
+                    // Only overwrite when text matching itself was what produced mentions (or could
+                    // recover a visible match previously suppressed by a hidden-agent ambiguity).
+                    const unfilteredTextMatches = this.matchAgentMentions(message.Text, this.availableAgents);
+                    const mentionsCameFromText =
+                        mentionedNames.length === 0 ||
+                        (mentionedNames.length === unfilteredTextMatches.length &&
+                            mentionedNames.every((m, idx) => m.toLowerCase() === unfilteredTextMatches[idx]?.toLowerCase()));
+                    if (mentionsCameFromText) {
+                        mentionedNames = viewableMatches;
+                    }
+                }
+            }
+        }
 
         if (mentionedNames.length === 0) {
             return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
@@ -964,14 +997,24 @@ export abstract class BaseMessagingAdapter {
 
     /**
      * Resolve an agent when the current message has no explicit agent mentions:
-     * checks thread affinity (from platform history or remembered DB conversation agent) first,
-     * then falls back to the default agent — verifying access for `contextUser` in all cases.
+     * checks the remembered agent that actually served this thread first, then falls back
+     * to viewable thread-history mentions, then the default agent — verifying access for
+     * `contextUser` in all cases.
      */
     private async resolveUnmentionedAgent(
         threadHistory: IncomingMessage[],
         contextUser: UserInfo,
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
+        if (rememberedAgentId) {
+            const remembered = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
+            if (remembered.agent) {
+                return { agent: remembered.agent, multiAgentNote: null };
+            }
+            if (remembered.refusalMessage) {
+                return { agent: null, multiAgentNote: null, refusalMessage: remembered.refusalMessage };
+            }
+        }
         const threadOutcome = await this.resolveThreadAgent(threadHistory, contextUser);
         if (threadOutcome.agent) {
             return { agent: threadOutcome.agent, multiAgentNote: null };
@@ -979,7 +1022,7 @@ export abstract class BaseMessagingAdapter {
         if (threadOutcome.refusalMessage) {
             return { agent: null, multiAgentNote: null, refusalMessage: threadOutcome.refusalMessage };
         }
-        return this.resolveRememberedOrDefaultAgent(contextUser, rememberedAgentId);
+        return this.authorizeDefaultAgent(contextUser, null);
     }
 
     /** The thread's remembered agent if `contextUser` may use it, else the default agent. */
@@ -997,9 +1040,9 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Authorize the agent remembered from the active MJ Conversation (used on platforms like
-     * Teams where platform thread history is unavailable), enforcing permissions for `contextUser`
-     * without leaking hidden agent names.
+     * Authorize the agent remembered from the active MJ Conversation (across both platforms that
+     * provide thread history such as Slack and DB-backed platforms such as Teams), enforcing
+     * permissions for `contextUser` without leaking hidden agent names.
      */
     private async resolveRememberedAgent(
         agentId: string,
@@ -1037,30 +1080,45 @@ export abstract class BaseMessagingAdapter {
         contextUser: UserInfo,
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
-        const names = await this.withoutHiddenAgentNames(mentionedNames, contextUser);
-        if (names.length === 0) {
+        // Evaluate every mentioned name and drop entries that only matched an agent `contextUser`
+        // cannot view. Treating hidden agents identically to no match eliminates both full-name
+        // leaks (via prefix expansion or multi-mention notes) and existence oracles.
+        const evaluated: Array<{
+            requestedName: string;
+            lookup: { agent: MJAIAgentEntityExtended | null; refusalMessage?: string; matchedHiddenAgent?: boolean };
+        }> = [];
+        for (const name of mentionedNames) {
+            const lookup = await this.findAuthorizedAgentByName(name, contextUser);
+            if (lookup.matchedHiddenAgent) {
+                continue;
+            }
+            evaluated.push({ requestedName: name, lookup });
+        }
+
+        if (evaluated.length === 0) {
             return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
         }
-        const firstAgentName = names[0];
-        const lookupResult = await this.findAuthorizedAgentByName(firstAgentName, contextUser);
 
-        if (lookupResult.agent) {
-            const name = lookupResult.agent.Name ?? 'Agent';
-            const multiAgentNote = names.length > 1
-                ? `_Note: Only one agent can be addressed per message. Routing to **${name}**. Other mentioned agents (${names.slice(1).join(', ')}) were not invoked._`
+        const first = evaluated[0];
+        if (first.lookup.agent) {
+            const name = first.lookup.agent.Name ?? 'Agent';
+            const otherNames = evaluated.slice(1).map(e => e.lookup.agent?.Name ?? e.requestedName);
+            const multiAgentNote = otherNames.length > 0
+                ? `_Note: Only one agent can be addressed per message. Routing to **${name}**. Other mentioned agents (${otherNames.join(', ')}) were not invoked._`
                 : null;
-            return { agent: lookupResult.agent, multiAgentNote };
+            return { agent: first.lookup.agent, multiAgentNote };
         }
 
-        if (lookupResult.refusalMessage) {
-            return { agent: null, multiAgentNote: null, refusalMessage: lookupResult.refusalMessage };
+        if (first.lookup.refusalMessage) {
+            return { agent: null, multiAgentNote: null, refusalMessage: first.lookup.refusalMessage };
         }
 
-        // No agent has this name — fall back to default if permitted,
-        // listing ONLY agents this user may view and run.
+        // Genuinely unknown agent name — fall back to default if permitted, listing ONLY
+        // agents this user may view and run.
+        const firstAgentName = first.requestedName;
         const permittedAgents = await this.getPermittedAvailableAgents(contextUser);
         const agentNames = permittedAgents.map(a => a.Name ?? '').filter(Boolean).join(', ');
-        LogStatus(`Agent '${SanitizeForLog(firstAgentName)}' not found or not visible to user '${contextUser.ID}', checking default agent.`);
+        LogStatus(`Agent '${SanitizeForLog(firstAgentName)}' not found for user '${contextUser.ID}', checking default agent.`);
 
         const defaultName = this.defaultAgent!.Name ?? 'default agent';
         const helpNote = agentNames
@@ -1182,26 +1240,18 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Whether the incoming message explicitly asked for `agentName` (via `@` prefix, slash command,
-     * or form submission) as opposed to an incidental word match in prose.
+     * Filter `this.availableAgents` to agents `contextUser` is permitted to view (excluding
+     * unviewable or inactive agents, while keeping viewable agents that lack `CanRun` so an
+     * explicit `@mention` still yields a clear run-permission refusal).
      */
-    private isExplicitMentionRequest(message: IncomingMessage, agentName: string): boolean {
-        const rawType = message.RawEvent?.['type'];
-        if (rawType === 'slash_command') {
-            return true;
+    private async getViewableAvailableAgents(contextUser: UserInfo): Promise<MJAIAgentEntityExtended[]> {
+        const viewable: MJAIAgentEntityExtended[] = [];
+        for (const agent of this.availableAgents) {
+            if ((await this.evaluateAgentAccess(agent, contextUser)) !== 'NotFound') {
+                viewable.push(agent);
+            }
         }
-        const cleanText = this.stripBotMention(message.Text ?? '');
-        const lowerText = cleanText.toLowerCase();
-        const lowerName = agentName.trim().toLowerCase();
-        if (lowerText.includes(`@${lowerName}`)) {
-            return true;
-        }
-        const firstWord = lowerName.split(/\s+/)[0];
-        if (firstWord && new RegExp(`@${this.escapeRegex(firstWord)}\\b`, 'i').test(cleanText)) {
-            return true;
-        }
-        // If text has no match at all, the caller supplied MentionedAgentNames programmatically (e.g. form/API).
-        return !lowerText.includes(lowerName);
+        return viewable;
     }
 
     /**
@@ -1221,15 +1271,19 @@ export abstract class BaseMessagingAdapter {
      * Look through the thread history to find the agent that was originally invoked,
      * enforcing permissions for the *current* message's `contextUser`.
      *
-     * Checks the first user message in the thread for @agent mentions. This provides
-     * thread affinity — follow-up messages in a thread continue with the same agent
-     * without requiring the user to @mention it again, matching MJ Explorer behavior.
+     * Matches earlier human messages strictly against agents `contextUser` can view and
+     * skips unviewable mentions so an unverified history mention (e.g. a user starting a
+     * thread with `@hidden` and replying) cannot confirm a hidden agent's existence.
+     * Threads actually served by a restricted agent are gated via `resolveRememberedAgent`
+     * using the `lastAgentId` recorded when that agent ran.
      */
     private async resolveThreadAgent(
         threadHistory: IncomingMessage[],
         contextUser: UserInfo
     ): Promise<{ agent: MJAIAgentEntityExtended | null; refusalMessage?: string }> {
         if (threadHistory.length === 0) return { agent: null };
+
+        const viewableAgents = await this.getViewableAvailableAgents(contextUser);
 
         // Walk through thread messages (oldest first) looking for user messages with agent mentions
         for (const msg of threadHistory) {
@@ -1239,10 +1293,10 @@ export abstract class BaseMessagingAdapter {
             // to another. Only humans establish thread affinity.
             if (this.isSelf(msg.SenderID) || this.isBotAuthored(msg)) continue;
 
-            // Check for agent mentions in this message
-            const mentions = msg.MentionedAgentNames ?? this.matchAgentMentions(msg.Text);
-            if (mentions.length > 0) {
-                const lookup = await this.findAuthorizedAgentByName(mentions[0], contextUser);
+            // Match strictly against agents this user can view (never adapter-wide).
+            const mentions = msg.MentionedAgentNames ?? this.matchAgentMentions(msg.Text, viewableAgents);
+            for (const mention of mentions) {
+                const lookup = await this.findAuthorizedAgentByName(mention, contextUser);
                 if (lookup.agent) {
                     LogStatus(`Thread affinity: routing to '${lookup.agent.Name}' (mentioned in thread message ${msg.MessageID})`);
                     return { agent: lookup.agent };
@@ -1250,14 +1304,8 @@ export abstract class BaseMessagingAdapter {
                 if (lookup.refusalMessage) {
                     return { agent: null, refusalMessage: lookup.refusalMessage };
                 }
-                if (lookup.matchedHiddenAgent && this.isExplicitMentionRequest(msg, mentions[0])) {
-                    // Thread was started with a restricted agent the replying user cannot view;
-                    // refuse without leaking the agent's name.
-                    return {
-                        agent: null,
-                        refusalMessage: "You don't have permission to interact with the agent in this thread.",
-                    };
-                }
+                // Unviewable mention (matchedHiddenAgent) is skipped as no match so thread
+                // replies cannot act as an existence oracle for hidden agents that never ran.
             }
         }
 
@@ -1294,15 +1342,23 @@ export abstract class BaseMessagingAdapter {
         contextUser: UserInfo,
         conversationMessages: ChatMessage[],
         multiAgentNote: string | null,
-        existingConversationId?: string
+        existingConversationId?: string,
+        forceNewConversation: boolean = false
     ): Promise<void> {
-        // Use the conversation resolved in handleMessageForThread, else the thread's conversation.
-        // HandleMessage serializes same-thread turns, so by the time a follow-up message gets here
-        // the earlier turn has finished and stored the id below; RunAgentInConversation creates the
-        // conversation when there is none yet.
+        // Reuse the active thread conversation when present; if `/new` was requested, start fresh.
+        // Otherwise route mapped users into their durable per-(user, agent) home conversation
+        // (Master Plan §6.2), falling back to the thread map for unmapped service-account turns
+        // or when home-thread resolution is unavailable.
         const threadKey = this.getThreadKey(message);
-        const resolvedExistingConversationId = existingConversationId
-            ?? this.getThreadConversationId(threadKey, this.resolveIdleTimeoutMs(message));
+        const idleTimeoutMs = this.resolveIdleTimeoutMs(message);
+        const resolvedExistingConversationId = forceNewConversation
+            ? undefined
+            : (existingConversationId ?? await this.resolveConversationIdForMessage(
+                threadKey,
+                agent,
+                contextUser,
+                idleTimeoutMs
+            ));
 
         let agentResult: ConversationAgentResult;
         try {
@@ -1317,9 +1373,10 @@ export abstract class BaseMessagingAdapter {
 
         const { result, progressMessageId, artifactId, conversationId } = agentResult;
 
-        // Store the conversation ID + answering agent for future messages in this thread
+        // Store the conversation ID + answering agent + owner for future messages in this thread
+        const entryIdleTimeoutMs = this.resolveIdleTimeoutMs(message);
         if (conversationId) {
-            this.setThreadConversationId(threadKey, conversationId, this.resolveIdleTimeoutMs(message), agent.ID);
+            this.setThreadConversationId(threadKey, conversationId, agent.ID, entryIdleTimeoutMs, contextUser.ID);
         }
 
         // First-class Handoff step: follow the handoff chain via AgentRunner.FollowHandoffs
@@ -1442,7 +1499,7 @@ export abstract class BaseMessagingAdapter {
             } else {
                 const lastOutcome = outcomes[outcomes.length - 1];
                 if (conversationId && lastOutcome.targetAgent?.ID) {
-                    this.setThreadConversationId(threadKey, conversationId, this.resolveIdleTimeoutMs(message), lastOutcome.targetAgent.ID);
+                    this.setThreadConversationId(threadKey, conversationId, lastOutcome.targetAgent.ID, entryIdleTimeoutMs, contextUser.ID);
                 }
                 if (activeProgressMessageId != null && lastOutcome.agentResult) {
                     // A subsequent hop requested another handoff that was refused before OnHopStart ran;
@@ -1514,7 +1571,8 @@ export abstract class BaseMessagingAdapter {
 
         // When AllowedAgentIDs is configured, propagate it through ALL_AVAILABLE_AGENTS so
         // downstream BaseAgent decision discovery, task graph validation, and FollowHandoffs
-        // enforce the exact same host allow-list. Only agents the user may run are listed.
+        // enforce the exact same host allow-list, narrowed to agents this user can actually run
+        // (matching ConversationAgentRunner and keeping hidden agent descriptions out of data).
         const hostAllowedData = this.settings.AllowedAgentIDs !== undefined
             ? {
                 ALL_AVAILABLE_AGENTS: (await this.getPermittedAvailableAgents(contextUser)).map(a => ({
@@ -1778,15 +1836,18 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // Resolve and validate the target agent via ResolveHandoffTarget (enforcing ParentID,
-        // IsDirectlyDiscoverable, AllowedAgentIDs, view/run permissions, cycle checks, and MAX_HANDOFF_HOPS).
+        // Resolve and validate the target agent via ResolveHandoffTarget (enforcing live Active
+        // status, ParentID, IsDirectlyDiscoverable, AllowedAgentIDs, view/run permissions, cycle
+        // checks, and MAX_HANDOFF_HOPS). Prefer live AIEngineBase.Instance.Agents so agents
+        // deactivated after Initialize() cannot be reached via fallback delegation.
+        const liveAgents = AIEngineBase.Instance.Agents;
         const resolution = await ResolveHandoffTarget({
             AgentName: targetAgentName,
             SourceAgentID: sourceAgent.ID,
             HandoffChain: currentChain,
             HostAllowedIDs: this.settings.AllowedAgentIDs,
             ContextUser: contextUser,
-            Agents: AIEngineBase.Instance.Agents,
+            Agents: liveAgents && liveAgents.length > 0 ? liveAgents : this.availableAgents,
         });
         if (resolution.Refusal || !resolution.Target) {
             LogError(
@@ -1828,7 +1889,13 @@ export abstract class BaseMessagingAdapter {
             );
             const resolvedTargetConvoId = targetAgentResult.conversationId ?? conversationId;
             if (resolvedTargetConvoId && targetAgent.ID) {
-                this.setThreadConversationId(this.getThreadKey(message), resolvedTargetConvoId, this.resolveIdleTimeoutMs(message), targetAgent.ID);
+                this.setThreadConversationId(
+                    this.getThreadKey(message),
+                    resolvedTargetConvoId,
+                    targetAgent.ID,
+                    this.resolveIdleTimeoutMs(message),
+                    contextUser.ID
+                );
             }
 
             // Check if the target agent also delegates
@@ -2461,7 +2528,7 @@ export abstract class BaseMessagingAdapter {
         }
     }
 
-    // ─── Home-thread routing & thread conversation map fallback ────────
+    // ─── Home-thread routing, `/new` command, and thread map with idle rollover ──
 
     /**
      * Resolves the MJ Conversation ID for an incoming messaging turn.
@@ -2474,9 +2541,10 @@ export abstract class BaseMessagingAdapter {
      * @param threadConversationId - The thread's conversation from the thread map, if any.
      */
     private async resolveConversationIdForMessage(
-        threadConversationId: string | undefined,
+        threadKey: string,
         agent: MJAIAgentEntityExtended,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        idleTimeoutMs?: number
     ): Promise<string | undefined> {
         if (!this.isFallbackServiceAccount(contextUser) && contextUser.ID && agent.ID) {
             try {
@@ -2496,7 +2564,7 @@ export abstract class BaseMessagingAdapter {
                 );
             }
         }
-        return threadConversationId;
+        return this.getThreadConversationId(threadKey, idleTimeoutMs, contextUser.ID, agent.ID);
     }
 
     /** True when `contextUser` is the fallback service account (the sender has no MJ user). */
@@ -2657,28 +2725,59 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Get a conversation ID from the thread map, respecting idle timeout.
+     * Returns true when `entry` belongs to `userId` (and, if supplied, matches `agentId`).
+     * Used so shared-thread replies from another user or agent switches never reuse someone else's
+     * conversation or another agent's home conversation.
      */
-    private getThreadConversationId(
-        threadKey: string,
-        idleTimeoutMs: number = BaseMessagingAdapter.THREAD_MAP_TTL_MS
-    ): string | undefined {
-        return this.getThreadConversationEntry(threadKey, idleTimeoutMs)?.conversationId;
+    private isEntryOwnedByUser(
+        entry: ThreadConversationEntry | undefined,
+        userId?: string,
+        agentId?: string
+    ): entry is ThreadConversationEntry {
+        if (!entry || !entry.ownerUserId || !userId || !UUIDsEqual(entry.ownerUserId, userId)) {
+            return false;
+        }
+        if (agentId && entry.lastAgentId && !UUIDsEqual(entry.lastAgentId, agentId)) {
+            return false;
+        }
+        return true;
     }
 
     /**
-     * Store or refresh a conversation ID (and optional answering agent ID) in the thread map,
-     * updating the sliding `lastActivityAt` timestamp and running max-size/idle eviction.
-     *
-     * @param idleTimeoutMs - Idle time after which the entry expires (see `resolveIdleTimeoutMs`).
+     * Get a conversation ID from the thread map, respecting idle timeout and optional owner/agent scoping.
      */
-    private setThreadConversationId(threadKey: string, conversationId: string, idleTimeoutMs: number, lastAgentId?: string): void {
+    private getThreadConversationId(
+        threadKey: string,
+        idleTimeoutMs: number = BaseMessagingAdapter.THREAD_MAP_TTL_MS,
+        ownerUserId?: string,
+        agentId?: string
+    ): string | undefined {
+        const entry = this.getThreadConversationEntry(threadKey, idleTimeoutMs);
+        if (!entry) return undefined;
+        if (ownerUserId != null && !this.isEntryOwnedByUser(entry, ownerUserId, agentId)) {
+            return undefined;
+        }
+        return entry.conversationId;
+    }
+
+    /**
+     * Store or refresh a conversation ID (and optional answering agent ID + owning user ID) in the
+     * thread map, updating the sliding `lastActivityAt` timestamp and running max-size/TTL eviction.
+     */
+    private setThreadConversationId(
+        threadKey: string,
+        conversationId: string,
+        lastAgentId?: string,
+        idleTimeoutMs?: number,
+        ownerUserId?: string
+    ): void {
         const prev = this.threadConversationMap.get(threadKey);
         this.threadConversationMap.set(threadKey, {
             conversationId,
             lastActivityAt: Date.now(),
-            idleTimeoutMs,
+            idleTimeoutMs: idleTimeoutMs ?? prev?.idleTimeoutMs ?? BaseMessagingAdapter.THREAD_MAP_TTL_MS,
             lastAgentId: lastAgentId ?? prev?.lastAgentId,
+            ownerUserId: ownerUserId ?? prev?.ownerUserId,
         });
         this.evictExpiredThreadEntries();
     }
@@ -2689,8 +2788,9 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Evict entries idle for longer than their own timeout, then the oldest entries when the map
-     * is over its size limit.
+     * Evict expired and overflow entries from the thread conversation map.
+     * Respects each entry's own configured `idleTimeoutMs` so configured rolling timeouts
+     * above 24 hours are not prematurely evicted.
      */
     private evictExpiredThreadEntries(): void {
         const now = Date.now();

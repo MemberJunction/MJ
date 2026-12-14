@@ -16,6 +16,8 @@ import {
     type ConnectedAccountStatusFilter,
     type ConnectedAccountTypeCatalogItem,
     FormatTokenExpiryRelative,
+    IsOAuthAuthFlow,
+    IsSecretAuthFlow,
     type MyAccountsStatusFilter,
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
@@ -114,6 +116,16 @@ function accountStatusTone(status: MJUserConnectedAccountEntity['Status']): 'suc
     }
 }
 
+function canReconnectAccountType(type: ConnectedAccountTypeCatalogItem | null): boolean {
+    if (!type || type.Status !== 'Active' || !type.EnabledForOrg) {
+        return false;
+    }
+    if (!IsOAuthAuthFlow(type.AuthFlow) && !IsSecretAuthFlow(type.AuthFlow)) {
+        return false;
+    }
+    return type.Available || type.ServerAvailabilityKnown === false;
+}
+
 /** Projects the signed-in user's personal connected accounts (both active and inactive/attention) for Tab 1. */
 export function BuildMyConnectedAccountItems(
     accounts: readonly MJUserConnectedAccountEntity[],
@@ -128,8 +140,17 @@ export function BuildMyConnectedAccountItems(
     }
 ): MyConnectedAccountsResult {
     const typesById = new UUIDMap<ConnectedAccountTypeCatalogItem>();
+    const typesByNameOrCode = new Map<string, ConnectedAccountTypeCatalogItem>();
     for (const type of types) {
         typesById.Set(type.TypeId, type);
+        const normName = type.Name.trim().toLowerCase();
+        const normCode = type.Code.trim().toLowerCase();
+        if (normName && !typesByNameOrCode.has(normName)) {
+            typesByNameOrCode.set(normName, type);
+        }
+        if (normCode && !typesByNameOrCode.has(normCode)) {
+            typesByNameOrCode.set(normCode, type);
+        }
     }
 
     const enabledBindingsByAccount = new UUIDMap<number>();
@@ -146,7 +167,10 @@ export function BuildMyConnectedAccountItems(
     const surfacePreferences = options?.WorkSurfacePreferences ?? [];
     const nowMs = options?.NowMs ?? Date.now();
     const allItems: MyConnectedAccountItem[] = accounts.map((acct) => {
-        const type = typesById.Get(acct.TypeID) ?? null;
+        const type =
+            (acct.TypeID ? typesById.Get(acct.TypeID) : undefined) ??
+            (acct.Type ? typesByNameOrCode.get(acct.Type.trim().toLowerCase()) : undefined) ??
+            null;
         const typeName = type?.Name ?? acct.Type?.trim() ?? 'Connected Account';
         const bindingCount = enabledBindingsByAccount.Get(acct.ID) ?? 0;
         const identityText =
@@ -183,7 +207,7 @@ export function BuildMyConnectedAccountItems(
             IsOrgDisabled: isOrgDisabled,
             BindingCount: bindingCount,
             BindingsSummaryLabel: bindingCount === 0 ? 'No agent bindings' : `${bindingCount} bound`,
-            CanReconnect: Boolean(type?.Available),
+            CanReconnect: canReconnectAccountType(type),
             CanDisconnect: isConnectedStatus,
             WorkSurfaces: workSurfaces,
             EnabledWorkSurfaceCount: enabledWorkSurfaceCount,

@@ -9,7 +9,7 @@ export * from './Scheduling/scheduling-dashboard.component';
 export * from './Testing/testing-dashboard.component';
 export * from './DataExplorer';
 export * from './Communication/communication-dashboard.component';
-export * from './Communications/communications-admin-dashboard.component';
+export * from './Communication/compliance/communications-admin-dashboard.component';
 export * from './Credentials';
 export * from './SystemDiagnostics';
 export * from './ThemeStudio/theme-studio-dashboard.component';
@@ -117,7 +117,6 @@ export {
   ActionsOverviewComponent,
   CodeManagementComponent,
   EntityIntegrationComponent,
-  SecurityPermissionsComponent,
   // Action Explorer components
   ActionExplorerComponent,
   ActionTreePanelComponent,
@@ -146,7 +145,7 @@ export {
 } from './Communication/communication-monitor-resource.component';
 export {
   CommunicationComplianceAdminResourceComponent
-} from './Communications/communication-compliance-admin-resource.component';
+} from './Communication/compliance/communication-compliance-admin-resource.component';
 export {
   CommunicationLogsResourceComponent
 } from './Communication/communication-logs-resource.component';

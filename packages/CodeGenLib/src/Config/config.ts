@@ -750,7 +750,8 @@ export const ConfigInfoSchema = z.object({
   userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ]),
   /**
    * File-emit behaviour for entity subclasses and GraphQL resolvers.
@@ -759,7 +760,7 @@ export const ConfigInfoSchema = z.object({
   fileEmit: fileEmitSchema,
   /**
    * Database-level Row-Level Security enforcement classification and rollout settings.
-   * Ships switched off (`mode: 'off'`) by default.
+   * Defaults to `'sensitive'` rollout enforcement across `SENSITIVE_RLS_ENTITY_NAMES`; set `mode: 'off'` explicitly as an opt-out (`mj rls reconcile --mode off`).
    */
   rlsEnforcement: rlsEnforcementConfigSchema,
   /**
@@ -1197,7 +1198,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   excludeSchemas: ['sys', 'staging', '__mj'],
   excludeTables: [
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ],
   customSQLScripts: [],
   dbSchemaJSONOutput: {

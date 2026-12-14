@@ -13,7 +13,6 @@ import {
     IsScratchpadTargetPath,
     ResolveScratchpadPathValue,
     type ScratchpadOutputMappingEntry,
-    SetMappedValue,
     WhileOperation,
 } from '@memberjunction/ai-core-plus';
 import { FoldForEachResultsSequentially } from './loop-output-fold';
@@ -22,6 +21,7 @@ import { CrushJSON, DescribeCrush, type JsonValue } from '@memberjunction/contex
 import { CrushCode, type CodeLang } from '@memberjunction/context-crush/code';
 import { FormatResponseFormSummary } from './sub-agent-consult';
 import { WrapUntrustedExternalData } from './client-tool-results';
+import { BuildSubAgentInputPayload, BuildSubAgentOutputChangeRequest } from './sub-agent-payload-mapping';
 import { ConversationMessageResolver } from './utils/ConversationMessageResolver';
 import {
     ExtractWholeTemplateExpression,
@@ -407,125 +407,28 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Applies sub-agent output mapping to update the parent payload.
+     * Turns a related sub-agent's result into a change request for the parent payload, following the
+     * relationship row's `SubAgentOutputMapping`. See {@link BuildSubAgentOutputChangeRequest}.
      */
     public ApplySubAgentOutputMapping<P>(
         subAgentResult: Record<string, unknown>,
-        _parentPayload: Record<string, unknown>,
+        parentPayload: Record<string, unknown>,
         mappingConfig: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
     ): AgentPayloadChangeRequest<P> | null {
-        const pathGetter = getPathFn ?? GetValueFromPath;
-        try {
-            const mapping = JSON.parse(mappingConfig) as Record<string, string>;
-            const updateObj: Record<string, unknown> = {};
-
-            for (const [subAgentPath, parentPath] of Object.entries(mapping)) {
-                let value: unknown;
-
-                if (subAgentPath === '*') {
-                    value = subAgentResult;
-                } else {
-                    value = pathGetter(subAgentResult, subAgentPath);
-                }
-
-                if (value !== undefined) {
-                    const pathParts = parentPath.split('.');
-                    const hasBlockedSegment = pathParts.some((p) => {
-                        const clean = p.endsWith('[]') ? p.slice(0, -2) : p;
-                        return clean === '__proto__' || clean === 'constructor' || clean === 'prototype';
-                    });
-                    if (hasBlockedSegment) {
-                        continue;
-                    }
-                    let current = updateObj;
-
-                    for (let i = 0; i < pathParts.length - 1; i++) {
-                        const part = pathParts[i];
-                        const cleanPart = part.endsWith('[]') ? part.slice(0, -2) : part;
-                        if (!Object.prototype.hasOwnProperty.call(current, cleanPart)) {
-                            current[cleanPart] = {};
-                        }
-                        current = current[cleanPart] as Record<string, unknown>;
-                    }
-
-                    const lastPart = pathParts[pathParts.length - 1];
-                    SetMappedValue(current, lastPart, value);
-                }
-            }
-
-            if (Object.keys(updateObj).length === 0) {
-                return null;
-            }
-
-            return {
-                updateElements: updateObj as Partial<P>,
-            };
-        } catch (error: unknown) {
-            LogError(
-                `Failed to parse SubAgentOutputMapping: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            return null;
-        }
+        return BuildSubAgentOutputChangeRequest<P>(subAgentResult, parentPayload, mappingConfig, getPathFn ?? GetValueFromPath);
     }
 
     /**
-     * Applies sub-agent input mapping to prepare initial payload for a related sub-agent.
+     * Builds a related sub-agent's starting payload from the parent payload, following the
+     * relationship row's `SubAgentInputMapping`. See {@link BuildSubAgentInputPayload}.
      */
     public ApplySubAgentInputMapping(
         parentPayload: Record<string, unknown>,
         mappingConfig: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
     ): Record<string, unknown> | null {
-        const pathGetter = getPathFn ?? GetValueFromPath;
-        try {
-            const mapping = JSON.parse(mappingConfig) as Record<string, string>;
-            const subAgentPayload: Record<string, unknown> = {};
-
-            for (const [parentPath, subAgentPath] of Object.entries(mapping)) {
-                let value: unknown;
-
-                if (parentPath === '*') {
-                    value = parentPayload;
-                } else {
-                    value = pathGetter(parentPayload, parentPath);
-                }
-
-                if (value !== undefined) {
-                    const pathParts = subAgentPath.split('.');
-                    const hasBlockedSegment = pathParts.some((p) => {
-                        const clean = p.endsWith('[]') ? p.slice(0, -2) : p;
-                        return clean === '__proto__' || clean === 'constructor' || clean === 'prototype';
-                    });
-                    if (hasBlockedSegment) {
-                        continue;
-                    }
-                    let current = subAgentPayload;
-
-                    for (let i = 0; i < pathParts.length - 1; i++) {
-                        const part = pathParts[i];
-                        if (!Object.prototype.hasOwnProperty.call(current, part)) {
-                            current[part] = {};
-                        }
-                        current = current[part] as Record<string, unknown>;
-                    }
-
-                    const lastPart = pathParts[pathParts.length - 1];
-                    current[lastPart] = value;
-                }
-            }
-
-            if (Object.keys(subAgentPayload).length === 0) {
-                return null;
-            }
-
-            return subAgentPayload;
-        } catch (error: unknown) {
-            LogError(
-                `Failed to parse SubAgentInputMapping: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            return null;
-        }
+        return BuildSubAgentInputPayload(parentPayload, mappingConfig, getPathFn ?? GetValueFromPath);
     }
 
     /**

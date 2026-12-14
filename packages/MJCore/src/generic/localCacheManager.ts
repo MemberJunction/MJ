@@ -695,6 +695,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         return super.getInstance<LocalCacheManager>();
     }
 
+    /**
+     * True only for result arrays recorded by this cache after a successful freeze walk.
+     * A caller's shallow Object.freeze is insufficient. Consumers must still handle Date
+     * internal slots, binary buffers and accessors, which a freeze cannot make immutable.
+     */
+    public static IsFullyFrozenResultArray(rows: readonly object[]): boolean {
+        return fullyFrozenResultArrays.has(rows);
+    }
+
     private _storageProvider: ILocalStorageProvider | null = null;
 
     /**
@@ -2132,6 +2141,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     await this.applyEntityChangesToSlot(fingerprint, changes, nowISO, savesComplete);
                 } catch (err) {
                     LogError(`LocalCacheManager: failed to apply batched changes to "${fingerprint}": ${(err as Error).message}`);
+                    try {
+                        await this.InvalidateRunViewResult(fingerprint);
+                    } catch (invalidateErr) {
+                        LogError(
+                            `LocalCacheManager: failed to invalidate "${fingerprint}" after maintenance error: ${(invalidateErr as Error).message}`,
+                        );
+                    }
                 }
             }));
         }
@@ -2562,7 +2578,11 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return null;
         }
         try {
-            return cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            const filters = cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            if (filters.some(f => CompositeFilter.HasUnsupportedInMemoryFeatures(f.ToDescriptor()))) {
+                return null;
+            }
+            return filters;
         } catch {
             return null;
         }
@@ -4533,7 +4553,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryName?: string,
         parameters?: Record<string, unknown>,
         connectionPrefix?: string,
-        categoryPath?: string
+        categoryPath?: string,
+        callerScope?: string
     ): string {
         const name = queryName?.trim() || 'Unknown';
         const id = queryId || '_';
@@ -4547,12 +4568,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // when absent/unresolvable, so uncategorized and runtime-created queries keep a stable key.
         const category = (categoryPath && categoryPath.trim()) ? categoryPath.trim().toLowerCase() : '_';
 
-        // Format: QueryName|QueryID|Category|Params[|Connection]
+        // Format: QueryName|QueryID|Category|Params[|Connection][|rls:<hash>]
         const parts = [name, id, category, params];
 
         // Only include connection if provided
         if (connection) {
             parts.push(connection);
+        }
+
+        if (callerScope && callerScope.trim().length > 0) {
+            parts.push(`rls:${this.HashSecuritySegment(callerScope.trim())}`);
         }
 
         return parts.join('|');

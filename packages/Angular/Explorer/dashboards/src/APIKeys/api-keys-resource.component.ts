@@ -316,6 +316,9 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.IsLoading = true;
         this.cdr.markForCheck();
         try {
+            // The engine loads in the background after sign-in in the browser; the scope and
+            // application counts below read its cache, so wait for it first.
+            await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             await Promise.all([
                 this.loadAPIKeys(),
                 this.loadScopeStats(),
@@ -648,10 +651,12 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Get health score (0-100) based on key status
+     * Security health score (0-100) derived from key status, or `null` when there are no keys.
+     * An empty key list has nothing to score: reporting it as a perfect 100 would tell an admin
+     * their keys are healthy when none exist.
      */
-    public GetHealthScore(): number {
-        if (this.TotalKeys === 0) return 100;
+    public GetHealthScore(): number | null {
+        if (this.TotalKeys === 0) return null;
 
         let score = 100;
 
@@ -673,15 +678,14 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /** @deprecated Use {@link GetHealthScore}. */
-    public getHealthScore(): number {
+    public getHealthScore(): number | null {
       return this.GetHealthScore();
     }
 
-    /**
-     * Get health label based on score
-     */
+    /** Health label for the banner; a neutral "No API keys yet" when there is nothing to score. */
     public GetHealthLabel(): string {
         const score = this.GetHealthScore();
+        if (score === null) return 'No API keys yet';
         if (score >= 90) return 'Excellent Security';
         if (score >= 75) return 'Good Security';
         if (score >= 50) return 'Needs Attention';
@@ -693,11 +697,10 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
       return this.GetHealthLabel();
     }
 
-    /**
-     * Get CSS class for health banner
-     */
+    /** CSS modifier for the health banner; `health-empty` renders the neutral no-keys state. */
     public GetHealthClass(): string {
         const score = this.GetHealthScore();
+        if (score === null) return 'health-empty';
         if (score >= 75) return '';
         if (score >= 50) return 'health-warning';
         return 'health-critical';

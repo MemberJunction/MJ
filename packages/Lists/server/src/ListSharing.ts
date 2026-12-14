@@ -4,6 +4,8 @@ import {
   Metadata,
   RunView,
   UserInfo,
+  UserRoleInfo,
+  WellKnownUserSource,
 } from '@memberjunction/core';
 import {
   ConsumeEntityShareNotificationDispatched,
@@ -14,7 +16,7 @@ import {
   MJUserEntity,
   ResourceTypeEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { EmitListAuditLog, type ListAuditLogEntry } from './listAuditLog';
 import type {
   AcceptInvitationResult,
@@ -96,13 +98,35 @@ export class ListSharing {
     Target: ShareTarget;
     PermissionLevel: SharePermissionLevel;
   }): Promise<ShareResult> {
+    return this.shareAs(args, this.contextUser, { emitShareNotification: true });
+  }
+
+  /**
+   * Grants or updates a list share using the specified acting user context for
+   * loading and saving the underlying `MJ: Resource Permissions` record.
+   */
+  private static readonly PERMISSION_LEVEL_RANK: Record<string, number> = {
+    View: 1,
+    Edit: 2,
+    Owner: 3,
+  };
+
+  private async shareAs(
+    args: {
+      ListID: string;
+      Target: ShareTarget;
+      PermissionLevel: SharePermissionLevel;
+    },
+    actingUser: UserInfo,
+    options: { emitShareNotification: boolean; neverDowngrade?: boolean },
+  ): Promise<ShareResult> {
     try {
       const md = this.metadata();
-      const existing = await this.findExistingPermission(args.ListID, args.Target);
+      const existing = await this.findExistingPermission(args.ListID, args.Target, actingUser);
 
       const perm =
         existing ??
-        (await md.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', this.contextUser));
+        (await md.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', actingUser));
       if (!existing) {
         perm.NewRecord();
         perm.ResourceTypeID = await this.getListResourceTypeId();
@@ -110,9 +134,17 @@ export class ListSharing {
         perm.Type = args.Target.kind === 'user' ? 'User' : 'Role';
         if (args.Target.kind === 'user') perm.UserID = args.Target.userId;
         else perm.RoleID = args.Target.roleId;
-        perm.SharedByUserID = this.contextUser.ID;
+        perm.SharedByUserID = actingUser.ID;
       }
-      perm.PermissionLevel = args.PermissionLevel;
+      const existingRank = existing?.Status === 'Approved' && existing.PermissionLevel
+        ? (ListSharing.PERMISSION_LEVEL_RANK[existing.PermissionLevel] ?? 0)
+        : 0;
+      const requestedRank = ListSharing.PERMISSION_LEVEL_RANK[args.PermissionLevel] ?? 0;
+      const effectiveLevel: SharePermissionLevel =
+        options.neverDowngrade && existingRank > requestedRank
+          ? (existing!.PermissionLevel as SharePermissionLevel)
+          : args.PermissionLevel;
+      perm.PermissionLevel = effectiveLevel;
       perm.Status = 'Approved';
 
       const ok = await perm.Save();
@@ -123,7 +155,7 @@ export class ListSharing {
       await this.emitAuditLog({
         Type: LIST_AUDIT_LOG_TYPE_NAMES.Shared,
         ListID: args.ListID,
-        Description: `${this.contextUser.Name ?? this.contextUser.Email} shared list with ${args.Target.kind} ${this.targetId(args.Target)} as ${args.PermissionLevel}`,
+        Description: `${actingUser.Name ?? actingUser.Email ?? actingUser.ID} shared list with ${args.Target.kind} ${this.targetId(args.Target)} as ${args.PermissionLevel}`,
         Details: { TargetKind: args.Target.kind, TargetID: this.targetId(args.Target), Level: args.PermissionLevel },
       });
 
@@ -135,8 +167,9 @@ export class ListSharing {
       // Guard against duplicate dispatch when `MJResourcePermissionEntityExtended.Save()`
       // already fired the notification during `perm.Save()`.
       if (
+        options.emitShareNotification &&
         args.Target.kind === 'user' &&
-        !UUIDsEqual(args.Target.userId, this.contextUser.ID) &&
+        !UUIDsEqual(args.Target.userId, actingUser.ID) &&
         !ConsumeEntityShareNotificationDispatched(perm)
       ) {
         await this.dispatchShareNotification(args.ListID, args.Target.userId, args.PermissionLevel, perm.ID);
@@ -291,11 +324,16 @@ export class ListSharing {
         };
       }
 
-      const share = await this.Share({
-        ListID: inv.ListID,
-        Target: { kind: 'user', userId: this.contextUser.ID },
-        PermissionLevel: inv.Role === 'Editor' ? 'Edit' : 'View',
-      });
+      const grantorUser = await this.resolveInvitationGrantor(inv.CreatedByUserID);
+      const share = await this.shareAs(
+        {
+          ListID: inv.ListID,
+          Target: { kind: 'user', userId: this.contextUser.ID },
+          PermissionLevel: inv.Role === 'Editor' ? 'Edit' : 'View',
+        },
+        grantorUser,
+        { emitShareNotification: false, neverDowngrade: true },
+      );
       if (!share.Success) {
         return { Success: false, ResultCode: share.ResultCode, Message: share.Message };
       }
@@ -390,7 +428,7 @@ export class ListSharing {
       const list = await md.GetEntityObject<MJListEntity>('MJ: Lists', this.contextUser);
       const loaded = await list.Load(listId);
       if (!loaded) return null;
-      if (list.UserID === this.contextUser.ID) return 'Owner';
+      if (UUIDsEqual(list.UserID, this.contextUser.ID)) return 'Owner';
 
       const resourceTypeId = await this.getListResourceTypeId();
       const rv = this.runView();
@@ -432,15 +470,15 @@ export class ListSharing {
       Fields: ['ID', 'Name'],
       ResultType: 'simple',
     }, this.contextUser);
-    const nameById = new Map<string, string>();
+    const nameById = new UUIDMap<string>();
     if (listLookup.Success && listLookup.Results) {
       for (const row of listLookup.Results) {
-        nameById.set(String(row.ID), String(row.Name));
+        nameById.Set(String(row.ID), String(row.Name));
       }
     }
     return result.Results.map((p) => ({
       ListID: p.ResourceRecordID,
-      ListName: nameById.get(p.ResourceRecordID) ?? '(unknown list)',
+      ListName: nameById.Get(p.ResourceRecordID) ?? '(unknown list)',
       PermissionLevel: (p.PermissionLevel ?? 'View') as SharePermissionLevel,
       SharedByUserID: p.SharedByUserID,
       SharedAt: p.__mj_CreatedAt,
@@ -454,6 +492,7 @@ export class ListSharing {
   private async findExistingPermission(
     listId: string,
     target: ShareTarget,
+    contextUser: UserInfo = this.contextUser,
   ): Promise<MJResourcePermissionEntity | null> {
     const rv = this.runView();
     const targetClause =
@@ -465,9 +504,78 @@ export class ListSharing {
       EntityName: 'MJ: Resource Permissions',
       ExtraFilter: `ResourceTypeID='${resourceTypeId}' AND ResourceRecordID='${this.escape(listId)}' AND ${targetClause}`,
       ResultType: 'entity_object',
-    }, this.contextUser);
+    }, contextUser);
     if (!result.Success || !result.Results || result.Results.length === 0) return null;
     return result.Results[0];
+  }
+
+  /**
+   * Resolves the acting user context used to grant or upgrade a list permission
+   * after an invitation is validated. Loads the inviter with their roles when
+   * available, falling back to the system user or caller context.
+   */
+  private async resolveInvitationGrantor(inviterUserId: string | null | undefined): Promise<UserInfo> {
+    const systemUser = await this.getSystemUser();
+    if (!inviterUserId) {
+      return systemUser ?? this.contextUser;
+    }
+    if (UUIDsEqual(inviterUserId, this.contextUser.ID)) {
+      return this.contextUser;
+    }
+
+    const lookupUser = systemUser ?? this.contextUser;
+    try {
+      const rv = this.runView();
+      const escapedId = this.escape(inviterUserId);
+      const [userResult, rolesResult] = await Promise.all([
+        rv.RunView<Record<string, unknown>>(
+          {
+            EntityName: 'MJ: Users',
+            ExtraFilter: `ID='${escapedId}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          lookupUser,
+        ),
+        rv.RunView<Record<string, unknown>>(
+          {
+            EntityName: 'MJ: User Roles',
+            ExtraFilter: `UserID='${escapedId}'`,
+            ResultType: 'simple',
+          },
+          lookupUser,
+        ),
+      ]);
+
+      const userRow =
+        userResult.Success && userResult.Results && userResult.Results.length > 0
+          ? userResult.Results[0]
+          : null;
+      if (userRow) {
+        const roleRows = rolesResult.Success && rolesResult.Results ? rolesResult.Results : [];
+        const userRoles = roleRows.map((row) => new UserRoleInfo(row));
+        const provider = this.provider ?? Metadata.Provider;
+        return new UserInfo(provider, { ...userRow, UserRoles: userRoles });
+      }
+    } catch (e) {
+      LogError(
+        `ListSharing.resolveInvitationGrantor failed for user ${inviterUserId}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+
+    return systemUser ?? this.contextUser;
+  }
+
+  private async getSystemUser(): Promise<UserInfo | null> {
+    try {
+      const provider = this.provider ?? Metadata.Provider;
+      if (!provider || !WellKnownUserSource?.Instance) {
+        return null;
+      }
+      return await WellKnownUserSource.Instance.GetSystemUser(provider);
+    } catch {
+      return null;
+    }
   }
 
   private toShareSummary(p: MJResourcePermissionEntity): ListShareSummary {

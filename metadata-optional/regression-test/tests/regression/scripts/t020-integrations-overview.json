@@ -1,0 +1,23 @@
+{
+  "TestId": "7E856969-FF8F-4A46-B32C-031EADD6ED30",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "4c247f3e",
+  "RecordedAt": "2026-12-09T17:03:17.001Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/integrations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

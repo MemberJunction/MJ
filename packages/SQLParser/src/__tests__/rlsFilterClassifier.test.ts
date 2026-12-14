@@ -1764,4 +1764,50 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
         expect(viewSqlPG).toContain('"vwFieldSuggestions"."LinkedRecordUUID"');
         expect(viewSqlPG).toContain('"UserID" = $1');
     });
+
+    it('Pillar 4: orders RequiredIndexes columns by selectivity instead of alphabetically (projected join keys and FK/UUIDs before flags)', () => {
+        const promptRunEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: AI Prompt Runs',
+            SchemaName: '__mj',
+            BaseTable: 'AIPromptRun',
+            BaseView: 'vwAIPromptRuns',
+            BaseTableColumns: ['ID', 'UserID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', userid: 'uuid' },
+        };
+        const agentRunStepEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: AI Agent Run Steps',
+            SchemaName: '__mj',
+            BaseTable: 'AIAgentRunStep',
+            BaseView: 'vwAIAgentRunSteps',
+            BaseTableColumns: ['ID', 'AgentRunID', 'StepType', 'TargetLogID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', agentrunid: 'uuid', steptype: 'text', targetlogid: 'uuid' },
+        };
+        const agentRunEntity: RLSFilterEntitySchema = {
+            EntityName: 'MJ: AI Agent Runs',
+            SchemaName: '__mj',
+            BaseTable: 'AIAgentRun',
+            BaseView: 'vwAIAgentRuns',
+            BaseTableColumns: ['ID', 'UserID'],
+            ViewOnlyColumns: [],
+            ColumnTypes: { id: 'uuid', userid: 'uuid' },
+        };
+        const cat = { Entities: [promptRunEntity, agentRunStepEntity, agentRunEntity] };
+        const analysis = ClassifyRowLevelSecurityFilter({
+            FilterText:
+                `[ID] IN (SELECT [ars].[TargetLogID] FROM [__mj].[AIAgentRunStep] AS [ars] ` +
+                `INNER JOIN [__mj].[AIAgentRun] AS [ar] ON [ar].[ID] = [ars].[AgentRunID] ` +
+                `WHERE [ars].[StepType] = N'Prompt' AND [ars].[TargetLogID] IS NOT NULL AND [ar].[UserID] = '{{UserID}}')`,
+            Entity: promptRunEntity,
+            Catalog: cat,
+        });
+        expect(analysis.Platforms.sqlserver.Layer).toBe('Native');
+        const stepIdx = analysis.Platforms.sqlserver.RequiredIndexes.find(
+            (i) => i.TableName.toLowerCase() === 'aiagentrunstep'
+        );
+        expect(stepIdx).toBeDefined();
+        // TargetLogID (projected IN semi-join key) MUST lead StepType and AgentRunID — never alphabetical AgentRunID first!
+        expect(stepIdx!.Columns[0]).toBe('TargetLogID');
+    });
 });

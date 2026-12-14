@@ -12,6 +12,7 @@ import {
     MJConversationDetailEntity,
     MJConversationEntity,
     MJConversationTypeEntity,
+    MJEnvironmentEntityExtended,
     MJFieldSuggestionEntity,
 } from '../index';
 
@@ -343,5 +344,128 @@ describe('ConversationEngine — ConversationType, CommentType & FieldSuggestion
             )
         ).rejects.toThrow(/AnchorType violates CommentType AllowedAnchorTypes/);
         expect(mockComment.Save).toHaveBeenCalledOnce();
+    });
+
+    it('falls back to MJEnvironmentEntityExtended.DefaultEnvironmentID in CreateAnchoredConversation when _lastEnvironmentId is null or environmentId is blank', async () => {
+        const previousLastEnvId = (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId;
+        (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId = null;
+
+        try {
+            const mockConversation = {
+                ID: '11112222-3333-4444-8555-666677778899',
+                EnvironmentID: null as unknown as string,
+                ISAChild: null,
+                LatestResult: null,
+                NewRecord: vi.fn(),
+                Save: vi.fn(async () => true),
+            } as Partial<MJConversationEntity> as MJConversationEntity;
+
+            const mockProvider: Partial<IMetadataProvider> = {
+                GetEntityObject: (async <T>(entityName: string): Promise<T> => {
+                    if (entityName === 'MJ: Conversations') return mockConversation as T;
+                    throw new Error(`Unexpected entity ${entityName}`);
+                }) as IMetadataProvider['GetEntityObject'],
+            };
+
+            await engine.CreateAnchoredConversation(
+                {
+                    linkedEntityId: '12345678-1234-4234-8234-123456789012',
+                    linkedRecordId: 'ABCDEF12-1234-4234-8234-123456789012',
+                    anchorType: 'Field',
+                    anchorKey: 'Status',
+                    provider: mockProvider as IMetadataProvider,
+                },
+                contextUser
+            );
+
+            expect(mockConversation.EnvironmentID).toBe(MJEnvironmentEntityExtended.DefaultEnvironmentID);
+            expect(mockConversation.EnvironmentID).not.toBe('');
+
+            // Blank whitespace environmentId also resolves cleanly to the default UUID
+            mockConversation.EnvironmentID = null as unknown as string;
+            await engine.CreateAnchoredConversation(
+                {
+                    linkedEntityId: '12345678-1234-4234-8234-123456789012',
+                    linkedRecordId: 'ABCDEF12-1234-4234-8234-123456789012',
+                    anchorType: 'Field',
+                    anchorKey: 'Priority',
+                    environmentId: '   ',
+                    provider: mockProvider as IMetadataProvider,
+                },
+                contextUser
+            );
+
+            expect(mockConversation.EnvironmentID).toBe(MJEnvironmentEntityExtended.DefaultEnvironmentID);
+
+            // Explicit environmentId overrides _lastEnvironmentId and default
+            const customEnvId = '33333333-3333-4333-8333-333333333333';
+            (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId =
+                '44444444-4444-4444-8444-444444444444';
+            await engine.CreateAnchoredConversation(
+                {
+                    linkedEntityId: '12345678-1234-4234-8234-123456789012',
+                    linkedRecordId: 'ABCDEF12-1234-4234-8234-123456789012',
+                    anchorType: 'Field',
+                    anchorKey: 'Status',
+                    environmentId: customEnvId,
+                    provider: mockProvider as IMetadataProvider,
+                },
+                contextUser
+            );
+            expect(mockConversation.EnvironmentID).toBe(customEnvId);
+
+            // Omitted environmentId uses _lastEnvironmentId when populated
+            await engine.CreateAnchoredConversation(
+                {
+                    linkedEntityId: '12345678-1234-4234-8234-123456789012',
+                    linkedRecordId: 'ABCDEF12-1234-4234-8234-123456789012',
+                    anchorType: 'Field',
+                    anchorKey: 'Status',
+                    provider: mockProvider as IMetadataProvider,
+                },
+                contextUser
+            );
+            expect(mockConversation.EnvironmentID).toBe('44444444-4444-4444-8444-444444444444');
+        } finally {
+            (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId = previousLastEnvId;
+        }
+    });
+
+    it('falls back to MJEnvironmentEntityExtended.DefaultEnvironmentID in CreateFieldSuggestion when _lastEnvironmentId is null or environmentId is blank', async () => {
+        const previousLastEnvId = (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId;
+        (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId = null;
+
+        try {
+            const mockSuggestion = {
+                ID: '77777777-7777-4777-8777-777777777788',
+                EnvironmentID: null as unknown as string,
+                NewRecord: vi.fn(),
+                Save: vi.fn(async () => true),
+                LatestResult: null,
+            } as Partial<MJFieldSuggestionEntity> as MJFieldSuggestionEntity;
+
+            const mockProvider: Partial<IMetadataProvider> = {
+                GetEntityObject: (async <T>(entityName: string): Promise<T> => {
+                    if (entityName === 'MJ: Field Suggestions') return mockSuggestion as T;
+                    throw new Error(`Unexpected entity ${entityName}`);
+                }) as IMetadataProvider['GetEntityObject'],
+            };
+
+            await engine.CreateFieldSuggestion(
+                {
+                    linkedEntityId: '12345678-1234-4234-8234-123456789012',
+                    linkedRecordId: 'ABCDEF12-1234-4234-8234-123456789012',
+                    fieldName: 'Status',
+                    suggestedValue: 'Active',
+                    provider: mockProvider as IMetadataProvider,
+                },
+                contextUser
+            );
+
+            expect(mockSuggestion.EnvironmentID).toBe(MJEnvironmentEntityExtended.DefaultEnvironmentID);
+            expect(mockSuggestion.EnvironmentID).not.toBe('');
+        } finally {
+            (engine as unknown as { _lastEnvironmentId: string | null })._lastEnvironmentId = previousLastEnvId;
+        }
     });
 });

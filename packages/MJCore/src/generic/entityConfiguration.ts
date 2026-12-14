@@ -168,14 +168,38 @@ export function ParseEntityConfiguration(raw: string | IEntityConfiguration | nu
 
 /**
  * Resolves the effective {@link EntitySaveReturnMode} from an entity configuration bag or JSON string.
- * Any value other than `'datestamps_only'` (including `null`, `undefined`, or unrecognized strings)
- * resolves to `'full'`.
+ * Any value other than `'datestamps_only'` or `'datestamps_only_on_update'` (including `null`,
+ * `undefined`, or unrecognized strings) resolves to `'full'`.
  */
 export function ResolveEntitySaveReturnMode(
     raw: string | IEntityConfiguration | null | undefined,
 ): EntitySaveReturnMode {
     const parsed = ParseEntityConfiguration(raw);
-    return parsed?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+    if (parsed?.SaveReturnMode === 'datestamps_only') {
+        return 'datestamps_only';
+    }
+    if (parsed?.SaveReturnMode === 'datestamps_only_on_update') {
+        return 'datestamps_only_on_update';
+    }
+    return 'full';
+}
+
+/**
+ * Returns `true` when the given {@link EntitySaveReturnMode} should return only PK + datestamps
+ * (skipping the `BaseView` re-read) for the specified write verb (`isCreate`: `true` for Create,
+ * `false` for Update).
+ */
+export function IsDatestampsOnlyReturnMode(
+    mode: EntitySaveReturnMode | undefined,
+    isCreate: boolean,
+): boolean {
+    if (mode === 'datestamps_only') {
+        return true;
+    }
+    if (mode === 'datestamps_only_on_update') {
+        return !isCreate;
+    }
+    return false;
 }
 
 /**

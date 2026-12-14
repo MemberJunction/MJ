@@ -203,22 +203,17 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                                 </div>
                                 <div class="dashboard-copilot-body">
                                     @if (ChatAgentId && ProviderToUse.CurrentUser) {
-                                        <mj-conversation-chat-area
+                                        <mj-lazy-dashboard-copilot-chat
                                             [Provider]="Provider" [EnvironmentId]="ChatEnvironmentId" [CurrentUser]="ProviderToUse.CurrentUser"
                                             [Conversation]="ChatConversation" [ConversationId]="ChatConversationId" [IsNewConversation]="ChatIsNewConversation"
                                             [PendingMessage]="ChatPendingMessage" [PendingAttachments]="ChatPendingAttachments"
-                                            [SuppressNewConversationEmptyState]="true" [AllowMentions]="false" [OverlayMode]="false"
-                                            [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
-                                            [ShowAgentPicker]="false" [ShowAgentModePicker]="false"
-                                            [DefaultAgentId]="ChatAgentId" [AllowedAgentIDs]="[ChatAgentId]"
-                                            ApplicationScope="Application" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
-                                            EmptyStateGreeting="What should this dashboard show?"
+                                            [AgentId]="ChatAgentId" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
                                             (ConversationCreated)="OnChatConversationCreated($event)"
                                             (RealtimeConversationReady)="OnChatRealtimeConversationReady($event)"
                                             (PendingMessageConsumed)="OnChatPendingMessageConsumed()"
-                                            (navigationRequest)="OnChatNavigationRequest($event)"
+                                            (NavigationRequest)="OnChatNavigationRequest($event)"
                                             (OpenEntityRecord)="OnChatOpenEntityRecord($event)">
-                                        </mj-conversation-chat-area>
+                                        </mj-lazy-dashboard-copilot-chat>
                                     } @else if (ChatAgentError) {
                                         <div class="dashboard-copilot-empty" role="status">{{ ChatAgentError }}</div>
                                     } @else {

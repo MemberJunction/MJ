@@ -497,11 +497,13 @@ async function readReadableKeysForPrincipal(
     const checks: Array<{ Entity: EntityInfo; Params: RunViewParams }> = [];
 
     for (const bucket of buckets) {
-        const rlsClause =
-            typeof bucket.Entity.GetEffectiveRowFilterWhereClause === 'function'
-                ? bucket.Entity.GetEffectiveRowFilterWhereClause(principal, EntityPermissionType.Read, '') || undefined
-                : undefined;
-        const params = buildReadableKeysParams(bucket.Entity, bucket.Items, rlsClause);
+        // Do NOT splice raw `GetEffectiveRowFilterWhereClause(...)` into `ExtraFilter` here:
+        // `rv.RunViews(..., principal)` runs as `principal` and already enforces the caller's
+        // full Read RLS clause with view-qualifier rewriting (`[BaseTable].` -> `[BaseView].`),
+        // parameter binding, MSTVF rewriting, and native RLS bypass. Duplicating the raw clause
+        // in `ExtraFilter` leaves base-table qualifiers like `[Artifact].[DelegateRecordUUID]`
+        // unbound against `vwArtifacts` on both SQL Server and PostgreSQL.
+        const params = buildReadableKeysParams(bucket.Entity, bucket.Items);
         if (params) {
             checks.push({ Entity: bucket.Entity, Params: params });
         }
@@ -545,7 +547,6 @@ async function readReadableKeysForPrincipal(
 function buildReadableKeysParams(
     entity: EntityInfo,
     items: readonly NormalizedNodeItem[],
-    rlsClause: string | undefined,
 ): RunViewParams | null {
     const pkFields = entity.PrimaryKeys;
     if (!pkFields || pkFields.length === 0) {
@@ -582,11 +583,10 @@ function buildReadableKeysParams(
         pkFilter = tuples.length === 1 ? tuples[0] : `(${tuples.join(' OR ')})`;
     }
 
-    const extraFilter = rlsClause ? `(${pkFilter}) AND (${rlsClause})` : pkFilter;
     const params: RunViewParamsWithBaseRowFlag = {
         EntityName: entity.Name,
         Fields: pkFields.map((pk) => pk.Name),
-        ExtraFilter: extraFilter,
+        ExtraFilter: pkFilter,
         ResultType: 'simple',
         MaxRows: validKeys.length,
         SkipTotalRowCount: true,

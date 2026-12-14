@@ -525,7 +525,7 @@
                                 @if (item.CanReconnect) {
                                     <button
                                         mjButton
-                                        variant="flat"
+                                        [variant]="item.IsActive ? 'flat' : 'primary'"
                                         size="sm"
                                         type="button"
                                         [disabled]="BusyKeys.has('connect:' + (item.Type?.Code || ''))"

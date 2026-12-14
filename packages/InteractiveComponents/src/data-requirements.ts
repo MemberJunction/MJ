@@ -188,6 +188,185 @@ export function IsOperationAllowed(
     return allowed.some((entry) => entry.operationKey === operationKey);
 }
 
+/**
+ * Declares a saved `MJ: User Views` resource that a sandboxed component is permitted
+ * to resolve or execute via `utilities.views`.
+ *
+ * Security model: default-deny. Omitting `ComponentDataRequirements.views` resolves
+ * to `[]` (zero permitted saved views). Wildcards (`*`, `?`) and blank identifiers are rejected.
+ */
+export interface ComponentViewDataRequirement {
+    /** Exact `MJ: User Views.ID` allowed (no wildcards). */
+    viewId?: string;
+
+    /** Exact `MJ: User Views.Name` allowed (no wildcards). */
+    viewName?: string;
+
+    /** Exact entity name scoping `viewName` or permitting declared saved views on that entity. */
+    entityName?: string;
+
+    /** Human-readable rationale for why the component accesses this saved view. */
+    description?: string;
+
+    /** Whether view execution (`utilities.views.ExecuteView`) is permitted (defaults to `true`). */
+    allowExecute?: boolean;
+}
+
+/**
+ * Runtime type guard rejecting blank strings, untrimmed strings, and wildcards in view allowlist identifiers.
+ */
+export function IsValidViewIdentifier(value: RuntimeValue): value is string {
+    if (!IsNonEmptyString(value)) {
+        return false;
+    }
+    if (value !== value.trim()) {
+        return false;
+    }
+    if (value.includes('*') || value.includes('?')) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Runtime type guard for {@link ComponentViewDataRequirement}.
+ * Requires at least one valid `viewId`, `viewName`, or `entityName` without wildcards.
+ */
+export function IsComponentViewDataRequirement(value: RuntimeValue): value is ComponentViewDataRequirement {
+    if (!IsPlainObject(value)) {
+        return false;
+    }
+    const viewId = Reflect.get(value, 'viewId');
+    const viewName = Reflect.get(value, 'viewName');
+    const entityName = Reflect.get(value, 'entityName');
+    const description = Reflect.get(value, 'description');
+    const allowExecute = Reflect.get(value, 'allowExecute');
+
+    if (viewId !== undefined && !IsValidViewIdentifier(viewId)) {
+        return false;
+    }
+    if (viewName !== undefined && !IsValidViewIdentifier(viewName)) {
+        return false;
+    }
+    if (entityName !== undefined && !IsValidViewIdentifier(entityName)) {
+        return false;
+    }
+    if (description !== undefined && typeof description !== 'string') {
+        return false;
+    }
+    if (allowExecute !== undefined && typeof allowExecute !== 'boolean') {
+        return false;
+    }
+    return viewId !== undefined || viewName !== undefined || entityName !== undefined;
+}
+
+/**
+ * Validates an entire `views` allowlist array, rejecting malformed entries or wildcards.
+ */
+export function ValidateViewAllowlist(
+    views: RuntimeValue
+): { valid: boolean; errors: string[]; allowlist: ComponentViewDataRequirement[] } {
+    if (views === undefined || views === null) {
+        return { valid: true, errors: [], allowlist: [] };
+    }
+    if (!Array.isArray(views)) {
+        return {
+            valid: false,
+            errors: ['ComponentDataRequirements.views must be an array when provided.'],
+            allowlist: [],
+        };
+    }
+
+    const errors: string[] = [];
+    const allowlist: ComponentViewDataRequirement[] = [];
+    const seenKeys = new Set<string>();
+
+    for (let i = 0; i < views.length; i++) {
+        const entry: RuntimeValue = views[i];
+        if (!IsComponentViewDataRequirement(entry)) {
+            errors.push(`views[${i}] is invalid: requires non-empty viewId, viewName, or entityName without wildcards.`);
+            continue;
+        }
+        const dedupeKey = `${entry.viewId?.toLowerCase() ?? ''}|${entry.entityName?.toLowerCase() ?? ''}|${entry.viewName?.toLowerCase() ?? ''}`;
+        if (seenKeys.has(dedupeKey)) {
+            errors.push(`views[${i}] duplicates an earlier view allowlist entry.`);
+            continue;
+        }
+        seenKeys.add(dedupeKey);
+        allowlist.push(entry);
+    }
+
+    return {
+        valid: errors.length === 0,
+        errors,
+        allowlist,
+    };
+}
+
+/**
+ * Resolves the normalized `views` allowlist. Default-deny: omitted or null `views` resolves to `[]`.
+ */
+export function ResolveAllowedViews(
+    requirements: Pick<ComponentDataRequirements, 'views'> | null | undefined
+): readonly ComponentViewDataRequirement[] {
+    if (!requirements || !Array.isArray(requirements.views)) {
+        return [];
+    }
+    const { allowlist } = ValidateViewAllowlist(requirements.views);
+    return allowlist;
+}
+
+/**
+ * Evaluates whether a target User View selector is permitted by `requirements.views` (strict default-deny).
+ */
+export function IsViewAllowed(
+    requirements: Pick<ComponentDataRequirements, 'views'> | null | undefined,
+    target: { viewId?: string; viewName?: string; entityName?: string; requireExecute?: boolean }
+): boolean {
+    if (target.viewId !== undefined && !IsValidViewIdentifier(target.viewId)) {
+        return false;
+    }
+    if (target.viewName !== undefined && !IsValidViewIdentifier(target.viewName)) {
+        return false;
+    }
+    if (target.entityName !== undefined && !IsValidViewIdentifier(target.entityName)) {
+        return false;
+    }
+    if (target.viewId === undefined && target.viewName === undefined && target.entityName === undefined) {
+        return false;
+    }
+
+    const allowed = ResolveAllowedViews(requirements);
+    if (allowed.length === 0) {
+        return false;
+    }
+
+    const normId = target.viewId?.trim().toLowerCase();
+    const normName = target.viewName?.trim().toLowerCase();
+    const normEntity = target.entityName?.trim().toLowerCase();
+
+    return allowed.some((entry) => {
+        if (target.requireExecute && entry.allowExecute === false) {
+            return false;
+        }
+        if (entry.entityName) {
+            if (normEntity && entry.entityName.trim().toLowerCase() !== normEntity) {
+                return false;
+            }
+            if (!entry.viewId && !entry.viewName) {
+                return normEntity === entry.entityName.trim().toLowerCase();
+            }
+        }
+        if (entry.viewId && normId) {
+            return entry.viewId.trim().toLowerCase() === normId;
+        }
+        if (entry.viewName && normName) {
+            return entry.viewName.trim().toLowerCase() === normName;
+        }
+        return false;
+    });
+}
+
 export interface ComponentDataRequirements {
     /**
      * How the component gets its data
@@ -212,6 +391,12 @@ export interface ComponentDataRequirements {
      * to invoke via `utilities.ops` (P11). Defaults to `[]` (default-deny) when omitted.
      */
     operations?: ComponentOperationDataRequirement[];
+
+    /**
+     * Optional allowlist of saved `MJ: User Views` this component is permitted
+     * to inspect or execute via `utilities.views`. Defaults to `[]` (default-deny) when omitted.
+     */
+    views?: ComponentViewDataRequirement[];
 
     /**
      * Description of data access patterns

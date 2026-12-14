@@ -13,20 +13,24 @@ MJ Explorer is a single-page web app. The **top bar** is always visible. Left to
 - **Home** — landing dashboard.
 - **Data Explorer** — `Data` (browse & search entity records), `Queries` (run saved queries), `Dashboards`.
 - **AI** — `Overview`, `Agents`, `Prompts`, `Models`, `Analytics`, `Configuration`.
+- **My Agents** (Chief of Staff) — `Overview`, `Agents`, `Agent Channels`.
+- **Chat** — Conversations workspace, `Collections`, `Tasks`.
+- **Knowledge Hub** — `Classify`, `Tags`, `Visualize`, `Duplicates`, `Feature Pipelines`, `Analytics`, `Vectors`, `Configuration`.
 - **Admin** — `Identity & Access` (users & roles), `Data & Schema` (includes the **ERD diagram viewer**), `Monitoring`, `Developer Tools`.
 - **Integrations** — `Overview`, `Integrations`, `Activity`, `Schedules`.
 - **Communication** — `Templates`, `Monitor`, `Logs`, `Providers`, `Runs`.
 - **Lists** — `Lists`, `Operations`, `Categories`.
+- **Open Apps** installed on this stack: **MoreCheese** and the BizApps apps it uses (**Committees**, **Orders**, **Accounting**, **Forms**, **Issues**, **Tasks**, **Common**, and others). They make the application switcher list longer.
 
 ### The Data Explorer entity tree (how entities are organized)
 
-In Data Explorer → **Data**, there are ~400+ entities. The demo business data lives in the **`AssociationDemo`** application group (58 entities): **Members**, **Events**, **Courses**, **Products**, **Invoices**, **Certifications**, **Forum Threads**, **Resources**, **Legislative Issues**, etc.
+In Data Explorer → **Data**, there are ~400+ entities. Core MemberJunction entities live under the **`MJ:`** prefix (always present on any clean MJ Core database without demo data): **`MJ: Companies`**, **`MJ: Employees`**, **`MJ: Skills`**, **`MJ: AI Prompts`**, **`MJ: Entities`**, **`MJ: Actions`**, **`MJ: AI Agents`**, **`MJ: Graphs`**, **`MJ: Users`**, **`MJ: Lists`**, **`MJ: List Categories`**, etc. When Open Apps are installed (**MoreCheese** and the BizApps apps it uses: **Committees**, **Orders**, **Accounting**, **Forms**, **Issues**, **Tasks**, **Common**), additional business entities appear (**People** `MJ_BizApps_Common: People`, **Member Profiles**, **Course Enrollments**, **Certifications**, **Competition Entries**, **Meetings**, **Committees**, **Memberships**, and **Products** `MJ_BizApps_Orders: Products`).
 
-**The reliable way to open an entity: use the `Search record types…` box in the LEFT sidebar.** Type the entity name (e.g. `Members`) into that sidebar search box, then **click the matching entity node** in the filtered tree. This opens the entity's grid directly. **Do NOT rely on clicking a group's expand-chevron/folder to reveal its children — that interaction is finicky and often does not respond.** Using the sidebar `Search record types…` box avoids it entirely.
+**The reliable way to open an entity: use the `Search record types…` box in the LEFT sidebar.** Type the entity name (e.g. `Employees`, `AI Prompts`, or `People`) into that sidebar search box, then **click the matching entity node** in the filtered tree. This opens the entity's grid directly. **Do NOT rely on clicking a group's expand-chevron/folder to reveal its children — that interaction is finicky and often does not respond.** Using the sidebar `Search record types…` box avoids it entirely.
 
-Many entity names are similar — e.g. **`Members`** (individual member people, ~2000 rows) is distinct from `Board Members`, `Campaign Members`, `Member Follows`, `Memberships`, `Membership Types`, `Chapter Memberships`, and `Committee Memberships`. The sidebar search matches substrings, so typing "Members" lists all of those — **click the entry named exactly `Members`** (the bare name with no extra words; it IS in the filtered list — scroll the results if you don't see it immediately).
+Many entity names are similar — e.g. **`MJ: AI Prompts`** vs `MJ: AI Prompt Runs` / `MJ: AI Prompt Models`, **`MJ: Entities`** vs `MJ: Entity Fields` / `MJ: Entity Permissions`, **`Products`** vs `Product Categories` / `Product Prices`, and **`People`** vs `Person Job Functions` / `Member Profiles`. The sidebar search matches substrings, so **click the exact entity name you want** (scroll the results if needed).
 
-**Reliable fallback if the sidebar search is not surfacing the exact entity** (e.g. you keep landing on `Board Members`/`Memberships` instead of `Members`): navigate directly to the entity's grid by URL — `http://localhost:4200/app/data-explorer/Data?entity=<EntityName>` (e.g. `…?entity=Members`, `…?entity=Events`, `…?entity=Products`). This opens that entity's grid deterministically. Use this only when the search box is giving you trouble — for normal cases the sidebar `Search record types…` box is fine.
+**Reliable fallback if the sidebar search is not surfacing the exact entity:** navigate directly to the entity's grid by URL — `/app/data-explorer/Data?entity=<EntityName>` with the FULL entity name, spaces as `%20` (e.g. `…?entity=MJ:%20Employees`, `…?entity=MJ:%20AI%20Prompts`, `…?entity=MJ_BizApps_Common:%20People`, `…?entity=Committees:%20Meetings`). This opens that entity's grid deterministically. Use this only when the search box is giving you trouble — for normal cases the sidebar `Search record types…` box is fine.
 
 The grid that opens supports a **search box** (matches individual columns — search a single field value like a last name, not a full name), **sortable column headers** (click to sort), and **pagination at the bottom** for large entities. Related records appear as **expandable sections/panels lower on a record's form** (scroll down the form; a "Manage Sections" control may toggle which are shown).
 
@@ -63,7 +67,7 @@ To the right of those are section controls: **Expand all / Collapse all sections
 
 Opening a record, query, or dashboard opens it as a **tab across the top of the workspace**. Click a tab to switch to its content.
 
-**Opening MULTIPLE records as separate tabs:** a NORMAL click on "Open Full Record" REUSES the current record tab (the content swaps to the new record — you do NOT get a second tab). To open a record in a **NEW** tab, **Shift+Click the "Open Full Record" button** (hold Shift while clicking). Each Shift+Click adds a new tab in the top bar. After opening two records this way you will see two record tabs (e.g. `Members: AAAA…` and `Members: BBBB…`) plus `Home`. Click a tab to switch; click its × to close it. If a Shift+Click seems to have only swapped the content, the tab count did not increase — try the Shift+Click again deliberately (hold Shift down, then click).
+**Opening MULTIPLE records as separate tabs:** a NORMAL click on "Open Full Record" REUSES the current record tab (the content swaps to the new record — you do NOT get a second tab). To open a record in a **NEW** tab, **Shift+Click the "Open Full Record" button** (hold Shift while clicking). Each Shift+Click adds a new tab in the top bar. After opening two records this way you will see two record tabs (e.g. `People: AAAA…` and `People: BBBB…`) plus `Home`. Click a tab to switch; click its × to close it. If a Shift+Click seems to have only swapped the content, the tab count did not increase — try the Shift+Click again deliberately (hold Shift down, then click).
 
 ### Running a saved query (Data Explorer → Queries)
 

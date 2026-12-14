@@ -53,6 +53,10 @@
     },
     "primaryKey": {
       "ID": "536D8090-818E-4364-AFDF-7911CACEDBBA"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.709Z",
+      "checksum": "0154d039fa264ffdeafb42cf7a764463e2cb2130304f1692061a8da47bd48ed1"
     }
   },
   {
@@ -64,6 +68,10 @@
     },
     "primaryKey": {
       "ID": "D9F76311-8354-493B-B1ED-EB8033E1D74D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.718Z",
+      "checksum": "1892e78357e8ee2ec5ca837a10e5c29216bf381449cd1142ff4ac37bc149c8a1"
     }
   }
 ]

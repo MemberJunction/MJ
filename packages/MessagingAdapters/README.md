@@ -170,6 +170,9 @@ LoadMessagingAdapters();
 |---------|------|---------|-------------|
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
+| `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this app may route to (intersected with per-user RBAC) |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` | Sliding inactivity timeout (ms) for rolling thread-map entries (2h default; `0` disables). Mapped users route to their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used |
 | `BotToken` | `string` | — | Slack Bot User OAuth Token (`xoxb-...`). Read once, to save the Slack All agents app on the first start (Slack only) |
 | `SigningSecret` | `string` | — | Slack signing secret. Read once, with `BotToken` (Slack only) |
 | `AppToken` | `string` | — | Slack app-level token for Socket Mode (`xapp-...`). Read once, with `BotToken`, when `ConnectionMode` is `'socket'` (Slack only) |
@@ -182,8 +185,9 @@ LoadMessagingAdapters();
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot App ID. Read once, to save the Teams All agents app on the first start (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot client secret. Read once, to save the Teams All agents app on the first start (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure tenant ID of a single-tenant All agents app. Read once, with the two settings above (Teams only) |
-| `MicrosoftAppType` | `string` | auto | `'SingleTenant'` or `'MultiTenant'` of the All agents app. Read once, with the settings above (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Entra ID (Azure AD) Tenant ID — required for Teams tenant verification on all app types (or set `AllowedTenantIDs`) |
+| `AllowedTenantIDs` | `string[]` | — | Additional trusted Entra tenant IDs for multi-tenant Teams deployments (Teams only) |
+| `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` (Teams only) |
 | `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ## Exported Utilities
@@ -258,7 +262,7 @@ Test suites cover every module:
 
 ## Known Limitations
 
-- **Teams thread history**: Requires Microsoft Graph API with `ChannelMessage.Read.All` permission, not yet implemented. Teams conversations are currently single-turn.
+- **Teams thread history**: Teams multi-turn history is persisted in `MJ: Conversation Details` (no Microsoft Graph `ChannelMessage.Read.All` permission needed). Messages posted by other channel members outside the bot's turns are not included in context, and the thread-to-conversation map resets on server restart (mapped users' home conversations survive restarts).
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.

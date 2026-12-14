@@ -15,6 +15,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Runs"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.868Z",
+      "checksum": "d2d694f9823ad1ceb00c91c97a6f43928110ae4ee7464d84207c467ad7de24b6"
     }
   },
   {
@@ -33,6 +37,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Extraction Evaluation Items"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.882Z",
+      "checksum": "7ed718e8f3a946ef6bc3de1a2019ea8f1797f01f550ab3fbd685b3fe300ce53c"
     }
   },
   {
@@ -51,6 +59,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Runs"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.896Z",
+      "checksum": "14feaf3954be27270b7e6fcb942a760ef08a3462493649255540fbeec782cefc"
     }
   },
   {
@@ -69,6 +81,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Scorecard Measures"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.908Z",
+      "checksum": "cab7efd0ac20afad1ee5b8ce19809549ad842f7b14fa05df2edec39a438669fb"
     }
   },
   {
@@ -84,6 +100,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Metric Trigger Events"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.933Z",
+      "checksum": "18d061949bb2c41d08b1ea893d838b0c786ebb303289d067ed2ac11c15daa0af"
     }
   },
   {
@@ -103,6 +123,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.959Z",
+      "checksum": "ea01ff7596f38a1dc4d91edd792cf24fec095ea632f505050ed88cb2d22d9054"
     }
   }
 ]

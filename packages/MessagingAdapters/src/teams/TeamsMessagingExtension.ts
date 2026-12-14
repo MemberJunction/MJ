@@ -54,6 +54,10 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             if (!settings.ExplorerBaseURL && process.env.MJ_EXPLORER_BASE_URL) {
                 settings.ExplorerBaseURL = process.env.MJ_EXPLORER_BASE_URL;
             }
+            const appTenantId = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
+            if (appTenantId && !settings.MicrosoftAppTenantId) {
+                settings.MicrosoftAppTenantId = appTenantId;
+            }
             const skipReason = this.detectUnconfigured(settings);
             if (skipReason) {
                 return { Success: false, Skipped: true, Message: skipReason };
@@ -195,6 +199,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
 
     async HealthCheck(): Promise<ExtensionHealthResult> {
         const apps = this.host?.Status ?? [];
-        return { Healthy: this.host !== null, Name: 'TeamsMessagingExtension', Details: { apps } };
+        const tenantConfigured = this.host?.Apps.some((a) => a.Adapter.HasConfiguredTenants) ?? false;
+        return { Healthy: this.host !== null, Name: 'TeamsMessagingExtension', Details: { apps, tenantConfigured } };
     }
 }

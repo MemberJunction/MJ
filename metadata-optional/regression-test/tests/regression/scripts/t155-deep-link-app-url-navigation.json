@@ -1,0 +1,96 @@
+{
+  "TestId": "72D0058B-6E19-4FD4-BCC9-A8238B610AE4",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "84fa8166",
+  "RecordedAt": "2026-12-02T08:30:36.839Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am currently on http://localhost:4200/ (Home). I will navigate directly to http://localhost:4200/app/Admin as requested.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/Admin"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/Admin"
+      }
+    },
+    {
+      "Instruction": "Following the feedback from the previous evaluation, I will click on 'Roles' (Index 12) to see if the error clears or if it's a persistent dashboard registration issue.",
+      "UrlBefore": "http://localhost:4200/app/Admin",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Roles\nDefine roles and assignments",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 233,
+            "XMax": 231,
+            "YMax": 286
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/Admin"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+      }
+    },
+    {
+      "Instruction": "Following the feedback from the previous evaluation, I will click on the 'Data & Schema' tab (Index 4) to see if it renders without an error message.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Data & Schema",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 432,
+            "YMin": 13,
+            "XMax": 597,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=roles"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

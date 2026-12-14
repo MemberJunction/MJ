@@ -2,7 +2,7 @@
 
 MemberJunction ships with a rich catalog of built-in AI agents spanning conversational orchestration, autonomous personal coordination, deep research, query and form authoring, agent/skill engineering, and system operations.
 
-**Canonical Guides:** [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) · [Agent End-User Guide](AGENT_END_USER_GUIDE.md) · [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) · [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) · [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md).
+**Canonical Guides:** [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) · [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) · [Agent End-User Guide](AGENT_END_USER_GUIDE.md) · [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) · [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) · [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md).
 
 ---
 
@@ -62,7 +62,7 @@ flowchart TB
 | **Workflow Planner** | Loop (Sub-Agent of Sage) | Assistant | Designs multi-agent dependency DAGs (`TaskGraph`) using `Find Candidate Agents` and confirms execution plans with the user. |
 | **Form Builder** | Loop (`FormBuilderAgent`) | Assistant | Two-stage deterministic orchestrator (`Form Builder - Designer` + `Form Builder - Builder`) that designs, lints, and persists interactive entity forms. |
 | **Research Agent** | Loop | Research | Multi-source research orchestrator coordinating `Database Research Agent`, `Web Research Agent`, `File Research Agent`, `KB Research Agent`, and `Research Report Writer`. |
-| **Query Builder** | Loop | Data & Analytics | Translates natural-language analytics questions into validated, parameterized MJ Stored Queries via `Query Strategist` and schema exploration tools. |
+| **Query Builder** | Loop | Data & Analytics | Translates natural-language questions into either validated, parameterized MJ Stored Queries (`MJ: Queries`) or typed interactive Data Explorer views (`MJ: User Views` via `Create User View`, `Update User View`, `List User Views`) using `Query Strategist` and schema exploration tools. |
 | **Database Designer** | Loop | Engineering | Assists administrators and developers in designing normalized tables, foreign keys, views, and MemberJunction migrations. |
 | **Agent Manager** | Loop | Agent Management | Meta-agent system (`Planning Designer`, `Agent Architect`, `Builder`) for creating and refining MJ AI Agents, Prompts, and Actions. |
 | **Codesmith / ActionSmith / SkillSmith** | Loop | Engineering | Specialized builder agents for authoring TypeScript code artifacts, custom MJ Actions, and reusable Agent Skills. |
@@ -162,4 +162,37 @@ Open Apps extend the Chief of Staff strictly through **typed domain actions** bo
 Derived instances inherit prompts, actions, sub-agents, Open App skills, and rhythm templates **live** from their `BaseAgentID` ancestor chain while keeping private per-instance memories (`AIAgentNote`), independent `AIAgentUserPolicy` governance (clamped by ancestor ceilings), custom icons/avatars, and unified text + Realtime voice personas (`AIAgentPersona.StyleOverride`).
 
 See the full architecture, 2×2 RBAC matrix, SQL RLS rules, and server guard specification in **[Agent Permissions & Inheritance Guide](./AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md)**.
+
+---
+
+## 5. Query Builder Agent & User View Actions
+
+The **Query Builder** agent ([`.query-builder-agent.json`](../metadata/agents/.query-builder-agent.json)) handles both analytical SQL queries and interactive single-entity Data Explorer views. Its `Query Strategist` sub-agent evaluates each request against the **`MJ: User View` vs. `MJ: Query` decision matrix**:
+
+| Signal | Use **`MJ: User View`** | Use **`MJ: Query`** |
+| :--- | :--- | :--- |
+| **Entities involved** | Single entity (no multi-table `JOIN`s required) | Two or more entities requiring `JOIN`s or CTEs |
+| **Aggregations & analytics** | None — filtered/sorted list, cards, timeline, map, calendar, cluster, or tag cloud | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP BY`, `HAVING`, window functions, or computed metrics |
+| **User workflow** | Saved Data Explorer view to reopen, sort, edit inline, or share | Analytical dataset, chartable summary, or composable query (`{{query:"..."}}`) |
+
+### Typed User View Actions (`@memberjunction/core-actions`)
+
+Rather than granting raw `Create Record` access on `MJ: User Views`, **Query Builder** persists and discovers views exclusively through three registered actions ([`.user-views-actions.json`](../metadata/actions/.user-views-actions.json), exported from [`packages/Actions/CoreActions/src/custom/views/`](../packages/Actions/CoreActions/src/custom/views/README.md)):
+
+| Action Name | Class | Behavior & Security Enforcement |
+| :--- | :--- | :--- |
+| **`Create User View`** | `CreateUserViewAction` | Validates inputs and FLS/RLS, pins `UserID = ContextUser.ID`, probes compiled filter/sort/base-view SQL with a single-row dry-run `RunView` before `.Save()`, and emits Data Explorer navigation outputs. |
+| **`Update User View`** | `UpdateUserViewAction` | Enforces `UI: Own Rows by UserID` ownership (`UUIDsEqual(view.UserID, ContextUser.ID)`), validates updated columns/filters/sort/display state against FLS, probes via dry-run `RunView`, and persists changes. |
+| **`List User Views`** | `ListUserViewsAction` | Queries accessible own and shared views (`EntityName`/`EntityID`, `IncludeShared`, `SearchText`, `MaxRows` capped at `500`), enforces `EntityInfo` read access, and scrubs FLS-denied fields from returned `Columns`, `SortState`, and `FilterState` DTOs. |
+
+All three actions declare `AuthorizesCaller = true`, extend `BaseUserViewAction`, and enforce a six-stage server-side validation pipeline:
+
+1. **Caller & Provider Isolation:** Requires an authenticated `params.ContextUser.ID` and threads `params.Provider` (falling back to `Metadata.Provider`) through metadata lookups and `RunView` execution.
+2. **Entity & Row-Level Permissions:** Checks `MJ: User Views` `CanCreate`/`CanUpdate`/`CanRead` and target entity `CanRead`, and restricts mutations to rows owned by `ContextUser`.
+3. **Owner-Only `CustomWhereClause`:** Permits `CustomWhereClause = true` or raw SQL `WhereClause` predicates only when `ContextUser.Type` is `'Owner'`; all other callers use structured `FilterStateJson` or `SmartFilterPrompt`.
+4. **Field-Level Security (`GetDeniedReadFields` & Policy Masks):** Collects role-level denied read fields (`EntityInfo.GetDeniedReadFields(contextUser)`) plus active agent policy `deniedFieldPatterns` (`TypedActionPolicyGuard`), rejects denied fields in `Columns`, `SortBy`, `FilterStateJson`, `DisplayStateJson` (including `DisplayState.alternateBaseView` usability validation), and `WhereClause`, and scrubs denied fields from default column sets and `List User Views` projections.
+5. **Read-Only Policy Ceiling:** When `ToolPolicy` is `'read-only'` or `AgentUserPolicyEngine.Instance.IsActiveExecutingAgentReadOnly()` is true, `Create User View` and `Update User View` refuse `.Save()`, return `ResultCode: 'POLICY_DENIED'`, and emit a sanitized `DraftViewSpec` output parameter.
+6. **Mandatory Dry-Run `RunView` & Navigation Outputs:** Executes a `MaxRows: 1` dry-run `RunView` against the compiled filter, `OrderBy`, and `AlternateBaseView` before calling `.Save()` (aborting with `ResultCode: 'INVALID_FILTER'` on failure). Successful mutations emit `ViewID`, `ViewName`, `EntityName`, `ViewTypeName`, `SampleTotalRowCount`, `DeepLinkUrl` (`/app/data-explorer?entity=...&viewId=...`), `DirectViewUrl` (`/resource/view/...`), and `OpenResourceCommand`.
+
+See [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md), [Filter Builder & Evaluation](FILTER_BUILDER_AND_EVALUATION.md), and [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) for the underlying filter compilation, FLS, and base-view contracts.
 

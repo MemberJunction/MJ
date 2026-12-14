@@ -224,8 +224,55 @@ describe('resolveRealtimeUi — typing and text', () => {
   });
   it('the resolved view-model carries no dead outputs', () => {
     const keys = Object.keys(ResolveRealtimeUi(undefined, consoleSig));
-    for (const dead of ['showComposer', 'connecting', 'autoHideControls', 'allowResize']) {
+    for (const dead of ['connecting', 'autoHideControls', 'allowResize']) {
       expect(keys).not.toContain(dead);
     }
+  });
+
+  describe('Phase 2 granular chrome controls & surface-only / cards-rail mode', () => {
+    it('defaults showHeader, showOrb, showTranscript, showComposer, showChannelTabs to historical behavior', () => {
+      const r = ResolveRealtimeUi(undefined, consoleSig);
+      expect(r.showHeader).toBe(true);
+      expect(r.showComposer).toBe(true);
+      expect(r.showChannelTabs).toBe(true);
+      expect(r.surfaceOnly).toBe(false);
+    });
+
+    it('hides header, composer, and channel tabs independently when requested', () => {
+      const r = ResolveRealtimeUi(
+        { showHeader: false, showComposer: false, showChannelTabs: false },
+        consoleSig,
+      );
+      expect(r.showHeader).toBe(false);
+      expect(r.showComposer).toBe(false);
+      expect(r.showChannelTabs).toBe(false);
+      expect(r.surfaceOnly).toBe(false);
+    });
+
+    it('enables surface-only / cards-rail mode even on narrow containers when orb and transcript are disabled', () => {
+      const narrowRail = signals({
+        ContainerWidthPx: 360,
+        hasChannels: true,
+        SurfacePanelEarned: false,
+      });
+      const r = ResolveRealtimeUi(
+        {
+          chrome: 'console',
+          showOrb: false,
+          showTranscript: false,
+          showHeader: false,
+          showComposer: false,
+          showChannelTabs: false,
+          showSurfacePanel: true,
+        },
+        narrowRail,
+      );
+      expect(r.showHero).toBe(false);
+      expect(r.showThread).toBe(false);
+      expect(r.surfaceOnly).toBe(true);
+      expect(r.showSurfacePanel).toBe(true);
+      expect(r.SurfacePanelWaitsForRoom).toBe(false);
+      expect(r.showChannelTabs).toBe(false);
+    });
   });
 });

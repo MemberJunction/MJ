@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
+export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
@@ -22,6 +24,8 @@ import {
   AgentSessionsSchema,
   ConversationDetailReconcilerDefaultsFromEnv,
   ConversationDetailReconcilerSchema,
+  TaskGraphDispatcherDefaultsFromEnv,
+  TaskGraphDispatcherSchema,
 } from './backgroundSweepConfigUnits.js';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -225,6 +229,12 @@ const authProviderSchema = z.object({
   clientSecret: z.string().optional(),
   tenantId: z.string().optional(),
   domain: z.string().optional(),
+  /**
+   * When true, sign-in needs the token's `email_verified` claim to be true, and only its `email`
+   * claim is used to find the user. Off by default because some providers (for example Microsoft
+   * Entra ID) do not send `email_verified`. A token with `email_verified: false` is refused either way.
+   */
+  requireVerifiedEmail: z.boolean().optional(),
 }).passthrough(); // Allow additional provider-specific fields
 
 const componentRegistrySchema = z.object({
@@ -355,6 +365,8 @@ export const ServerExtensionSchema = z.object({
 }).passthrough();
 
 const cacheSettingsSchema = z.object({
+  /** Per-process allowance for repeated columnar result bodies in MiB. Zero disables reuse. */
+  columnarMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -444,7 +456,8 @@ const cacheSettingsSchema = z.object({
     .object({
       provider: z.string().optional().default('SequencedRoleBucket'),
       ringBufferSize: z.number().int().positive().optional().default(5000),
-      excludedEntities: z.array(z.string()).optional().default([]),
+      excludedEntities: z.array(z.string()).optional().default([...DEFAULT_BROADCAST_EXCLUDED_ENTITIES]),
+      additionalExcludedEntities: z.array(z.string()).optional().default([]),
       azureWebPubSub: z
         .object({
           endpoint: z.string().optional(),
@@ -1366,6 +1379,7 @@ const configInfoSchema = z.object({
   agentRunWatchdog: AgentRunWatchdogSchema.optional().default({}),
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
@@ -1388,9 +1402,11 @@ const configInfoSchema = z.object({
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
     /**
-     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
-     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
+     * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
      * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     * One exception to the `false` default: when enforcement is off and the login cannot read the
+     * policy catalog, MJAPI still refuses to start unless this is set to `false` explicitly.
      */
     strictStartupCheck: z.boolean().optional(),
   }).default({
@@ -1442,6 +1458,12 @@ const configInfoSchema = z.object({
    *   `StartTaskGraphDispatcher`, `StartWorkQueueHost`, `SessionJanitor`, reconcilers).
    */
   serverRole: z.enum(['all', 'api', 'worker']).optional().default('all'),
+  /** Per-server async HTTP compression. Zero concurrency restores fully synchronous compression. */
+  responseCompression: z.object({
+    asyncMinBytes: z.number().int().positive().optional(),
+    maxConcurrent: z.number().int().nonnegative().optional(),
+    maxPendingBytes: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 export type { ServerRole };
@@ -1628,6 +1650,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   agentSessions: AgentSessionsDefaultsFromEnv(process.env),
   conversationDetailReconciler: ConversationDetailReconcilerDefaultsFromEnv(process.env),
   agentRunWatchdog: AgentRunWatchdogDefaultsFromEnv(process.env),
+  // Task-graph dispatcher tuning (env MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS); empty keeps the dispatcher's defaults.
+  taskGraphDispatcher: TaskGraphDispatcherDefaultsFromEnv(process.env),
 
   // Integration sync worker defaults (off — syncs run inline unless a worker is enabled)
   integrationSyncWorker: {
@@ -1659,6 +1683,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
 
   // Cache settings defaults
   cacheSettings: {
+    // One large response's worth of storage, matching the compression cache's per-body allowance.
+    columnarMemoMB: 8,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',

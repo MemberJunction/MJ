@@ -224,6 +224,10 @@ export class ManageMyAgentInstanceAction extends BaseAction {
         } else if (baseAgent.TypeID) {
             agentEntity.TypeID = baseAgent.TypeID;
         }
+        const effectiveModelSelectionMode = effectiveBase.ModelSelectionMode ?? baseAgent.ModelSelectionMode;
+        if (effectiveModelSelectionMode) {
+            agentEntity.ModelSelectionMode = effectiveModelSelectionMode;
+        }
         if (isPrimary !== null) {
             agentEntity.IsPrimaryInstance = isPrimary;
         }

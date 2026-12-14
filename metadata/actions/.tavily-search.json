@@ -3,7 +3,8 @@
     "fields": {
       "Name": "Tavily Search",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Web search through the Tavily API, built for AI consumption: returns cleaned page content and an optional synthesised answer rather than only links.",
       "DriverClass": "Tavily Search",
@@ -408,8 +409,8 @@
       "ID": "4BA4B621-6882-424D-87BE-6A963351BBA2"
     },
     "sync": {
-      "lastModified": "2026-11-03T23:46:07.926Z",
-      "checksum": "b48da3a1ae4741a0af6a6b1dd2e40718adccbafa56b22056c59890f9d7f9326e"
+      "lastModified": "2026-12-10T03:03:53.620Z",
+      "checksum": "4e73fd6c82ddd0c82988e8335fb31cf588788280768126e09d65eb9572f0f641"
     }
   }
 ]

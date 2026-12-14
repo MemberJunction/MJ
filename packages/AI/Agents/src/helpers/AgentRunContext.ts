@@ -53,6 +53,7 @@ import type {
     MJAIPromptEntityExtended,
     MJAIPromptRunEntityExtended,
     PendingLoopCursorState,
+    RealtimeToolPolicy,
     SkillAvailabilityPurpose,
     SubAgentChange,
     WhileOperation,
@@ -88,6 +89,7 @@ import type { AgentDecisionService } from '../AgentDecisionService';
 import type { AgentFeedbackCoordinator } from '../AgentFeedbackCoordinator';
 import type { AgentStepDispatcher, LoopIterationError } from '../AgentStepDispatcher';
 import type { AgentRunTokenStats, AgentTreeBudgetTracker } from '../AgentTreeBudgetTracker';
+import type { AgentRunPersistenceCoordinator } from '../AgentRunPersistenceCoordinator';
 import type { ArtifactToolCall, ArtifactToolManager, StoredToolResult } from '../ArtifactToolManager';
 import type { BudgetEnforcementGuard } from '../BudgetEnforcementGuard';
 import type { CatalogNarrowingKind, CatalogNarrowingOutcome } from '../catalog-narrowing';
@@ -185,6 +187,14 @@ export interface AgentRunContext {
     readonly PromptRunner: AIPromptRunner;
     /** Collaborator tracking hierarchical token/cost/step budgets across the agent tree. */
     readonly BudgetTracker: AgentTreeBudgetTracker;
+    /** Tree-wide persistence coordinator shared across a root run and all active descendants. */
+    TreePersistence: AgentRunPersistenceCoordinator | null;
+    /** True when this run owns flushing and disposing `TreePersistence`. */
+    OwnsTreePersistence: boolean;
+    /** True when `AgentRun`'s initial INSERT was queued asynchronously on `TreePersistence`. */
+    RunInsertQueued: boolean;
+    /** True once this run has begun finalizing (guards late watchdog tracking). */
+    RunFinalized: boolean;
     /** Collaborator coordinating HITL feedback requests. */
     readonly FeedbackCoordinator: AgentFeedbackCoordinator;
 
@@ -353,6 +363,8 @@ export interface AgentRunContext {
     EffectiveActions: MJActionEntityExtended[];
     /** True once effective catalog has been computed for this run. */
     EffectiveCatalogComputed: boolean;
+    /** Active monotonic tool-policy ceiling for this run (`'read-only'` prunes & refuses non-read actions). */
+    ActiveToolPolicy?: RealtimeToolPolicy;
     /** Dynamic per-action execution limits applied via runtime `actionChanges`. */
     DynamicActionLimits: Record<string, number>;
     /** Merged agent-type prompt parameters for this run. */

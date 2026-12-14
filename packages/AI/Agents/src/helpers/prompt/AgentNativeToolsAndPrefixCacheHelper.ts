@@ -325,6 +325,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
     ): FrameworkToolHost {
         return {
             ApplyScratchpad: (changes) => this.ApplyScratchpadFromTool(ctx, changes),
+            GetScratchpadTasks: () => ctx.ScratchpadManager.GetTasks(),
             WriteMemory: (note, type, scopeHint) => this.WriteMemoryFromTool(ctx, promptHelper, { note, type, scopeHint }, params),
             RunArtifactTool: (artifactId, tool, input) => ctx.Hooks.ExecuteNativeArtifactTool({ artifactId, tool, input }),
             RunConversationTool: (tool, input) => this.RunConversationToolFromTool(ctx, tool, input),
@@ -347,6 +348,9 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const skip = promptHelper.MemoryWriteSkip(ctx, params);
         if (skip) {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
+        }
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
         }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
         const failed =

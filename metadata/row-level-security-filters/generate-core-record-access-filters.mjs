@@ -55,6 +55,22 @@ const RECORD_GRANT_NAMES = new Set([
   'MJ: Transcripts',
   'MJ: Artifacts',
   'MJ: Files',
+  // Graduated simple owner / broadcast entities (declarative EntityAccessPolicy + RecordAccessGrant triggers)
+  'MJ: AI Agent Runs',
+  'MJ: AI Agent Sessions',
+  'MJ: AI Agent User Policies',
+  'MJ: Notetaker Templates',
+  'MJ: User Applications',
+  'MJ: User Connected Accounts',
+  'MJ: User Connected Account Bindings',
+  'MJ: User Favorites',
+  'MJ: User Notification Preferences',
+  'MJ: User Notifications',
+  'MJ: User Record Logs',
+  'MJ: User Settings',
+  'MJ: User Work Surface Preferences',
+  'MJ: Work Activities',
+  'MJ: Workspaces',
 ]);
 
 const NEW_LEGACY_NAMES = new Set([
@@ -79,6 +95,9 @@ const EXCLUDE_COMMON_CHILD_NAMES = [
   'MJ: Conversation Detail Ratings',
   'MJ: Conversation Skills',
   'MJ: AI Agent Requests',
+  'MJ: AI Agent Run Steps',
+  'MJ: AI Agent Session Channels',
+  'MJ: AI Agent User Policy Communication Channels',
   'MJ: Artifact Versions',
   'MJ: Artifact Version Attributes',
   'MJ: Artifact Permissions',
@@ -86,6 +105,11 @@ const EXCLUDE_COMMON_CHILD_NAMES = [
   'MJ: Collection Permissions',
   'MJ: File Entity Record Links',
   'MJ: Record Artifacts',
+  'MJ: Graph Permissions',
+  'MJ: Graph Concepts',
+  'MJ: Graph Edges',
+  'MJ: Graph Links',
+  'MJ: Rubric Evaluation Scores',
   'MJ: Notetaker Notes',
   'MJ: Notetaker Session Participants',
   'MJ: Transcription Runs',
@@ -459,7 +483,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     TargetRecordUUIDColumn: 'DelegateRecordUUID',
     UseContainmentOnAnchor: true,
     ExcludeTargetEntityIDs: opts.allowSelfTarget ? ART_EXCLUDES_CREATE : ART_EXCLUDES_READ,
-    LegacyRowFilterTargets: opts.allowSelfTarget ? artLegacyCreate : artLegacyRead,
+    LegacyRowFilterTargets: opts.omitLegacyTargets ? [] : opts.allowSelfTarget ? artLegacyCreate : artLegacyRead,
     ...(opts.omitCollection ? {} : { CollectionMembershipSpec: ARTIFACT_COLLECTION_SPEC }),
     ...(opts.outerAlias ? { OuterTableAlias: opts.outerAlias } : {}),
   });
@@ -531,7 +555,7 @@ export async function BuildSlice4CoreFilterOutputs() {
           OuterFKColumn: 'FileID',
           TargetFKColumn: 'ArtifactID',
         },
-        TargetSpec: makeArtifactSpec(),
+        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
       },
       {
         Kind: 'NestedAttachmentTarget',
@@ -554,7 +578,7 @@ export async function BuildSlice4CoreFilterOutputs() {
           ParentPKColumn: 'ID',
           ParentTargetFKColumn: 'ConversationID',
         },
-        TargetSpec: { ...CONVERSATION_SPEC, FilterID: undefined, FilterName: undefined },
+        TargetSpec: { ...CONVERSATION_SPEC, FilterID: undefined, FilterName: undefined, LegacyRowFilterTargets: [] },
       },
       {
         Kind: 'RecordGrantTarget',
@@ -696,7 +720,7 @@ export async function BuildSlice4CoreFilterOutputs() {
       TargetTable: 'Artifact',
       TargetPKColumn: 'ID',
       TargetAlias: 'art_rq',
-      TargetSpec: makeArtifactSpec(),
+      TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
     },
   };
 
@@ -712,6 +736,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     FilterID: undefined,
     FilterName: undefined,
     Operation: 'Update',
+    LinkOperation: 'Read',
     FolderInheritSpec: null,
     OuterTableAlias: 'c',
   });

@@ -109,7 +109,7 @@ export class AgentStoppedRunContinuationHelper {
     public static readonly ToolResultMessageType = 'tool-result' as const;
 
     public async InjectPriorTurnToolResults(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<void> {
-        if (!params.conversationId || ctx.Depth !== 0 || params.ConversationHistoryFrom || ctx.Hooks.RunAudienceAddsReader(params)) {
+        if (!params.conversationId || params.isNewConversation || ctx.Depth !== 0 || params.ConversationHistoryFrom || ctx.Hooks.RunAudienceAddsReader(params)) {
             return;
         }
         try {
@@ -135,7 +135,7 @@ export class AgentStoppedRunContinuationHelper {
     }
 
     public async LoadStoppedRunContinuation(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<StoppedRunContinuation | null> {
-        if (!params.conversationId || ctx.Depth !== 0 || params.ConversationHistoryFrom) {
+        if (!params.conversationId || params.isNewConversation || ctx.Depth !== 0 || params.ConversationHistoryFrom) {
             return null;
         }
         try {

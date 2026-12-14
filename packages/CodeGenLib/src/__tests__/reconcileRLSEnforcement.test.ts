@@ -1071,4 +1071,88 @@ describe('ReconcileRLSEnforcement (CodeGen pass)', () => {
         expect(executedSQL[0]).toContain("AND [RecordAccessModel] = 'Catalog'");
         expect(executedSQL[0]).not.toContain('RecordGrant');
     });
+
+    it('OnlyEntities scopes reconciliation to matching entities while keeping cross-entity metadata intact', async () => {
+        const artifactEnt = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'Artifact',
+            BaseView: 'vwArtifacts',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: '11111111-1111-4111-8111-111111111111',
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const convEnt = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: CONV_ID,
+                    RoleID: ROLE_UI,
+                    CanRead: true,
+                    ReadRLSFilterID: FILTER_ID,
+                }),
+            ],
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: FILTER_ID,
+            Name: 'Own Rows',
+            FilterText: `[UserID] = '{{UserID}}'`,
+        });
+
+        const mockProvider = {
+            PlatformKey: 'sqlserver',
+            Entities: [artifactEnt, convEnt],
+            RowLevelSecurityFilters: [filter],
+        } as unknown as DatabaseProviderBase;
+
+        const appliedBatches: string[] = [];
+        const conn = {
+            beginTransaction: vi.fn(async () => ({
+                query: vi.fn(async (sql: string) => {
+                    appliedBatches.push(sql);
+                    return { recordset: [] };
+                }),
+                commit: vi.fn(async () => undefined),
+                rollback: vi.fn(async () => undefined),
+            })),
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('USER_NAME()')) {
+                    return { recordset: [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }] };
+                }
+                return { recordset: [] };
+            }),
+        } as unknown as CodeGenConnection;
+
+        const res = await ReconcileRLSEnforcement(
+            mockProvider,
+            mockUser,
+            { mode: 'sensitive', classifyFilters: false },
+            null,
+            conn,
+            {
+                AllowDropPolicies: false,
+                SkipExemptionCheck: true,
+                ReconcileDeclarativeTriggers: false,
+                OnlyEntities: ['mj: artifacts'],
+            }
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.PoliciesApplied).toEqual(['MJ: Artifacts']);
+        expect(res.PlansGenerated.map(p => p.EntityName)).toEqual(['MJ: Artifacts']);
+        expect(appliedBatches.some(b => b.includes('[Artifact]'))).toBe(true);
+        expect(appliedBatches.some(b => b.includes('[Conversation]'))).toBe(false);
+    });
 });

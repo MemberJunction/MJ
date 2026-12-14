@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as core from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { MJAIPromptEntityExtended, AIPromptParams } from '@memberjunction/ai-core-plus';
 import { BaseModelRunner, type ModelVendorCandidate } from '../BaseModelRunner';
@@ -270,7 +270,7 @@ describe('BaseModelRunner.RequiredModelType enforcement', () => {
     testLLM.SetDefaultOutcome({ kind: 'succeed', content: 'test-llm-response' });
     loadCatalog(buildCatalogWithTopRankedEmbedding());
     vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+    StubLLMCreation(testLLM);
   });
 
   // -------------------------------------------------------------------------

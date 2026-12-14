@@ -115,13 +115,21 @@ export function BuildSlideDeckPptx(
     options?.ExportedBy,
   );
   const verifiedBlockIds = new Set<string>(options?.VerifiedBlockIds ?? []);
-  const frozenBlockCount = collectFrozenBlocks(frozenDeck, originalBlocksById, blockResultsByBlockId, verifiedBlockIds);
+  const preProjectedBlockIds = new Set<string>();
+  const frozenBlockCount = collectFrozenBlocks(
+    frozenDeck,
+    originalBlocksById,
+    blockResultsByBlockId,
+    verifiedBlockIds,
+    preProjectedBlockIds,
+  );
 
   const includeHidden = Boolean(options?.IncludeHiddenSlides);
   const slides = includeHidden ? frozenDeck.Slides : frozenDeck.Slides.filter((s) => !s.Hidden);
   const engineBytes = SlideDeckEngine.Instance.ExportDeckToPptxBytes(frozenDeck, {
     IncludeHiddenSlides: includeHidden,
     VerifiedBlockIds: verifiedBlockIds,
+    PreProjectedBlockIds: preProjectedBlockIds,
   });
   const placements = collectMediaPlacements(slides, frozenDeck, blockResultsByBlockId, options);
   return {
@@ -244,6 +252,7 @@ function collectFrozenBlocks(
   originalBlocksById: ReadonlyMap<string, DocumentBlockSpec>,
   blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
   verifiedBlockIds: Set<string>,
+  preProjectedBlockIds: Set<string>,
 ): number {
   let frozenBlockCount = 0;
   for (const slide of frozenDeck.Slides) {
@@ -256,6 +265,9 @@ function collectFrozenBlocks(
       const wasOriginallyLive = originalBlocksById.get(block.BlockID)?.Mode !== 'Frozen';
       if (isSnapshotVerified(blockResultsByBlockId.get(block.BlockID), wasOriginallyLive)) {
         addVerifiedIds(verifiedBlockIds, block, region, slide);
+        if (wasOriginallyLive) {
+          preProjectedBlockIds.add(block.BlockID);
+        }
       }
     }
   }

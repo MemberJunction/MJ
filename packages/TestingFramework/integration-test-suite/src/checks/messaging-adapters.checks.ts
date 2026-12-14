@@ -133,9 +133,10 @@ class InProcessMessagingAdapter extends BaseMessagingAdapter {
     public ResolveAgentForTest(
         message: IncomingMessage,
         user: UserInfo,
-        threadHistory: IncomingMessage[] = []
+        threadHistory: IncomingMessage[] = [],
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
-        return this.resolveAgent(message, user, threadHistory);
+        return this.resolveAgent(message, user, threadHistory, rememberedAgentId);
     }
 }
 
@@ -216,7 +217,12 @@ async function checkMa1UserCacheAndFailClosedSenderMapping(ctx: IntegrationCheck
     await adapter.Initialize();
 
     // Regression guard: Initialize must never wipe UserCache.Instance
-    AssertEqual(UserCache.Instance.Users.length, userCountBefore, 'MA1: Initialize must preserve UserCache.Instance');
+    // (avoid exact count equality because earlier bundles or concurrent server activity can mutate UserCache)
+    Assert(UserCache.Instance.Users.length > 0, 'MA1: Initialize must not wipe UserCache.Instance');
+    Assert(
+        UserCache.Instance.Users.some((u) => UUIDsEqual(u.ID, ctx.User.ID)),
+        'MA1: ctx.User must still be in UserCache.Instance after Initialize'
+    );
 
     // Case-insensitive match on a real active MJ user
     const resolved = await adapter.ResolveUserForTest(buildMessage({ SenderEmail: ctx.User.Email.toUpperCase() }));
@@ -405,19 +411,19 @@ async function checkMa5LiveAgentPermissionsRbacAndInactiveUser(ctx: IntegrationC
         `MA5: expected permission refusal, got '${regRestricted.refusalMessage ?? ''}'`
     );
 
-    // Regular user (CanView=false on HiddenAgent) gets NotFound fallback without leaking HiddenAgent in available list
+    // Regular user (CanView=false on HiddenAgent) gets silent fallback with NO note (indistinguishable from no match)
     const regHidden = await adapter.ResolveAgentForTest(
         buildMessage({ Text: `@${f.HiddenAgent.Name} run`, MentionedAgentNames: [f.HiddenAgent.Name!] }),
         f.RegularUser
     );
     Assert(
         regHidden.agent != null && UUIDsEqual(regHidden.agent.ID, f.DefaultAgent.ID),
-        'MA5: unviewable explicit @mention should fall back identically to unknown agent'
+        'MA5: unviewable explicit @mention should fall back silently to default agent'
     );
-    Assert(
-        !(regHidden.multiAgentNote ?? '').includes(`Available agents:`) ||
-        !(regHidden.multiAgentNote ?? '').split('Available agents:')[1]?.includes(f.HiddenAgent.Name!),
-        'MA5: Available agents list must not leak HiddenAgent to user without CanView'
+    AssertEqual(
+        regHidden.multiAgentNote,
+        null,
+        'MA5: unviewable @mention must not emit a note revealing or confirming the hidden agent'
     );
 }
 
@@ -441,27 +447,47 @@ async function checkMa6ThreadAffinityEnforcesReplyingUserPermissions(ctx: Integr
         }),
     ];
 
-    // Admin continuing thread routes to HiddenAgent
+    // Admin continuing thread routes to HiddenAgent (both via history and rememberedAgentId)
     const adminReply = await adapter.ResolveAgentForTest(
         buildMessage({ ThreadID: 'thread-root-1', Text: 'follow up', MentionedAgentNames: [] }),
         f.AdminUser,
-        history
+        history,
+        f.HiddenAgent.ID
     );
     Assert(
         adminReply.agent != null && UUIDsEqual(adminReply.agent.ID, f.HiddenAgent.ID),
         'MA6: admin user should retain thread affinity to HiddenAgent'
     );
 
-    // Regular user replying in same thread is refused without leaking HiddenAgent's name
+    // Regular user replying in a thread actually served by HiddenAgent (rememberedAgentId set)
+    // is refused without leaking HiddenAgent's name.
     const regReply = await adapter.ResolveAgentForTest(
         buildMessage({ ThreadID: 'thread-root-1', Text: 'me too', MentionedAgentNames: [] }),
         f.RegularUser,
-        history
+        history,
+        f.HiddenAgent.ID
     );
     AssertEqual(regReply.agent, null, 'MA6: regular user replying in HiddenAgent thread must be refused');
     Assert(
         !(regReply.refusalMessage ?? '').includes(f.HiddenAgent.Name!),
         'MA6: refusal for unviewable thread agent must not leak its name'
+    );
+
+    // Regular user replying in a thread where HiddenAgent never actually ran (no rememberedAgentId)
+    // falls back silently to DefaultAgent without confirming HiddenAgent exists.
+    const regUnverifiedReply = await adapter.ResolveAgentForTest(
+        buildMessage({ ThreadID: 'thread-root-1', Text: 'me too', MentionedAgentNames: [] }),
+        f.RegularUser,
+        history
+    );
+    Assert(
+        regUnverifiedReply.agent != null && UUIDsEqual(regUnverifiedReply.agent.ID, f.DefaultAgent.ID),
+        'MA6: unverified history mention of HiddenAgent must fall back silently to DefaultAgent'
+    );
+    AssertEqual(
+        regUnverifiedReply.refusalMessage,
+        undefined,
+        'MA6: unverified history mention of HiddenAgent must not emit a refusal confirming existence'
     );
 }
 
@@ -524,7 +550,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         const adminRole = await ctx.Provider.GetEntityObject<MJRoleEntity>('MJ: Roles', ctx.User);
         adminRole.NewRecord();
         adminRole.Name = `${prefix}-AdminRole`;
-        adminRole.Description = `IT194 test role ${FIXTURE_TAG}`;
+        adminRole.Description = `IT236 test role ${FIXTURE_TAG}`;
         Assert(await adminRole.Save(), `${BUNDLE} Setup: failed to create AdminRole: ${adminRole.LatestResult?.CompleteMessage}`);
         createdRoleIDs.push(adminRole.ID);
 
@@ -533,7 +559,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             u.NewRecord();
             u.Name = `${prefix}-${tag}`;
             u.FirstName = tag;
-            u.LastName = 'IT194';
+            u.LastName = 'IT236';
             u.Email = `${prefix}-${tag.toLowerCase()}@example.test`;
             u.Type = 'User';
             u.IsActive = active;
@@ -576,7 +602,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             const a = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
             a.NewRecord();
             a.Name = name;
-            a.Description = `IT194 test agent ${FIXTURE_TAG}`;
+            a.Description = `IT236 test agent ${FIXTURE_TAG}`;
             a.TypeID = loopType.ID;
             a.Status = 'Active';
             a.InvocationMode = 'Top-Level';

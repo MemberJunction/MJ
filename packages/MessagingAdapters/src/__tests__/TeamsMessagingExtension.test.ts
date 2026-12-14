@@ -130,6 +130,7 @@ describe('TeamsMessagingExtension', () => {
                 { AppID: TEAMS_MAIN_ID, Name: 'MJ', WebhookPath: null, State: 'Running' },
                 { AppID: TEAMS_SAGE_ID, Name: 'Sage', WebhookPath: 'sage', State: 'Running' },
             ],
+            tenantConfigured: true,
         });
 
         await ext.Shutdown();
@@ -168,6 +169,34 @@ describe('TeamsMessagingExtension', () => {
         const resMissing = { status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
         await agentRoute.handler({ params: { app: 'unknown' } } as unknown as Request, resMissing);
         expect(resMissing.status).toHaveBeenCalledWith(404);
+    });
+
+    it('reports Details.tenantConfigured accurately in HealthCheck', async () => {
+        const origTenantEnv = process.env.MICROSOFT_APP_TENANT_ID;
+        delete process.env.MICROSOFT_APP_TENANT_ID;
+        try {
+            const { app: app1 } = createMockApp();
+            const source1 = new FakeMessagingAppSource();
+            const ext1 = new TestTeamsExtension(source1);
+            await ext1.Initialize(app1, createConfig({ MicrosoftAppTenantId: undefined, AllowedTenantIDs: undefined }));
+            const unconfiguredHealth = await ext1.HealthCheck();
+            expect(unconfiguredHealth.Healthy).toBe(true);
+            expect(unconfiguredHealth.Details!.tenantConfigured).toBe(false);
+            await ext1.Shutdown();
+
+            const { app: app2 } = createMockApp();
+            const source2 = new FakeMessagingAppSource().WithTeamsMainAndSage();
+            const ext2 = new TestTeamsExtension(source2);
+            await ext2.Initialize(app2, createConfig({ MicrosoftAppTenantId: 'tenant-guid-1234' }));
+            const configuredHealth = await ext2.HealthCheck();
+            expect(configuredHealth.Healthy).toBe(true);
+            expect(configuredHealth.Details!.tenantConfigured).toBe(true);
+            await ext2.Shutdown();
+        } finally {
+            if (origTenantEnv !== undefined) {
+                process.env.MICROSOFT_APP_TENANT_ID = origTenantEnv;
+            }
+        }
     });
 
     it('skips when ContextUserEmail is the placeholder', async () => {

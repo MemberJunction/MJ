@@ -1,5 +1,15 @@
 # @memberjunction/ng-explorer-service-worker
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [eb13b92]
+- Updated dependencies [bf49056]
+- Updated dependencies [51ad63a]
+  - @memberjunction/ui-primitives-core@6.3.0-edge.4
+  - @memberjunction/interactive-component-types@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

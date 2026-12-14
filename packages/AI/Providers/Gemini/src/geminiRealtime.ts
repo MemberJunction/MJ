@@ -66,7 +66,10 @@ import {
     type RealtimeVideoFrame,
     type RealtimeTurnCoverage,
     RealtimeDriverFactsOf,
+    IsRealtimeOutputMode,
     type RealtimeDriverFacts,
+    type RealtimeListenOnlyOptions,
+    type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import {
     ResolveGeminiLiveProfile,
@@ -257,6 +260,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
     public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
         ProviderMaxSessionSeconds: 1800,
         SupportedTurnSettings: { Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'approximate', Coverage: 'exact' },
+        SupportsTrueTextOnlyOutput: false,
     };
 
     /** Gemini Live caps each WebSocket connection at ~10 minutes (600 s). */
@@ -463,6 +467,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             throw new Error('Gemini auth-token mint returned no token name');
         }
         const avatarStatus = this.AvatarStatusFor(params, config);
+        const effectiveOutputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+        const effectiveListenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
         return {
             Provider: 'gemini',
             Model: params.Model,
@@ -478,6 +484,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             ConnectionMaxSeconds: resolvedTiming.ConnectionMaxSeconds,
             ReconnectBufferSeconds: resolvedTiming.ReconnectBufferSeconds,
             TrustNativeResumption: resolvedTiming.TrustNativeResumption,
+            ...(effectiveOutputMode ? { OutputMode: effectiveOutputMode } : {}),
+            ...(effectiveListenOnly ? { ListenOnly: effectiveListenOnly } : {}),
         };
     }
 
@@ -862,6 +870,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             const rawBagCompression = cfg.contextWindowCompression;
             const disableAutoResponse = cfg.disableAutoResponse === true;
             delete cfg.disableAutoResponse;
+            delete cfg.outputMode;
+            delete cfg.listenOnly;
             delete cfg.tooling;
             delete cfg.toolBehavior;
             delete cfg.functionCallingBehavior;
@@ -938,7 +948,77 @@ export class GeminiRealtime extends BaseRealtimeModel {
         this.applyModelLegality(config, params);
         GeminiRealtime.applyZeroDataRetention(config, params);
         this.applyAvatarOutput(config, params);
+        this.applyListenOnlyMode(config, params);
         return config;
+    }
+
+    /** Resolves effective output modality from `params.OutputMode` and `params.Config.outputMode` (monotonic). */
+    private static resolveEffectiveOutputMode(params: RealtimeSessionParams): RealtimeOutputMode | undefined {
+        const bag = AsConfigRecord(params.Config);
+        const bagMode = IsRealtimeOutputMode(bag?.['outputMode']) ? bag['outputMode'] : undefined;
+        if (params.OutputMode === 'listen-only' || bagMode === 'listen-only') {
+            return 'listen-only';
+        }
+        return params.OutputMode ?? bagMode;
+    }
+
+    /** Resolves listen-only turn cadence options from `params.ListenOnly` or `params.Config.listenOnly`. */
+    private static resolveEffectiveListenOnly(params: RealtimeSessionParams): RealtimeListenOnlyOptions | undefined {
+        if (params.ListenOnly) {
+            return params.ListenOnly;
+        }
+        const bag = AsConfigRecord(params.Config);
+        const raw = GeminiRealtime.readObject(bag?.['listenOnly']);
+        return raw ? (raw as RealtimeListenOnlyOptions) : undefined;
+    }
+
+    /**
+     * Applies `'listen-only'` modality legality on top of the built `LiveConnectConfig`:
+     * - Sets `responseModalities: [Modality.TEXT]` ONLY when the resolved model profile declares
+     *   `SupportsTextOnlyResponseModality === true`.
+     * - On native-audio models (`SupportsTextOnlyResponseModality === false`), keeps `[Modality.AUDIO]`
+     *   with `outputAudioTranscription` so Google never closes the WebSocket with error `1007`, while
+     *   `ClientConfig.OutputMode = 'listen-only'` silences playback locally.
+     * - Disables automatic activity detection unless `ListenOnly.TurnCadence === 'vad-silent'`.
+     */
+    private applyListenOnlyMode(config: LiveConnectConfig, params: RealtimeSessionParams): void {
+        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint);
+        const outputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+
+        // Guard against raw config-bag `[Modality.TEXT]` on native-audio profiles (prevents WS 1007).
+        if (!profile.SupportsTextOnlyResponseModality && Array.isArray(config.responseModalities)) {
+            const hasTextOnly =
+                config.responseModalities.length === 1 &&
+                String(config.responseModalities[0]).toUpperCase() === String(Modality.TEXT).toUpperCase();
+            if (hasTextOnly) {
+                config.responseModalities = [Modality.AUDIO];
+                config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+            }
+        }
+
+        if (outputMode !== 'listen-only') {
+            return;
+        }
+
+        // Listen-only never renders an avatar video track.
+        GeminiRealtime.removeVideoOutput(config, params.Model);
+
+        if (profile.SupportsTextOnlyResponseModality) {
+            config.responseModalities = [Modality.TEXT];
+            delete config.speechConfig;
+            delete config.outputAudioTranscription;
+        } else {
+            config.responseModalities = [Modality.AUDIO];
+            config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+        }
+
+        const listenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
+        if (listenOnly?.TurnCadence !== 'vad-silent') {
+            config.realtimeInputConfig = {
+                ...(config.realtimeInputConfig ?? {}),
+                automaticActivityDetection: { disabled: true },
+            };
+        }
     }
 
     /**
@@ -1713,6 +1793,8 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             SupportedOutboundTracks: outbound,
             ProvidesThoughtSummaries: this.profile.SupportsThoughtSummaries,
             SupportsAsynchronousReasoning: !this.profile.Tooling.SupportsBlockingExecution,
+            SupportsTextOnlyOutput: this.profile.SupportsTextOnlyResponseModality,
+            SupportsSilentAudioMode: true,
             UsageBases: this.profile.SupportsInboundVideo ? ['tokens', 'seconds', 'frames'] : ['tokens', 'seconds'],
         };
     }

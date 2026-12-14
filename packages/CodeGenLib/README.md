@@ -1062,11 +1062,11 @@ Generates Angular form components, section components, and Angular modules.
 
 ### GraphQLServerGeneratorBase
 
-Generates TypeGraphQL resolver and type definitions.
+Generates TypeGraphQL `@ObjectType()` definitions, `@InputType()` definitions, and `Create`/`Update`/`Delete` mutation resolvers per entity. Legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>ViewByID`, `Run<E>ViewByName`, `Run<E>DynamicView`) are no longer emitted; all entity reads route through the generic `RunView*`, `RunViews`, `RunViewsWithCacheCheck`, and `GetEntityRecord` operations in `@memberjunction/server`.
 
 | Method | Description |
 |--------|-------------|
-| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL resolvers for all entities. |
+| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL types and mutation resolvers for all entities. |
 
 ### generateClassRegistrationsManifest
 

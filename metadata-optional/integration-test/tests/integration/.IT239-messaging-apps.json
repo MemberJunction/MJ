@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT239 - Messaging Apps Save, Manifest and Delete",
+    "Description": "Runs the MessagingApps remote operations and entity Delete() against the live database: Save refuses invalid values with field errors, Save -> BuildManifest -> Delete saves and removes the app with its agent assignments and credential while incrementing Configuration.AppVersion, duplicate ExternalAppID on the same provider is refused, the UI role cannot save or build packages, and the Integration role can. Needs MJ_BASE_ENCRYPTION_KEY.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Field checks, the Save -> BuildManifest -> Delete round trip for Teams and Slack, duplicate ExternalAppID rejection, UI-role refusal, and Integration-role round trip all pass deterministically."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "messaging-apps"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E296756A-5AA3-456F-BFE0-B56CEBB9E854"
+  }
+}

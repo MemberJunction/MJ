@@ -629,4 +629,88 @@ describe('RealtimeWidgetComponent (DOM)', () => {
       expect(GetRealtimeWidgetComponent(m.Host)).toBeNull();
     });
   });
+
+  describe('Phase 2 rich chrome props, narrowing inputs, and router-free semantic events', () => {
+    it('forwards granular chrome and narrowing inputs to the hosted overlay', async () => {
+      const m = await mount({
+        ...liveInputs(),
+        chrome: 'console',
+        showHeader: false,
+        showOrb: false,
+        showTranscript: false,
+        showComposer: false,
+        showChannelTabs: false,
+        showSurfacePanel: true,
+        outputMode: 'listen-only',
+        toolPolicy: 'read-only',
+        allowedChannels: ['Cards', 'ClientContextChannel'],
+        excludedChannels: ['Whiteboard'],
+        preferredModelId: 'model-gpt-realtime',
+        agentIds: ['agent-1', 'agent-2']
+      });
+      await m.Widget.Start();
+      await settle();
+
+      const overlayDebug = m.Fixture.debugElement.query(By.directive(StubRealtimeSessionOverlayComponent));
+      expect(overlayDebug).not.toBeNull();
+      const overlay = overlayDebug.componentInstance as StubRealtimeSessionOverlayComponent;
+      expect(overlay.ShowHeader).toBe(false);
+      expect(overlay.ShowOrb).toBe(false);
+      expect(overlay.ShowTranscript).toBe(false);
+      expect(overlay.ShowComposer).toBe(false);
+      expect(overlay.ShowChannelTabs).toBe(false);
+      expect(overlay.ShowSurfacePanel).toBe(true);
+      expect(overlay.OutputMode).toBe('listen-only');
+      expect(overlay.ToolPolicy).toBe('read-only');
+      expect(overlay.AllowedChannels).toEqual(['Cards', 'ClientContextChannel']);
+      expect(overlay.ExcludedChannels).toEqual(['Whiteboard']);
+      expect(overlay.PreferredModelId).toBe('model-gpt-realtime');
+      expect(overlay.AgentIds).toEqual(['agent-1', 'agent-2']);
+    });
+
+    it('re-emits OpenEntityRecord, OpenApp, OpenUrl, and RunProposedAction as both Angular outputs and bubbling mj-* DOM events', async () => {
+      const m = await mount(liveInputs());
+      const entityOut: unknown[] = [];
+      const appOut: unknown[] = [];
+      const urlOut: unknown[] = [];
+      const actionOut: unknown[] = [];
+      m.Widget.OpenEntityRecord.subscribe((e) => entityOut.push(e));
+      m.Widget.OpenApp.subscribe((e) => appOut.push(e));
+      m.Widget.OpenUrl.subscribe((e) => urlOut.push(e));
+      m.Widget.RunProposedAction.subscribe((e) => actionOut.push(e));
+
+      await m.Widget.Start();
+      await settle();
+
+      const overlay = m.Fixture.debugElement.query(By.directive(StubRealtimeSessionOverlayComponent))
+        .componentInstance as StubRealtimeSessionOverlayComponent;
+
+      const entityPayload = { EntityName: 'Accounts', RecordID: 'acc-1', CardID: 'c1', SourceChannel: 'Cards' };
+      const appPayload = { AppNameOrID: 'CRM', NavItemName: 'Accounts', CardID: 'c1', SourceChannel: 'Cards' };
+      const urlPayload = { Url: 'https://docs.memberjunction.org', Label: 'Docs', CardID: 'c1', SourceChannel: 'Cards' };
+      const actionPayload = {
+        CardID: 'c1',
+        ActionID: 'act-1',
+        ActionType: 'execute-action' as const,
+        ActionName: 'Create Follow-Up',
+        RequiresConfirmation: true,
+        SourceChannel: 'Cards'
+      };
+
+      overlay.OpenEntityRecord.emit(entityPayload);
+      overlay.OpenApp.emit(appPayload);
+      overlay.OpenUrl.emit(urlPayload);
+      overlay.RunProposedAction.emit(actionPayload);
+
+      expect(entityOut).toEqual([entityPayload]);
+      expect(appOut).toEqual([appPayload]);
+      expect(urlOut).toEqual([urlPayload]);
+      expect(actionOut).toEqual([actionPayload]);
+
+      expect(m.EventNames()).toContain(WIDGET_EVENTS.OpenEntityRecord);
+      expect(m.EventNames()).toContain(WIDGET_EVENTS.OpenApp);
+      expect(m.EventNames()).toContain(WIDGET_EVENTS.OpenUrl);
+      expect(m.EventNames()).toContain(WIDGET_EVENTS.RunProposedAction);
+    });
+  });
 });

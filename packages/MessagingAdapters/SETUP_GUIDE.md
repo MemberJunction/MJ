@@ -54,6 +54,11 @@ Each Teams app needs an **Azure Bot** registration with a Microsoft App ID and a
 
 The default permissions of the app registration are sufficient. MJ needs no Microsoft Graph API permissions for messaging. The Bot Framework SDK validates the requests with the App ID and the client secret.
 
+| Permission | Required? | Purpose |
+|------------|-----------|---------|
+| (none beyond default) | — | Bot Framework handles JWT validation and message routing automatically |
+| `ChannelMessage.Read.All` | Not required | Not needed — Teams multi-turn history is loaded from `MJ: Conversation Details` instead of Microsoft Graph |
+
 **Teams app permissions:**
 
 MJ builds the Teams app of each app record (**Download Teams app**). Its manifest sets:
@@ -325,7 +330,7 @@ If the import fails, MJAPI logs the error with no secret, and no All agents app 
 | `SLACK_APP_TOKEN` | Slack import (Socket) | App-level token (`xapp-...`). Read once, by the import |
 | `MICROSOFT_APP_ID` | Teams import | Azure Bot App ID. Read once, by the import |
 | `MICROSOFT_APP_PASSWORD` | Teams import | Azure Bot client secret. Read once, by the import |
-| `MICROSOFT_APP_TENANT_ID` | Teams import | Microsoft Entra tenant ID. Read once, by the import |
+| `MICROSOFT_APP_TENANT_ID` | Teams | Trusted Entra ID (Azure AD) Tenant ID — required unless `AllowedTenantIDs` is set in `Settings` (Teams messages fail closed without a configured tenant); also read once by the import |
 | `MJ_BOT_DEFAULT_AGENT_NAME` | Both | Default agent name (e.g., "Sage") |
 | `MJ_BOT_CONTEXT_USER_EMAIL` | Both | Fallback MJ user email for agent execution |
 | `MJ_EXPLORER_BASE_URL` | Both (optional) | MJ Explorer URL for deep-link buttons |
@@ -343,7 +348,7 @@ If the import fails, MJAPI logs the error with no secret, and no All agents app 
 | `AppToken` | `string` | — | Slack app-level token for Socket Mode (`xapp-...`). Read once, by the import (Slack only) |
 | `ConnectionMode` | `'http' \| 'socket'` | `'http'` | The connection mode of the imported Slack All agents app (Slack only) |
 | `MaxThreadMessages` | `number` | `50` | Max thread messages fetched for conversation context |
-| `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) before rolling chats (DMs, Teams group chats, meetings) start a fresh MJ Conversation |
+| `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) for rolling thread-map entries (DMs, Teams group chats, meetings). Mapped users route back into their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used; unmapped fallback turns start a fresh conversation |
 | `AllowFallbackUser` | `boolean` | `false` | When `true`, unmapped senders fall back to `ContextUserEmail` instead of being refused |
 | `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ Agent IDs this adapter instance may route to |
 | `ShowTypingIndicator` | `boolean` | `true` | Show typing/thinking indicator while processing |
@@ -353,11 +358,10 @@ If the import fails, MJAPI logs the error with no secret, and no All agents app 
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot App ID. Read once, by the import (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot client secret. Read once, by the import (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Microsoft Entra tenant ID. Read once, by the import (Teams only) |
-| `AllowedTenantIDs` | `string[]` | — | More tenant IDs whose Teams activities are accepted, for a multi-tenant app (Teams only) |
-| `MicrosoftAppType` | `string` | auto | `'SingleTenant'` or `'MultiTenant'`. Read once, by the import (Teams only) |
-| `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the bot starts in a channel. Set it for a government cloud (Teams only) |
-| `JobAlertChannelID` | `string` | — | Default Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one thread per run. A job with its own alert channel posts there instead (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Trusted Entra ID Tenant ID (Teams only; required unless `AllowedTenantIDs` is set — Teams fails closed without a configured tenant) |
+| `AllowedTenantIDs` | `string[]` | — | Explicit allow-list of trusted Entra ID Tenant IDs for Multi-Tenant Teams apps (merged with `MicrosoftAppTenantId`) |
+| `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'`. Read once, by the import (Teams only) |
+| `TeamsServiceUrl` | `string` | `https://smba.trafficmanager.net/teams/` | Teams service URL for messages the app starts in a channel. Set it for a government cloud (Teams only) |
 | `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ---
@@ -403,12 +407,13 @@ In thread replies, the adapter remembers which agent was originally invoked (thr
 ### User Identity Mapping & Agent Permissions
 
 Platform users are mapped to active MJ users by email:
-1. Extract email from the incoming platform message (`activity.from.email` on Teams when present). **Teams:** the email is used only for a Teams activity from an allowed tenant (`MicrosoftAppTenantId` or `AllowedTenantIDs`). Other channels, such as Web Chat and Direct Line, never supply an email, because their clients write the activity.
-2. Look up email via the platform API if omitted:
+1. **Teams tenant verification (fail closed):** On `msteams` channels, the adapter checks the activity's Entra ID tenant (`activity.conversation.tenantId` / `channelData.tenant.id`) — and `member.tenantId` returned by `TeamsInfo.getMember` — against `MicrosoftAppTenantId` (or `MICROSOFT_APP_TENANT_ID`) and optional `AllowedTenantIDs`. Activities from unconfigured or foreign tenants are refused before any email mapping or fallback runs, preventing cross-tenant email impersonation. Other channels, such as Web Chat and Direct Line, never supply a trusted email.
+2. Extract email from the incoming platform message (`activity.from.email` on Teams when present and tenant-verified)
+3. Look up email via the platform API if omitted:
    - **Slack:** `users.info` (`users:read.email` scope)
    - **Teams:** `TeamsInfo.getMember(turnContext, userId)` using the Bot Framework token (no Microsoft Graph permission required)
-3. Match the email against active users in MJ `UserCache.Instance` (case-insensitive)
-4. **Fail closed by default:** if no active MJ user matches, the message is refused so external guests and unlinked accounts never inherit the `ContextUserEmail` service account's permissions. Set `AllowFallbackUser: true` in `Settings` only for intentionally open dev/demo or public bots.
+4. Match the email against active users in MJ `UserCache.Instance` (case-insensitive)
+5. **Fail closed by default:** if no active MJ user matches, the message is refused so external guests and unlinked accounts never inherit the `ContextUserEmail` service account's permissions. Set `AllowFallbackUser: true` in `Settings` only for intentionally open dev/demo or public bots.
 
 Agent routing enforces MJ's full agent permission model on every `@mention`, thread follow-up, slash command, form submission, and handoff:
 - **Discoverability:** Sub-agents, child agents (`ParentID`), and instantiation-required prototype templates (`InstantiationMode = 'Required'`) cannot be invoked directly.
@@ -494,7 +499,7 @@ To find a channel ID, open the channel menu in Teams and select **Get link to ch
 ### Teams: "Sorry, an error occurred"
 
 - Select **Check login** in the edit panel in **Agent Relay > Microsoft Teams**. Replace the client secret when it fails
-- Check Azure Bot Service → **Test in Web Chat** to test without Teams
+- Check Azure Bot Service → **Test in Web Chat** to test without Teams (note: Web Chat does not provide a verified Entra email, so unmapped Web Chat senders are refused by default unless `AllowFallbackUser: true` is temporarily enabled for dev/test)
 - Verify the Azure Bot's messaging endpoint matches the endpoint URL of the app in Agent Relay
 
 ### Agent not found
@@ -542,7 +547,8 @@ Or use **Slack Socket Mode** to avoid ngrok entirely (see Part 1b above).
 
 ## Known Limitations
 
-- **Teams conversations**: Teams has no thread history without Graph `ChannelMessage.Read.All`, so Teams loads prior turns from MJ's own `MJ: Conversation Details`. A mapped MJ user always continues their home conversation with the agent (the same conversation they see in MJ Explorer), across restarts. `/new` (or `/new <prompt>`) starts a new conversation only for messages that run as the fallback service account; a mapped user gets a note instead.
+- **Teams thread history across restarts**: Teams multi-turn history is loaded from MJ's own `MJ: Conversation Details` (no Graph `ChannelMessage.Read.All` required) when the active thread-map entry belongs to the calling user and resolved agent. For mapped MJ users, turns route into their durable per-(user, agent) home conversation (so the underlying conversation survives restarts and idle rollovers, while cached in-memory thread history reloads reset); users can type `/new` (or `/new <prompt>`) anytime to start a fresh MJ conversation. Unmapped fallback-service-account turns start a fresh conversation after a restart or idle rollover.
+- **Per-user conversations in shared threads**: In Slack channel threads and Teams group chats, meetings, or channel threads, each mapped participant runs in their own per-(user, agent) home conversation rather than sharing another user's conversation. Agent affinity (including restricted-agent refusals) is still tracked per thread so unmentioned follow-ups route to or refuse the thread's agent appropriately.
 - **Full response text store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
 - **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains are limited to 3 hops to prevent infinite loops.

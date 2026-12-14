@@ -1,5 +1,6 @@
 import { IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
+    ArtifactMetadataEngine,
     MJArtifactEntity,
     MJArtifactVersionEntity,
     MJFileEntity,
@@ -35,8 +36,15 @@ import {
 import { VerifyNotetakerCallerCanReadHostRecord } from './notetaker-validation';
 import { DEFAULT_STT_WINDOW_MAX_BYTES, SplitPcm16WavIntoWindows } from './notetaker-audio';
 
-/** Preferred Artifact Type names when publishing a NotetakerNote as an MJ Doc (`ADV-2`). */
-const PREFERRED_NOTE_ARTIFACT_TYPE_NAMES: readonly string[] = ['Markdown', 'Document', 'Text'];
+/** Preferred Artifact Type names when publishing a NotetakerNote as an MJ Doc (`ADV-2`), matching built-in `metadata/artifact-types/` names. */
+export const PREFERRED_NOTE_ARTIFACT_TYPE_NAMES: readonly string[] = Object.freeze([
+    'Markdown Document',
+    'MJ Doc',
+    'Markdown',
+    'Document',
+    'Generic Text',
+    'Text',
+]);
 
 const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 /** Default built-in AI Prompt name used by `CreateDefaultNotetakerEnhancementAdapter` when a `NotetakerType` omits `EnhancementPromptID`. */
@@ -257,6 +265,7 @@ export function CreateDefaultNotetakerEnhancementAdapter(
                 ScratchpadAnchors: params.ScratchpadAnchors,
                 TranscriptChunks: params.TranscriptChunks,
                 DomainContext: params.DomainContext,
+                LiveCallCardContext: params.LiveCallCardContext ?? null,
             };
 
             const runner = promptRunnerFactory();
@@ -677,15 +686,58 @@ export async function PublishNotetakerNoteToArtifactRecord(params: {
     };
 }
 
+/** Minimal shape of an Artifact Type row evaluated when resolving the target type for a published Notetaker note. */
+export interface NoteArtifactTypeCandidate {
+    ID: string;
+    Name: string;
+    ContentType?: string | null;
+    IsEnabled?: boolean | null;
+}
+
+/**
+ * Selects the best compatible Artifact Type ID from candidate rows:
+ * 1. Exact case-insensitive name match in {@link PREFERRED_NOTE_ARTIFACT_TYPE_NAMES} order
+ *    (`'Markdown Document'` first — MJ's canonical MJ Doc type),
+ * 2. Fallback to `ContentType === 'text/markdown'`,
+ * 3. Fallback to `ContentType === 'text/*'` or `'text/plain'`.
+ */
+export function SelectNoteArtifactTypeId(candidates: ReadonlyArray<NoteArtifactTypeCandidate>): string | null {
+    const enabled = candidates.filter((c) => Boolean(c?.ID) && c.IsEnabled !== false);
+    if (enabled.length === 0) {
+        return null;
+    }
+    for (const preferred of PREFERRED_NOTE_ARTIFACT_TYPE_NAMES) {
+        const lower = preferred.toLowerCase();
+        const match = enabled.find((c) => (c.Name ?? '').trim().toLowerCase() === lower);
+        if (match?.ID) {
+            return match.ID;
+        }
+    }
+    const mdMime = enabled.find((c) => (c.ContentType ?? '').trim().toLowerCase() === 'text/markdown');
+    if (mdMime?.ID) {
+        return mdMime.ID;
+    }
+    const textMime = enabled.find((c) => {
+        const ct = (c.ContentType ?? '').trim().toLowerCase();
+        return ct === 'text/*' || ct === 'text/plain';
+    });
+    return textMime?.ID ?? null;
+}
+
 async function resolveNoteArtifactTypeId(provider: IMetadataProvider, systemUser: UserInfo): Promise<string> {
+    // 1. Prefer ArtifactMetadataEngine's in-memory cache to avoid redundant RunView DB round-trips.
+    const cachedTypes = await loadCachedArtifactTypes(provider, systemUser);
+    const cachedMatch = SelectNoteArtifactTypeId(cachedTypes);
+    if (cachedMatch) {
+        return cachedMatch;
+    }
+
+    // 2. Fallback to a narrow RunView against MJ: Artifact Types (e.g. cold cache or isolated unit tests).
     const rv = RunView.FromMetadataProvider(provider);
-    const inList = PREFERRED_NOTE_ARTIFACT_TYPE_NAMES.map((n) => `'${EscapeSQLString(n)}'`).join(', ');
-    const res = await rv.RunView<{ ID: string; Name: string }>(
+    const res = await rv.RunView<NoteArtifactTypeCandidate>(
         {
             EntityName: 'MJ: Artifact Types',
-            ExtraFilter: `Name IN (${inList})`,
-            Fields: ['ID', 'Name'],
-            MaxRows: PREFERRED_NOTE_ARTIFACT_TYPE_NAMES.length,
+            Fields: ['ID', 'Name', 'ContentType', 'IsEnabled'],
             ResultType: 'simple',
         },
         systemUser
@@ -693,15 +745,37 @@ async function resolveNoteArtifactTypeId(provider: IMetadataProvider, systemUser
     if (!res.Success) {
         throw new Error(`Failed to resolve Artifact Type for notetaker publish: ${res.ErrorMessage}`);
     }
-    for (const preferred of PREFERRED_NOTE_ARTIFACT_TYPE_NAMES) {
-        const match = (res.Results ?? []).find((r) => r.Name.toLowerCase() === preferred.toLowerCase());
-        if (match?.ID) {
-            return match.ID;
-        }
+    const resolved = SelectNoteArtifactTypeId(res.Results ?? []);
+    if (resolved) {
+        return resolved;
     }
     throw new Error(
         `No compatible Artifact Type (${PREFERRED_NOTE_ARTIFACT_TYPE_NAMES.join(', ')}) found in MJ: Artifact Types.`
     );
+}
+
+async function loadCachedArtifactTypes(
+    provider: IMetadataProvider,
+    systemUser: UserInfo
+): Promise<ReadonlyArray<NoteArtifactTypeCandidate>> {
+    try {
+        const engine =
+            typeof ArtifactMetadataEngine.GetProviderInstance === 'function'
+                ? (ArtifactMetadataEngine.GetProviderInstance<ArtifactMetadataEngine>(
+                      provider,
+                      ArtifactMetadataEngine
+                  ) as ArtifactMetadataEngine)
+                : ArtifactMetadataEngine.Instance;
+        if (!engine) {
+            return [];
+        }
+        if (!engine.Loaded) {
+            await engine.Config(false, systemUser, provider);
+        }
+        return engine.ArtifactTypes ?? [];
+    } catch {
+        return [];
+    }
 }
 
 /** Loads a `MJ: Notetaker Types` row by ID or Code. */

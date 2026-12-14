@@ -80,6 +80,29 @@ interface PendingRpc<T> {
     Reject: (err: Error) => void;
 }
 
+/** Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT. */
+function readJwtExpiry(token: string): number | null {
+    const payload = token.split('.')[1];
+    if (!payload) {
+        return null;
+    }
+    try {
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const claims: { exp?: number } = JSON.parse(atob(padded));
+        return typeof claims.exp === 'number' ? claims.exp : null;
+    } catch {
+        return null;
+    }
+}
+
+/** True when both tokens are readable JWTs and `candidate` expires later than `current`. */
+function expiresLater(candidate: string, current: string): boolean {
+    const candidateExpiry = readJwtExpiry(candidate);
+    const currentExpiry = readJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry > currentExpiry;
+}
+
 /**
  * Client-side Shared Tab Kernel connector extending {@link ClientTabInvalidationMultiplexer}.
  *
@@ -97,6 +120,13 @@ interface PendingRpc<T> {
 export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     public static readonly DefaultHandshakeTimeoutMs: number = 3_000;
     public static readonly DefaultHeartbeatIntervalMs: number = 5_000;
+    /**
+     * How many heartbeat intervals may pass without hearing from the worker before the tab treats
+     * the worker as gone. The host drops a tab after 20 s without a heartbeat (closing its port
+     * without a message), so three 5 s intervals detects every drop; a worker busy on one task
+     * still answers well within it.
+     */
+    public static readonly HeartbeatSilenceIntervals: number = 3;
 
     private readonly _kernelOptions: SharedTabKernelClientOptions;
     private readonly _kernelEnv: SharedTabKernelEnvironment | null;
@@ -112,6 +142,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     private _detachWorkerErrorListener: (() => void) | null = null;
     private _handshakeTimer: ReturnType<typeof setTimeout> | null = null;
     private _heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    /** When the worker last sent this tab anything (handshake ack, heartbeat ack, any reply). */
+    private _lastHostContactAt = 0;
 
     private _readyPromise: Promise<boolean> | null = null;
     private _resolveReady: ((connected: boolean) => void) | null = null;
@@ -138,6 +170,26 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
 
     public get IsKernelConnected(): boolean {
         return this._mode === 'worker' && !this.IsDisposed;
+    }
+
+    /**
+     * Falls back to running queries in this tab when the worker has gone silent — it dropped this
+     * tab (a missed heartbeat window, typically while the machine slept or the tab was throttled)
+     * or it died. Without this the tab still looks connected and every request it sends to the
+     * closed port waits forever. Falling back rejects those waiting requests, so they run here.
+     * Returns whether the worker connection is still usable.
+     */
+    private ensureWorkerResponsive(): boolean {
+        if (!this.IsKernelConnected) {
+            return false;
+        }
+        const intervalMs = this._kernelEnv?.HeartbeatIntervalMs ?? SharedTabKernelClient.DefaultHeartbeatIntervalMs;
+        const silentForMs = Date.now() - this._lastHostContactAt;
+        if (silentForMs > intervalMs * SharedTabKernelClient.HeartbeatSilenceIntervals) {
+            this.fallbackToMultiplexer(`the worker has not answered for ${Math.round(silentForMs / 1000)}s`);
+            return false;
+        }
+        return true;
     }
 
     public get HostInstanceId(): string | null {
@@ -312,6 +364,22 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
     }
 
     /**
+     * Aligns this tab's token with the kernel's token after the handshake. Keeps this tab's token
+     * and sends it to the kernel when it expires later; otherwise takes the kernel's token.
+     */
+    private reconcileTokenWithKernel(kernelToken: string): void {
+        if (!kernelToken || kernelToken === this._token) {
+            return;
+        }
+        if (this._token && expiresLater(this._token, kernelToken)) {
+            this.UpdateAuthToken(this._token);
+            return;
+        }
+        this._token = kernelToken;
+        this._kernelOptions.OnTokenSynced?.(kernelToken);
+    }
+
+    /**
      * Coordinates a token refresh across tabs through the SharedWorker so concurrent JWT expiry
      * triggers only one OAuth/refresh call and shares the new token with all tabs.
      */
@@ -422,7 +490,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         allowL1Read: boolean,
         allowL1Write: boolean
     ): Promise<KernelRunViewSlotAcquisition<T>> {
-        if (!this.IsKernelConnected || !this._port) {
+        if (!this.ensureWorkerResponsive() || !this._port) {
             return { Outcome: 'execute', RequestId: uuidv4(), Epoch: 0 };
         }
 
@@ -635,7 +703,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             Value?: unknown;
         }
     ): Promise<KernelStorageResponseMessage> {
-        if (!this.IsKernelConnected || !this._port) {
+        if (!this.ensureWorkerResponsive() || !this._port) {
             throw new Error('SharedTabKernelClient is not connected to worker');
         }
         const requestId = uuidv4();
@@ -817,7 +885,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         }
         const intervalMs = this._kernelEnv?.HeartbeatIntervalMs ?? SharedTabKernelClient.DefaultHeartbeatIntervalMs;
         this._heartbeatTimer = setInterval(() => {
-            if (this._port && this.IsKernelConnected) {
+            if (this._port && this.ensureWorkerResponsive()) {
                 try {
                     this._port.PostMessage({
                         Type: 'kernel_heartbeat',
@@ -843,6 +911,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         if (!msg.Type) {
             return;
         }
+        // Any message from the worker proves it still holds this tab.
+        this._lastHostContactAt = Date.now();
 
         switch (msg.Type) {
             case 'kernel_hello_ack': {
@@ -858,11 +928,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 this._mode = 'worker';
                 this._hostInstanceId = ack.HostInstanceId;
                 this.startHeartbeatLoop();
-
-                if (ack.LatestToken && ack.LatestToken !== this._token) {
-                    this._token = ack.LatestToken;
-                    this._kernelOptions.OnTokenSynced?.(ack.LatestToken);
-                }
+                this.reconcileTokenWithKernel(ack.LatestToken);
                 if (ack.CurrentSequence > this._kernelOptions.Callbacks.GetCurrentSequence()) {
                     this._kernelOptions.Callbacks.OnWatermarkSync?.(
                         ack.CurrentSequence,

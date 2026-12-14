@@ -76,10 +76,11 @@ function buildRecordGrantReadIn(dialect, entityId, targetIdExpr, excludeTeamSour
   const principalBranch =
     `${targetIdExpr} IN (` +
     `SELECT ${rag('RecordUUID')} FROM ${tbl(dialect, 'RecordAccessGrant', 'rag')} ` +
-    `INNER JOIN ${tbl(dialect, 'vwUserEffectivePrincipals', 'uep')} ` +
+    `INNER JOIN ${tbl(dialect, 'UserEffectivePrincipal', 'uep')} ` +
     `ON ${uep('PrincipalType')} = ${rag('PrincipalType')} AND ${uep('PrincipalID')} = ${rag('PrincipalID')} ` +
     `WHERE ${rag('EntityID')} = '${entityId}' AND ${rag('RecordUUID')} IS NOT NULL${sourceFilter} ` +
-    `AND ${uep('UserID')} = '{{UserID}}' AND ${rag('CanRead')} = ${boolTrue(dialect)} ` +
+    `AND ${uep('UserID')} = '{{UserID}}' AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(dialect)}) ` +
+    `AND ${rag('CanRead')} = ${boolTrue(dialect)} ` +
     `AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')} ` +
     `AND (${rag('InheritUpHierarchy')} = ${boolTrue(dialect)} OR ${uep('ViaHierarchy')} = ${boolFalse(dialect)}) ` +
     `AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(dialect)}))`;

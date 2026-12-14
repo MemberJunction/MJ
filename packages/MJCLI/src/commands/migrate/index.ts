@@ -60,9 +60,9 @@ export default class Migrate extends Command {
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
 
-    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    // W2: Refuse migrating a database with active (or unverifiable) MJ RLS policies unless the login is exempt.
     const rlsExemption = await CheckCLILoginRLSExemption(config);
-    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+    if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
       this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
     }
 

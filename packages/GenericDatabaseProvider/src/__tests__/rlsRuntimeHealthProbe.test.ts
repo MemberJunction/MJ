@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
     EntityInfo,
     EntityPermissionInfo,
+    GetInternalRLSSessionStampSkipMode,
+    RLSSessionContext,
     RowLevelSecurityFilterInfo,
     UserInfo,
+    type InternalRLSSessionStampSkipMode,
 } from '@memberjunction/core';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
 import {
@@ -21,7 +24,11 @@ import {
  * and recording every SQL statement issued by VerifyRLSEnforcementRuntimeHealth.
  */
 class ProbeTestProvider extends GenericDatabaseProvider {
-    public readonly ExecutedProbeSQLs: Array<{ SQL: string; ContextUserID: string | null }> = [];
+    public readonly ExecutedProbeSQLs: Array<{
+        SQL: string;
+        ContextUserID: string | null;
+        SkipMode: InternalRLSSessionStampSkipMode | null;
+    }> = [];
     public LiveState: LiveRLSEnforcementState = {
         LoginName: 'mj_api_svc',
         LoginExempt: false,
@@ -78,12 +85,17 @@ class ProbeTestProvider extends GenericDatabaseProvider {
     public override async ExecuteSQL<T>(
         query: string,
         _parameters?: unknown,
-        _options?: unknown,
+        options?: unknown,
         contextUser?: UserInfo
     ): Promise<Array<T>> {
+        const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        if (this.EnableRLSSessionStamping && skipMode === null) {
+            this.ResolveRLSSessionStamp(contextUser, `test-probe:${query}`);
+        }
         this.ExecutedProbeSQLs.push({
             SQL: query,
             ContextUserID: contextUser?.ID ?? null,
+            SkipMode: skipMode,
         });
         // Simulate a real SQL Server View-layer Read entity:
         // - BaseTable has NO Read FILTER predicate (only Native Delete BLOCK), so unstamped SELECT on BaseTable would leak!
@@ -218,5 +230,42 @@ describe('VerifyRLSEnforcementRuntimeHealth View-layer probe target', () => {
         expect(report.UnstampedProbePassed).toBe(true);
         expect(report.UnstampedProbeStatus).toBe('passed');
         expect(provider.ExecutedProbeSQLs.every(c => c.SQL.includes('[vwViewOnlyWidgets]'))).toBe(true);
+    });
+
+    it('marks the intentional startup unstamped probe clear-only so it does not trip OnUnstampedRLSStatement, while real unstamped queries still fire it', async () => {
+        const { entity, filter } = makeViewReadEntity({ includeNativeDelete: true });
+        const filtersById = new Map([[filter.ID.toLowerCase(), filter]]);
+        const catalog = BuildRLSFilterCatalogFromMetadata([entity]);
+        const rules = CompileRLSEntityEnforcementRules(entity, entity.Permissions, filtersById, catalog, 'sqlserver', [entity]);
+        const expectedHash = ComputeRLSEntityRuleHash(rules);
+
+        const provider = new ProbeTestProvider(sysUser);
+        provider.SetTestMetadata([entity], [filter]);
+        provider.RLSEnforcementRolloutConfig = { Mode: 'sensitive', AllowBootstrapEntities: false };
+        provider.LiveState = {
+            LoginName: 'mj_api_svc',
+            LoginExempt: false,
+            PolicyHashes: new Map([['__mj.agentchannelparticipant', expectedHash]]),
+            ViewHashes: new Map([['__mj.vwagentchannelparticipants', expectedHash]]),
+        };
+
+        const observedUnstamped: string[] = [];
+        provider.OnUnstampedRLSStatement = (label: string) => {
+            observedUnstamped.push(label);
+        };
+
+        const report = await provider.VerifyRLSEnforcementRuntimeHealth();
+        expect(report.Status).toBe('healthy');
+        expect(report.UnstampedProbePassed).toBe(true);
+        expect(observedUnstamped).toEqual([]);
+        const unstampedProbeCall = provider.ExecutedProbeSQLs.find(c => c.ContextUserID === null);
+        expect(unstampedProbeCall).toBeDefined();
+        expect(unstampedProbeCall?.SkipMode).toBe('clear-only');
+
+        // A genuine unstamped query WITHOUT clear-only skip MUST still trip OnUnstampedRLSStatement!
+        await RLSSessionContext.Instance.RunWithoutUser(() =>
+            provider.ExecuteSQL('SELECT 1 FROM [__mj].[vwAgentChannelParticipants]', undefined, { description: 'genuine unstamped query' }, undefined)
+        );
+        expect(observedUnstamped.length).toBe(1);
     });
 });

@@ -103,6 +103,16 @@ describe('Local CLI Login / Subscription Auth Mode', () => {
                 indicatorPath: agyDir,
             });
 
+            const homeCliOnly = makeTempDir();
+            const agyCliDir = path.join(homeCliOnly, '.gemini', 'antigravity-cli');
+            fs.mkdirSync(agyCliDir, { recursive: true });
+            expect(
+                DetectLocalCliLoginSession('AntigravityCliAdapter', { homeDir: homeCliOnly, env: {} }),
+            ).toEqual({
+                hasLocalLogin: true,
+                indicatorPath: agyCliDir,
+            });
+
             const home2 = makeTempDir();
             const configAgyDir = path.join(home2, '.config', 'antigravity');
             fs.mkdirSync(configAgyDir, { recursive: true });

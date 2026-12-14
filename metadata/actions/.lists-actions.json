@@ -2281,6 +2281,9 @@
   {
     "fields": {
       "Name": "Resolve Audience",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Resolve an AudienceSource (list / view / ad-hoc filter) to its current record IDs. Read-only — never mutates. Useful for previewing how many records a campaign would hit before sending.",
       "DriverClass": "Resolve Audience",
       "Type": "Custom",
@@ -2291,8 +2294,8 @@
       "ID": "2B583BA6-8EF9-4D3F-8C1B-5AD708EF99EE"
     },
     "sync": {
-      "lastModified": "2026-05-21T15:44:47.402Z",
-      "checksum": "26615efc74ad1fb82bce49cbe87bbaadad496c7f5e1eb23ef8424136570e9626"
+      "lastModified": "2026-12-10T03:03:50.711Z",
+      "checksum": "5f491aca16037aa991be12f550d23605549e2d7a9dd529ec9f04206f7767e01e"
     },
     "relatedEntities": {
       "MJ: Action Params": [

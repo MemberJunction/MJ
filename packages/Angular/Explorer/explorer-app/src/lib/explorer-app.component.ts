@@ -14,6 +14,7 @@ import { Router, NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
 import { filter, take, takeUntil } from 'rxjs/operators';
 import { CompositeKey, EntityInfo, LogError, Metadata, ResolveMJAPIURL, SetProductionStatus, type PublicAuthProviderInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
   MJAuthBase,
   StandardUserInfo,
@@ -520,19 +521,32 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Resumes the login flow after a picker choice forced a reload, so switching providers reads
-   * as a single action. The flag is consumed during resolution, so this fires exactly once.
+   * as a single action. `AuthServicesModule.ForRoot` consumes the request when it publishes the
+   * resolution, so this fires on that one page load only.
+   *
+   * It starts a login only when the session restored at startup left the user signed out: the
+   * providers' `login()` does not check for an active session, so calling it anyway would send a
+   * signed-in user through a needless redirect.
    */
   private startAutoLoginIfPending(): void {
-    if (this.authResolution?.autoLogin) {
-      this.SigningIn = true;
-      this.AuthBase.login().subscribe({
-        error: (error: unknown) => {
-          this.SigningIn = false;
-          LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
-          this.cdr.detectChanges();
-        }
-      });
+    if (!this.authResolution?.autoLogin) {
+      return;
     }
+    this.AuthBase.isAuthenticated()
+      .pipe(take(1))
+      .subscribe((authenticated: boolean) => {
+        if (authenticated) {
+          return;
+        }
+        this.SigningIn = true;
+        this.AuthBase.login().subscribe({
+          error: (error: unknown) => {
+            this.SigningIn = false;
+            LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
+            this.cdr.detectChanges();
+          }
+        });
+      });
   }
 
   /**
@@ -560,10 +574,17 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Suppress toast for agent completions when the user is actively viewing the conversation
         this.notifications.ShouldSuppressToast = (statusObj: Record<string, unknown>) => {
-          const convoId = statusObj['conversationId'] as string;
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
           if (!convoId) return false;
-          const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
-            && (this.bridge.OverlayActive$.value || this.IsChatRoute);
+          const isViewingConvo = UUIDsEqual(this.bridge.ActiveConversationID$.value, convoId)
+            && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value || this.IsChatRoute);
           return isViewingConvo;
         };
 
@@ -572,11 +593,30 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           if (!this.sharedService) {
             return;
           }
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
+          const messageId = (typeof statusObj['messageId'] === 'string' && statusObj['messageId'].trim())
+            || (typeof resourceConfig?.['messageId'] === 'string' && resourceConfig['messageId'].trim())
+            || '';
+
           void HandlePushNotificationToastClick(statusObj, {
             SharedService: this.sharedService,
             NavigationService: this.navigationService,
             AppManager: this.appManager,
             Provider: this.ProviderToUse,
+          }).then((handled) => {
+            if (convoId && (handled || this.bridge.WorkspaceActive$.value || this.bridge.OverlayActive$.value)) {
+              this.bridge.NavigateToConversation({
+                ConversationID: convoId,
+                ...(messageId ? { MessageID: messageId } : {}),
+              });
+            }
           });
         };
 
@@ -736,10 +776,6 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.IsOAuthCallback = window.location.pathname.startsWith('/oauth/callback');
     this.IsStandaloneRoute = IsStandaloneRoute(window.location.pathname, new URL(document.baseURI).pathname);
 
-    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
-    // so switching providers stays a single user action.
-    this.startAutoLoginIfPending();
-
     // Track route changes to hide chat overlay on Conversations workspace
     this.router.events
       .pipe(
@@ -807,6 +843,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       this.ErrorMessage = 'Environment configuration is incomplete. See errors above.';
       return;
     }
+
+    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
+    // so switching providers stays a single user action.
+    this.startAutoLoginIfPending();
 
     // Always run auth setup - this restores the user's session
     // For OAuth callback, once authenticated, the OAuthCallbackComponent handles the code exchange

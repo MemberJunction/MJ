@@ -280,6 +280,12 @@ describe('home-layered-layout', () => {
     });
 
     describe('MJ: Dashboard User States persistence & Reset to default (with optional snapshot)', () => {
+        it('enables Core Home Card Grid by default when HomeApp.CardGridEnabled is unset and honors explicit false opt-out', () => {
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({}))).toBe(true);
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'true' }))).toBe(true);
+            expect(IsHomeCardGridSettingEnabled(null, createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'false' }))).toBe(false);
+        });
+
         it('loads, validates, and persists overrides to MJ: Dashboard User States', async () => {
             const store = createMemoryStore({ [HOME_CARD_GRID_ENABLED_SETTING]: 'true' });
             const { provider, rows } = setupUserStatesMock('USER-1', {

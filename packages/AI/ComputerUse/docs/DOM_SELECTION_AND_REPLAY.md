@@ -27,7 +27,9 @@ With grounding, the adapter walks the live DOM before each step and hands the mo
 
 The model then acts by index — *click element 1* — and the recorder can write down the element it actually chose: its role, its accessible name, and a selector. That's a durable identity, and it's what makes a script a script.
 
-The probe (`browser/element-extraction.ts`) is deliberately app-agnostic: standard interactive tags, ARIA roles, and click affordances only. No app-specific selectors. It skips hidden and zero-size elements and stays within (or near) the viewport.
+The probe (`browser/element-extraction.ts`) is deliberately app-agnostic: standard interactive tags, WAI-ARIA widget roles (including `treeitem`, `tab`, `option`, `menuitem*`, `searchbox`, `spinbutton`, and `slider`), and click affordances only. No app-specific selectors. It skips hidden and zero-size elements and stays within (or near) the viewport.
+
+If the controller still emits a raw coordinate click, the engine probes the live DOM at `(x, y)` right before clicking (`ExtractElementAtPoint`) to capture the underlying interactive/clickable element's selector, role, name, and scope — so valid clicks on real UI controls still record deterministically while clicks on empty background remain unrecordable.
 
 Grounding is **on by default** (`elementGrounding`, default `true`). It is the precondition for everything below: without an element list a recorded click has no durable identity, so `isRecordableRun` refuses the trace and the test never leaves the `llm` tier. Set it `false` only to fall back to coordinate/vision mode deliberately.
 
@@ -62,6 +64,34 @@ Each step in a script is an action plus the conditions that make it safe to repl
 - **Postcondition** — confirm the step actually advanced the page the way it did when recorded. A click that silently does nothing is a divergence, not a success.
 - **GoalPostconditions** (on the script, not the step) — deterministic end-state assertions distilled from the passing run. **This is what keeps the tier free**: a replayed run is scored against these, not against a model verdict.
 
+### What is not recorded, and what does not replay
+
+A passing run is saved as a script only when each action can be done again from the page alone.
+
+**The run is refused** (log line `Not recording trace: …`):
+
+- A click on a position that matches no extracted element. The recorder first looks for an element with the same box. If there is none, it uses the smallest element under the click point, but not one that scrolls and not one with more than 4 times the area of the click box. Before a position click the adapter reads the topmost DOM element at the point, and a listed element is a match only if it is that element or holds it, so an element that a popover covers is not a match. Row checkboxes with no role, expand arrows and clickable `div` cards are the usual cases.
+- A `Drag` action.
+- A `Type` action with no selector when the focus is not known. The focus is known after a click or a type on an element, and stays known through keypresses, waits and scrolls. Such a step is stored as a `type` step with no `Target`, and replay types with the keyboard.
+- A `KeyDown` of a key that is not a modifier, or an action other than a click or a key press while a modifier key is held.
+- A tool call.
+
+**Modifier keys.** A click stores the keys held during it in `Modifiers` (Shift, Control, Alt, Meta, ControlOrMeta), with its button and click count, and replay holds the same keys. The keys come from the click's own `Modifiers` and from a `KeyDown` that has no `KeyUp` yet, also from an earlier step. A `KeyDown` / `KeyUp` makes no step of its own. A `Keypress` stores its modifiers and the held keys as one chord.
+
+**The run is recorded, but the script can diverge:**
+
+- **Actions of one step share one element list.** The list is read at the start of the step. If the first action changes the page, the role, name and selector stored for a later action describe the page before the change.
+- **The entry URL of a step is a precondition.** When the app goes to a new page after a delay, the recorded URL can be the old page, and replay then sees the new one.
+- **Role and name are the repair signal.** A target whose name is its content (a code editor) or that has no stable name (a diagram node) cannot be found again after it changes.
+
+A browser-native `<select>` is recorded as a `select` step: the option label is in `Text`, and replay chooses the option with that label. The element list shows the selected option and up to 25 options.
+
+**Hover.** The element list leaves out elements that cannot be seen, so a button that shows only while the mouse is over its row is not in the list. The model uses `HoverElement` on the row to show it. This is recorded as a `hover` step with the row as its target, and replay moves the mouse over the same row. The mouse goes to the point that a click on the element uses.
+
+**Click point.** A click on a listed element and a replayed click go to the same point: the center of the element, or, when the center is on a link, button or field inside the element, the nearest free point. So a click on a list row does the same thing when it is recorded and when it is replayed.
+
+Test authors: see "What makes a test hard to script" in `metadata-optional/regression-test/README.md` for how to write a goal inside these limits.
+
 ---
 
 ## Part 3 — The three tiers
@@ -77,8 +107,20 @@ Which tier a run takes is decided per test, from the script it already has (`eng
 If a replay diverges, the run **falls back to the model within the same attempt**. Three deliberate details:
 
 1. The fallback **restarts clean** rather than inheriting the failed replay's memo. Priming a fresh run with another run's partial progress made the agent behave as though work had been done that its context never performed.
-2. A replay is **never re-recorded** — that would launder healed selectors into storage without re-deriving them.
-3. A test can refuse the fallback with `AllowLLMFallback: false`, taking the divergence as the result. Default is `true`. Turn it off wherever a silent re-derivation would paper over the very regression the test exists to catch. That governs re-deriving the *whole goal*; to stop a *single step* being repaired during replay, see `replayHeal` in Part 4.
+2. A replay is **never re-recorded** — that would launder healed selectors into storage without re-deriving them. The fallback run is not recorded either: the failed replay already changed saved settings and data, so the model did not start from the state a replay starts from. To record a new script, run the test with `CU_FORCE_TIER=llm` (or `forceTier: 'llm'`) on a clean database; the regression LLM lane does this in its second run.
+3. A test can refuse the fallback with `AllowLLMFallback: false`, taking the divergence as the result. Default is `true`. Turn it off wherever a silent re-derivation would paper over the very regression the test exists to catch. That governs re-deriving the *whole goal*; to stop a *single step* being repaired during replay, see `replayHeal` in Part 4. With the fallback off (for the test, or for the run with `CU_REPLAY_ALLOW_LLM_FALLBACK=false`), a script that cannot be used — for example, the goal changed after it was recorded — fails the test with that reason; the model does not run.
+
+### How a replayed tour is judged
+
+A test with checkpoints walks several sections, and each section is on screen for only part of the run. Replay captures a frame before each step, and the script stores the step where the recording run confirmed each checkpoint (`CheckpointsSeen`), or `EndCheckpoints` for the ones it confirmed after the last step. After the last step, each checkpoint that a URL or element assertion did not settle is judged with its own judge call:
+
+1. **On its own frame** — the frame of its recorded step, or else the last frame whose URL matches its URL assertion.
+2. **On the frames between its neighbors** — when its own frame does not show it, or when it has no own frame. A tour walks its checkpoints in order, so the section is on screen between the frame that confirmed the checkpoint before it and the frame that confirmed the checkpoint after it. The frames are judged oldest first, at most 8, and only those whose URL matches the checkpoint's URL assertion. The first frame that confirms it bounds the window of the next checkpoint.
+3. **At the end state** — a fresh capture after the last step.
+
+A checkpoint whose own frame did not confirm it takes the order 1, 2, 3. A checkpoint with no own frame takes 3, then 2, because the end state is the real frame of the last section and needs no extra call. So a recorded frame that is one step off, or a section the recording confirmed only at the end, does not fail a replay whose frames show every section.
+
+The judge reads the screenshots and what replay did at each step (for example `[replay] DONE: clicked button "Save"`). It does not read the reasoning of the recording run, which often claims a checkpoint ("verifying checkpoint (4) …"). So a checkpoint passes only when a screenshot shows it, and a criterion that no screenshot can show (a part below the fold that the script never scrolls to, or two states at once) fails until its criterion or its script changes.
 
 ---
 
@@ -164,9 +206,45 @@ In the repo, a script is externalised to its own file — each test carries `"Re
 
 ## Part 6 — Variables: scripts hold no credentials
 
-Recording **tokenizes** variable values rather than storing them. A typed password becomes `%authPassword%` in the script, and replay substitutes a fresh value at execution time.
+Recording **tokenizes** variable values rather than storing them. A typed password becomes `%authPassword%` in the script, and replay substitutes a fresh value at execution time — including `%baseUrl%` inside step URL preconditions, postconditions, and goal postconditions so a script recorded on one port or host replays cleanly on another.
+
+The placeholder goes into every text of the script, not only typed text: a checkbox named "Select cu-t076@regression.test" is stored as "Select %authUsername%", and a URL guard can hold one too. Replay puts the values back into target names, URLs and guards before it compares them with the live page. Step instructions keep the placeholder, so a value never goes into a heal prompt.
 
 Two consequences, both good: a script is safe to commit, and it stays valid when the value changes.
+
+---
+
+## Part 7 — Local Execution & the Integration-World-Model UI Pattern
+
+You do not need Docker or custom `NODE_OPTIONS` bootstrap shims to run Computer Use / DOM Replay tests locally:
+
+1. **Zero-boilerplate driver loading:** `mj test run`, `mj test suite`, and `mj test scripts` statically register `ComputerUseTestDriver` out of the box.
+2. **Environment resolution:**
+   - **MJAPI healthcheck:** resolved in order from `Configuration.healthcheckUrl` → `MJAPI_HEALTHCHECK_URL` → `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl` → `MJAPI_URL` → `GRAPHQL_URL` → `http://localhost:${GRAPHQL_PORT || PORT || 4000}/healthcheck` (or `http://mjapi:4000/healthcheck` inside Docker). Set `MJAPI_HEALTHCHECK_URL=off` to skip for non-MJ targets.
+   - **Credentials:** `MJ_TEST_VAR_authUsername` / `MJ_TEST_VAR_authPassword` fall back cleanly to `HEADLESS_AUTH0_TEST_UID` / `HEADLESS_AUTH0_TEST_PWD`, then `TEST_UID` / `TEST_PWD`.
+   - **Alternate ports/hosts:** pass `--var baseUrl=http://localhost:4201` (or `MJ_TEST_VAR_baseUrl`) — rewrites both `{{baseUrl}}` placeholders and legacy hardcoded `http://localhost:4200` origins in `startUrl`, `finalUrlPattern`, `url-match` oracles, and loaded replay traces.
+   - **Single-login session seeding:** set `MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json` (or `--var authStateFile=...` / `Configuration.authStateFile`). If the file exists, every worker seeds from it; if it does not exist yet, the first **passing** authenticated run writes it atomically so remaining tests and subsequent runs skip login (set `MJ_TEST_REFRESH_AUTH_STATE=1` to force re-capture and overwrite an expired or corrupted state file).
+
+### Integration-World-Model UI Regression Pattern
+
+For any MJ application or biz-app repository (e.g., MoreCheese, AssociationDB, or a customer OpenApp), keep app-specific UI tests **inside that owning repository** and layer them directly atop the repo's deterministic integration-test world model:
+
+```bash
+# 1. Run deterministic integration tests first, leaving known fixture rows in the local DB.
+pnpm test:integration
+
+# 2. Run the repo's own UI DOM-replay suite against local MJAPI + MJExplorer on that world model.
+MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json \
+  mj test suite --name "My App UI Regression Suite" \
+    --var baseUrl=http://localhost:4201 \
+    --format json
+
+# 3. Review/promote any updated ReplayScript diffs and commit them in the owning repo.
+mj test scripts
+mj test scripts --promote --yes
+```
+
+First runs on a new or modified screen compile deterministic `ReplayScript` JSONs; subsequent PR runs execute on the deterministic replay tier at Playwright speed with zero (or minimal) LLM cost.
 
 ---
 
@@ -182,6 +260,9 @@ These are the lines worth knowing:
 | `was NOT re-pointed: 2 elements match role+name — ambiguous (confidence 0.3)` | declined on purpose; likely wants `Scope` |
 | `Replay Failed: diverged at step N: postcondition — …` | the step didn't advance the page as recorded |
 | `the stored script is stale for this build; restarting clean on the LLM tier` | the fallback, working as designed |
+| `checkpoint "X" judged at its own frame (step N, …): Done=true` | the section was on screen at its recorded step |
+| `checkpoint "X" judged on a frame between its neighbors (step N, …)` | its own frame or the end state did not show it; frame N is tried instead |
+| `Script not used (goal text changed …) and the model is off` | the script must be recorded again; the test fails without a model run |
 
 A rising **heal count** across runs is the signal to watch: it means the UI is drifting and the script is being held together by re-resolution. Past a threshold the tier demotes itself to `llm` and re-derives.
 

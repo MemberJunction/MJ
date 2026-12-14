@@ -1,4 +1,4 @@
-import { Input, Output, EventEmitter, ChangeDetectorRef, Directive, OnInit, OnDestroy } from '@angular/core';
+import { Input, Output, EventEmitter, ChangeDetectorRef, Directive, OnInit, OnDestroy, NgZone, Optional, inject } from '@angular/core';
 import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
@@ -175,8 +175,12 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
      */
     public ErrorMessage: string | null = null;
 
-    constructor(protected cdr: ChangeDetectorRef) {
+    private destroyed = false;
+    private readonly ngZone: NgZone | null;
+
+    constructor(protected cdr: ChangeDetectorRef, @Optional() ngZone?: NgZone) {
         super();
+        this.ngZone = ngZone ?? tryInjectNgZone();
     }
 
     ngOnInit(): void {
@@ -184,6 +188,7 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
     }
 
     ngOnDestroy(): void {
+        this.destroyed = true;
         this.cleanup();
     }
 
@@ -349,20 +354,53 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
     }
 
     /**
+     * Executes a state mutation inside Angular's zone (when available) and flushes change
+     * detection safely unless this part has been destroyed. Ensures dynamic Golden Layout
+     * and Card Grid panels never miss updates after native ES2022 async/await continuations.
+     */
+    protected RunInZoneAndDetectChanges(fn: () => void): void {
+        const execute = (): void => {
+            fn();
+            if (!this.destroyed) {
+                this.cdr?.markForCheck?.();
+                this.safeDetectChanges();
+            }
+        };
+        if (this.ngZone) {
+            this.ngZone.run(execute);
+        } else {
+            execute();
+        }
+    }
+
+    private safeDetectChanges(): void {
+        if (this.destroyed) {
+            return;
+        }
+        try {
+            this.cdr.detectChanges();
+        } catch {
+            // Guard against destroyed views
+        }
+    }
+
+    /**
      * Set loading state
      */
     protected setLoading(loading: boolean): void {
-        this.IsLoading = loading;
-        this.cdr.detectChanges();
+        this.RunInZoneAndDetectChanges(() => {
+            this.IsLoading = loading;
+        });
     }
 
     /**
      * Set error state
      */
     protected setError(message: string | null): void {
-        this.ErrorMessage = message;
-        this.IsLoading = false;
-        this.cdr.detectChanges();
+        this.RunInZoneAndDetectChanges(() => {
+            this.ErrorMessage = message;
+            this.IsLoading = false;
+        });
     }
 
     // ========================================
@@ -476,5 +514,17 @@ export abstract class BaseDashboardPart extends BaseAngularComponent implements 
                 panel: this.Panel
             });
         }
+    }
+}
+
+/**
+ * Resolves Angular's NgZone when constructed inside an injection context, returning null
+ * when instantiated directly in stripped class-level unit tests (`new SomePart(cdr)`).
+ */
+function tryInjectNgZone(): NgZone | null {
+    try {
+        return inject(NgZone, { optional: true });
+    } catch {
+        return null;
     }
 }

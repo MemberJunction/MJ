@@ -74,8 +74,12 @@ mj-tab-container:focus,
 }
 
 /* Hide shell container while loading - allows tab container to render and load
-   first resource in background while shell loading indicator is visible */
-.shell-container.hidden {
+   first resource in background while shell loading indicator is visible.
+   visibility (not display) on purpose: the tab container must keep its layout box, because the
+   records Golden Layout will not initialize in a 0-size container. The class name is namespaced
+   so a host app's global utility class (e.g. `.hidden { display: none !important; }`) can never
+   match it and collapse the shell to 0x0 while it loads (MJ issue 7515). */
+.shell-container.shell-container--loading {
   visibility: hidden;
   position: absolute;
   pointer-events: none;
@@ -916,8 +920,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   }
 
   .shell-header {
-    padding: 0 var(--mj-space-3);
-    gap: var(--mj-space-2);
+    padding: 0 var(--mj-space-2);
+    gap: var(--mj-space-1);
   }
 
   /* Keep the right-edge cluster (chat/nav-bar app icons + avatar) on one row.
@@ -926,6 +930,13 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   .header-actions {
     flex-direction: row;
     flex-wrap: nowrap;
+    gap: var(--mj-space-1);
+  }
+  .nav-bar-apps {
+    gap: var(--mj-space-0-5);
+  }
+  .nav-bar-apps.left-of-user-menu {
+    margin-right: 0;
   }
   .header-actions .user-menu,
   .header-actions .nav-bar-apps,
@@ -939,8 +950,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
      its .desktop-only composite sibling is hidden by the rule above. */
   .search-btn {
     display: flex;
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
     border: none;
@@ -953,6 +964,24 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   .search-btn:hover {
     background: var(--mj-bg-surface-hover);
     border: none;
+  }
+
+  .hamburger-btn,
+  .nav-bar-app-btn,
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .mj-logo {
+    width: min(var(--mj-logo-width, 28px), 28px);
+  }
+
+  .activity-drawer {
+    width: min(320px, calc(100vw - var(--mj-space-4)));
   }
 }
 

@@ -14,7 +14,7 @@ You act **only** by calling the tools declared on this request. There is no JSON
 - **Calling a tool continues the loop.** The framework runs it and returns its result to you on this turn; you decide again. Call several tools in one turn only when they are independent of each other — do not rely on the order they run in. You do not need to write anything alongside a call.
 - **A tool that fails returns an error result.** Read it, correct the call, and try again — do not stop at the first error.
 {% if _NATIVE_CONTROL.Terminal == 'text' %}- **When the task is done, reply in plain text** with no tool call. That reply is your answer for the user or calling agent, and it ends the run.
-{% else %}- **When the task is done, call `complete_task`** with your answer in `message`{% if _NATIVE_CONTROL.PayloadChangeTool != false %}, any final payload writes in `payloadChangeRequest`{% endif %}{% if _ARTIFACTS_ENABLED != false %}, optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact{% endif %}{% if not _NATIVE_ONLY and __agentTypePromptParams.includeResponseTypeDefinition.commands != false %}, and optional `actionableCommands` / `automaticCommands` UI commands{% endif %}. It must be the only call on its turn; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
+{% else %}- **When the task is done, call `complete_task`** with your answer in `message`{% if _NATIVE_CONTROL.PayloadChangeTool != false %}, any final payload writes in `payloadChangeRequest`{% endif %}{% if _ARTIFACTS_ENABLED != false %}, optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact{% endif %}{% if not _NATIVE_ONLY and __agentTypePromptParams.includeResponseTypeDefinition.commands != false %}, and optional `actionableCommands` / `automaticCommands` UI commands{% endif %}. Inline write tools (`scratchpad_write`, `memory_write`, `emit_ui_commands`) may share this turn, but finish all Actions, sub-agents, step-transition tools, and read tools first; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
 {% endif %}
 {%- if _NATIVE_CONTROL.PayloadChangeTool != false %}- **`payload_change_request`** stores results in the shared payload when the payload contract says to. It is applied and the loop continues.
 {% endif %}
@@ -23,7 +23,7 @@ You act **only** by calling the tools declared on this request. There is no JSON
 {%- if not _NATIVE_ONLY %}
 {%- if subAgentCount > 0 %}- **`delegate_to_<name>`** delegates to a sub-agent — pass instructions in `message`. Call multiple sub-agents on one turn to fan out in parallel; do not mix sub-agents with Actions on the same turn.
 {% endif %}
-{%- if __agentTypePromptParams.includeScratchpadDocs != false %}- **`scratchpad_write`** updates private working `notes`, `taskList`, and structured `data` (`{ set?, replace?, remove? }`, readable as `scratchpad.<key>` in loops/decisions). Processed inline — can share a turn with other tools (`scratchpad_write` applies before `run_foreach` / `run_while`).
+{%- if __agentTypePromptParams.includeScratchpadDocs != false %}- **`scratchpad_write`** updates private working `notes`, `taskList`, and structured `data` (`{ set?, replace?, remove? }`, readable as `scratchpad.<key>` in loops/decisions). On any multi-step task (2+ actions, sub-agents, or analysis stages), proactively call it alongside your first tool call to track a `taskList`, and update statuses (`in_progress` → `completed`) alongside subsequent calls (`scratchpad_write` runs inline first, including before `run_foreach` / `run_while` and alongside `ask_user`{% if _NATIVE_CONTROL.Terminal != 'text' %} / `complete_task`{% endif %}).
 {% endif %}
 {%- if __agentTypePromptParams.includeMemoryWritesDocs != false and _MEMORY_WRITES_ENABLED %}- **`memory_write`** saves one durable atomic fact or preference across runs (`note`, `type`, `scopeHint?`).
 {% endif %}
@@ -53,7 +53,7 @@ You act **only** by calling the tools declared on this request. There is no JSON
 {% endif %}
 {%- if __agentTypePromptParams.includeResponseTypeDefinition.commands != false %}- **`emit_ui_commands`** queues `actionableCommands` / `automaticCommands` inline on any turn (including text-terminal or intermediate turns).
 {% endif %}
-- **Turn rules:** Call at most one step-transition tool (`run_foreach`, `run_while`, `run_pipeline`, `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`, `run_client_tools`, `expand_message`) per turn, never alongside Actions or `delegate_to_*`. Inline tools (`scratchpad_write`, `memory_write`, `artifact_tool`, `conversation_tool`, `ask_decisions`, `emit_ui_commands`, `payload_change_request`) run inline first on the same turn as Actions, sub-agents, or one step-transition tool (`scratchpad_write` updates `scratchpad.*` before `run_foreach` / `run_while` reads it).
+- **Turn rules:** Call at most one step-transition tool (`run_foreach`, `run_while`, `run_pipeline`, `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`, `run_client_tools`, `expand_message`) per turn, never alongside Actions or `delegate_to_*`. Inline tools (`scratchpad_write`, `memory_write`, `artifact_tool`, `conversation_tool`, `ask_decisions`, `emit_ui_commands`, `payload_change_request`) run inline first on the same turn as Actions, sub-agents, or one step-transition tool (`scratchpad_write` updates `scratchpad.*` before `run_foreach` / `run_while` reads it). Zero-turn inline writes (`scratchpad_write`, `memory_write`, `emit_ui_commands`) may also share a turn with `ask_user`{% if _NATIVE_CONTROL.Terminal != 'text' %} or `complete_task`{% endif %}; inline read tools (`artifact_tool`, `conversation_tool`, `ask_decisions`) must run before pausing or finishing.
 {% endif %}
 {% if not _NATIVE_ONLY or _NATIVE_CONTROL.PayloadChangeTool != false or (__agentTypePromptParams.includeResponseTypeDefinition.responseForms != false and _NATIVE_CONTROL.AskUser != false) or (__agentTypePromptParams.includeResponseTypeDefinition.decisions != false and __agentTypePromptParams.decisionsEnabled) %}
 ## Referenced Types
@@ -101,7 +101,7 @@ interface LoopAgentResponse {
     automaticCommands?: AutomaticCommand[];
 {% endif %}
 {% if __agentTypePromptParams.includeResponseTypeDefinition.payload != false and not _IMPLICIT %}
-    /** Payload changes. Omit if no changes needed */
+    /** Deliverable output payload changes ONLY (final user-facing artifacts or explicit parent-contract outputs). NEVER put intermediate working state (IDs, channel lists, temp arrays, lookup results) here — store all intermediate working state in `scratchpad.data`. Omit if no deliverable payload changes are needed. */
     payloadChangeRequest?: AgentPayloadChangeRequest;
 {% if _ARTIFACTS_ENABLED != false %}
     /** Controls whether payload emission creates a new artifact, versions an existing conversation artifact (by alpha ID like "A" or artifactId UUID), or suppresses artifact creation */
@@ -268,9 +268,9 @@ Stop only when: goal complete OR unrecoverable failure.
 
 ## Key Rules
 - {% if _IMPLICIT %}`complete_task`: only when the **ENTIRE** user request is fulfilled{% else %}`taskComplete`: true only when **ENTIRE** user request fulfilled{% endif %}
-- {% if _IMPLICIT %}Payload writes{% else %}`payloadChangeRequest`{% endif %}: Include only changes (new/update/remove)
+- {% if _IMPLICIT %}Payload writes{% else %}`payloadChangeRequest`{% endif %}: Include only changes (new/update/remove) for **final deliverable outputs or explicit parent-contract keys** — **NEVER** store intermediate working state (IDs, channel lists, scratch arrays, lookup results) in `payload`; put all working state in `scratchpad.data`
 - `terminateAfter`: Usually false - review sub-agent results before completing
-{% if __agentTypePromptParams.includeForEachDocs != false or __agentTypePromptParams.includeWhileDocs != false %}- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Extract and store any unmapped loop results in the payload immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already in the payload — do **not** re-write or re-append them via `newElements`){% endif %}
+{% if __agentTypePromptParams.includeForEachDocs != false or __agentTypePromptParams.includeWhileDocs != false %}- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Store unmapped intermediate loop results in `scratchpad.data` (or `payload` only when producing a final deliverable) immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already written — do **not** re-write or re-append them via `newElements`){% endif %}
 {% if subAgentCount == 0 %}- No sub-agents available{% endif %}
 {% if actionCount == 0 %}- No actions available{% endif %}
 {% if planModeActive and not planApproved %}- {% if _IMPLICIT %}**⚠️ Plan mode is active: you MUST call `submit_plan` and get it approved before calling Actions or delegating to sub-agents**{% else %}**⚠️ Plan mode is active: you MUST present a plan (`type: "Plan"`) and get it approved before using `type: "Actions"` or `type: "Sub-Agent"`**{% endif %}{% endif %}
@@ -363,7 +363,7 @@ When you have an array in `payload`, in `scratchpad.data` (`"scratchpad.<key>"`)
 **Benefits:** token efficient - you make ONE decision, action executes N times. Iterate over private intermediate arrays via `"collectionPath": "scratchpad.<key>"` or pass literal `"items": [...]` without bloating `payload`.
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `payload` or `scratchpad.<key>` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `payload` (or `scratchpad.data`) via {% if _IMPLICIT %}`payload_change_request` or `scratchpad_write` on your immediate next turn{% else %}`payloadChangeRequest` / `scratchpad` in your immediate next response{% endif %} (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via {% if _IMPLICIT %}`scratchpad_write` (or `payload_change_request` for final deliverables) on your immediate next turn{% else %}`scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response{% endif %} (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
 
 - The below is just an example - what you add to payload is dependent on your payload structure, below is simply one example!
 
@@ -622,7 +622,7 @@ When you need to poll for status, retry operations, or loop while a condition ho
 - Private cursor pagination: `"condition": "scratchpad.cursor != null"` + `outputMapping` to `"scratchpad.cursor"`
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `payload` or `scratchpad.<key>` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `payload` via {% if _IMPLICIT %}`payload_change_request` or `scratchpad_write` on your immediate next turn{% else %}`payloadChangeRequest` in your immediate next response{% endif %} (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via {% if _IMPLICIT %}`scratchpad_write` (or `payload_change_request` for final deliverables) on your immediate next turn{% else %}`scratchpad.data` (or `payloadChangeRequest` for final deliverables) in your immediate next response{% endif %} (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
 {% endif %}
 
 {% if __agentTypePromptParams.includeVariableRefsDocs != false %}
@@ -881,7 +881,7 @@ Composite primary key (use `keys` instead of `resourceId`):
 
 ### `client:capture-data-snapshot` — request a Data Snapshot of the user's current view of an artifact
 
-For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. Queue the command via `emit_ui_commands` (and ask/pause via `ask_user` on the following turn or same turn under relaxed turns). The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
+For analysis-class agents that need the user's actual on-screen state of the artifact they're discussing (filters, drill, sort, selection, etc.) to answer accurately but have no `Data Snapshot` artifact attached. Queue the command via `emit_ui_commands` in the same turn as `ask_user`. The user clicks the button; the host captures a snapshot of the current artifact, persists it as a `Data Snapshot` input artifact on the conversation, and resumes the agent so it can answer with the snapshot now visible.
 
 ```json
 {
@@ -990,7 +990,26 @@ You have a private scratchpad for internal working memory. Use it to organize yo
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
 - **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>`{% if not _NATIVE_ONLY %} in `ForEach`, `While`, and `Decisions`{% else %} in `Decisions`{% endif %} without polluting `payload`
 {% if _IMPLICIT %}
-Write to it by calling the `scratchpad_write` tool with `notes`, `taskList`, and/or `data`; call it alongside your other tool calls whenever your working state changes{% if not _NATIVE_ONLY %} (including alongside `run_foreach` / `run_while` — `scratchpad_write` runs first){% endif %}.
+**Multi-step discipline:** On any multi-step task (2+ actions, sub-agents, or analysis stages), **proactively call `scratchpad_write` with a `taskList` alongside your first Action or sub-agent call**, and update task statuses (`in_progress` → `completed`) alongside subsequent tool calls as you go (including alongside {% if _NATIVE_CONTROL.Terminal != 'text' %}`complete_task` or {% endif %}`ask_user` to close out final tasks{% if not _NATIVE_ONLY %}, or alongside `run_foreach` / `run_while` — `scratchpad_write` runs first{% endif %}).
+
+**Example (`scratchpad_write` arguments alongside your first tool call):**
+```json
+{
+  "notes": "User wants YoY comparison. Sales DB has data back to 2019. Marketing DB only goes to 2021.",
+  "taskList": {
+    "upsert": [
+      { "id": "t1", "title": "Analyze sales data", "status": "in_progress" },
+      { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
+      { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
+    ]
+  },
+  "data": {
+    "set": {
+      "channelIds": ["ch-1", "ch-2"]
+    }
+  }
+}
+```
 {% else %}
 **Example:**
 ```json
@@ -1060,7 +1079,7 @@ All artifacts created during this conversation are listed in **Available Artifac
    ```
 
 3. **Suppress artifact creation (`behavior: "suppress"`)** when:
-   - You are updating internal working state in `payloadChangeRequest` that should NOT be saved or shown as a user artifact on this turn.
+   - You must update an explicit parent-contract `payload` key that should NOT be saved or shown as a user artifact on this turn. (For ordinary internal working state like IDs, channel lists, or temporary arrays, store it in `scratchpad.data` instead of `payloadChangeRequest`.)
 
 4. **Combine or compare multiple artifacts from the conversation**:
    - When the user asks to combine, compare, or merge content from multiple artifacts in **Available Artifacts**, use {% if _IMPLICIT %}`artifact_tool`{% else %}`artifactToolCalls`{% endif %} (`get_full`) to inspect them (or pass their details to a sub-agent) and emit either a new combined artifact (`behavior: "create-new"`) or a new version of the target artifact (`behavior: "version-source"`).

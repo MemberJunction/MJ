@@ -241,3 +241,36 @@ export function AssertCallerSQLRefusal(err: unknown, label: string): void {
         `${label}: expected QuerySafetyError or explicit caller-SQL screen refusal, got (${e.name}: ${e.message})`
     );
 }
+
+/**
+ * Executes an intentional negative unstamped fail-closed probe against `provider` without
+ * tripping the bundle-wide `rls-stamping-census` oracle (`MJ_RLS_STAMPING_CENSUS=1`), while
+ * still verifying that `provider.OnUnstampedRLSStatement` DOES fire on the unstamped path
+ * when `ExpectObserved !== false` and restoring the prior observer in `finally`.
+ */
+export async function RunIntentionalUnstampedProbe<T>(
+    provider: GenericDatabaseProvider,
+    fn: () => Promise<T>,
+    options?: {
+        readonly Label?: string;
+        readonly ExpectObserved?: boolean;
+    }
+): Promise<T> {
+    const prevHook = provider.OnUnstampedRLSStatement;
+    const observed: string[] = [];
+    provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+        observed.push(callerLabel);
+    };
+    try {
+        const result = await fn();
+        if (options?.ExpectObserved !== false && provider.EnableRLSSessionStamping) {
+            Assert(
+                observed.length > 0,
+                `${options?.Label ?? 'RunIntentionalUnstampedProbe'}: expected OnUnstampedRLSStatement to observe the deliberate unstamped probe`
+            );
+        }
+        return result;
+    } finally {
+        provider.OnUnstampedRLSStatement = prevHook;
+    }
+}

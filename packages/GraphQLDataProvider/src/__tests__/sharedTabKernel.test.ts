@@ -455,6 +455,12 @@ async function flushMicrotasksAndTimers(ms: number = 15): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
+/** Builds an unsigned test JWT whose `exp` claim is `expSeconds` (epoch seconds). */
+function makeTestJwt(expSeconds: number, subject: string): string {
+    const encode = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ sub: subject, exp: expSeconds })}.sig`;
+}
+
 function createKernelWorkerEnv(
     host: SharedTabKernelHost,
     overrides?: Partial<SharedTabKernelEnvironment>
@@ -923,6 +929,74 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         void releaseSlowRefresh;
     });
 
+    it('keeps the newer token of a tab that joins a kernel holding an older token, and shares it with the other tabs', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'old-tab');
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'new-tab');
+
+        const oldTab = createTestTabProvider({
+            sessionId: 'stale-token-old-tab',
+            token: expiredToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(oldTab);
+        oldTab.SubscribeToCacheInvalidation();
+        await oldTab.SharedTabKernel!.WaitUntilReady();
+
+        const newTab = createTestTabProvider({
+            sessionId: 'stale-token-new-tab',
+            token: freshToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(newTab);
+        newTab.SubscribeToCacheInvalidation();
+        await newTab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(newTab.ConfigData.Token).toBe(freshToken);
+        expect(oldTab.ConfigData.Token).toBe(freshToken);
+    });
+
+    it('keeps the newer token already held by the kernel when a tab with an older token joins, and updates the joining tab', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'fresh-tab');
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'stale-tab');
+
+        const freshTab = createTestTabProvider({
+            sessionId: 'fresh-first-tab',
+            token: freshToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(freshTab);
+        freshTab.SubscribeToCacheInvalidation();
+        await freshTab.SharedTabKernel!.WaitUntilReady();
+
+        const staleTab = createTestTabProvider({
+            sessionId: 'stale-joining-tab',
+            token: expiredToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(staleTab);
+        staleTab.SubscribeToCacheInvalidation();
+        await staleTab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(freshTab.ConfigData.Token).toBe(freshToken);
+        expect(staleTab.ConfigData.Token).toBe(freshToken);
+    });
+
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─
 
     it('coalesces 10 concurrent RunView/RunViewsWithCacheCheck requests to 1 backend query, splits partial batches, isolates mutations, and invalidates on mutation', async () => {
@@ -965,14 +1039,16 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         await flushMicrotasksAndTimers(15);
 
         expect(backendHoldCount).toBe(1);
-        const usersQName = `Run${getGraphQLTypeNameBase(tabs[0].EntityByName('Users')!)}DynamicView`;
+        const usersQName = 'RunDynamicView';
         releaseBackend({
             [usersQName]: {
                 Success: true,
                 RowCount: 1,
                 TotalRowCount: 1,
                 ExecutionTime: 4,
-                Results: [{ ID: 'u-1', Name: 'Ada Lovelace', Email: 'ada@example.com' }],
+                Columns: ['ID', 'Name', 'Email'],
+                PrimaryKeyColumnIndices: [0],
+                RowsJSON: JSON.stringify([['u-1', 'Ada Lovelace', 'ada@example.com']]),
             },
         });
 
@@ -1574,7 +1650,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         const beforeHydrateMs = Math.max(0.01, performance.now() - beforeHydrateT0);
         const beforeIdbHydrateReads = beforeIdb.PhysicalReads;
 
-        const benchUsersQName = `Run${getGraphQLTypeNameBase(beforeTabs[0].Provider.EntityByName('Users')!)}DynamicView`;
+        const benchUsersQName = 'RunDynamicView';
         GraphQLWire.Reset();
         for (let i = 0; i < tabCount; i++) {
             GraphQLWire.EnqueueResponse({
@@ -1583,7 +1659,9 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
                     RowCount: 5,
                     TotalRowCount: 5,
                     ExecutionTime: 3,
-                    Results: [{ ID: '1', Name: 'Row' }],
+                    Columns: ['ID', 'Name'],
+                    PrimaryKeyColumnIndices: [0],
+                    RowsJSON: JSON.stringify([['1', 'Row']]),
                 },
             });
         }
@@ -1726,5 +1804,72 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(afterStatsSnapshot.IdbWritesForIdenticalPayload).toBe(1);
         expect(afterStatsSnapshot.StatusMessagesDelivered).toBe(1000);
         expect(UUIDsEqual('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001')).toBe(true);
+    });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// A tab the worker dropped while it was silent (machine asleep, tab throttled)
+// ────────────────────────────────────────────────────────────────────────────
+
+describe('SharedTabKernel — a tab the worker dropped', () => {
+    const hosts: SharedTabKernelHost[] = [];
+    const providers: WireTestGraphQLProvider[] = [];
+
+    beforeEach(() => {
+        GraphQLWire.Reset();
+        GraphQLDataProvider.SetSharedWorkerFactory(null);
+        GraphQLDataProvider.EnableSharedTabKernel = true;
+        GraphQLDataProvider.EnableMultiTabInvalidationMultiplexing = true;
+    });
+
+    afterEach(() => {
+        for (const p of providers) {
+            try {
+                p.DisposeWebSocketResources();
+            } catch {
+                // Ignore cleanup error
+            }
+        }
+        providers.length = 0;
+        for (const h of hosts) {
+            try {
+                h.Dispose();
+            } catch {
+                // Ignore cleanup error
+            }
+        }
+        hosts.length = 0;
+        GraphQLDataProvider.SetSharedWorkerFactory(null);
+        ResetGraphQLProviderSingleton();
+    });
+
+    it('stops waiting on the worker and runs requests itself once the worker has gone silent', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hosts.push(host);
+        const tab = createTestTabProvider({ sessionId: 'dropped-tab', kernelEnv: createKernelWorkerEnv(host) });
+        providers.push(tab);
+        tab.SubscribeToCacheInvalidation();
+        const kernel = tab.SharedTabKernel!;
+        expect(await kernel.WaitUntilReady()).toBe(true);
+        expect(kernel.Mode).toBe('worker');
+
+        // The worker's sweep drops the tab as if its heartbeats had stopped for longer than the
+        // timeout; it closes the port without telling the tab, which still looks connected.
+        host.SweepExpiredTabs(Date.now() + 60_000);
+        expect(kernel.IsKernelConnected).toBe(true);
+
+        // A request sent now would wait forever for an acknowledgement from the closed port.
+        const NEVER = Symbol('never settled');
+        const slot = await Promise.race([
+            kernel.AcquireRunViewSlot('dropped-tab-key', ['Users'], true, true),
+            new Promise<typeof NEVER>((resolve) => setTimeout(() => resolve(NEVER), 1_000)),
+        ]);
+
+        expect(slot).not.toBe(NEVER);
+        expect(slot).toMatchObject({ Outcome: 'execute' });
+        expect(kernel.Mode).toBe('fallback');
     });
 });

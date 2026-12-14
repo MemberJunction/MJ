@@ -263,12 +263,18 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         const conversationRef = TurnContext.getConversationReference(activity);
         this.storeConversationRef(activity.conversation?.id ?? '', conversationRef);
 
+        // Extract sender email only for tenant-verified Microsoft Teams activities.
+        // Non-Teams Bot Framework channels (Web Chat, Emulator, Direct Line) do not carry
+        // an Entra-verified tenant and may pass client-controlled `from.email`, so they are
+        // not trusted for email-to-user identity mapping (dev/demo Web Chat can opt in via
+        // AllowFallbackUser: true).
+        const senderEmail = this.senderEmailOf(activity);
         return {
             MessageID: activity.id ?? '',
             Text: activity.text ?? '',
             SenderID: activity.from?.id ?? '',
             SenderName: activity.from?.name ?? '',
-            SenderEmail: this.senderEmailOf(activity),
+            SenderEmail: senderEmail,
             ChannelID: activity.channelId ?? '',
             ThreadID: activity.conversation?.id ?? null,
             IsDirectMessage: activity.conversation?.conversationType === 'personal',
@@ -287,16 +293,25 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         };
     }
 
+    /** Whether at least one trusted Entra tenant ID is configured for Teams tenant verification. */
+    public get HasConfiguredTenants(): boolean {
+        return this.getAllowedTenantIds().Size > 0;
+    }
+
     /**
-     * Initialize: set the bot ID from config or environment.
+     * Initialize: set the bot ID from config or environment and warn if no trusted Entra
+     * tenant ID is configured (since `msteams` activities fail closed without one).
      */
     protected async onInitialize(): Promise<void> {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
         this.tenantID = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
-        this.allowedTenantIDs = new UUIDSet([this.tenantID, ...(settings.AllowedTenantIDs ?? [])].filter((id) => id.trim()));
-        if (this.allowedTenantIDs.Size === 0) {
-            LogError('Teams: no MicrosoftAppTenantId or AllowedTenantIDs is set, so the bot refuses all Teams messages');
+        this.allowedTenantIDs = this.getAllowedTenantIds();
+        if (!this.HasConfiguredTenants) {
+            LogError(
+                'TeamsAdapter: neither MicrosoftAppTenantId (MICROSOFT_APP_TENANT_ID) nor AllowedTenantIDs is configured — ' +
+                'all Microsoft Teams messages will fail closed until at least one trusted Entra tenant ID is configured.'
+            );
         }
         this.channelServiceUrl = settings.TeamsServiceUrl ?? TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
         this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
@@ -317,9 +332,15 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** True when the activity names a tenant and every tenant it names is allowed. */
     private hasAllowedTenant(activity: Partial<Activity>): boolean {
+        const allowed = this.getAllowedTenantIds();
+        if (allowed.Size === 0) {
+            return false;
+        }
         const channelData = activity.channelData as TeamsChannelData | undefined;
-        const tenants = [channelData?.tenant?.id, activity.conversation?.tenantId].filter((id): id is string => !!id);
-        return tenants.length > 0 && tenants.every((id) => this.allowedTenantIDs.Has(id));
+        const tenants = [channelData?.tenant?.id, activity.conversation?.tenantId]
+            .map((id) => id?.trim())
+            .filter((id): id is string => !!id);
+        return tenants.length > 0 && tenants.every((id) => allowed.Has(id));
     }
 
     /** The sender email carried in the activity, only when the sender can be trusted. */
@@ -508,6 +529,39 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     protected getBotUserId(): string {
         return this.botID;
+    }
+
+    /**
+     * Enforce Entra ID tenant verification for Microsoft Teams activities before delegating
+     * to `BaseMessagingAdapter.HandleMessage`.
+     *
+     * Refuses (fails closed) any `msteams` activity (or any activity carrying a tenant ID)
+     * whose tenant is not `MicrosoftAppTenantId` or in `AllowedTenantIDs`, even if
+     * `AllowFallbackUser` is enabled.
+     */
+    public override async HandleMessage(message: IncomingMessage): Promise<void> {
+        const turnContext = (message.RawEvent as Record<string, unknown> | undefined)?.['turnContext'] as TurnContext | undefined;
+        const activity = turnContext?.activity ?? ((message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined);
+        const isTeamsActivity =
+            message.ChannelID === 'msteams' ||
+            activity?.channelId === 'msteams' ||
+            this.extractActivityTenantId(activity) != null;
+
+        if (isTeamsActivity) {
+            const tenantCheck = this.checkActivityTenant(turnContext, activity);
+            if (!tenantCheck.allowed) {
+                LogStatus(
+                    `Teams: refusing message from sender '${SanitizeForLog(message.SenderID)}' (${tenantCheck.reason})`
+                );
+                if (this.defaultAgent && turnContext) {
+                    const refusal = await this.formatResponse(null, this.defaultAgent, 'This bot is not authorized for your tenant.');
+                    await this.sendFinalMessage(message, refusal);
+                }
+                return;
+            }
+        }
+
+        await super.HandleMessage(message);
     }
 
     /**
@@ -931,20 +985,37 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Resolves a Teams user's email or UPN through `TeamsInfo.getMember`, with a short cache. */
     private async lookupTeamsEmail(platformUserId: string, turnContext: TurnContext | undefined): Promise<string | null> {
-        if (!platformUserId || !turnContext?.activity || !this.isTrustedSender(turnContext.activity)) {
+        if (!platformUserId || !turnContext || turnContext.activity?.channelId !== 'msteams') {
             return null;
         }
 
-        const cached = this.getCachedUserEmail(platformUserId);
+        const tenantCheck = this.checkActivityTenant(turnContext);
+        if (!tenantCheck.allowed || !tenantCheck.tenantId) {
+            LogStatus(
+                `Teams: refusing user email lookup for '${SanitizeForLog(platformUserId)}' (${tenantCheck.reason})`
+            );
+            return null;
+        }
+
+        const cacheKey = `${tenantCheck.tenantId.toLowerCase()}:${platformUserId}`;
+        const cached = this.getCachedUserEmail(cacheKey);
         if (cached) {
             return cached;
         }
 
         try {
             const member = await TeamsInfo.getMember(turnContext, platformUserId);
+            const memberTenantId = member?.tenantId?.trim();
+            if (memberTenantId && !this.getAllowedTenantIds().Has(memberTenantId)) {
+                LogStatus(
+                    `Teams: refusing member '${SanitizeForLog(platformUserId)}' from untrusted tenant`
+                );
+                return null;
+            }
+
             const email = member?.email?.trim() || member?.userPrincipalName?.trim() || null;
             if (email) {
-                this.storeCachedUserEmail(platformUserId, email);
+                this.storeCachedUserEmail(cacheKey, email);
             }
             return email;
         } catch (error) {
@@ -952,6 +1023,77 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             LogError('TeamsInfo.getMember failed:', undefined, error);
             return null;
         }
+    }
+
+    /**
+     * Build the set of trusted Entra ID tenant IDs from `MicrosoftAppTenantId` (or
+     * `MICROSOFT_APP_TENANT_ID` env var) and `AllowedTenantIDs`.
+     */
+    private getAllowedTenantIds(): UUIDSet {
+        const allowed = new UUIDSet();
+        const primaryTenant = (this.settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '').trim();
+        if (primaryTenant) {
+            allowed.Add(primaryTenant);
+        }
+        if (Array.isArray(this.settings.AllowedTenantIDs)) {
+            for (const tid of this.settings.AllowedTenantIDs) {
+                const trimmed = tid?.trim();
+                if (trimmed) {
+                    allowed.Add(trimmed);
+                }
+            }
+        }
+        return allowed;
+    }
+
+    /**
+     * Extract the Entra ID tenant ID from a Bot Framework activity (`conversation.tenantId`
+     * or `channelData.tenant.id`).
+     */
+    private extractActivityTenantId(activity?: Partial<Activity>): string | null {
+        const convTenant = activity?.conversation?.tenantId?.trim();
+        if (convTenant) {
+            return convTenant;
+        }
+        const channelData = activity?.channelData as { tenant?: { id?: string } } | undefined;
+        const cdTenant = channelData?.tenant?.id?.trim();
+        return cdTenant || null;
+    }
+
+    /**
+     * Verify that the activity's Entra tenant is explicitly allowed.
+     * Fails closed when no tenant is configured or the activity carries no matching tenant ID.
+     */
+    private checkActivityTenant(
+        turnContext?: TurnContext,
+        activityOverride?: Partial<Activity>
+    ): { allowed: boolean; tenantId: string | null; reason?: string } {
+        const allowedTenants = this.getAllowedTenantIds();
+        const activity = turnContext?.activity ?? activityOverride;
+        const tenantId = this.extractActivityTenantId(activity);
+
+        if (allowedTenants.Size === 0) {
+            return {
+                allowed: false,
+                tenantId,
+                reason: 'no MicrosoftAppTenantId or AllowedTenantIDs configured',
+            };
+        }
+        if (!tenantId) {
+            return {
+                allowed: false,
+                tenantId: null,
+                reason: 'activity is missing a tenant ID',
+            };
+        }
+        if (!allowedTenants.Has(tenantId)) {
+            return {
+                allowed: false,
+                tenantId,
+                reason: 'activity tenant is not in the configured allow-list',
+            };
+        }
+        return { allowed: true, tenantId };
     }
 
     private getCachedUserEmail(userId: string): string | null {
@@ -1091,7 +1233,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
             await this.runInNewTurn(turnContext, (replyContext) => this.HandleMessage({
                 ...incomingMessage,
-                RawEvent: { activity, turnContext: replyContext } as unknown as Record<string, unknown>,
+                RawEvent: { activity, turnContext: replyContext, type: 'form_submit' } as unknown as Record<string, unknown>,
             }), 'the agent run for a form answer');
         } catch (error) {
             LogError('Failed to handle Teams form submission:', undefined, error);

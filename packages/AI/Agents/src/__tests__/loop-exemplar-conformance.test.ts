@@ -351,7 +351,7 @@ describe('Loop system prompt — unified implicit-mode control plane matches the
     it('tells the model plain text ends the turn', () => { expect(renderedImplicit).toMatch(/plain text/i); });
     it('tells the model complete_task stores the result and finishes in one call', () => {
         expect(renderedImplicit).toContain(`\`${COMPLETE_TASK_TOOL}\``);
-        expect(renderedImplicit).toMatch(/only call on its turn/i);
+        expect(renderedImplicit).toMatch(/Inline write tools .* may share this turn, but finish all Actions, sub-agents, step-transition tools, and read tools first/i);
     });
     it('tells the model not to ask when a sub-agent or Action can supply the answer', () => {
         expect(renderedImplicit).toMatch(/never for work a sub-agent or an Action can do/i);

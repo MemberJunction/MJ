@@ -117,13 +117,17 @@ vi.mock('@memberjunction/ai-agents', () => ({
 
 // ─── Test setup ──────────────────────────────────────────────────────────────
 
+const TRUSTED_TENANT_ID = '11111111-1111-1111-1111-111111111111';
+const FOREIGN_TENANT_ID = '22222222-2222-2222-2222-222222222222';
+const EXTRA_ALLOWED_TENANT_ID = '33333333-3333-3333-3333-333333333333';
+
 const defaultSettings: MessagingAdapterSettings = {
     DefaultAgentName: 'Sage',
     ContextUserEmail: 'bot@company.com',
     BotToken: '',
     MicrosoftAppId: 'ms-app-id-123',
     MicrosoftAppPassword: 'ms-app-password',
-    MicrosoftAppTenantId: 'tenant-1',
+    MicrosoftAppTenantId: TRUSTED_TENANT_ID,
     MaxThreadMessages: 50,
     ShowTypingIndicator: true,
     StreamingUpdateIntervalMs: 1000,
@@ -136,8 +140,7 @@ function createMockTurnContext(overrides: Record<string, unknown> = {}): Record<
             text: 'Hello Teams bot',
             from: { id: 'user-teams-1', name: 'Test User' },
             channelId: 'msteams',
-            channelData: { tenant: { id: 'tenant-1' } },
-            conversation: { id: 'conv-1', conversationType: 'personal', tenantId: 'tenant-1' },
+            conversation: { id: 'conv-1', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
             timestamp: new Date().toISOString(),
             entities: [],
             ...overrides,
@@ -194,7 +197,7 @@ const aliceIncomingReference: Partial<ConversationReference> = {
     activityId: 'activity-1',
     channelId: 'msteams',
     serviceUrl: 'https://smba.example.net/amer/',
-    conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+    conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID, isGroup: false, name: '' },
     bot: { id: '28:ms-app-id-123', name: 'MJ' },
     user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
     locale: 'en-US',
@@ -203,7 +206,7 @@ const aliceIncomingReference: Partial<ConversationReference> = {
 function aliceDirectMessageTurn(): TurnContext {
     return createMockTurnContext({
         from: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
-        conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1' },
+        conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
     }) as unknown as TurnContext;
 }
 
@@ -853,7 +856,7 @@ describe('TeamsAdapter', () => {
                 value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: fileTypeKey },
                 localTimezone: 'America/Chicago',
                 replyToId: 'reply-card-1',
-                conversation: { id: 'conv-1', conversationType, tenantId: 'tenant-1' },
+                conversation: { id: 'conv-1', conversationType, tenantId: TRUSTED_TENANT_ID },
             }) as unknown as TurnContext;
         }
 
@@ -982,7 +985,7 @@ describe('TeamsAdapter', () => {
                     replyToId: 'reply-card-1',
                     from: { id: '29:alice', name: 'Alice', email: 'alice@example.com' },
                     recipient: { id: '28:ms-app-id-123', name: 'Query Builder' },
-                    conversation: { id: '19:general@thread.tacv2;messageid=root-1', conversationType: 'channel', tenantId: 'tenant-1' },
+                    conversation: { id: '19:general@thread.tacv2;messageid=root-1', conversationType: 'channel', tenantId: TRUSTED_TENANT_ID },
                 }) as unknown as TurnContext;
             }
 
@@ -1213,56 +1216,252 @@ describe('TeamsAdapter', () => {
         });
     });
 
-    describe('tenant check', () => {
-        /** A Teams DM from Mallory, whose tenant is not the bot's. Her activity claims Alice's email. */
-        function otherTenantTurn(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-            return createMockTurnContext({
-                from: { id: '29:mallory', name: 'Mallory', email: 'alice@example.com' },
-                channelData: { tenant: { id: 'tenant-other' } },
-                conversation: { id: 'a:dm-mallory', conversationType: 'personal', tenantId: 'tenant-other' },
-                ...overrides,
+    describe('tenant verification (fail closed)', () => {
+        it('refuses a foreign-tenant activity even when TeamsInfo.getMember email matches an active MJ user', async () => {
+            mocks.getMember.mockResolvedValue({ email: 'bot@company.com', userPrincipalName: 'bot@company.com' });
+            const adapter = await createInitializedAdapter({ AllowFallbackUser: true });
+            const foreignCtx = createMockTurnContext({
+                from: { id: 'attacker-1', name: 'Attacker', email: 'bot@company.com' },
+                conversation: { id: 'conv-foreign', conversationType: 'personal', tenantId: FOREIGN_TENANT_ID },
             });
-        }
 
-        it('does not take the sender email from a Teams activity in another tenant', async () => {
-            const adapter = await createInitializedAdapter();
-
-            const msg = adapter.MapTeamsActivity(otherTenantTurn() as never);
-
+            const msg = adapter.MapTeamsActivity(foreignCtx as never);
+            // MapTeamsActivity must not trust activity.from.email on a foreign tenant
             expect(msg.SenderEmail).toBeUndefined();
-        });
 
-        it('does not take the sender email from a channel other than Teams', async () => {
-            const adapter = await createInitializedAdapter();
-
-            const msg = adapter.MapTeamsActivity(createMockTurnContext({
-                channelId: 'directline',
-                from: { id: 'dl-user', name: 'Mallory', email: 'alice@example.com' },
-            }) as never);
-
-            expect(msg.SenderEmail).toBeUndefined();
-        });
-
-        it('does not look up the email of a sender in another tenant', async () => {
-            const adapter = await createInitializedAdapter();
-            const msg = adapter.MapTeamsActivity(otherTenantTurn({ from: { id: '29:mallory', name: 'Mallory' } }) as never);
+            // lookupUserEmail must fail closed without calling TeamsInfo.getMember
             const lookup = (adapter as unknown as {
                 lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
             }).lookupUserEmail.bind(adapter);
-
-            const email = await lookup('29:mallory', msg);
-
-            expect(email).toBeNull();
+            expect(await lookup('attacker-1', msg)).toBeNull();
             expect(mocks.getMember).not.toHaveBeenCalled();
+
+            // HandleMessage must refuse the foreign-tenant activity (even with AllowFallbackUser: true)
+            await adapter.HandleMessage(msg);
+            const typingCall = mocks.sendActivity.mock.calls.find(
+                (call: Record<string, unknown>[]) => (call[0] as Record<string, unknown>).type === 'typing'
+            );
+            expect(typingCall).toBeUndefined();
+            expect(mocks.getMember).not.toHaveBeenCalled();
+            expect(mocks.sendActivity).toHaveBeenCalledTimes(1);
+            expect(JSON.stringify(mocks.sendActivity.mock.calls[0][0])).toContain('This bot is not authorized for your tenant.');
         });
 
         it('does not save the DM conversation of a sender in another tenant', async () => {
             const store = new InMemoryReferenceStore();
             const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+            const foreignCtx = createMockTurnContext({
+                from: { id: '29:mallory', name: 'Mallory', email: 'alice@example.com' },
+                channelData: { tenant: { id: FOREIGN_TENANT_ID } },
+                conversation: { id: 'a:dm-mallory', conversationType: 'personal', tenantId: FOREIGN_TENANT_ID },
+            });
 
-            await adapter.RememberConversation(otherTenantTurn() as unknown as TurnContext);
+            await adapter.RememberConversation(foreignCtx as unknown as TurnContext);
 
             expect(await store.Load(aliceUser)).toBeNull();
+        });
+
+        it('fails closed when neither MicrosoftAppTenantId nor AllowedTenantIDs is configured', async () => {
+            const origTenantEnv = process.env.MICROSOFT_APP_TENANT_ID;
+            delete process.env.MICROSOFT_APP_TENANT_ID;
+            try {
+                const adapter = await createInitializedAdapter({
+                    MicrosoftAppTenantId: undefined,
+                    AllowedTenantIDs: undefined,
+                });
+                const ctx = createMockTurnContext({
+                    conversation: { id: 'conv-1', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+                });
+                const msg = adapter.MapTeamsActivity(ctx as never);
+
+                const lookup = (adapter as unknown as {
+                    lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+                }).lookupUserEmail.bind(adapter);
+                expect(await lookup('user-teams-1', msg)).toBeNull();
+                expect(mocks.getMember).not.toHaveBeenCalled();
+
+                await adapter.HandleMessage(msg);
+                expect(mocks.sendActivity).toHaveBeenCalledTimes(1);
+                expect(JSON.stringify(mocks.sendActivity.mock.calls[0][0])).toContain('This bot is not authorized for your tenant.');
+            } finally {
+                if (origTenantEnv !== undefined) {
+                    process.env.MICROSOFT_APP_TENANT_ID = origTenantEnv;
+                }
+            }
+        });
+
+        it('accepts channelData.tenant.id when present in AllowedTenantIDs and refuses foreign member.tenantId', async () => {
+            const adapter = await createInitializedAdapter({
+                AllowedTenantIDs: [EXTRA_ALLOWED_TENANT_ID],
+            });
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            // Allowed via channelData.tenant.id + AllowedTenantIDs
+            mocks.getMember.mockResolvedValueOnce({
+                email: 'partner@allowed.com',
+                tenantId: EXTRA_ALLOWED_TENANT_ID,
+            });
+            const allowedCtx = createMockTurnContext({
+                conversation: { id: 'conv-extra', conversationType: 'personal' },
+                channelData: { tenant: { id: EXTRA_ALLOWED_TENANT_ID.toUpperCase() } },
+            });
+            const allowedMsg = adapter.MapTeamsActivity(allowedCtx as never);
+            expect(await lookup('partner-1', allowedMsg)).toBe('partner@allowed.com');
+
+            // Federated/external guest whose member.tenantId is foreign inside a trusted conversation
+            mocks.getMember.mockResolvedValueOnce({
+                email: 'bot@company.com',
+                tenantId: FOREIGN_TENANT_ID,
+            });
+            const sharedCtx = createMockTurnContext({
+                conversation: { id: 'conv-shared', conversationType: 'channel', tenantId: TRUSTED_TENANT_ID },
+            });
+            const sharedMsg = adapter.MapTeamsActivity(sharedCtx as never);
+            expect(await lookup('external-guest-1', sharedMsg)).toBeNull();
+        });
+
+        it('refuses msteams activities missing any tenantId when MicrosoftAppTenantId is configured', async () => {
+            const adapter = await createInitializedAdapter();
+            const missingTenantCtx = createMockTurnContext({
+                from: { id: 'user-no-tenant', name: 'No Tenant', email: 'bot@company.com' },
+                conversation: { id: 'conv-no-tenant', conversationType: 'personal' },
+                channelData: undefined,
+            });
+            const msg = adapter.MapTeamsActivity(missingTenantCtx as never);
+            expect(msg.SenderEmail).toBeUndefined();
+
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+            expect(await lookup('user-no-tenant', msg)).toBeNull();
+            expect(mocks.getMember).not.toHaveBeenCalled();
+
+            await adapter.HandleMessage(msg);
+            expect(mocks.sendActivity).toHaveBeenCalledTimes(1);
+            expect(JSON.stringify(mocks.sendActivity.mock.calls[0][0])).toContain('This bot is not authorized for your tenant.');
+        });
+
+        it('scopes userEmailCache entries by tenantId when multiple tenants are allowed', async () => {
+            const adapter = await createInitializedAdapter({
+                AllowedTenantIDs: [EXTRA_ALLOWED_TENANT_ID],
+            });
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            mocks.getMember
+                .mockResolvedValueOnce({ email: 'alice@tenant1.com', tenantId: TRUSTED_TENANT_ID })
+                .mockResolvedValueOnce({ email: 'bob@tenant2.com', tenantId: EXTRA_ALLOWED_TENANT_ID });
+
+            const t1Msg = adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: 'conv-t1', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+            }) as never);
+            const t2Msg = adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: 'conv-t2', conversationType: 'personal', tenantId: EXTRA_ALLOWED_TENANT_ID },
+            }) as never);
+
+            expect(await lookup('shared-platform-uid', t1Msg)).toBe('alice@tenant1.com');
+            expect(await lookup('shared-platform-uid', t2Msg)).toBe('bob@tenant2.com');
+            expect(mocks.getMember).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not trust client-supplied from.email on non-msteams Bot Framework channels even with a trusted tenantId', async () => {
+            const adapter = await createInitializedAdapter();
+            // Include TRUSTED_TENANT_ID so checkActivityTenant passes and ONLY the channelId === 'msteams' guard blocks from.email
+            const webchatCtx = createMockTurnContext({
+                channelId: 'webchat',
+                from: { id: 'wc-user-1', name: 'Web Chat User', email: 'bot@company.com' },
+                conversation: { id: 'conv-wc', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+            });
+            const webchatMsg = adapter.MapTeamsActivity(webchatCtx as never);
+            expect(webchatMsg.SenderEmail).toBeUndefined();
+
+            // Control: msteams with the same trusted tenantId DOES preserve from.email
+            const teamsCtx = createMockTurnContext({
+                channelId: 'msteams',
+                from: { id: 'ms-user-1', name: 'Teams User', email: 'alice@company.com' },
+                conversation: { id: 'conv-ms', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+            });
+            const teamsMsg = adapter.MapTeamsActivity(teamsCtx as never);
+            expect(teamsMsg.SenderEmail).toBe('alice@company.com');
+
+            // Control: msteams with an untrusted tenantId strips from.email
+            const untrustedCtx = createMockTurnContext({
+                channelId: 'msteams',
+                from: { id: 'ext-user-1', name: 'External User', email: 'bot@company.com' },
+                conversation: { id: 'conv-ext', conversationType: 'personal', tenantId: 'untrusted-tenant-id' },
+            });
+            const untrustedMsg = adapter.MapTeamsActivity(untrustedCtx as never);
+            expect(untrustedMsg.SenderEmail).toBeUndefined();
+        });
+
+        it('strips client-supplied from.email in HandleFormSubmit on non-msteams channels even with a trusted tenantId', async () => {
+            const adapter = await createInitializedAdapter();
+            const captured: IncomingMessage[] = [];
+            const handleSpy = vi.spyOn(adapter, 'HandleMessage').mockImplementation(async (msg: IncomingMessage) => {
+                captured.push(msg);
+            });
+
+            try {
+                // Non-msteams channel (webchat) carrying TRUSTED_TENANT_ID + spoofed from.email -> SenderEmail must be stripped
+                const webchatSubmit = createMockTurnContext({
+                    id: 'form-act-webchat-1',
+                    channelId: 'webchat',
+                    from: { id: 'wc-user-1', name: 'Web Chat User', email: 'bot@company.com' },
+                    conversation: { id: 'conv-wc-form', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-1' },
+                });
+                await adapter.HandleFormSubmit(webchatSubmit as never);
+
+                // Untrusted tenant on msteams -> SenderEmail must be stripped
+                const untrustedSubmit = createMockTurnContext({
+                    id: 'form-act-untrusted-1',
+                    channelId: 'msteams',
+                    from: { id: 'ext-user-1', name: 'External User', email: 'bot@company.com' },
+                    conversation: { id: 'conv-ext-form', conversationType: 'personal', tenantId: 'untrusted-tenant-id' },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-2' },
+                });
+                await adapter.HandleFormSubmit(untrustedSubmit as never);
+
+                // Trusted msteams tenant -> SenderEmail is preserved
+                const trustedSubmit = createMockTurnContext({
+                    id: 'form-act-trusted-1',
+                    channelId: 'msteams',
+                    from: { id: 'ms-user-1', name: 'Teams User', email: 'alice@company.com' },
+                    conversation: { id: 'conv-ms-form', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-3' },
+                });
+                await adapter.HandleFormSubmit(trustedSubmit as never);
+
+                expect(captured).toHaveLength(3);
+                expect(captured[0].SenderEmail).toBeUndefined();
+                expect(captured[1].SenderEmail).toBeUndefined();
+                expect(captured[2].SenderEmail).toBe('alice@company.com');
+            } finally {
+                handleSpy.mockRestore();
+            }
+        });
+
+        it('logs a startup warning and reports HasConfiguredTenants=false when no tenant ID is configured', async () => {
+            const { LogError } = await import('@memberjunction/core');
+            vi.mocked(LogError).mockClear();
+            const origTenantEnv = process.env.MICROSOFT_APP_TENANT_ID;
+            delete process.env.MICROSOFT_APP_TENANT_ID;
+            try {
+                const adapter = await createInitializedAdapter({
+                    MicrosoftAppTenantId: undefined,
+                    AllowedTenantIDs: undefined,
+                });
+                expect(adapter.HasConfiguredTenants).toBe(false);
+                const logged = vi.mocked(LogError).mock.calls.map(c => String(c[0]));
+                expect(logged.some(m => m.includes('MicrosoftAppTenantId') && m.includes('fail closed'))).toBe(true);
+            } finally {
+                if (origTenantEnv !== undefined) {
+                    process.env.MICROSOFT_APP_TENANT_ID = origTenantEnv;
+                }
+            }
         });
     });
 
@@ -1274,7 +1473,7 @@ describe('TeamsAdapter', () => {
             const msg = adapter.MapTeamsActivity(createMockTurnContext({
                 text: '<at>/MJ Bot</at> query-builder list the actions',
                 recipient: { id: '28:ms-app-id-123', name: 'MJ Bot', isTargeted: true },
-                conversation: { id: '19:channel@thread.tacv2;messageid=1796062830041', conversationType: 'channel', tenantId: 'tenant-1' },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1796062830041', conversationType: 'channel', tenantId: TRUSTED_TENANT_ID },
             }) as never);
 
             await adapter.HandleMessage(msg);
@@ -1319,7 +1518,7 @@ describe('TeamsAdapter', () => {
             expect(await store.Load(aliceUser)).toEqual({
                 channelId: 'msteams',
                 serviceUrl: 'https://smba.example.net/amer/',
-                conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID, isGroup: false, name: '' },
                 bot: { id: '28:ms-app-id-123', name: 'MJ' },
                 user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
             });
@@ -1518,7 +1717,7 @@ describe('TeamsAdapter', () => {
                 text: undefined,
                 value: { action: 'mj:form_submit', mj_agent: 'Default Agent', mj_form_decision: 'proceed' },
                 from: { id: '29:alice', name: 'Alice' },
-                conversation: { id: '19:channel@thread.tacv2;messageid=1', conversationType: 'channel', tenantId: 'tenant-1' },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1', conversationType: 'channel', tenantId: TRUSTED_TENANT_ID },
             }) as unknown as TurnContext;
         }
 

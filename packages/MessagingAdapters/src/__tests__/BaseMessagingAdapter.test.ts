@@ -129,6 +129,25 @@ function wrapInConversationResult(agentResult: Record<string, unknown>) {
     };
 }
 
+vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-core-plus')>();
+    const mockPolicyEngineInstance = {
+        async ResolvePolicyForAgentAndUser(): Promise<{ status: 'none'; policy: null }> {
+            return { status: 'none', policy: null };
+        },
+        ClearCache(): void {},
+    };
+    return {
+        ...orig,
+        AgentUserPolicyEngine: {
+            get Instance() {
+                return mockPolicyEngineInstance;
+            },
+        },
+        LoadAndResolveEffectiveChannelPolicy: vi.fn().mockResolvedValue({ Mode: 'Reply Autonomous', Settings: null }),
+    };
+});
+
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: vi.fn(() => ({
         RunAgentInConversation: vi.fn().mockResolvedValue(
@@ -145,8 +164,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
         ),
         FollowHandoffs: vi.fn().mockResolvedValue([]),
     })),
-    // Rejects unless a test sets a result, so a mapped user uses the thread's conversation.
-    ResolveOrCreateHomeConversation: vi.fn().mockRejectedValue(new Error('home conversation not available in this test')),
+    ResolveOrCreateHomeConversation: vi.fn().mockResolvedValue({ conversationId: '' }),
     ResolveHandoffTarget: vi.fn(async (input: {
         AgentName: string;
         SourceAgentID: string;
@@ -262,18 +280,18 @@ class TestAdapter extends BaseMessagingAdapter {
         return this.resolveContextUser(msg);
     }
 
+    public testMatchAgentMentions(text: string): string[] {
+        return this.matchAgentMentions(text);
+    }
+
     public async testResolveAgent(
         msg: IncomingMessage,
         threadHistory: IncomingMessage[] = [],
         user?: UserInfo,
-        rememberedAgentId?: string,
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         // Use specified user or fallbackContextUser for testing; Initialize() must be called first
         return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory, rememberedAgentId);
-    }
-
-    public testMatchAgentMentions(text: string): string[] {
-        return this.matchAgentMentions(text);
     }
 
     public testBuildConversationMessages(history: IncomingMessage[], current: IncomingMessage) {
@@ -2349,7 +2367,7 @@ describe('BaseMessagingAdapter', () => {
 
             await adapter.HandleMessage(createMessage({ Text: '<@BOT123> new', IsBotMention: true }));
 
-            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('always continues your MemberJunction conversation');
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Started a fresh conversation');
             expect(AgentRunner).not.toHaveBeenCalled();
         });
     });
@@ -2547,7 +2565,8 @@ describe('BaseMessagingAdapter', () => {
             const secAdapter = new TestAdapter(defaultSettings);
             await secAdapter.Initialize();
 
-            // Explicit @Secret Audit by Alice: handled as no match, with no note that could show the agent exists
+            // Explicit @Secret Audit, prefix @sec, bare, anywhere, and forged form_submit by Alice:
+            // ALL are indistinguishable from no match (no note, never leaks Secret Audit).
             const explicitRes = await secAdapter.testResolveAgent(
                 createMessage({ Text: '@Secret Audit report', MentionedAgentNames: ['Secret Audit'] }),
                 [],
@@ -2564,6 +2583,311 @@ describe('BaseMessagingAdapter', () => {
             );
             expect(proseRes.agent?.Name).toBe('Default Agent');
             expect(proseRes.multiAgentNote).toBeNull();
+
+            // Genuinely nonexistent agent passed programmatically lists only viewable+runnable agents (never Secret Audit)
+            const unknownRes = await secAdapter.testResolveAgent(
+                createMessage({ Text: 'hello', MentionedAgentNames: ['NonexistentBot'] }),
+                [],
+                alice
+            );
+            expect(unknownRes.agent?.Name).toBe('Default Agent');
+            expect(unknownRes.multiAgentNote).toContain("couldn't find");
+            expect(unknownRes.multiAgentNote).toContain('Public Helper');
+            expect(unknownRes.multiAgentNote).not.toContain('Secret Audit');
+        });
+
+        it('never leaks hidden agent names across all 4 matcher passes, multi-mention notes, ambiguity counts, or forged form submits', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'pub-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'zebra-vis-id', Name: 'Zebra Public', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'zebra-hid-id', Name: 'Zebra Payroll Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'onyx-hid-id', Name: 'Onyx Secret Vault', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'zebra-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+                { AgentID: 'onyx-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Pass 1 (exact @Full Name), Pass 2 (prefix @onyx), Pass 3 (bare start), Pass 4 (anywhere):
+            // Simulate MapTeamsActivity/MapSlackEvent pre-populating MentionedAgentNames with unfiltered matchAgentMentions.
+            for (const text of [
+                '@Onyx Secret Vault hi',
+                '@onyx hi',
+                'Onyx Secret Vault hi',
+                'please run onyx secret vault now',
+                '@nosuchthing hi',
+            ]) {
+                const preMatched = secAdapter.testMatchAgentMentions(text);
+                const res = await secAdapter.testResolveAgent(
+                    createMessage({ Text: text, MentionedAgentNames: preMatched }),
+                    [],
+                    alice
+                );
+                expect(res.agent?.Name).toBe('Default Agent');
+                expect(res.multiAgentNote).toBeNull();
+            }
+
+            // Multi-mention (@pub @onyx and @onyx @pub): never prints hidden agent name in "Other mentioned agents"
+            for (const text of ['@pub @onyx help', '@onyx @pub help']) {
+                const preMatched = secAdapter.testMatchAgentMentions(text);
+                const res = await secAdapter.testResolveAgent(
+                    createMessage({ Text: text, MentionedAgentNames: preMatched }),
+                    [],
+                    alice
+                );
+                expect(res.agent?.Name).toBe('Public Helper');
+                expect(res.multiAgentNote).toBeNull();
+            }
+
+            // Prefix ambiguity: hidden "Zebra Payroll Audit" must NOT break "@zeb" for visible "Zebra Public"
+            const ambigPreMatched = secAdapter.testMatchAgentMentions('@zeb help');
+            expect(ambigPreMatched).toEqual([]); // unfiltered matcher saw both Zebra agents as ambiguous
+            const ambigRes = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@zeb help', MentionedAgentNames: ambigPreMatched }),
+                [],
+                alice
+            );
+            expect(ambigRes.agent?.Name).toBe('Zebra Public');
+            expect(ambigRes.multiAgentNote).toBeNull();
+
+            // Forged Teams form_submit carrying a hidden mj_agent name: indistinguishable from no match
+            const formRes = await secAdapter.testResolveAgent(
+                createMessage({
+                    Text: '@{"_mode":"form","action":"formSubmit","fields":[]}',
+                    MentionedAgentNames: ['Onyx Secret Vault'],
+                    RawEvent: { type: 'form_submit' },
+                }),
+                [],
+                alice
+            );
+            expect(formRes.agent?.Name).toBe('Default Agent');
+            expect(formRes.multiAgentNote).toBeNull();
+
+            // Programmatic multi-mention (where resolveAgent does NOT re-match text):
+            // resolveMentionedAgent itself must omit hidden agents from "Other mentioned agents (...)".
+            const programmaticMulti = await secAdapter.testResolveAgent(
+                createMessage({
+                    Text: 'run this command',
+                    MentionedAgentNames: ['Public Helper', 'Onyx Secret Vault'],
+                    RawEvent: { type: 'slash_command' },
+                }),
+                [],
+                alice
+            );
+            expect(programmaticMulti.agent?.Name).toBe('Public Helper');
+            expect(programmaticMulti.multiAgentNote).toBeNull();
+        });
+
+        it('does not confirm hidden agent existence when a user replies in a thread they started with a hidden full name or prefix', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'onyx-hid-id', Name: 'Onyx Secret Vault', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'onyx-hid-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Thread started by Alice with hidden full name, hidden prefix, and nonexistent name:
+            // replying in each thread must yield the exact same outcome (Default Agent, no refusal, no note)
+            // both with no rememberedAgentId (e.g. after restart) and with rememberedAgentId = 'default-id'.
+            for (const rootText of ['@Onyx Secret Vault hi', '@onyx hi', '@nosuchthing hi']) {
+                const history: IncomingMessage[] = [
+                    createMessage({
+                        MessageID: 'root-1',
+                        ThreadID: 'thread-probe',
+                        SenderID: 'alice-platform-id',
+                        SenderEmail: alice.Email,
+                        Text: rootText,
+                        MentionedAgentNames: undefined,
+                    }),
+                    createMessage({
+                        MessageID: 'bot-1',
+                        ThreadID: 'thread-probe',
+                        SenderID: 'BOT123',
+                        Text: 'Hello!',
+                    }),
+                ];
+
+                const replyNoRemembered = await secAdapter.testResolveAgent(
+                    createMessage({ ThreadID: 'thread-probe', Text: 'follow up', MentionedAgentNames: [] }),
+                    history,
+                    alice
+                );
+                expect(replyNoRemembered.agent?.Name).toBe('Default Agent');
+                expect(replyNoRemembered.refusalMessage).toBeUndefined();
+                expect(replyNoRemembered.multiAgentNote).toBeNull();
+
+                const replyWithDefaultRemembered = await secAdapter.testResolveAgent(
+                    createMessage({ ThreadID: 'thread-probe', Text: 'follow up', MentionedAgentNames: [] }),
+                    history,
+                    alice,
+                    'default-id'
+                );
+                expect(replyWithDefaultRemembered.agent?.Name).toBe('Default Agent');
+                expect(replyWithDefaultRemembered.refusalMessage).toBeUndefined();
+                expect(replyWithDefaultRemembered.multiAgentNote).toBeNull();
+            }
+        });
+
+        it('uses live AIEngineBase agent status in fallback handleDelegation so agents deactivated after Initialize are refused', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'target-id', Name: 'Target Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog, []);
+
+            const { AgentRunner, ResolveHandoffTarget } = await import('@memberjunction/ai-agents');
+            const origResolve = vi.mocked(ResolveHandoffTarget).getMockImplementation();
+            const seenTargetStatuses: Array<string | undefined> = [];
+            vi.mocked(ResolveHandoffTarget).mockImplementation(async (params: { AgentName?: string; Agents?: Array<{ Name?: string; Status?: string }> }) => {
+                const target = (params.Agents ?? []).find(a => a.Name === params.AgentName);
+                seenTargetStatuses.push(target?.Status);
+                if (!target || target.Status !== 'Active') {
+                    return { Target: null, Refusal: { Reason: 'NotFound', Message: 'Target agent is inactive' } };
+                }
+                return { Target: target as never };
+            });
+
+            const executedAgents: string[] = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { agent: { Name: string } }) => {
+                    executedAgents.push(params.agent.Name);
+                    return {
+                        agentResult: {
+                            success: true,
+                            payload: params.agent.Name === 'Default Agent' ? { invokeAgent: 'Target Agent' } : {},
+                            agentRun: { Message: 'Done.', Steps: [] },
+                        },
+                        conversationId: 'deleg-convo-1',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            try {
+                const delegAdapter = new TestAdapter(defaultSettings);
+                await delegAdapter.Initialize();
+
+                // Replace Target Agent in live AIEngineBase cache AFTER Initialize() (do not mutate
+                // in place, so any stale reference still held in this.availableAgents stays 'Active').
+                aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Disabled' };
+
+                await delegAdapter.HandleMessage(createMessage({
+                    IsDirectMessage: true,
+                    SenderEmail: alice.Email,
+                    Text: 'delegate please',
+                }));
+
+                // ResolveHandoffTarget must receive the live 'Disabled' status, NOT the stale 'Active' snapshot
+                expect(seenTargetStatuses).toEqual(['Disabled']);
+                expect(executedAgents).toEqual(['Default Agent']);
+            } finally {
+                if (origResolve) {
+                    vi.mocked(ResolveHandoffTarget).mockImplementation(origResolve);
+                }
+            }
+        });
+
+        it('refuses agents deactivated after Initialize() and fails closed when GetEffectivePermissions throws', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'live-id', Name: 'Live Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog, []);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Confirm Live Agent works while Active
+            const before = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Live Agent hi', MentionedAgentNames: ['Live Agent'] }),
+                [],
+                alice
+            );
+            expect(before.agent?.Name).toBe('Live Agent');
+
+            // Replace Live Agent in live AIEngineBase cache AFTER Initialize() (do not mutate in place)
+            aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Disabled' };
+
+            const afterMention = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Live Agent hi', MentionedAgentNames: ['Live Agent'] }),
+                [],
+                alice
+            );
+            expect(afterMention.agent?.Name).toBe('Default Agent');
+            expect(afterMention.multiAgentNote).toBeNull();
+
+            // Restore Active, then simulate GetEffectivePermissions throwing -> must fail closed (NotFound, never Allowed)
+            aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Active' };
+            const { AIAgentPermissionHelper } = await import('@memberjunction/ai-engine-base');
+            const origImpl = vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).getMockImplementation();
+            vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).mockRejectedValueOnce(new Error('DB transient failure'));
+            try {
+                const verdict = await (secAdapter as unknown as {
+                    evaluateAgentAccess(agent: unknown, user: unknown): Promise<string>;
+                }).evaluateAgentAccess(aiEngineState.agents[1], alice);
+                expect(verdict).toBe('NotFound');
+            } finally {
+                if (origImpl) {
+                    vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).mockImplementation(origImpl);
+                }
+            }
+        });
+
+        it('narrows ALL_AVAILABLE_AGENTS in ExecuteAgentParams.data to agents the calling user can view and run', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Description: 'Public default', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'secret-id', Name: 'Secret Agent', Description: 'Admin-only secret description', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const capturedData: Array<Record<string, unknown> | undefined> = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { data?: Record<string, unknown> }) => {
+                    capturedData.push(params.data);
+                    return {
+                        agentResult: { success: true, agentRun: { Message: 'Ok.', Steps: [] } },
+                        conversationId: 'convo-narrow-1',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const scopedAdapter = new TestAdapter({
+                ...defaultSettings,
+                AllowedAgentIDs: ['default-id', 'secret-id'],
+            });
+            await scopedAdapter.Initialize();
+
+            await scopedAdapter.HandleMessage(createMessage({
+                IsDirectMessage: true,
+                SenderEmail: alice.Email,
+                Text: 'hello',
+            }));
+
+            expect(capturedData).toHaveLength(1);
+            const available = capturedData[0]?.['ALL_AVAILABLE_AGENTS'] as Array<{ ID: string; Name: string }>;
+            expect(available.map(a => a.ID)).toEqual(['default-id']);
+            expect(JSON.stringify(available)).not.toContain('Secret Agent');
         });
 
         it('never names an agent the user cannot view, whichever matcher pass found it', async () => {
@@ -2700,23 +3024,164 @@ describe('BaseMessagingAdapter', () => {
                 }),
             ];
 
-            // Bob (admin) continues thread with Finance Agent
+            // Bob (admin) continues thread with Finance Agent (both via history and rememberedAgentId)
             const bobReply = await secAdapter.testResolveAgent(
                 createMessage({ ThreadID: 't1', Text: 'break down by region', MentionedAgentNames: [] }),
                 threadHistory,
-                bob
+                bob,
+                'finance-id'
             );
             expect(bobReply.agent?.Name).toBe('Finance Agent');
 
-            // Alice (cannot view/run Finance Agent) is refused without naming Finance Agent
+            // Alice (cannot view/run Finance Agent) replying in a thread actually served by Finance Agent
+            // (rememberedAgentId='finance-id') is refused without naming Finance Agent.
             const aliceReply = await secAdapter.testResolveAgent(
                 createMessage({ ThreadID: 't1', Text: 'show me too', MentionedAgentNames: [] }),
                 threadHistory,
-                alice
+                alice,
+                'finance-id'
             );
             expect(aliceReply.agent).toBeNull();
             expect(aliceReply.refusalMessage).toContain("don't have permission");
             expect(aliceReply.refusalMessage).not.toContain('Finance Agent');
+        });
+
+        it('refuses unauthorized reply through HandleMessage in a Slack-style thread served by a restricted agent without leaking its name or falling through to default', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const executedAgents: string[] = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { agent: { Name: string } }) => {
+                    executedAgents.push(params.agent.Name);
+                    return {
+                        agentResult: {
+                            success: true,
+                            payload: {},
+                            agentRun: { Message: `Reply from ${params.agent.Name}`, Steps: [] },
+                        },
+                        conversationId: 'slack-restricted-convo-1',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Turn 1: Bob (admin) starts a Slack thread with @Finance Agent -> Finance Agent runs and is remembered on thread 't-restricted'
+            secAdapter.MockThreadHistory = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-restricted',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'bob-platform-id',
+                SenderEmail: bob.Email,
+                Text: '@Finance Agent pull Q4 numbers',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent']);
+
+            // Turn 2: Alice (non-admin, cannot view or run Finance Agent) replies in that same thread.
+            // Platform returns non-empty Slack thread history (MockThreadHistory).
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-restricted',
+                    ChannelID: 'C1',
+                    SenderID: 'bob-platform-id',
+                    SenderEmail: bob.Email,
+                    Text: '@Finance Agent pull Q4 numbers',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-restricted-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Finance Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-restricted-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-restricted',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'show me too',
+                MentionedAgentNames: [],
+            }));
+
+            // Must refuse without naming Finance Agent AND must NOT fall through to Default Agent
+            expect(executedAgents).toEqual(['Finance Agent']);
+            expect(secAdapter.FinalMessages).toHaveLength(1);
+            expect(secAdapter.FinalMessages[0].PlainText).toContain("don't have permission");
+            expect(secAdapter.FinalMessages[0].PlainText).not.toContain('Finance Agent');
+
+            // Contrast case (existence oracle stays closed): Alice starts a SEPARATE thread mentioning @Finance Agent.
+            // Finance Agent never serves it (Default Agent serves it and is remembered).
+            secAdapter.MockThreadHistory = [];
+            secAdapter.FinalMessages = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-unverified',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: '@Finance Agent hello',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent']);
+
+            // Alice replies in that unverified thread with Slack history still showing '@Finance Agent' in the root message.
+            // Because Default Agent (not Finance Agent) was remembered, Alice gets Default Agent with no refusal confirming Finance Agent exists.
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-unverified',
+                    ChannelID: 'C1',
+                    SenderID: 'alice-platform-id',
+                    SenderEmail: alice.Email,
+                    Text: '@Finance Agent hello',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-unverified-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Default Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+            secAdapter.FinalUpdates = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-unverified-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-unverified',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'follow up',
+                MentionedAgentNames: [],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent', 'Default Agent']);
+            const unverifiedOutputs = [
+                ...secAdapter.FinalMessages.map(m => m.PlainText),
+                ...secAdapter.FinalUpdates.map(u => u.response.PlainText),
+            ];
+            expect(unverifiedOutputs).toHaveLength(1);
+            expect(unverifiedOutputs[0]).not.toContain("don't have permission");
+            expect(unverifiedOutputs[0]).not.toContain('Finance Agent');
         });
 
         it('refuses when user lacks CanRun on the default agent itself', async () => {
@@ -3064,7 +3529,7 @@ describe('BaseMessagingAdapter', () => {
             expect(observedMessages[2]).toEqual([{ role: 'user', content: '@Sage start third topic' }]);
         });
 
-        it('continues the home conversation of a mapped user and answers /new with a note', async () => {
+        it('continues the home conversation of a mapped user and honors /new to start a fresh conversation', async () => {
             const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
             const observedConvoIds: Array<string | undefined> = [];
             vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue(
@@ -3096,12 +3561,10 @@ describe('BaseMessagingAdapter', () => {
                 await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-3', Text: '/new second topic' }));
                 await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-4', Text: 'next question' }));
 
-                expect(observedConvoIds).toEqual(['home-convo-1', 'home-convo-1']);
-                const notes = dbAdapter.FinalMessages.filter(m => m.PlainText.includes('always continues your MemberJunction conversation'));
-                expect(notes).toHaveLength(2);
-                expect(dbAdapter.FinalMessages.some(m => m.PlainText.includes('Started a fresh conversation'))).toBe(false);
+                expect(observedConvoIds).toEqual(['home-convo-1', undefined, 'other-convo']);
+                expect(dbAdapter.FinalMessages.some(m => m.PlainText.includes('Started a fresh conversation'))).toBe(true);
             } finally {
-                vi.mocked(ResolveOrCreateHomeConversation).mockRejectedValue(new Error('home conversation not available in this test'));
+                vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue({ conversationId: '' } as Awaited<ReturnType<typeof ResolveOrCreateHomeConversation>>);
             }
         });
 
@@ -3157,10 +3620,11 @@ describe('BaseMessagingAdapter', () => {
             }
         });
 
-        it('keeps a rolling conversation for its full ConversationIdleTimeoutMs when that is longer than 24 hours', async () => {
+        it('does not prematurely evict a rolling conversation whose ConversationIdleTimeoutMs exceeds 24 hours', async () => {
             vi.useFakeTimers();
             try {
                 vi.setSystemTime(new Date('2026-11-24T12:00:00.000Z'));
+
                 const { AgentRunner } = await import('@memberjunction/ai-agents');
                 const observedConvoIds: Array<string | undefined> = [];
                 let createdCount = 0;
@@ -3181,19 +3645,190 @@ describe('BaseMessagingAdapter', () => {
                 }) as ReturnType<typeof vi.fn>);
                 const longAdapter = new DBHistoryTestAdapter({
                     ...defaultSettings,
-                    ConversationIdleTimeoutMs: 48 * 60 * 60 * 1000,
+                    ConversationIdleTimeoutMs: 48 * 60 * 60 * 1000, // 48 hours
                 });
                 await longAdapter.Initialize();
 
-                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-1', ThreadID: 'dm-long', IsDirectMessage: true, Text: 'turn 1' }));
+                // T=0: creates long-convo-1 for thread A
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-1', ThreadID: 'dm-long-a', IsDirectMessage: true, Text: 'turn 1' }));
+
+                // T=30h (> 24h default TTL, < 48h configured timeout): another thread triggers evictExpiredThreadEntries()
                 vi.advanceTimersByTime(30 * 60 * 60 * 1000);
-                await longAdapter.HandleMessage(createMessage({ MessageID: 'o-1', ThreadID: 'dm-other', IsDirectMessage: true, Text: 'other chat' }));
-                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-2', ThreadID: 'dm-long', IsDirectMessage: true, Text: 'turn 2' }));
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-b1', ThreadID: 'dm-long-b', IsDirectMessage: true, Text: 'other chat' }));
+
+                // Thread A must still reuse long-convo-1 (not evicted at 24h)
+                await longAdapter.HandleMessage(createMessage({ MessageID: 'l-2', ThreadID: 'dm-long-a', IsDirectMessage: true, Text: 'turn 2' }));
 
                 expect(observedConvoIds).toEqual([undefined, undefined, 'long-convo-1']);
             } finally {
                 vi.useRealTimers();
             }
+        });
+        it('isolates per-(user, agent) home conversations in shared threads, on agent switch, and honors /new over home routing', async () => {
+            const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
+            const calls: Array<{ user: string; agent: string; conversationId?: string }> = [];
+            const detailQueries: Array<{ user: string; filter: string }> = [];
+            let createdFresh = 0;
+
+            vi.mocked(ResolveOrCreateHomeConversation).mockImplementation(async ({ userId, agentId }) => ({
+                conversationId: `home-${userId}-${agentId}`,
+            }) as never);
+
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (
+                        params: { agent: { ID: string; Name: string }; contextUser: { ID: string } },
+                        opts: { conversationId?: string }
+                    ) => {
+                        calls.push({
+                            user: params.contextUser.ID,
+                            agent: params.agent.ID,
+                            conversationId: opts.conversationId,
+                        });
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Reply.', Steps: [] } },
+                            conversationId: opts.conversationId ?? `fresh-convo-${++createdFresh}`,
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            let initCall = 0;
+            vi.mocked(RunView).mockImplementation(() => ({
+                RunView: vi.fn().mockImplementation((params: Record<string, unknown>, user?: UserInfo) => {
+                    if (params.EntityName === 'MJ: Conversation Details') {
+                        detailQueries.push({ user: user?.ID ?? '', filter: String(params.ExtraFilter ?? '') });
+                        return { Success: true, Results: [] };
+                    }
+                    initCall++;
+                    if (initCall === 1) return { Success: true, Results: [defaultTestAgents[0]] };
+                    return { Success: true, Results: defaultTestAgents.map(a => ({ ...a })) };
+                }),
+            }) as unknown as RunView);
+
+            try {
+                const sharedAdapter = new DBHistoryTestAdapter(defaultSettings);
+                await sharedAdapter.Initialize();
+
+                // 1. Bob invokes @Research Bot -> routes to Bob's Research Bot home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-1',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'bob@example.com',
+                    Text: '@Research Bot check Q4 numbers',
+                    MentionedAgentNames: ['Research Bot'],
+                }));
+
+                // 2. Alice replies unmentioned in the same thread -> keeps Research Bot affinity,
+                //    but routes to ALICE's own home conversation (never Bob's) and never loads Bob's DB history
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-2',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'alice@example.com',
+                    Text: 'Can you summarize that for me too?',
+                    MentionedAgentNames: [],
+                }));
+
+                // 3. Bob switches to @Codesmith in the same thread -> routes to Bob's Codesmith home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-3',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'bob@example.com',
+                    Text: '@Codesmith scaffold a helper',
+                    MentionedAgentNames: ['Codesmith'],
+                }));
+
+                // 4. Alice runs `/new @Research Bot ...` -> bypasses home routing (conversationId: undefined -> fresh-convo-1)
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-4',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: true,
+                    SenderEmail: 'alice@example.com',
+                    Text: '/new @Research Bot start clean',
+                    MentionedAgentNames: ['Research Bot'],
+                }));
+
+                // 5. Alice follows up in the same thread -> reuses her fresh-convo-1
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-5',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'alice@example.com',
+                    Text: 'Keep going on that clean topic',
+                    MentionedAgentNames: [],
+                }));
+
+                // 6. Bob replies in the same thread -> does NOT reuse Alice's fresh-convo-1; gets Bob's Research Bot home conversation
+                await sharedAdapter.HandleMessage(createMessage({
+                    MessageID: 'sh-6',
+                    ThreadID: 'shared-thread-1',
+                    IsBotMention: false,
+                    SenderEmail: 'bob@example.com',
+                    Text: 'Back to Research Bot for me',
+                    MentionedAgentNames: [],
+                }));
+
+                expect(calls).toEqual([
+                    { user: 'u2', agent: 'research-id', conversationId: 'home-u2-research-id' },
+                    { user: 'u1', agent: 'research-id', conversationId: 'home-u1-research-id' },
+                    { user: 'u2', agent: 'codesmith-id', conversationId: 'home-u2-codesmith-id' },
+                    { user: 'u1', agent: 'research-id', conversationId: undefined },
+                    { user: 'u1', agent: 'research-id', conversationId: 'fresh-convo-1' },
+                    { user: 'u2', agent: 'research-id', conversationId: 'home-u2-research-id' },
+                ]);
+                // Alice's turn 5 loaded history only from her own fresh-convo-1; never from Bob's home conversation
+                expect(detailQueries.every(q => !q.filter.includes('home-u2-'))).toBe(true);
+                expect(detailQueries).toEqual([
+                    { user: 'u1', filter: expect.stringContaining("ConversationID='fresh-convo-1'") },
+                ]);
+            } finally {
+                vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue({ conversationId: '' } as never);
+            }
+        });
+
+        it('enforces messaging channel policy inside HandleMessage before typing indicator or agent execution', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const { AgentUserPolicyEngine, LoadAndResolveEffectiveChannelPolicy } = await import('@memberjunction/ai-core-plus');
+            const runSpy = vi.fn();
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: runSpy,
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const resolvePolicySpy = vi
+                .spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser')
+                .mockResolvedValueOnce({
+                    status: 'found',
+                    policy: { ID: 'pol-1', AgentID: 'research-id', UserID: 'u1', Status: 'Active' } as never,
+                });
+            vi.mocked(LoadAndResolveEffectiveChannelPolicy).mockResolvedValueOnce({
+                Mode: 'Disabled',
+                Settings: null,
+            });
+
+            const policyAdapter = new TestAdapter(defaultSettings);
+            await policyAdapter.Initialize();
+
+            await policyAdapter.HandleMessage(createMessage({
+                MessageID: 'pol-msg-1',
+                IsDirectMessage: true,
+                SenderEmail: 'alice@example.com',
+                Text: '@Research Bot hello',
+                MentionedAgentNames: ['Research Bot'],
+            }));
+
+            expect(runSpy).not.toHaveBeenCalled();
+            expect(policyAdapter.TypeIndicatorShown).toBe(false);
+            expect(policyAdapter.FinalMessages).toHaveLength(1);
+            expect(policyAdapter.FinalMessages[0].PlainText).toContain('disabled');
+            resolvePolicySpy.mockRestore();
         });
     });
 });

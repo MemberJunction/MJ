@@ -236,6 +236,9 @@ export class SlackMessagingExtension extends BaseServerExtension {
         const { command, text, user_id, user_name, channel_id } = fields;
         LogStatus(`Slack slash command: command=${logValue(command)}, text="${logValue(text)}", user=${logValue(user_id)}, channel=${logValue(channel_id)}`);
 
+        // Look up the agent for this command. Keep immediate ephemeral acks neutral so
+        // unmapped or unprivileged users cannot enumerate restricted agent names before
+        // HandleMessage performs user mapping and per-user RBAC checks.
         const agentName = this.resolveSlashCommandAgent(command);
         if (!agentName) {
             await reply({ response_type: 'ephemeral', text: `Unknown command \`${command}\`.` });
@@ -274,6 +277,10 @@ export class SlackMessagingExtension extends BaseServerExtension {
         return merged;
     }
 
+    /**
+     * Post a visible thread-root message for the slash command, then construct
+     * an IncomingMessage with that thread's `ts` so all responses appear as replies.
+     */
     private async processSlashCommandAsync(
         entry: SlackAppEntry,
         command: string,

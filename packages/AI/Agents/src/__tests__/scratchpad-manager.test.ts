@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ScratchpadManager } from '../ScratchpadManager';
+import { DeriveFallbackTaskTitle, ScratchpadManager } from '../ScratchpadManager';
 import { AgentTask, AgentScratchpad } from '@memberjunction/ai-core-plus';
 
 describe('ScratchpadManager', () => {
@@ -141,6 +141,71 @@ describe('ScratchpadManager', () => {
             manager.UpsertTasks([task]);
             task.title = 'Mutated after insert';
             expect(manager.GetTasks()[0].title).toBe('Original');
+        });
+
+        it('should preserve existing title on status-only upsert when title is omitted', () => {
+            manager.UpsertTasks([{ id: 't1', title: 'Inspect inbox', status: 'in_progress', notes: 'Started' }]);
+            manager.UpsertTasks([{ id: 't1', status: 'completed', notes: 'Checked 12 messages' }]);
+
+            const tasks = manager.GetTasks();
+            expect(tasks).toHaveLength(1);
+            expect(tasks[0]).toEqual({
+                id: 't1',
+                title: 'Inspect inbox',
+                status: 'completed',
+                notes: 'Checked 12 messages',
+            });
+        });
+
+        it('should preserve existing title and notes when only status is updated', () => {
+            manager.UpsertTasks([{ id: 't1', title: 'Inspect inbox', status: 'in_progress', notes: 'Keep note' }]);
+            manager.UpsertTasks([{ id: 't1', status: 'blocked' }]);
+
+            expect(manager.GetTasks()[0]).toEqual({
+                id: 't1',
+                title: 'Inspect inbox',
+                status: 'blocked',
+                notes: 'Keep note',
+            });
+        });
+
+        it('should derive a concise fallback title from notes for a brand-new task omitting title', () => {
+            const longNote = 'First line explains the task in significant detail beyond the eighty-character cap for readability\nSecond line details';
+            manager.UpsertTasks([{ id: 't1', status: 'in_progress', notes: longNote }]);
+
+            const tasks = manager.GetTasks();
+            expect(tasks).toHaveLength(1);
+            expect(tasks[0].title.length).toBeLessThanOrEqual(80);
+            expect(tasks[0].title.endsWith('…')).toBe(true);
+            expect(tasks[0].title).not.toContain('\n');
+            expect(tasks[0].notes).toBe(longNote);
+            expect(DeriveFallbackTaskTitle('   \n  Short summary  \nMore')).toBe('Short summary');
+            expect(DeriveFallbackTaskTitle('   ')).toBe('');
+        });
+
+        it('should handle envelope-mode ApplyScratchpadChanges status-only updates without overwriting title with undefined', () => {
+            manager.ApplyScratchpadChanges({
+                taskList: {
+                    upsert: [{ id: 't1', title: 'Compile quarterly report', status: 'in_progress' }],
+                },
+            });
+
+            // Simulate LLM JSON envelope omitting title on status transition
+            const statusOnlyEnvelope = {
+                taskList: {
+                    upsert: [{ id: 't1', status: 'completed', notes: 'Report compiled' }],
+                },
+            } as unknown as AgentScratchpad;
+            manager.ApplyScratchpadChanges(statusOnlyEnvelope);
+
+            expect(manager.GetTasks()).toEqual([
+                {
+                    id: 't1',
+                    title: 'Compile quarterly report',
+                    status: 'completed',
+                    notes: 'Report compiled',
+                },
+            ]);
         });
     });
 

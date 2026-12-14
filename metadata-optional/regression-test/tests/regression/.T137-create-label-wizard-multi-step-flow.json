@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T137 - Create Label Wizard Multi-Step Flow",
-    "Description": "Drives the 3-step mj-label-create wizard overlay (Entity→Records→Details progression) which is a bespoke creation flow, and is fully data-agnostic because the entity picker is populated from always-present metadata.",
-    "InputDefinition": "{\n  \"goal\": \"In the Version History app → Labels surface, click 'Create Label'. Confirm a wizard overlay opens showing a 3-step indicator (Entity → Records → Details) with a searchable entity list on step 1. Search for an entity (e.g. 'Users') and click it, confirming the wizard advances to the Records step. Seeing the wizard render and advance one step is success — you do NOT need to finish creating a label. Then close/cancel the wizard. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Drives the 3-step mj-label-create wizard overlay (Entity\u2192Records\u2192Details progression) which is a bespoke creation flow, and is fully data-agnostic because the entity picker is populated from always-present metadata.",
+    "InputDefinition": "{\n  \"goal\": \"In the Version History app \\u2192 Labels surface, click 'Create Label'. Confirm a wizard overlay opens showing a 3-step indicator (Entity \\u2192 Records \\u2192 Details) with a searchable entity list on step 1. Search for an entity (e.g. 'Users') and click it, confirming the wizard advances to the Records step. Seeing the wizard render and advance one step is success \\u2014 you do NOT need to finish creating a label. Then close/cancel the wizard. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t137@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Clicking Create Label opens a wizard with a 3-step indicator (Entity, Records, Details)\",\n    \"Step 1 shows a searchable entity list; selecting an entity advances to the Records step\",\n    \"The wizard can be closed or canceled and returns to the Labels list\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t137-create-label-wizard-multi-step-flow.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,version-history",

@@ -50,6 +50,7 @@ import {
     DetectLimitsOverrideWidening,
     ExtractLimitsOverrideFromSettingsValue,
 } from './limits-diagnostics';
+import type { RealtimeToolPolicy } from './realtime-host-narrowing';
 import {
     AgentUserAutoApplyChangeTypeRule,
     DetectAutoApplyAndMailboxPolicyWidening,
@@ -699,6 +700,8 @@ interface GlobalUserCacheLookup {
 export interface ExecutingAgentFrame {
     agentId: string;
     policyCeilingAgentIds: readonly string[];
+    /** Active monotonic tool-policy ceiling for this async execution context (`'read-only'` is sticky). */
+    toolPolicy?: RealtimeToolPolicy;
 }
 
 /**
@@ -852,6 +855,80 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     }
 
     /**
+     * Returns `true` when the active async-local executing-agent context carries a `'read-only'`
+     * `ToolPolicy` ceiling (set by a read-only realtime session or propagated from a parent agent).
+     */
+    public IsActiveExecutingAgentReadOnly(): boolean {
+        const stored = this.executingAgentStore?.getStore();
+        if (!stored || typeof stored === 'string') {
+            return false;
+        }
+        return stored.toolPolicy === 'read-only';
+    }
+
+    /**
+     * Builds a non-persisted virtual `MJAIAgentUserPolicyEntity` ceiling that enforces strict
+     * read-only access (`DefaultDataAccessMode: 'ReadOnly'`, read-only/disabled outbound channels)
+     * for read-only agent/realtime execution contexts without mutating or polluting the policy cache.
+     */
+    public CreateVirtualReadOnlyPolicy(agentId: string, userId: string): MJAIAgentUserPolicyEntity {
+        return Object.create(MJAIAgentUserPolicyEntity.prototype, {
+            ID: { get: () => `virtual-readonly:${agentId}:${userId}`, enumerable: true, configurable: true },
+            AgentID: { get: () => agentId, enumerable: true, configurable: true },
+            UserID: { get: () => userId, enumerable: true, configurable: true },
+            Status: { get: () => 'Active' as const, enumerable: true, configurable: true },
+            CoordinationMode: { get: () => 'Observer' as const, enumerable: true, configurable: true },
+            AllowInterAgentCoordination: { get: () => false, enumerable: true, configurable: true },
+            DefaultDataAccessMode: { get: () => 'ReadOnly' as const, enumerable: true, configurable: true },
+            EmailChannelMode: { get: () => 'ReadOnly' as const, enumerable: true, configurable: true },
+            PhoneChannelMode: { get: () => 'Disabled' as const, enumerable: true, configurable: true },
+            CalendarChannelMode: { get: () => 'ReadOnly' as const, enumerable: true, configurable: true },
+            MessagingChannelMode: { get: () => 'Disabled' as const, enumerable: true, configurable: true },
+            RequireApprovalForExternalComms: { get: () => true, enumerable: true, configurable: true },
+            RequireApprovalForFinancials: { get: () => true, enumerable: true, configurable: true },
+            RequireApprovalForDestructiveActions: { get: () => true, enumerable: true, configurable: true },
+            AutoApproveAmountThreshold: { get: () => null, enumerable: true, configurable: true },
+            AutoApplyOwnTaskSuggestions: { get: () => false, enumerable: true, configurable: true },
+            AutoApplyConfidenceThreshold: { get: () => null, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypes: { get: () => null, enumerable: true, configurable: true },
+            AutoApplyAllowedChangeTypesObject: { get: () => [], enumerable: true, configurable: true },
+            MonitorOwnMailbox: { get: () => false, enumerable: true, configurable: true },
+            MonitorAgentMailbox: { get: () => false, enumerable: true, configurable: true },
+            EntityAccessRules: { get: () => null, enumerable: true, configurable: true },
+            EntityAccessRulesObject: { get: () => [], enumerable: true, configurable: true },
+            ActionPolicyRules: { get: () => null, enumerable: true, configurable: true },
+            ActionPolicyRulesObject: { get: () => [], enumerable: true, configurable: true },
+            DisplayNameOverride: { get: () => null, enumerable: true, configurable: true },
+            PreferredPersonaID: { get: () => null, enumerable: true, configurable: true },
+            InstructionsOverride: { get: () => null, enumerable: true, configurable: true },
+            Settings: { get: () => null, enumerable: true, configurable: true },
+            SettingsObject: { get: () => null, enumerable: true, configurable: true },
+        }) as MJAIAgentUserPolicyEntity;
+    }
+
+    /**
+     * Applies the virtual `'ReadOnly'` policy ceiling onto a policy lookup outcome when the active
+     * async-local executing-agent context has `ToolPolicy === 'read-only'`, without caching it.
+     */
+    private applyActiveReadOnlyCeiling(
+        result: PolicyLookupResult,
+        agentId: string,
+        userId: string
+    ): PolicyLookupResult {
+        if (!this.IsActiveExecutingAgentReadOnly() || result.status === 'error') {
+            return result;
+        }
+        const virtualReadOnly = this.CreateVirtualReadOnlyPolicy(agentId, userId);
+        if (result.status === 'found' && result.policy) {
+            return {
+                status: 'found',
+                policy: this.IntersectPolicies([result.policy, virtualReadOnly]) ?? virtualReadOnly,
+            };
+        }
+        return { status: 'found', policy: virtualReadOnly };
+    }
+
+    /**
      * Returns the deduplicated ordered list of all agent IDs whose policies govern the current
      * execution: the active executing agent (or `explicitAgentId`) followed by any inherited
      * parent policy ceiling agent IDs.
@@ -887,10 +964,13 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     public async RunWithExecutingAgentContext<T>(
         agentId: string,
         fn: () => Promise<T>,
-        policyCeilingAgentIds?: readonly string[]
+        policyCeilingAgentIds?: readonly string[],
+        toolPolicy?: RealtimeToolPolicy
     ): Promise<T> {
         const trimmed = agentId.trim();
-        if (!trimmed || !this.executingAgentStore) {
+        const effectiveToolPolicy: RealtimeToolPolicy | undefined =
+            this.IsActiveExecutingAgentReadOnly() || toolPolicy === 'read-only' ? 'read-only' : toolPolicy;
+        if ((!trimmed && effectiveToolPolicy !== 'read-only') || !this.executingAgentStore) {
             return fn();
         }
         const inherited = this.GetActivePolicyCeilingAgentIDs();
@@ -898,7 +978,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         const combined: string[] = [];
         for (const id of [...inherited, ...(policyCeilingAgentIds ?? [])]) {
             const clean = id.trim();
-            if (clean && !UUIDsEqual(clean, trimmed) && !combinedSet.has(clean.toLowerCase())) {
+            if (clean && (!trimmed || !UUIDsEqual(clean, trimmed)) && !combinedSet.has(clean.toLowerCase())) {
                 combinedSet.add(clean.toLowerCase());
                 combined.push(clean);
             }
@@ -906,6 +986,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         const frame: ExecutingAgentFrame = {
             agentId: trimmed,
             policyCeilingAgentIds: combined,
+            ...(effectiveToolPolicy ? { toolPolicy: effectiveToolPolicy } : {}),
         };
         return this.executingAgentStore.run(frame, fn);
     }
@@ -1057,17 +1138,17 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             const cached = this.getCacheEntry(agentId, userId, options?.provider);
             if (cached) {
                 if (cached.Policy) {
-                    return { status: 'found', policy: cached.Policy };
+                    return this.applyActiveReadOnlyCeiling({ status: 'found', policy: cached.Policy }, agentId, userId);
                 }
                 if (Date.now() < cached.NoneExpiresAt) {
-                    return { status: 'none', policy: null };
+                    return this.applyActiveReadOnlyCeiling({ status: 'none', policy: null }, agentId, userId);
                 }
                 this.deleteCacheEntry(agentId, userId, options?.provider);
             }
             if (options?.provider) {
                 const defaultCached = this.getCacheEntry(agentId, userId, null)?.Policy ?? null;
                 if (defaultCached) {
-                    return { status: 'found', policy: defaultCached };
+                    return this.applyActiveReadOnlyCeiling({ status: 'found', policy: defaultCached }, agentId, userId);
                 }
             }
         }
@@ -1097,10 +1178,10 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             if (result.Results.length > 0) {
                 const policy = result.Results[0];
                 this.setCacheEntry(agentId, userId, options?.provider, policy);
-                return { status: 'found', policy };
+                return this.applyActiveReadOnlyCeiling({ status: 'found', policy }, agentId, userId);
             }
             this.setCacheEntry(agentId, userId, options?.provider, null, Date.now() + AgentUserPolicyEngine.NONE_POLICY_CACHE_TTL_MS);
-            return { status: 'none', policy: null };
+            return this.applyActiveReadOnlyCeiling({ status: 'none', policy: null }, agentId, userId);
         } catch (error) {
             const errMessage = error instanceof Error ? error.message : String(error);
             const missingRunViewProvider =
@@ -1815,6 +1896,20 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
             return {
                 verdict: 'Deny',
                 reason: `User '${input.contextUser.Name || input.contextUser.ID}' does not have '${input.operation}' permission on entity '${input.entityName}'. Agent cannot exceed the user's permission ceiling.`,
+                combinedRlsWhereClause: null,
+                rlsFilterIds: [],
+                deniedFieldPatterns: [],
+                readOnlyFieldPatterns: [],
+                requireApprovalFieldPatterns: [],
+                nextWindowStartISO: null,
+            };
+        }
+
+        // 1b. Enforce active session-level read-only ToolPolicy ceiling (cannot be lifted by DB EntityAccessRules)
+        if (this.IsActiveExecutingAgentReadOnly() && input.operation !== 'Read') {
+            return {
+                verdict: 'Deny',
+                reason: `Active session ToolPolicy is 'read-only'; entity '${input.operation}' operation on '${input.entityName}' is denied.`,
                 combinedRlsWhereClause: null,
                 rlsFilterIds: [],
                 deniedFieldPatterns: [],

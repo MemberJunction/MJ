@@ -48,14 +48,19 @@ describe('CreateMermaidDiagramAction', () => {
         renderMock.mockReset();
     });
 
-    it('returns the rendered SVG as the message', async () => {
+    it('returns the rendered SVG as the message, populates SVG output param, and clarifies chat-UI usage', async () => {
         renderMock.mockResolvedValue({ Success: true, Svg: '<svg xmlns="http://www.w3.org/2000/svg"><g><text>A</text></g></svg>' });
 
-        const result = await run({ Code: 'flowchart TD\nA-->B' });
+        const params = paramsFor({ Code: 'flowchart TD\nA-->B' });
+        const result = await new TestableCreateMermaidDiagramAction().RunForTest(params);
 
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('SUCCESS');
         expect(result.Message).toContain('<svg');
+        expect(result.Message).toContain('does NOT display anything in the user\'s chat UI');
+        expect(result.Message).toContain('```mermaid');
+        const svgOutput = params.Params.find((p) => p.Name === 'SVG' && p.Type === 'Output');
+        expect(svgOutput?.Value).toContain('<svg');
         expect(renderMock).toHaveBeenCalledWith('flowchart TD\nA-->B', 'default', {});
     });
 

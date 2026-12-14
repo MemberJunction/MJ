@@ -45,8 +45,8 @@ export interface DerivedTheme {
  * Keep the two in lockstep or ThemeStudio previews drift from the running app.
  */
 const STATUS = {
-  successBg: '#f0fdf4', success: '#22c55e', successText: '#15803d', successText300: '#86efac', success400: '#4ade80',
-  warningBg: '#fffbeb', warning: '#f59e0b', warningText: '#b45309', warningText300: '#fcd34d', warning400: '#fbbf24',
+  successBg: '#f0fdf4', success: '#22c55e', successText: '#166534', successText300: '#86efac', success400: '#4ade80',
+  warningBg: '#fffbeb', warning: '#f59e0b', warningText: '#92400e', warningText300: '#fcd34d', warning400: '#fbbf24',
   errorBg: '#fef2f2', error: '#ef4444', errorText: '#b91c1c', errorText300: '#fca5a5', error400: '#f87171',
   infoBg: '#eff6ff', info: '#3b82f6', infoText: '#1d4ed8', infoText300: '#93c5fd',
 };

@@ -260,6 +260,7 @@ export {
     RLS_STAMPED_TOKEN_MAP,
     RLS_PLATFORM_PROFILES,
     MostRestrictiveRLSLayer,
+    OrderRLSIndexColumnsBySelectivity,
     ClassifyRowLevelSecurityFilter,
     ClassifyRowLevelSecurityFilterForPlatform,
     RewriteFilterForNativeEnforcement,

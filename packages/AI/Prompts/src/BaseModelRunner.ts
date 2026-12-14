@@ -35,7 +35,8 @@ import {
   MJAIPromptRunEntityExtended,
   AIPromptParams,
   AIModelSelectionInfo,
-  ResolvePromptRunUserID
+  ResolvePromptRunUserID,
+  GetPromptRunLogEntityObject
 } from '@memberjunction/ai-core-plus';
 import {
   BaseResult,
@@ -915,11 +916,11 @@ export abstract class BaseModelRunner {
       // Include models matching any config in the chain, plus null-config (universal fallback)
       return allPromptModels.filter(
         pm => (pm.ConfigurationID && chainIds.has(NormalizeUUID(pm.ConfigurationID))) ||
-              pm.ConfigurationID === null
+              !pm.ConfigurationID
       );
     } else {
       // No config specified - only include null-config models
-      return allPromptModels.filter(pm => pm.ConfigurationID === null);
+      return allPromptModels.filter(pm => !pm.ConfigurationID);
     }
   }
 
@@ -937,14 +938,14 @@ export abstract class BaseModelRunner {
       return promptModels.sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
     }
 
-    // Get the configuration inheritance chain and create position map
+    // Get the configuration inheritance chain and create case-insensitive UUID position map
     const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-    const chainOrder = new Map(chain.map((c, index) => [c.ID, index]));
+    const chainOrder = new Map(chain.map((c, index) => [NormalizeUUID(c.ID), index]));
 
     return promptModels.sort((a, b) => {
       // Primary: Chain position (lower index = higher priority, null config = last)
-      const aChainPos = a.ConfigurationID ? (chainOrder.get(a.ConfigurationID) ?? 999) : 1000;
-      const bChainPos = b.ConfigurationID ? (chainOrder.get(b.ConfigurationID) ?? 999) : 1000;
+      const aChainPos = a.ConfigurationID ? (chainOrder.get(NormalizeUUID(a.ConfigurationID)) ?? 999) : 1000;
+      const bChainPos = b.ConfigurationID ? (chainOrder.get(NormalizeUUID(b.ConfigurationID)) ?? 999) : 1000;
 
       if (aChainPos !== bChainPos) {
         return aChainPos - bChainPos; // Lower chain position first (child before parent)
@@ -1537,7 +1538,9 @@ export abstract class BaseModelRunner {
     applyRequestFields?: (promptRun: MJAIPromptRunEntityExtended) => void
   ): Promise<MJAIPromptRunEntityExtended> {
     const provider: IMetadataProvider = params.provider ?? Metadata.Provider;
-    const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', params.contextUser);
+    // Written as the system user so the INSERT can read its row back under RLS (MJ#7634);
+    // UserID below still records who ran the prompt.
+    const promptRun = await GetPromptRunLogEntityObject(provider, params.contextUser);
     try {
       promptRun.NewRecord();
 

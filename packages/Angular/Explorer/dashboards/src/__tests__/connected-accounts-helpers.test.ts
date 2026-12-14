@@ -276,6 +276,96 @@ describe('connected-accounts-helpers', () => {
         expect(activeOnly.Items.map((i) => i.Account.ID)).toEqual(['acct-m365']);
     });
 
+    it('enables Reconnect on Disconnected/Expired/Revoked/Error cards when org-enabled and gates cleanly when disabled for org', () => {
+        const types = [
+            makeType({
+                TypeId: M365_TYPE_ID,
+                Name: 'Microsoft 365',
+                Code: 'microsoft365',
+                EnabledForOrg: true,
+                Configured: true,
+                Available: true,
+                ServerAvailabilityKnown: true,
+            }),
+            makeType({
+                TypeId: GOOGLE_TYPE_ID,
+                Name: 'Google',
+                Code: 'google',
+                EnabledForOrg: true,
+                Configured: false,
+                Available: false,
+                ServerAvailabilityKnown: false,
+            }),
+            makeType({
+                TypeId: SLACK_TYPE_ID,
+                Name: 'Slack',
+                Code: 'slack',
+                EnabledForOrg: false,
+                Configured: true,
+                Available: false,
+                ServerAvailabilityKnown: true,
+            }),
+            makeType({
+                TypeId: GITHUB_TYPE_ID,
+                Name: 'GitHub',
+                Code: 'github',
+                AuthFlow: 'OAuth2',
+                EnabledForOrg: true,
+                Configured: false,
+                Available: false,
+                ServerAvailabilityKnown: true,
+            }),
+        ];
+        const accounts = [
+            {
+                ID: 'acct-m365-disc',
+                TypeID: M365_TYPE_ID,
+                Type: 'Microsoft 365',
+                Status: 'Disconnected',
+                ExternalEmail: 'amith@bluecypress.io',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-google-fallback',
+                TypeID: '',
+                Type: 'Google',
+                Status: 'Revoked',
+                ExternalEmail: 'amith@gmail.com',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-slack-disc-disabled',
+                TypeID: SLACK_TYPE_ID,
+                Type: 'Slack',
+                Status: 'Disconnected',
+                DisplayName: 'BlueCypress Slack',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-gh-unconfigured',
+                TypeID: GITHUB_TYPE_ID,
+                Type: 'GitHub',
+                Status: 'Error',
+                DisplayName: 'amith-gh',
+            } as MJUserConnectedAccountEntity,
+        ];
+
+        const result = BuildMyConnectedAccountItems(accounts, types, []);
+        const byId = new Map(result.Items.map((item) => [item.Account.ID, item]));
+
+        expect(byId.get('acct-m365-disc')?.CanReconnect).toBe(true);
+        expect(byId.get('acct-m365-disc')?.CanDisconnect).toBe(false);
+        expect(byId.get('acct-m365-disc')?.NeedsAttention).toBe(true);
+
+        // Falls back to acct.Type name match & allows reconnect when server probe was unavailable for an org-enabled type
+        expect(byId.get('acct-google-fallback')?.Type?.Code).toBe('google');
+        expect(byId.get('acct-google-fallback')?.CanReconnect).toBe(true);
+
+        // Disabled for org is strictly gated off
+        expect(byId.get('acct-slack-disc-disabled')?.IsOrgDisabled).toBe(true);
+        expect(byId.get('acct-slack-disc-disabled')?.CanReconnect).toBe(false);
+
+        // Explicitly reported as unconfigured by MJAPI stays gated off
+        expect(byId.get('acct-gh-unconfigured')?.CanReconnect).toBe(false);
+    });
+
     it('filters Step 1 Connect Wizard types strictly to EnabledForOrg && Available and marks single-account reconnects', () => {
         const types = [
             makeType({ TypeId: M365_TYPE_ID, Name: 'Microsoft 365', Code: 'microsoft365', AllowMultiplePerUser: false }),

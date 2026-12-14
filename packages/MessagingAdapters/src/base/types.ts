@@ -203,9 +203,19 @@ export interface MessagingAdapterSettings {
 
     /**
      * Microsoft App Tenant ID for single-tenant Bot Framework authentication.
-     * Required when the Azure Bot is configured as Single Tenant.
+     * Required when the Azure Bot is configured as Single Tenant, and also acts
+     * as the default trusted Entra ID tenant for Microsoft Teams identity mapping.
+     * Falls back to `MICROSOFT_APP_TENANT_ID` env var.
      */
     MicrosoftAppTenantId?: string;
+
+    /**
+     * Explicit list of Entra ID (Azure AD) tenant IDs trusted by the Microsoft Teams adapter.
+     * On `msteams` channels, activities (and resolved roster members) whose tenant ID is not
+     * equal to `MicrosoftAppTenantId` or present in `AllowedTenantIDs` are refused before
+     * email-to-user mapping — failing closed when neither is configured.
+     */
+    AllowedTenantIDs?: string[];
 
     /**
      * Microsoft App Type: 'SingleTenant', 'MultiTenant', or 'UserAssignedMsi'.
@@ -214,14 +224,7 @@ export interface MessagingAdapterSettings {
     MicrosoftAppType?: string;
 
     /**
-     * More Microsoft Entra tenant IDs the Teams bot accepts messages from, as well as
-     * `MicrosoftAppTenantId`. The bot refuses Teams activities from every other tenant, and when no
-     * tenant is configured it refuses all of them. Only needed for a multi-tenant Teams bot.
-     */
-    AllowedTenantIDs?: string[];
-
-    /**
-     * Teams service URL for messages the bot starts in a channel. Only needed for Teams adapters.
+     * Teams service URL for messages the app starts in a channel. Only needed for Teams adapters.
      * Defaults to Microsoft's public-cloud global URL `https://smba.trafficmanager.net/teams/`.
      * Set it for a government cloud (for example GCC: `https://smba.infra.gcc.teams.microsoft.com/teams`).
      */

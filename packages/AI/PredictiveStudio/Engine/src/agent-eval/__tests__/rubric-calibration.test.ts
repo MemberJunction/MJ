@@ -117,7 +117,7 @@ describe('Predictive Studio Agent Eval rubric metadata (D5-58)', () => {
 
   it('ships a publication record that makes that version Published, so RubricEngine finds a published version', () => {
     const records = JSON.parse(readFileSync(PUBLICATION_METADATA_PATH, 'utf8')) as PublicationRecord[];
-    expect(records).toEqual([{ fields: { Status: 'Published' }, primaryKey: { ID: VERSION_ID } }]);
+    expect(records).toEqual([expect.objectContaining({ fields: { Status: 'Published' }, primaryKey: { ID: VERSION_ID } })]);
   });
 });
 
@@ -128,7 +128,11 @@ describe('the rubric generator (D5-58)', () => {
     const files = AgentEvalScenarioManifest.SerializeMetadataFiles(manifest);
     const rubric = JSON.parse(files.rubricJson) as RubricMetadataFile;
     expect(rubric.relatedEntities['MJ: Rubric Versions'][0].fields.Status).toBeUndefined();
-    expect(JSON.parse(files.rubricPublicationJson)).toEqual([{ fields: { Status: 'Published' }, primaryKey: { ID: VERSION_ID } }]);
-    expect(files.rubricPublicationJson).toBe(readFileSync(PUBLICATION_METADATA_PATH, 'utf8'));
+    const generated = JSON.parse(files.rubricPublicationJson) as PublicationRecord[];
+    expect(generated).toEqual([{ fields: { Status: 'Published' }, primaryKey: { ID: VERSION_ID } }]);
+    const checkedInWithoutSync = (
+      JSON.parse(readFileSync(PUBLICATION_METADATA_PATH, 'utf8')) as Array<PublicationRecord & { sync?: unknown }>
+    ).map(({ sync: _sync, ...rest }) => rest);
+    expect(generated).toEqual(checkedInWithoutSync);
   });
 });

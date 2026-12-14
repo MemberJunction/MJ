@@ -34,6 +34,7 @@ import type {
 import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./entityLifecyclePolicy"
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
+import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -2781,9 +2782,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some(
-            (idx) => idx.IsActive && idx.KeyFields.some((f) => this.matchesIndexField(f)),
-        );
+        return this._owningEntity.IsFieldIndexed(this);
     }
 
     /**
@@ -2795,13 +2794,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some((idx) => {
-            if (!idx.IsActive) {
-                return false;
-            }
-            const leading = idx.KeyFields[0];
-            return leading != null && this.matchesIndexField(leading);
-        });
+        return this._owningEntity.IsFieldLeadingIndexColumn(this);
     }
 
     /**
@@ -4063,10 +4056,14 @@ export class EntityInfo extends BaseInfo {
     /**
      * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database
      * for this entity. Defaults to `'full'` when `Configuration.SaveReturnMode` is omitted or not
-     * `'datestamps_only'`.
+     * `'datestamps_only'` / `'datestamps_only_on_update'`.
      */
     get SaveReturnMode(): EntitySaveReturnMode {
-        return this.ConfigurationObject?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+        const mode = this.ConfigurationObject?.SaveReturnMode;
+        if (mode === 'datestamps_only' || mode === 'datestamps_only_on_update') {
+            return mode;
+        }
+        return 'full';
     }
 
     /**
@@ -4350,7 +4347,15 @@ export class EntityInfo extends BaseInfo {
     private _fieldCategories: Record<string, FieldCategoryInfo> | null = null
     private _organicKeys: EntityOrganicKeyInfo[] = []
     private _uniqueKeySets: EntityUniqueKeyInfo[] = []
-    private _indexes: EntityIndexInfo[] = []
+    // Named without matching `Indexes` getter name so `BaseInfo.toJSON()` does NOT serialize
+    // lazily-loaded index metadata into browser local metadata snapshots (#7118 Item 8).
+    private _loadedIndexes: EntityIndexInfo[] = []
+    private _activeIndexFieldLookup: {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } | null = null;
     private _alternateBaseViews: EntityAlternateBaseViewInfo[] = []
 
     /**
@@ -5164,7 +5169,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of index definitions
      */
     get Indexes(): EntityIndexInfo[] {
-        return this._indexes;
+        return this._loadedIndexes;
     }
 
     /**
@@ -5172,7 +5177,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of active index definitions
      */
     get ActiveIndexes(): EntityIndexInfo[] {
-        return this._indexes.filter(idx => idx.IsActive);
+        return this._loadedIndexes.filter(idx => idx.IsActive);
     }
 
     /**
@@ -5180,7 +5185,76 @@ export class EntityInfo extends BaseInfo {
      * `ProviderBase.EnsureEntityIndexesLoaded` to hydrate indexes lazily after initial metadata boot.
      */
     public SetIndexes(indexes: EntityIndexInfo[]): void {
-        this._indexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._loadedIndexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._activeIndexFieldLookup = null;
+    }
+
+    /**
+     * Lazily builds and caches O(1) lookup sets of indexed / leading-index columns across
+     * all Active indexes on this entity (#7118 Item 11). Invalidated by {@link SetIndexes}.
+     */
+    private getActiveIndexFieldLookup(): {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } {
+        if (this._activeIndexFieldLookup) {
+            return this._activeIndexFieldLookup;
+        }
+        const indexedIds = new Set<string>();
+        const indexedNames = new Set<string>();
+        const leadingIds = new Set<string>();
+        const leadingNames = new Set<string>();
+
+        for (const idx of this._loadedIndexes) {
+            if (!idx.IsActive) {
+                continue;
+            }
+            const keyFields = idx.KeyFields;
+            for (let i = 0; i < keyFields.length; i++) {
+                const kf = keyFields[i];
+                if (kf.IsExpression) {
+                    continue;
+                }
+                const normId = kf.EntityFieldID ? NormalizeUUID(kf.EntityFieldID) : null;
+                const normName = kf.EntityField ? kf.EntityField.trim().toLowerCase() : null;
+                if (normId) {
+                    indexedIds.add(normId);
+                    if (i === 0) leadingIds.add(normId);
+                }
+                if (normName) {
+                    indexedNames.add(normName);
+                    if (i === 0) leadingNames.add(normName);
+                }
+            }
+        }
+        this._activeIndexFieldLookup = { indexedIds, indexedNames, leadingIds, leadingNames };
+        return this._activeIndexFieldLookup;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsIndexed}. */
+    public IsFieldIndexed(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.indexedIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.indexedNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsLeadingIndexColumn}. */
+    public IsFieldLeadingIndexColumn(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.leadingIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.leadingNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -5832,6 +5906,9 @@ export class EntityInfo extends BaseInfo {
      */
     public UserExemptFromRowLevelSecurity(user: UserInfo, type: EntityPermissionType): boolean {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
+        if (this.hasMatchingDenyPermission(user, type)) {
+            return false;
+        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return false;
@@ -5865,6 +5942,41 @@ export class EntityInfo extends BaseInfo {
             }
         }
         return false; // if we get here, the user is NOT exempt from RLS for this Permission Type
+    }
+
+    /**
+     * Returns true if the user holds an explicit Deny permission row targeting `type`.
+     */
+    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
+        const userRoleIds = getUserRoleIdSet(user);
+        if (userRoleIds.size === 0) {
+            return false;
+        }
+        for (let j: number = 0; j < this.Permissions.length; j++) {
+            const ep: EntityPermissionInfo = this.Permissions[j];
+            if (!ep.IsDeny) {
+                continue;
+            }
+            const normRoleId = ep.NormalizedRoleID;
+            if (!normRoleId || !userRoleIds.has(normRoleId)) {
+                continue;
+            }
+            switch (type) {
+                case EntityPermissionType.Create:
+                    if (ep.CanCreate) return true;
+                    break;
+                case EntityPermissionType.Read:
+                    if (ep.CanRead) return true;
+                    break;
+                case EntityPermissionType.Update:
+                    if (ep.CanUpdate) return true;
+                    break;
+                case EntityPermissionType.Delete:
+                    if (ep.CanDelete) return true;
+                    break;
+            }
+        }
+        return false;
     }
     
     /**
@@ -5978,6 +6090,11 @@ export class EntityInfo extends BaseInfo {
         if (!userRLS || userRLS.length === 0) {
             return '';
         }
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            // An unscoped anonymous magic-link user subject to a row filter on this entity fails
+            // closed cleanly rather than risking partial evaluation against SHARED_ANONYMOUS_USER_ID.
+            return '(1=0)';
+        }
         const resolvedPlatform = this.resolveRLSPlatform(platform);
         const options: MarkupFilterOptions | undefined = resolvedPlatform ? { platform: resolvedPlatform } : undefined;
         // The user is NOT exempt, so every filter that applies is OR'd together. Each filter is
@@ -6021,7 +6138,7 @@ export class EntityInfo extends BaseInfo {
         returnPrefix: string,
         binder?: RowFilterParameterBinder,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
         const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform, options);
         if (sql.length === 0) {
@@ -6036,14 +6153,25 @@ export class EntityInfo extends BaseInfo {
         type: EntityPermissionType,
         binder: RowFilterParameterBinder | null,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
+        if (options?.HasNativePolicy && IsUnscopedAnonymousMagicLinkUser(user)) {
+            return '(1=0)';
+        }
         const layers: string[] = [];
         if (!options?.SkipRoleClause) {
-            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
+            if (user && this.hasMatchingDenyPermission(user, type)) {
+                return '(1=0)';
+            }
+            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption
+            // itself (and respects test spies); roleRowFilterClause fails closed to (1=0) when an unscoped
+            // anonymous magic-link caller has an applicable row filter on this entity.
             const roleClause = binder === null
                 ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
                 : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
+            if (roleClause === '(1=0)') {
+                return '(1=0)';
+            }
             if (roleClause && roleClause.length > 0) {
                 layers.push(`(${roleClause})`);
             }
@@ -6577,15 +6705,16 @@ export class EntityInfo extends BaseInfo {
             }
 
             // copy the Entity Indexes, sorted by name so consumers see a stable order
-            this._indexes = [];
+            this._loadedIndexes = [];
+            this._activeIndexFieldLookup = null;
             const idx = initData.EntityIndexes || initData._Indexes || initData.Indexes;
             if (idx && Array.isArray(idx)) {
                 for (const item of idx) {
-                    this._indexes.push(item instanceof EntityIndexInfo
+                    this._loadedIndexes.push(item instanceof EntityIndexInfo
                         ? item
                         : new EntityIndexInfo(item as Record<string, unknown>));
                 }
-                this._indexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+                this._loadedIndexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
             }
 
             // copy the Alternate Base Views (sorted by Sequence, Name, ID, then linked via ParentID)
@@ -6740,6 +6869,20 @@ export class RecordDependency {
 }
 
 /**
+ * Field overrides targeting a specific IS-A subtype entity during a record merge.
+ */
+export class RecordMergeSubtypeFieldMap {
+    /**
+     * The name of the IS-A subtype entity whose fields are being overridden
+     */
+    EntityName: string
+    /**
+     * Field name/value overrides to apply to the surviving record's row in this subtype
+     */
+    FieldMap: {FieldName: string, Value: unknown}[]
+}
+
+/**
  * Information about a merge request including the entity, the surviving record and the records to merge into the surviving record. Additionally, there is an optional field map that can be used to override field values in the surviving record to values specified.
  */
 export class RecordMergeRequest {
@@ -6759,6 +6902,12 @@ export class RecordMergeRequest {
      * If you want to keep the values in the fields of the surviving record as they are, leave this blank. If you want to override the values in the surviving record with other values, specify the values you would like for each field in this array of objects. Each object has two properties, FieldName and Value. The FieldName is the name of the field to set and the Value is the value to set in it.
      */
     FieldMap?: {FieldName: string, Value: any}[]
+    /**
+     * Optional per-subtype field overrides for IS-A hierarchies. When merging records that have
+     * active IS-A subtype rows (either colliding subtypes or transferred subtypes), overrides here
+     * are applied to the surviving record's row in each named subtype entity.
+     */
+    SubtypeFieldMaps?: RecordMergeSubtypeFieldMap[]
 }
 
 /**
