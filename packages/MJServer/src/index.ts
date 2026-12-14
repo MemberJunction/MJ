@@ -120,6 +120,7 @@ export {
     verifyUserRecord,
 } from './auth/index.js';
 export * from './auth/APIKeyScopeAuth.js';
+export { ScreenTokenEmailClaims, IssuerRequiresVerifiedEmail, type TokenEmailScreenResult } from './auth/tokenEmailScreen.js';
 
 export * from './generic/PushStatusResolver.js';
 export * from './generic/PubSubManager.js';
