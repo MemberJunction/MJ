@@ -633,3 +633,39 @@ On a synthetic 61-field entity with the two virtual coordinates last, reading th
 | Native fields first · bounds | 6,042 | 0.425 ms | 0.138 ms |
 
 All six improved on 39/39 pairs. For the virtual fields, 100 records took 0.10 → 0.0025 ms on the health check. Empty input was below the timer resolution. Outputs matched by count, health and ordered IDs when a list was returned. The timings include record conversion and spatial predicates but exclude tile access, marker creation, layout and paint. See `client43` for both studies.
+
+## Kanban card creation · `fdeaf91a79`
+
+**Resolve the board once, then map the cards.** On a default 500-card board, the renderer requested the denied field set 3,500 times. Resolving the same seven display choices once per nonempty build cut the total to seven. Creating date and number formatters only when first used during that same build removed most of the remaining work. A subsequent build starts from the current provider, user, metadata and configuration. There is no global user or format cache.
+
+| Chrome card build | Before | Resolve fields once | Also reuse formats | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Default · 60 cards | 3.875 ms | 0.494 ms | 0.109 ms | 39/39 |
+| Default · 500 cards | 31.6 ms | 3.7 ms | 0.317 ms | 39/39 |
+| Two lanes · 500 cards | 13.3 ms | 8.35 ms | 0.467 ms | 39/39 |
+| Explicit fields, EUR · 500 | 5.8 ms | 5.65 ms | 0.30 ms | 39/39 |
+| Explicit fields, no formatting · 500 | 0.20 ms | 0.15 ms | 0.133 ms | 26/39 |
+
+The 41-field synthetic fixture used the compiled renderer methods and real default resolution in offline Chrome, with simple record IDs and a denied field. Timings include clearing the record map, creating cards and repopulating the map. Grouping, component layout and paint are outside the interval. Each launch checked the resulting serialized cards. There was little time to save for a fully specified board without formats. For reproduction, use `kanban45` in the evidence kit. The entity viewer passed 725 tests, including all 20 renderer DOM tests.
+
+## Two different grouping rules on maps · `4bb93672ed` and `83c5bbe8bf`
+
+Pixel clustering follows a moving center and chooses the **last** created center in an exact distance tie. Heatmaps use a fixed seed, an inclusive latitude and longitude square and the **first** compatible group, even if another group is closer. Keep the rules separate. A common grid starts at 256 centers and checks neighboring cells. This adds temporary space proportional to group count. Small and dense inputs use the scan. A pilot with four thresholds put the pixel crossover between 160 and 320 separate points. The heatmap pilot showed a penalty for indexing small groups early.
+
+| Dataset | Groups | Before | After | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Pixel · dense | 2 | 0.2 ms | 0.2 ms | 17/39 |
+| Pixel · 171 groups | 171 | 1.9 ms | 1.8 ms | 17/39 |
+| Pixel · regional | 1,972 | 23.5 ms | 2.6 ms | 39/39 |
+| Pixel · all separate | 10,000 | 72.2 ms | 1.4 ms | 39/39 |
+| Heatmap · dense | 1 | 0.075 ms | 0.063 ms | 33/39 |
+| Heatmap · regional | 384 | 19 ms | 1.5 ms | 39/39 |
+| Heatmap · worldwide | 4,191 | 166 ms | 2.5 ms | 39/39 |
+| Heatmap · sparse | 9,963 | 239.2 ms | 2.2 ms | 39/39 |
+| No projection · 5,000 points | 1,231 | 40.8 ms | 1.3 ms | 39/39 |
+
+Each row uses 10,000 synthetic points unless marked. These are medians across three Chrome launches with 13 alternating pairs each. Density and radius drive the cost. There is no reliable pixel gain at 171 groups. Browser work excludes Leaflet marker construction, popups, tiles, interaction and paint. The two regional fixtures use different units. Do not add the timings.
+
+Without a projection, the map must associate every occurrence of a record with each group containing that same object. A temporary reverse lookup replaces repeated membership scans. It uses linear scratch space. Required output can still grow quadratically when many groups share the same record references. Preserve input order, reference identity and the original summation order.
+
+The `cluster46` and `heat48` comparisons checked 373 inputs with 211,468 points and 388 inputs with 159,608 point visits, respectively. The comparators check exact centers, group order, object identity and point order where returned. Both passed. The JavaScript package passed syntax checking and the consuming map component passed its build, type tests and 27 tests. Review thresholds with the pilot files in the kit.
