@@ -17,6 +17,7 @@ import {
 } from '@memberjunction/communication-types';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJCommunicationSuppressionEntity } from '@memberjunction/core-entities';
+import { DiscoverRegisteredConsentBridges } from '../ConsentService';
 import { JurisdictionResolver } from './JurisdictionResolver';
 import type { QuietHoursEvalContext } from './rules/QuietHoursRuleDriver';
 
@@ -245,20 +246,7 @@ export class ComplianceGate {
       OwnerEntityName?: string;
     },
   ): Promise<ComplianceGateResult> {
-    const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge);
-    const bridges: BaseCommunicationConsentBridge[] = [];
-    const seenKeys = new Set<string>();
-    for (const reg of registrations) {
-      const inst = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
-        BaseCommunicationConsentBridge,
-        reg.Key,
-      );
-      if (!inst || !inst.BridgeKey) continue;
-      const key = inst.BridgeKey.trim().toLowerCase();
-      if (!key || seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      bridges.push(inst);
-    }
+    const bridges = DiscoverRegisteredConsentBridges();
 
     const evalForPrincipal = async (
       principal: PrincipalRecordRef | undefined,
