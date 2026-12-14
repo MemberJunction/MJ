@@ -11,50 +11,55 @@
 }
 
 /* ================================================================= */
-/* OPEN-TO-EVERYONE BANNER                                            */
+/* ACCESS BANNERS (open / private / load error / ancestor notice)     */
 /* ================================================================= */
 
-.ap-open-banner {
+.ap-banner {
+    --ap-banner-accent: var(--mj-status-success);
     display: flex;
     gap: 14px;
     padding: 16px 18px;
-    background: color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface));
-    border: 1px solid color-mix(in srgb, var(--mj-status-success) 30%, var(--mj-bg-surface));
+    background: color-mix(in srgb, var(--ap-banner-accent) 10%, var(--mj-bg-surface));
+    border: 1px solid color-mix(in srgb, var(--ap-banner-accent) 30%, var(--mj-bg-surface));
     border-radius: 12px;
     margin-bottom: 20px;
 }
 
-.ap-open-banner-icon {
+.ap-banner-private { --ap-banner-accent: var(--mj-status-info); }
+.ap-banner-error { --ap-banner-accent: var(--mj-status-error); }
+.ap-banner-ancestor { --ap-banner-accent: var(--mj-status-warning); }
+
+.ap-banner-icon {
     display: flex;
     align-items: center;
     justify-content: center;
     width: 40px;
     height: 40px;
-    background: color-mix(in srgb, var(--mj-status-success) 15%, var(--mj-bg-surface));
+    background: color-mix(in srgb, var(--ap-banner-accent) 15%, var(--mj-bg-surface));
     border-radius: 10px;
-    color: var(--mj-status-success);
+    color: var(--ap-banner-accent);
     font-size: 18px;
     flex-shrink: 0;
 }
 
-.ap-open-banner-content h4 {
+.ap-banner-content h4 {
     margin: 0 0 6px 0;
     font-size: 14px;
     font-weight: 700;
-    color: color-mix(in srgb, var(--mj-status-success) 80%, black);
+    color: var(--mj-text-primary);
 }
 
-.ap-open-banner-content p {
+.ap-banner-content p {
     margin: 0;
     font-size: 13px;
-    color: color-mix(in srgb, var(--mj-status-success) 70%, black);
+    color: var(--mj-text-secondary);
     line-height: 1.5;
 }
 
-.ap-open-banner-hint {
+.ap-banner-hint {
     margin-top: 6px !important;
     font-size: 12px !important;
-    color: color-mix(in srgb, var(--mj-status-success) 50%, var(--mj-text-muted)) !important;
+    color: var(--mj-text-muted) !important;
     font-style: italic;
 }
 

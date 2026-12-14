@@ -1,0 +1,21 @@
+import { describe, it, expect } from 'vitest';
+import { CountStorageAccountGrants, DescribeStorageAccountAccess, DescribeUneditedStorageGrants } from './storage-account-access';
+
+describe('storage account access labels', () => {
+    it('reads "All Users" only when the account has no grants at all', () => {
+        expect(DescribeStorageAccountAccess(CountStorageAccountGrants([]))).toBe('All Users');
+    });
+
+    it('names each kind of grant instead of counting them all as roles', () => {
+        const counts = CountStorageAccountGrants([{ Type: 'Role' }, { Type: 'User' }, { Type: 'Everyone' }]);
+        expect(DescribeStorageAccountAccess(counts)).toBe('Everyone · 1 role · 1 user');
+        expect(DescribeStorageAccountAccess(CountStorageAccountGrants([{ Type: 'Role' }, { Type: 'Role' }]))).toBe('2 roles');
+    });
+
+    it('tells the role editor which grants it leaves in place', () => {
+        expect(DescribeUneditedStorageGrants(CountStorageAccountGrants([{ Type: 'Role' }]))).toBeNull();
+        const note = DescribeUneditedStorageGrants(CountStorageAccountGrants([{ Type: 'Everyone' }, { Type: 'User' }, { Type: 'User' }]));
+        expect(note).toContain('Everyone and 2 users');
+        expect(note).toContain('Saving keeps those grants');
+    });
+});

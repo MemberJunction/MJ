@@ -15,6 +15,11 @@ vi.mock('@memberjunction/open-app-engine', () => ({
         return { Success: true, AppName: options.AppName, Version: '1.0.0' };
     }),
 }));
+// Post-install derived-security rebuild opens a real database connection; covered by
+// derived-security.test.ts and app-derived-security-wiring.test.ts.
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => true),
+}));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({})),
 }));

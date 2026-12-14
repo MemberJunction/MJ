@@ -2,7 +2,7 @@
 description: Run ONE bounded autodev investigation (cron entrypoint), then exit. Phase 1 = quality. Picks a candidate from an enabled work source, proves a real problem, and raises a draft PR only if proven.
 arguments:
   - name: source
-    description: "Optional: force a source — pr-mining | bug | assigned-issue. Omit to auto-select by config weights."
+    description: "Optional: force a source — pr-mining | bug | assigned-issue | dependency-advisory. Omit to auto-select by config weights."
     required: false
 ---
 
@@ -50,6 +50,7 @@ Confirm the environment is ready: `git rev-parse --is-inside-work-tree`, `gh aut
   - **pr-mining** — pick a recently merged PR. Candidate question: *"This fixed X here — does the same class of defect exist elsewhere?"* `candidateKey = pr:<number>`.
   - **bug** — a concrete defect hypothesis grounded in the code. `candidateKey = code:<path>#<symbol>`.
   - **assigned-issue** — pick an open issue labeled with `sources.assigned-issue.label` (default `agent-ok`). `candidateKey = issue:<number>`.
+  - **dependency-advisory** — run `pnpm audit --prod --json > audit.json`, then `node .github/scripts/dependency-security.mjs audit --input audit.json --exceptions .github/dependency-exceptions.json --json report.json`. Take the worst-ranked package in `report.json` (`packages` is sorted worst first) that is not `governed` and has no accepted exception. Candidate question: *"Can this package move to `fixVersion` with the smallest change, and nothing else moving?"* `candidateKey = dep:<package>` — one candidate per package, because one fix clears all of its advisories. Governed packages (`@memberjunction/*`, `@mj-biz-apps/*`, Angular, …) are never candidates: they move through their pinning model, which is a person's call.
 
 ### 6. Memory check
 ```
@@ -66,6 +67,7 @@ Ground it in GitHub artifacts (the merged PR diff, the issue body + acceptance c
 Estimate confidence (0–1) that a real problem exists / the issue is well-specified.
 - **assigned-issue:** if the spec is **ambiguous**, post a clarifying comment on the issue (`gh issue comment`), `record` `status: blocked` with the question, `lock-release`, exit. Do NOT guess.
 - **pr-mining / bug:** if confidence `< caps.minConfidenceToReproduce`, `record` `status: dead-end` (with reasoning for future recall), `lock-release`, exit. Logging a low-confidence pass is the correct outcome — it avoids ghost-chasing.
+- **dependency-advisory:** if no release carries the fix (no `fixVersion`, and no release of the parent that pulls the package resolves it), or the only fix is a major version of a runtime dependency, `record` `status: blocked` with what you found — that is a person's decision (accept with an exception, replace the dependency, or take the major) — `lock-release`, exit. Never write an exception yourself: accepting a risk needs a named human owner.
 
 ### 9. Set up an isolated workspace
 Create a **throwaway** working copy so you never mutate this bundle's repo:
@@ -87,6 +89,11 @@ Prove the test genuinely catches the defect:
 3. Re-apply the fix → test **passes**.
 If step 2 doesn't fail, the test didn't exercise the bug — fix the test or abandon (`record` `dead-end`, exit). Record the three results in `evidence`.
 - **assigned-issue** uses the acceptance-criteria proof instead: new tests + E2E green + **existing tests still green**.
+- **dependency-advisory** uses the **audit-delta** proof instead, because the "test" is the advisory database:
+  1. Use the smallest fix that works, in this order: a lockfile-only update inside the existing ranges (`pnpm update <pkg> --recursive --depth Infinity`); raising the floor of the direct dependency that pulls it in, in that package's `package.json`; and, only when no release of that parent carries the fix, a scoped override (`"parent>pkg"`) in `pnpm.overrides` with a comment naming the advisory and when to remove it.
+  2. With the fix → the package is gone from the report. Revert it → it is back. Re-apply → gone. Record the three results.
+  3. Run `lockfile-diff` against the base lockfile with `--release-age-config pnpm-workspace.yaml`: no governed package moved, no new package names, and nothing else moved that the fix did not need.
+  4. Build and run the unit tests of every package whose resolved dependencies changed (`pnpm why <pkg>` names them). A runtime `dependencies` change in a published package carries a `patch` changeset.
 
 ### 13. Adversarial QA gate (separate subagent)
 Spawn a **separate** subagent (via the Agent tool) with a **skeptic** prompt: *"Try to refute that this is a real, proven problem with a correct, well-tested fix. Look for: test that doesn't actually catch the bug, scope creep, regressions, convention violations. Default to REJECT if uncertain."* Pass it the diff + evidence. If it rejects, `record` the reasoning as `status: blocked` or `dead-end`, clean up, `lock-release`, exit. You do NOT grade your own homework.
