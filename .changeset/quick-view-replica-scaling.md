@@ -27,3 +27,5 @@ Preserve milliseconds on native dataset dates and status checks. This keeps SQL 
 Recheck item timestamps before accepting cached rows and dataset deltas. Store native SQL precision alongside the whole-second timestamps older servers expect during a rolling upgrade.
 
 Index application settings and entity links once during metadata assembly and remove three nested UUID scans from the guard baseline.
+
+Reduce live dataset status traffic by applying the standard update timestamp floor after the aggregate returns and omitting exact no-row aggregates after all scope checks. Require a complete response before treating status as current.

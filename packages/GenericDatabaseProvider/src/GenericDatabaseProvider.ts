@@ -13631,72 +13631,83 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // callers still receive UpdateDate and RowCount below.
         const dateAlias = 'd';
         const countAlias = 'n';
-        const itemMeta: Array<{ entityID: string; entityName: string }> = [];
-        const queries = items.map((item, index) => {
-            const entitySchemaName = String(item['EntitySchemaName'] ?? schema);
-            const entityBaseView = String(item['EntityBaseView']);
-            const dateFieldToCheck = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+        const queries: string[] = [];
+        const itemMeta = items.map((item, index) => {
+            const field = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+            const definition = GenericDatabaseProvider.datasetDefinitionTime(item);
+            if (!Number.isFinite(definition)) throw new RangeError('Invalid dataset definition timestamp');
+            const native = item['DatasetItemUpdatedAt'] instanceof Date || item['DatasetUpdatedAt'] instanceof Date;
+            const common = { definition, native, standard: field === '__mj_UpdatedAt' };
+            // Scope checks have already succeeded for every item. Mirror the
+            // data path only for its exact empty filter, never for a substring.
+            const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
+            if (common.standard && GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+                return { ...common, query: -1 };
+            }
 
-            itemMeta.push({ entityID: String(item['EntityID']), entityName: String(item['Entity']) });
-
-            // The floor for the reported timestamp: an edit to the dataset DEFINITION itself
-            // (item added, filter changed) must read as a change even when no entity row moved.
-            const datasetMaxUpdatedAt = new Date(GenericDatabaseProvider.datasetDefinitionTime(item)).toISOString();
-
-            const whereSQL = this.datasetItemWhereClause(scopes[index]);
-            const filterSQL = whereSQL ? ' WHERE ' + whereSQL : '';
-
-            return `SELECT ` +
-                `CASE ` +
-                `WHEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) > '${datasetMaxUpdatedAt}' THEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) ` +
-                `ELSE '${datasetMaxUpdatedAt}' ` +
-                `END AS ${provider.QuoteIdentifier(dateAlias)}, ` +
-                `COUNT(*) AS ${provider.QuoteIdentifier(countAlias)} ` +
-                `FROM ${provider.QuoteSchemaAndView(entitySchemaName, entityBaseView)}${filterSQL}`;
+            // For the standard timestamp only, apply the already-read floor
+            // locally. Custom fields retain the database's type coercions.
+            const max = `MAX(${provider.QuoteIdentifier(field)})`;
+            let expression = max;
+            if (!common.standard) {
+                const floor = new Date(definition).toISOString();
+                expression = `CASE WHEN ${max} > '${floor}' THEN ${max} ELSE '${floor}' END`;
+            }
+            const where = this.datasetItemWhereClause(scopes[index]);
+            const view = provider.QuoteSchemaAndView(String(item['EntitySchemaName'] ?? schema), String(item['EntityBaseView']));
+            const query = queries.length;
+            queries.push(`SELECT ${expression} AS ${provider.QuoteIdentifier(dateAlias)}, ` +
+                `COUNT(*) AS ${provider.QuoteIdentifier(countAlias)} FROM ${view}${where ? ' WHERE ' + where : ''}`);
+            return { ...common, query };
         });
 
         let batchResults: Record<string, unknown>[][] = [];
-        try {
-            batchResults = await provider.ExecuteSQLBatch(
-                queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
-            );
-        } catch (err) {
-            LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (queries.length > 0) {
+            try {
+                batchResults = await provider.ExecuteSQLBatch(
+                    queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
+                );
+            } catch (err) {
+                LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
         }
 
         for (let i = 0; i < itemMeta.length; i++) {
             const meta = itemMeta[i];
-            const statusRows = batchResults[i];
-            if (statusRows && statusRows.length > 0) {
-                const rawDate = statusRows[0][dateAlias];
-                const updateDate = new Date(GenericDatabaseProvider.datasetTimestamp(rawDate));
-                if (rawDate instanceof Date && datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
-                    GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
-                }
-                updateDates.push({
-                    EntityID: meta.entityID,
-                    EntityName: meta.entityName,
-                    RowCount: Number(statusRows[0][countAlias]),
-                    UpdateDate: updateDate,
-                });
-                if (updateDate > overallLatestDate) {
-                    overallLatestDate = updateDate;
-                }
+            const skipped = meta.query < 0;
+            const row = skipped ? undefined : batchResults[meta.query]?.[0];
+            // A partial aggregate batch cannot prove the dataset is current.
+            if (!skipped && !row) break;
+            const rawDate = row?.[dateAlias];
+            const value = skipped || (meta.standard && rawDate === null)
+                ? meta.definition
+                : GenericDatabaseProvider.datasetTimestamp(rawDate);
+            const updateDate = new Date(meta.standard ? Math.max(value, meta.definition) : value);
+            if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName &&
+                (rawDate instanceof Date || (rawDate == null && meta.native))) {
+                GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
             }
+            updateDates.push({
+                EntityID: String(items[i]['EntityID']),
+                EntityName: String(items[i]['Entity']),
+                RowCount: skipped ? 0 : Number(row?.[countAlias]),
+                UpdateDate: updateDate,
+            });
+            if (updateDate > overallLatestDate) overallLatestDate = updateDate;
         }
 
         const elapsedMs = (performance.now() - overallStart).toFixed(1);
         LogStatusEx({
-            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${items.length} SQL status queries — ${elapsedMs}ms`,
+            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${queries.length} SQL status queries — ${elapsedMs}ms`,
             verboseOnly: true
         });
 
-        if (updateDates.length === 0) {
+        if (updateDates.length !== items.length) {
             return {
                 DatasetID: String(items[0]['DatasetID']),
                 DatasetName: datasetName,
                 Success: false,
-                Status: 'No update dates found for DatasetName: ' + datasetName,
+                Status: 'Incomplete update dates for DatasetName: ' + datasetName,
                 LatestUpdateDate: new Date(0),
                 EntityUpdateDates: [],
             };

@@ -487,7 +487,57 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         expect(status.Success).toBe(true);
         expect(status.LatestUpdateDate.getTime()).toBeGreaterThan(cached.getTime());
         expect(status.EntityUpdateDates[0].UpdateDate).toEqual(edited);
-        expect(provider.executeSQLCalls[1].sql).toContain(definition.toISOString());
+        expect(provider.executeSQLCalls[1].sql).not.toContain(definition.toISOString());
+    });
+
+    it.each([null, new Date('2026-04-01T00:00:00.432Z'), '2026-04-01T00:00:00.432Z'])(
+        'uses the live definition as a floor over aggregate %s', async d => {
+            const definition = new Date('2026-04-01T00:00:00.857Z');
+            provider.setExecuteSQLResults([[buildDatasetItemRow({ DatasetUpdatedAt: definition })], [{ d, n: d ? 1 : 0 }]]);
+            const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+            expect(result.LatestUpdateDate).toEqual(definition);
+            expect(result.EntityUpdateDates[0].UpdateDate).toEqual(definition);
+            expect(provider.executeSQLCalls[1].sql).not.toContain('CASE');
+        }
+    );
+
+    it('keeps database comparisons for custom date fields', async () => {
+        const item = buildDatasetItemRow({ DateFieldToCheck: 'ChangedOn' });
+        provider.setExecuteSQLResults([[item], [{ d: '2026-04-01T00:00:00.432Z', n: 1 }]]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        expect(result.LatestUpdateDate).toEqual(new Date('2026-04-01T00:00:00.432Z'));
+        expect(provider.executeSQLCalls[1].sql).toContain('CASE WHEN MAX("ChangedOn")');
+    });
+
+    it('skips only exact empty filters while preserving item order, timestamps and row counts', async () => {
+        const definition = new Date('2026-04-01T00:00:00.857Z');
+        const items = ['First', 'Skip', 'Last'].map(Code =>
+            buildDatasetItemRow({ Code, EntityID: Code, Entity: Code, DatasetItemUpdatedAt: definition }));
+        const filters = [{ ItemCode: 'Skip', Filter: ' 1 = 0 ' }, { ItemCode: 'Last', Filter: '1=0 OR ID=1' }];
+        provider.setExecuteSQLResults([items, [{ d: null, n: 0 }], [{ d: new Date(0), n: 3 }]]);
+        const status = await provider.GetDatasetStatusByName('MJ_Metadata', filters, mockUser);
+        expect(provider.executeSQLCalls).toHaveLength(3);
+        expect(provider.executeSQLCalls[2].sql).toContain('1=0 OR ID=1');
+        expect(status.EntityUpdateDates.map(e => [e.EntityName, e.RowCount, e.UpdateDate])).toEqual([
+            ['First', 0, definition], ['Skip', 0, definition], ['Last', 3, definition],
+        ]);
+    });
+
+    it('answers all-empty filters from live definitions without an aggregate batch', async () => {
+        const batch = vi.spyOn(provider, 'ExecuteSQLBatch');
+        provider.setExecuteSQLResults([[buildDatasetItemRow()]]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', [{ ItemCode: 'Entities', Filter: '1=0' }], mockUser);
+        expect(result.Success).toBe(true);
+        expect(result.EntityUpdateDates[0].RowCount).toBe(0);
+        expect(result.LatestUpdateDate).toEqual(new Date('2026-01-01T00:00:00.000Z'));
+        expect(batch).not.toHaveBeenCalled();
+    });
+
+    it('does not let a skipped item mask a missing aggregate', async () => {
+        provider.setExecuteSQLResults([[buildDatasetItemRow(), buildDatasetItemRow({ Code: 'Skip' })], []]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', [{ ItemCode: 'Skip', Filter: '1=0' }], mockUser);
+        expect(result.Success).toBe(false);
+        expect(result.EntityUpdateDates).toHaveLength(0);
     });
 
     it('derives status from SQL even when every item is cached — the oracle never reads the cache it validates', async () => {
@@ -518,7 +568,7 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         expect(result.Success).toBe(true);
         expect(result.EntityUpdateDates).toHaveLength(1);
         expect(result.EntityUpdateDates[0].EntityName).toBe('MJ: Entities');
-        expect(provider.executeSQLCalls[1].sql).toContain('END AS "d", COUNT(*) AS "n"');
+        expect(provider.executeSQLCalls[1].sql).toContain('MAX("__mj_UpdatedAt") AS "d", COUNT(*) AS "n"');
         // Status is the SQL answer, not the cached slot's
         expect(result.EntityUpdateDates[0].RowCount).toBe(7);
         expect(new Date(result.EntityUpdateDates[0].UpdateDate).toISOString()).toBe('2026-04-01T00:00:00.000Z');
