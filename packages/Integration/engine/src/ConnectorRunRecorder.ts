@@ -4,13 +4,18 @@ import type { SyncErrorCode, SyncTriggerType } from './types.js';
 /** Who is responsible for a failure. Only `connector` counts against the connector. */
 export type FailureCause = 'credential' | 'vendor' | 'configuration' | 'platform' | 'connector' | 'unknown';
 
-const CAUSE_BY_ERROR_CODE: Partial<Record<SyncErrorCode, FailureCause>> = {
+/** The cause of each error code. `UNKNOWN_ERROR` has no entry and gives `unknown`. */
+const CAUSE_BY_ERROR_CODE: Record<Exclude<SyncErrorCode, 'UNKNOWN_ERROR'>, FailureCause> = {
     NETWORK_TIMEOUT: 'vendor',
     RATE_LIMIT_EXCEEDED: 'connector',
     CONNECTOR_ERROR: 'connector',
     TRANSFORM_ERROR: 'connector',
     CONFIGURATION_ERROR: 'configuration',
     WATERMARK_INVALID: 'configuration',
+    OBJECT_UNAVAILABLE: 'configuration',
+    VALIDATION_ERROR: 'configuration',
+    MATCH_RESOLUTION_ERROR: 'configuration',
+    BATCH_CAP_REACHED: 'platform',
     DATABASE_ERROR: 'platform',
     FK_CONSTRAINT_VIOLATION: 'platform',
     DUPLICATE_KEY: 'platform',
@@ -30,7 +35,8 @@ function causeFromHTTPStatus(status: number): FailureCause | null {
  */
 export function ClassifyFailureCause(code: SyncErrorCode, httpStatus?: number): FailureCause {
     const fromStatus = httpStatus === undefined ? null : causeFromHTTPStatus(httpStatus);
-    return fromStatus ?? CAUSE_BY_ERROR_CODE[code] ?? 'unknown';
+    if (fromStatus) return fromStatus;
+    return code === 'UNKNOWN_ERROR' ? 'unknown' : CAUSE_BY_ERROR_CODE[code] ?? 'unknown';
 }
 
 const HTTP_STATUS_IN_TEXT = /\bHTTP\s+(\d{3})\b/i;

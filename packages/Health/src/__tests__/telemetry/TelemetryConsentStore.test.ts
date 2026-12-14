@@ -7,6 +7,7 @@ import { BaseTelemetryPayloadProvider, type TelemetryRow } from '../../telemetry
 import { TelemetryConsentStartup } from '../../telemetry/TelemetryConsentStartup';
 import { GenerateSigningKeyHex, JobStatusForTier, ReadEnvironmentConsent, TelemetryConsentStore, TELEMETRY_ENV } from '../../telemetry/TelemetryConsentStore';
 import { TELEMETRY_ENDPOINT_ENV } from '../../telemetry/TelemetryEndpoint';
+import { TIER_LOWERED_ERROR } from '../../telemetry/TelemetrySendRunner';
 import { FakeTelemetryDB } from './fake-telemetry-db';
 
 @RegisterClass(BaseTelemetryPayloadProvider, 'StoreUsageSection')
@@ -207,5 +208,42 @@ describe('TelemetryConsentStore signing key', () => {
         const provider = db.Provider;
         expect(await TelemetryConsentStore.Instance.GetSigningKeyHex(SYSTEM, provider)).toBe(KEY);
         expect(config).toHaveBeenCalledWith(true, SYSTEM, provider);
+    });
+});
+
+describe('TelemetryConsentStore queued packages when the tier goes down', () => {
+    const QUEUE = 'MJ: Telemetry Outbound Queues';
+
+    /** A consent database at the given tier with the given queue rows. */
+    function queueDB(tier: string, rows: Record<string, unknown>[]): FakeTelemetryDB {
+        const db = consentDB();
+        db.Seed(CONFIG, [{ ...ROW, ConsentTier: tier }]);
+        db.Seed(QUEUE, rows);
+        return db;
+    }
+    function statusOf(db: FakeTelemetryDB): Record<string, unknown> {
+        return Object.fromEntries(db.Table(QUEUE).map((r) => [r.ID as string, r.Status]));
+    }
+
+    it('sets every Pending package to DeadLetter when the tier is set to Off, and leaves Delivered packages', async () => {
+        const db = queueDB('HealthAndAggregatedUsage', [
+            { ID: 'Q1', ConsentTier: 'HealthOnly', Status: 'Pending', LastError: null },
+            { ID: 'Q2', ConsentTier: 'HealthAndAggregatedUsage', Status: 'Pending', LastError: null },
+            { ID: 'Q3', ConsentTier: 'HealthOnly', Status: 'Delivered', LastError: null },
+        ]);
+        await TelemetryConsentStore.Instance.SetConsentTier('Off', CALLER, SYSTEM, db.Provider);
+        expect(statusOf(db)).toEqual({ Q1: 'DeadLetter', Q2: 'DeadLetter', Q3: 'Delivered' });
+        expect(db.Table(QUEUE).map((r) => r.LastError)).toEqual([TIER_LOWERED_ERROR, TIER_LOWERED_ERROR, null]);
+        expect(db.Saves.filter((s) => s.EntityName === QUEUE).every((s) => s.InTransaction && s.UserID === SYSTEM.ID)).toBe(true);
+    });
+
+    it('sets only the Pending packages above the lower tier to DeadLetter', async () => {
+        const db = queueDB('HealthAndMetadataEvents', [
+            { ID: 'Q1', ConsentTier: 'HealthOnly', Status: 'Pending', LastError: null },
+            { ID: 'Q2', ConsentTier: 'HealthAndAggregatedUsage', Status: 'Pending', LastError: null },
+            { ID: 'Q3', ConsentTier: 'HealthAndMetadataEvents', Status: 'Pending', LastError: null },
+        ]);
+        await TelemetryConsentStore.Instance.SetConsentTier('HealthOnly', CALLER, SYSTEM, db.Provider);
+        expect(statusOf(db)).toEqual({ Q1: 'Pending', Q2: 'DeadLetter', Q3: 'DeadLetter' });
     });
 });

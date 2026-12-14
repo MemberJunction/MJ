@@ -22,7 +22,7 @@
     }
   </div>
   @if (section.DroppedRowCount > 0) {
-    <div class="dropped">{{ section.DroppedRowCount | number }} {{ section.DroppedRowCount === 1 ? 'row was' : 'rows were' }} dropped to keep the package small.</div>
+    <div class="dropped">{{ section.DroppedRowCount | number }} {{ section.DroppedRowCount === 1 ? 'row was left out because it' : 'rows were left out because they' }} did not match the section format.</div>
   }
   <pre class="section-json">{{ SectionJson }}</pre>
 } @else {

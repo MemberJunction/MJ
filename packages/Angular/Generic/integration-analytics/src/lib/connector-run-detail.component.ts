@@ -1,5 +1,6 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
     BuildConnectorDriftRows,
     ConnectorDriftRow,
@@ -16,7 +17,7 @@ import {
 @Component({
     selector: 'mj-connector-run-detail',
     standalone: true,
-    imports: [DatePipe, DecimalPipe],
+    imports: [DatePipe, DecimalPipe, MJButtonDirective],
     templateUrl: './connector-run-detail.component.html',
     styleUrls: ['./connector-run-detail.component.css'],
 })

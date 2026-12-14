@@ -13,7 +13,8 @@ export const MAX_DELIVERY_ATTEMPTS = 10;
 const BASE_BACKOFF_MS = 5 * 60_000;
 /** Longest retry wait: one day, so a package is retried at least daily until dead-lettered. */
 const MAX_BACKOFF_MS = 24 * 60 * 60_000;
-const TIER_LOWERED_ERROR = 'Consent tier was lowered before delivery.';
+/** The error text on a queued package that the current consent tier no longer covers. */
+export const TIER_LOWERED_ERROR = 'Consent tier was lowered before delivery.';
 
 /** One queued package waiting for delivery. */
 export interface TelemetryQueueItem {

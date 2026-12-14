@@ -4,7 +4,7 @@
       <span class="connector">{{ Row.Connector }}</span>
       <span class="run-time">{{ Row.StartedAt ? (Row.StartedAt | date: 'd MMM y, HH:mm') : '' }}</span>
     </div>
-    <button type="button" class="close-button" title="Close" aria-label="Close" (click)="RequestClose()">
+    <button mjButton Variant="icon" type="button" class="close-button" AriaLabel="Close" title="Close" (click)="RequestClose()">
       <i class="fa-solid fa-xmark"></i>
     </button>
   </div>

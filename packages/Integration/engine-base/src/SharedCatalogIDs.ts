@@ -1,4 +1,4 @@
-import { UUIDsEqual } from '@memberjunction/global';
+import type { UUIDMap } from '@memberjunction/global';
 import type { MJIntegrationObjectEntity } from '@memberjunction/core-entities';
 
 type MetadataSource = MJIntegrationObjectEntity['MetadataSource'];
@@ -19,14 +19,18 @@ export interface CatalogFieldIdentity {
     IntegrationObjectFieldID?: string | null;
 }
 
-interface SharedRow {
+/** A shared catalog row: an `MJ: Integration Objects` or `MJ: Integration Object Fields` row. */
+export interface SharedCatalogRow {
     ID: string;
     MetadataSource: MetadataSource;
 }
 
-function declaredSharedID(linkedID: string | null | undefined, sharedRows: readonly SharedRow[]): string | null {
+/** Shared catalog rows by ID. Build it once with `IndexByUUID` and reuse it for every lookup in a call. */
+export type SharedCatalogRowsByID = UUIDMap<SharedCatalogRow>;
+
+function declaredSharedID(linkedID: string | null | undefined, sharedRowsByID: SharedCatalogRowsByID): string | null {
     if (!linkedID) return null;
-    const shared = sharedRows.find(r => UUIDsEqual(r.ID, linkedID));
+    const shared = sharedRowsByID.Get(linkedID);
     return shared && shared.MetadataSource === 'Declared' ? shared.ID : null;
 }
 
@@ -34,17 +38,17 @@ function declaredSharedID(linkedID: string | null | undefined, sharedRows: reado
  * The fixed `MJ: Integration Objects` ID of a catalog object, the same on every install.
  * Null when the object has no declared shared row.
  */
-export function SharedObjectID(obj: CatalogObjectIdentity, sharedObjects: readonly SharedRow[]): string | null {
+export function SharedObjectID(obj: CatalogObjectIdentity, sharedObjectsByID: SharedCatalogRowsByID): string | null {
     if (obj.CompanyIntegrationID !== undefined) {
-        return declaredSharedID(obj.IntegrationObjectID, sharedObjects);
+        return declaredSharedID(obj.IntegrationObjectID, sharedObjectsByID);
     }
     return obj.MetadataSource === 'Declared' ? obj.ID : null;
 }
 
 /** The fixed `MJ: Integration Object Fields` ID of a catalog field, or null. */
-export function SharedFieldID(field: CatalogFieldIdentity, sharedFields: readonly SharedRow[]): string | null {
+export function SharedFieldID(field: CatalogFieldIdentity, sharedFieldsByID: SharedCatalogRowsByID): string | null {
     if (field.CompanyIntegrationObjectID !== undefined) {
-        return declaredSharedID(field.IntegrationObjectFieldID, sharedFields);
+        return declaredSharedID(field.IntegrationObjectFieldID, sharedFieldsByID);
     }
     return field.MetadataSource === 'Declared' ? field.ID : null;
 }

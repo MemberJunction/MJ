@@ -29,19 +29,6 @@
   color: var(--mj-text-muted);
 }
 
-.close-button {
-  border: none;
-  background: transparent;
-  color: var(--mj-text-secondary);
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
-}
-
-.close-button:hover {
-  background: var(--mj-bg-surface-hover);
-}
-
 .detail-meta {
   display: flex;
   gap: 16px;

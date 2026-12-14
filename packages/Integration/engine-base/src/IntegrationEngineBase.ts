@@ -1,5 +1,5 @@
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, IRunViewProvider, RunView, UserInfo, RegisterForStartup } from '@memberjunction/core';
-import { EscapeSQLString, IsBrowser, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsBrowser, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJIntegrationEntity,
     MJIntegrationSourceTypeEntity,
@@ -23,7 +23,7 @@ import {
     ProjectCatalogFields,
     ProjectCatalogObjects,
 } from './CompanyIntegrationCatalog.js';
-import { CatalogFieldIdentity, CatalogObjectIdentity, SharedFieldID, SharedObjectID } from './SharedCatalogIDs.js';
+import { SharedFieldID, SharedObjectID } from './SharedCatalogIDs.js';
 
 /** A declared field as a drift check needs it. */
 export interface DeclaredDriftField {
@@ -434,18 +434,17 @@ export class IntegrationEngineBase extends BaseEngine<IntegrationEngineBase> {
     public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
         const obj = this.GetIntegrationObject(integrationID, objectName);
         if (!obj) return null;
-        // The row may be a per-connection projection; see AsReadOnlyObject.
-        return SharedObjectID(obj as unknown as CatalogObjectIdentity, this._integrationObjects);
+        return SharedObjectID(obj, IndexByUUID(this._integrationObjects));
     }
 
     /** The declared fields of an object (either catalog), with the fixed ID of each, for drift checks. */
     public GetDeclaredFieldsForDrift(objectID: string): DeclaredDriftField[] {
+        const sharedFieldsByID = IndexByUUID(this._integrationObjectFields);
         return this.GetIntegrationObjectFields(objectID)
             .filter(f => f.MetadataSource === 'Declared')
             .map(f => ({
                 Name: f.Name,
-                // The row may be a per-connection projection; see AsReadOnlyObject.
-                SharedFieldID: SharedFieldID(f as unknown as CatalogFieldIdentity, this._integrationObjectFields),
+                SharedFieldID: SharedFieldID(f, sharedFieldsByID),
             }));
     }
 

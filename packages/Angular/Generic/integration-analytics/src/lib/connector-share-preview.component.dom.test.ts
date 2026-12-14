@@ -29,6 +29,14 @@ describe('ConnectorSharePreviewComponent (DOM)', () => {
         expect(Query(fixture, 'pre')?.textContent).not.toContain('HealthSignals');
     });
 
+    it('says that rows left out did not match the section format', async () => {
+        const json = JSON.stringify({ ConsentTier: 'HealthAndAggregatedUsage', Sections: { ConnectorRuns: { SchemaVersion: 1, WindowEndIso: '2026-12-11T10:00:00.000Z', DroppedRowCount: 2, Tables: { Runs: [], Objects: [], MissingFields: [] } } } });
+        const fixture = await render({ PayloadJson: json });
+        const text = Query(fixture, '.dropped')?.textContent ?? '';
+        expect(text).toContain('2 rows were left out because they did not match the section format.');
+        expect(text).not.toContain('small');
+    });
+
     it('says when no connector runs would be sent', async () => {
         const fixture = await render({ PayloadJson: JSON.stringify({ ConsentTier: 'HealthOnly' }) });
         expect(fixture.nativeElement.textContent).toContain('No connector runs would be sent');

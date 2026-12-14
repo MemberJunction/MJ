@@ -57,10 +57,15 @@ describe('ClassifyFailureCause', () => {
         expect(ClassifyFailureCause('TRANSFORM_ERROR')).toBe('connector');
     });
 
-    it('maps codes with no clear owner to unknown', () => {
+    it('maps UNKNOWN_ERROR to unknown', () => {
         expect(ClassifyFailureCause('UNKNOWN_ERROR')).toBe('unknown');
-        expect(ClassifyFailureCause('VALIDATION_ERROR')).toBe('unknown');
-        expect(ClassifyFailureCause('MATCH_RESOLUTION_ERROR')).toBe('unknown');
+    });
+
+    it('gives a cause other than unknown for the object, cap, validation and match codes', () => {
+        expect(ClassifyFailureCause('OBJECT_UNAVAILABLE')).toBe('configuration');
+        expect(ClassifyFailureCause('BATCH_CAP_REACHED')).toBe('platform');
+        expect(ClassifyFailureCause('VALIDATION_ERROR')).toBe('configuration');
+        expect(ClassifyFailureCause('MATCH_RESOLUTION_ERROR')).toBe('configuration');
     });
 });
 

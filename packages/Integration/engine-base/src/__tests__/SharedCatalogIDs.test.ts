@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { IndexByUUID } from '@memberjunction/global';
 import { SharedFieldID, SharedObjectID } from '../SharedCatalogIDs';
 
 const DECLARED_OBJECT = { ID: 'A1B2C3D4-0000-4000-8000-000000000001', MetadataSource: 'Declared' as const };
 const DISCOVERED_OBJECT = { ID: 'A1B2C3D4-0000-4000-8000-000000000002', MetadataSource: 'Discovered' as const };
-const SHARED_OBJECTS = [DECLARED_OBJECT, DISCOVERED_OBJECT];
+const SHARED_OBJECTS = IndexByUUID([DECLARED_OBJECT, DISCOVERED_OBJECT]);
 
 describe('SharedObjectID', () => {
     it('gives the ID of a declared shared object', () => {
@@ -28,7 +29,7 @@ describe('SharedObjectID', () => {
 
 describe('SharedFieldID', () => {
     const declaredField = { ID: 'B1B2C3D4-0000-4000-8000-000000000001', MetadataSource: 'Declared' as const };
-    const sharedFields = [declaredField];
+    const sharedFields = IndexByUUID([declaredField]);
     it('gives the ID of a declared shared field', () => {
         expect(SharedFieldID(declaredField, sharedFields)).toBe(declaredField.ID);
     });

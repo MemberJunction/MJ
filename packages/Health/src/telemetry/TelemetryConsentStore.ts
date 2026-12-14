@@ -2,12 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { BaseSingleton } from '@memberjunction/global';
 import { LogStatus, Metadata, RunInEntityTransaction, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
-import type { MJScheduledJobEntity, MJTelemetryConfigEntity } from '@memberjunction/core-entities';
-import { CONSENT_TIER_RANK, type ConsentTier } from './BaseTelemetrySink';
+import type { MJScheduledJobEntity, MJTelemetryConfigEntity, MJTelemetryOutboundQueueEntity } from '@memberjunction/core-entities';
+import { CONSENT_TIER_RANK, ConsentTierSatisfies, type ConsentTier } from './BaseTelemetrySink';
 import { EffectiveTelemetryEndpointURL } from './TelemetryEndpoint';
 import { SaveOrThrow, TransactionProviderOf } from './TelemetryDbSupport';
 import { ShareLayerPackager } from './ShareLayerPackager';
 import { ConsentStartWatermarks, MoveWatermarksForward } from './TelemetryWatermarks';
+import { TIER_LOWERED_ERROR } from './TelemetrySendRunner';
 
 export const TELEMETRY_SHARE_JOB_ID = 'AD2B8341-0F32-422D-BF48-F137FAE85FC1';
 export const TELEMETRY_SIGNING_KEY_CREDENTIAL_TYPE = 'Telemetry Signing Key';
@@ -17,6 +18,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const KEY_PATTERN = /^(?:[0-9a-fA-F]{2}){32,}$/;
 const CONFIG_ENTITY = 'MJ: Telemetry Configs';
 const SCHEDULED_JOB_ENTITY = 'MJ: Scheduled Jobs';
+const QUEUE_ENTITY = 'MJ: Telemetry Outbound Queues';
 const CREDENTIAL_SUBSYSTEM = 'Telemetry Share Layer';
 const MANAGED_ERROR = 'The consent tier of this install is managed by MJ Central.';
 
@@ -156,7 +158,10 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         return row;
     }
 
-    /** Saves the tier on the config row and starts each section the tier newly includes at the consent time. */
+    /**
+     * Saves the tier on the config row and starts each section the tier newly includes at the consent time.
+     * When the tier changes, sets each Pending queued package that the new tier does not cover to DeadLetter.
+     */
     private async saveTier(config: MJTelemetryConfigEntity, tier: ConsentTier, changedBy: UserInfo, systemUser: UserInfo, md: IMetadataProvider): Promise<void> {
         const consentAt = new Date();
         const oldTier = config.ConsentTier;
@@ -166,6 +171,25 @@ export class TelemetryConsentStore extends BaseSingleton<TelemetryConsentStore> 
         await SaveOrThrow(config, 'telemetry consent');
         const starts = ConsentStartWatermarks(oldTier, tier, consentAt, ShareLayerPackager.Instance.GetPayloadProviders());
         await MoveWatermarksForward(starts, systemUser, md);
+        if (oldTier !== tier) await this.deadLetterPendingAboveTier(tier, systemUser, md);
+    }
+
+    /** Sets each Pending queued package whose tier the given tier does not cover to DeadLetter. */
+    private async deadLetterPendingAboveTier(tier: ConsentTier, systemUser: UserInfo, md: IMetadataProvider): Promise<void> {
+        const rv = RunView.FromMetadataProvider(md);
+        const result = await rv.RunView<MJTelemetryOutboundQueueEntity>({
+            EntityName: QUEUE_ENTITY,
+            ExtraFilter: `Status = 'Pending'`,
+            ResultType: 'entity_object',
+            BypassCache: true,
+        }, systemUser);
+        if (!result.Success) throw new Error(`Could not load the telemetry queue: ${result.ErrorMessage}`);
+        for (const row of result.Results) {
+            if (ConsentTierSatisfies(tier, row.ConsentTier)) continue;
+            row.Status = 'DeadLetter';
+            row.LastError = TIER_LOWERED_ERROR;
+            await SaveOrThrow(row, 'telemetry queue item');
+        }
     }
 
     /** Builds the public state. Environment values win for the tier and install ID. */

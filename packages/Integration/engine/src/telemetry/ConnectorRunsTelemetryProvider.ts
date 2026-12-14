@@ -10,6 +10,10 @@ const MAX_RUNS_PER_WINDOW = 5000; // Spec limit on runs shared for one hourly wi
 
 const KNOWN_PAGING_TYPES = new Set(['Cursor', 'None', 'Offset', 'PageNumber']);
 
+/** The run fields the shared rows are built from. */
+type ConnectorRunRow = Pick<MJCompanyIntegrationRunEntity, 'CompanyIntegrationID' | 'Status' | 'StartedAt' | 'EndedAt' | 'AnalyticsJSON'>;
+const CONNECTOR_RUN_FIELDS: (keyof ConnectorRunRow)[] = ['CompanyIntegrationID', 'Status', 'StartedAt', 'EndedAt', 'AnalyticsJSON'];
+
 /** The declared paging type of an object, or 'Unknown' when it is not one of the shared values. */
 function sharedPagingType(objectID: string): string {
     const pagingType = IntegrationEngineBase.Instance.GetIntegrationObjectByID(objectID)?.PaginationType;
@@ -17,9 +21,11 @@ function sharedPagingType(objectID: string): string {
 }
 
 /** The parsed run summary, or null when the stored JSON cannot be read. */
-function readAnalytics(run: MJCompanyIntegrationRunEntity): MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null {
+function readAnalytics(run: ConnectorRunRow): MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null {
+    if (!run.AnalyticsJSON) return null;
     try {
-        return run.AnalyticsJSONObject;
+        const analytics: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null = JSON.parse(run.AnalyticsJSON);
+        return analytics;
     } catch {
         return null;
     }
@@ -45,14 +51,15 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
      * Completed runs with a summary that ended inside the window (at or after its start, before its
      * end), oldest first, capped at MAX_RUNS_PER_WINDOW.
      */
-    private async loadRuns(request: TelemetryCollectionRequest, provider: IMetadataProvider): Promise<MJCompanyIntegrationRunEntity[]> {
+    private async loadRuns(request: TelemetryCollectionRequest, provider: IMetadataProvider): Promise<ConnectorRunRow[]> {
         const from = request.From ? ` AND EndedAt >= '${request.From.toISOString()}'` : '';
-        const result = await RunView.FromMetadataProvider(provider).RunView<MJCompanyIntegrationRunEntity>({
+        const result = await RunView.FromMetadataProvider(provider).RunView<ConnectorRunRow>({
             EntityName: 'MJ: Company Integration Runs',
+            Fields: CONNECTOR_RUN_FIELDS,
             ExtraFilter: `AnalyticsJSON IS NOT NULL AND Status IN ('Success','Failed','Cancelled') AND EndedAt IS NOT NULL AND EndedAt < '${request.ToExclusive.toISOString()}'${from}`,
             OrderBy: 'EndedAt ASC',
             MaxRows: MAX_RUNS_PER_WINDOW + 1,
-            ResultType: 'entity_object',
+            ResultType: 'simple',
         }, request.ContextUser);
         if (!result.Success) throw new Error(`Loading connector runs failed: ${result.ErrorMessage}`);
         if (result.Results.length > MAX_RUNS_PER_WINDOW) {
@@ -62,7 +69,7 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
     }
 
     /** Maps each company integration of the runs to its integration ID. */
-    private async loadIntegrationIDs(runs: MJCompanyIntegrationRunEntity[], user: UserInfo, provider: IMetadataProvider): Promise<UUIDMap<string>> {
+    private async loadIntegrationIDs(runs: ConnectorRunRow[], user: UserInfo, provider: IMetadataProvider): Promise<UUIDMap<string>> {
         const map = new UUIDMap<string>();
         if (runs.length === 0) return map;
         const ids = [...new UUIDSet(runs.map(r => r.CompanyIntegrationID))].map(id => `'${EscapeSQLString(id)}'`).join(',');
@@ -78,7 +85,7 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
     }
 
     /** Builds the shared rows; runs that cannot be shared are left out and do not take a run number. */
-    private buildRows(runs: MJCompanyIntegrationRunEntity[], integrationIDs: UUIDMap<string>, provider: IMetadataProvider): Record<string, TelemetryRow[]> {
+    private buildRows(runs: ConnectorRunRow[], integrationIDs: UUIDMap<string>, provider: IMetadataProvider): Record<string, TelemetryRow[]> {
         const out: Record<string, TelemetryRow[]> = { Runs: [], Objects: [], MissingFields: [] };
         const mjVersion = ResolvePackageVersion('@memberjunction/core') ?? '0.0.0';
         const databaseType = provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql' ? 'PostgreSQL' : 'SQLServer';
@@ -98,7 +105,7 @@ export class ConnectorRunsTelemetryProvider extends BaseTelemetryPayloadProvider
 
     /** The shared rows of one run, or null when it cannot be shared. A run that throws is logged by position and skipped. */
     private buildRunRows(
-        run: MJCompanyIntegrationRunEntity,
+        run: ConnectorRunRow,
         position: number,
         shared: Pick<ConnectorRunShareInput, 'RunNumber' | 'MJVersion' | 'DatabaseType'>,
         integrationIDs: UUIDMap<string>,
