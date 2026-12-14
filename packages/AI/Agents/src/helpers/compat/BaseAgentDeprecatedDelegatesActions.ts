@@ -344,9 +344,31 @@ export abstract class BaseAgentDeprecatedDelegatesActions extends BaseAgentDepre
     protected callerContextSections(
         agent: MJAIAgentEntityExtended,
         extraData: Record<string, unknown> | undefined,
-        withhold: boolean
+        withholdCallerContext: boolean,
+        withholdClientTools?: boolean
     ): { clientToolDetails: string; appContext: string } {
-        return this.getActionPolicyHelper().CallerContextSections(this.getRunContext(), agent, extraData, withhold);
+        return this.getActionPolicyHelper().CallerContextSections(
+            this.getRunContext(),
+            agent,
+            extraData,
+            withholdCallerContext,
+            withholdClientTools
+        );
+    }
+
+    /** Evaluates whether an action is permitted during read-only execution modes (e.g. Side Questions). */
+    protected IsActionAllowedInReadOnlyMode(actionEntity: MJActionEntityExtended, params?: ExecuteAgentParams): boolean {
+        return this.getActionPolicyHelper().IsActionAllowedInReadOnlyMode(this.getRunContext(), actionEntity, params);
+    }
+
+    /** @deprecated Use `BaseAgentActionPolicyHelper.CheckSideQuestionReadOnlyAction` instead. */
+    protected checkSideQuestionReadOnlyAction(
+        params: ExecuteAgentParams,
+        action: AgentAction,
+        actionEntity: MJActionEntityExtended,
+        contextUser?: UserInfo
+    ): ActionResult | null {
+        return this.getActionPolicyHelper().CheckSideQuestionReadOnlyAction(this.getRunContext(), params, action, actionEntity, contextUser);
     }
 
     /** @deprecated Use `BaseAgentActionPolicyHelper.ClientToolsRefusal` instead (slated for v7.0 removal). */

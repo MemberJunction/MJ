@@ -498,6 +498,9 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
                 boundActionParams: params.boundActionParams,
                 treeBudget: ctx.Hooks.EnsureTreeBudget(params),
                 onProgress: this.combineProgressCallbacks(request.OnProgress, params.onProgress),
+                ...(params.SideQuestionContext
+                    ? { SideQuestionContext: { ...params.SideQuestionContext, ActiveRunsSnapshot: null } }
+                    : {}),
             });
 
             const artifacts = await CollectDelegatedRunArtifactsSafely({

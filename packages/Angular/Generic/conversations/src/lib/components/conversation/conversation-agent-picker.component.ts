@@ -14,29 +14,20 @@ import { type ConnectedPosition } from '@angular/cdk/overlay';
 import { LogError } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { IsAgentAllowed, type MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { UserInfoEngine, type MJConversationEntity } from '@memberjunction/core-entities';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { UUIDsEqual } from '@memberjunction/global';
-import { IsAgentAllowed } from '@memberjunction/ai-core-plus';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 
 /**
- * Header widget that lets a user pin a default AI agent on the active
- * conversation. The pinned agent (saved to
- * `MJConversationEntity.DefaultAgentID`) takes precedence over the
- * embedder-supplied default in `MessageInputComponent.routeMessage()` —
- * non-mention messages route to it instead of Sage.
+ * Reusable header widget that picks or pins a default AI agent for a conversation
+ * (both main threads via `MJConversationEntity.DefaultAgentID` and Side Questions
+ * before/after the child conversation row is persisted).
  *
  * Eligible agents are top-level, Active, non-Sub-Agent rows from
- * `AIEngineBase.Instance.ReadableAgents`. The widget renders as a compact button
- * showing the current pin (or "Auto" when nothing is pinned). Clicking
- * opens an inline list with a "Clear" option to remove the pin.
- *
- * The host controls visibility via `<mj-conversation-chat-area>`'s
- * `[showAgentPicker]` input (default true). Surfaces that don't want this
- * UX (e.g. agent-less embed) set it to false.
+ * `AIEngineBase.Instance.ReadableAgents` narrowed by `AllowedAgentIDs`.
  */
 @Component({
     standalone: false,
@@ -46,6 +37,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
         <div
             class="mj-cv-agent-picker"
             [class.mj-cv-agent-picker--open]="IsOpen"
+            [class.mj-cv-agent-picker--compact]="Compact"
             [class.mj-cv-agent-picker--ghost]="Appearance === 'ghost'"
             cdkOverlayOrigin
             #triggerOrigin="cdkOverlayOrigin">
@@ -54,7 +46,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                 type="button"
                 class="mj-cv-agent-picker__trigger"
                 [title]="ButtonTitle"
-                [disabled]="Disabled || !Conversation"
+                [disabled]="Disabled || (!Conversation && !AllowUnboundSelection)"
                 aria-haspopup="listbox"
                 [attr.aria-expanded]="IsOpen"
                 (click)="Toggle($event)">
@@ -80,18 +72,18 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                 <div
                     class="mj-cv-agent-picker__menu"
                     role="listbox"
-                    aria-label="Default agent for this conversation"
+                    [attr.aria-label]="MenuHeader"
                     (click)="$event.stopPropagation()">
-                    <div class="mj-cv-agent-picker__menu-header">Default agent for this conversation</div>
+                    <div class="mj-cv-agent-picker__menu-header">{{ MenuHeader }}</div>
                     <button
                         type="button"
                         role="option"
                         class="mj-cv-agent-picker__item"
-                        [class.mj-cv-agent-picker__item--selected]="!Conversation?.DefaultAgentID"
-                        [attr.aria-selected]="!Conversation?.DefaultAgentID"
+                        [class.mj-cv-agent-picker__item--selected]="!EffectiveAgentId"
+                        [attr.aria-selected]="!EffectiveAgentId"
                         (click)="PickAgent(null)">
                         <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                        <span>Auto (use default)</span>
+                        <span>{{ DefaultMenuOptionLabel }}</span>
                     </button>
                     @if (MyEligibleAgents.length > 0) {
                         <div class="mj-cv-agent-picker__section-label">My Agents</div>
@@ -186,6 +178,13 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
             color: var(--mj-text-primary); font-family: inherit; font-size: 0.8125rem; line-height: 1.5;
             transition: background 120ms, border-color 120ms, color 120ms;
         }
+        .mj-cv-agent-picker--compact .mj-cv-agent-picker__trigger {
+            gap: 5px; padding: 2px 8px; min-height: 24px; border-radius: 6px;
+            background: var(--mj-bg-surface); font-size: 11.5px; font-weight: 500; line-height: 1.3;
+        }
+        .mj-cv-agent-picker--compact .mj-cv-agent-picker__trigger i:first-child {
+            color: var(--mj-brand-primary); font-size: 11.5px;
+        }
         .mj-cv-agent-picker__trigger:hover:not(:disabled) {
             background: var(--mj-bg-surface-hover); border-color: var(--mj-border-strong);
         }
@@ -218,6 +217,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
             color: var(--mj-brand-primary);
         }
         .mj-cv-agent-picker__label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mj-cv-agent-picker--compact .mj-cv-agent-picker__label { max-width: 130px; }
         .mj-cv-agent-picker--ghost .mj-cv-agent-picker__label { max-width: 120px; }
         .mj-cv-agent-picker__caret { font-size: 9px; opacity: 0.65; transition: transform 120ms ease; }
         .mj-cv-agent-picker--open .mj-cv-agent-picker__caret { transform: rotate(180deg); }
@@ -290,10 +290,28 @@ export class ConversationAgentPickerComponent implements OnInit {
     /** The conversation whose `DefaultAgentID` this widget edits. */
     @Input() Conversation: MJConversationEntity | null = null;
 
+    /** Selected agent ID when operating in unbound pre-create mode (`AllowUnboundSelection = true`). */
+    @Input() SelectedAgentId: string | null = null;
+
+    /** Allows choosing/emitting an agent even before `Conversation` has been saved. */
+    @Input() AllowUnboundSelection = false;
+
+    /** Compact pill styling and upward overlay placement (for nested panels such as Side Questions). */
+    @Input() Compact = false;
+
+    /** Label shown on the trigger when no explicit agent is selected/pinned. */
+    @Input() DefaultLabel = 'Auto';
+
+    /** Menu item label for resetting to default routing. */
+    @Input() DefaultMenuOptionLabel = 'Auto (use default)';
+
+    /** Header text inside the dropdown menu. */
+    @Input() MenuHeader = 'Default agent for this conversation';
+
     /** Required for the Save() audit context. */
     @Input() CurrentUser: UserInfo | null = null;
 
-    /** Disable the picker (e.g. read-only conversation). */
+    /** Disable the picker (e.g. read-only conversation or active turn). */
     @Input() Disabled: boolean = false;
 
     /** Visual presentation: `'default'` (bordered chrome button) or `'ghost'` (compact borderless composer pill). */
@@ -315,7 +333,7 @@ export class ConversationAgentPickerComponent implements OnInit {
         return this._allowedAgentIDs;
     }
 
-    /** Emitted after a successful save with the new (or null) agent ID. */
+    /** Emitted after a selection change (or successful save) with the new (or null) agent ID. */
     @Output() AgentChanged = new EventEmitter<string | null>();
 
     /** Emitted after the user updates their per-user default agent for new chats (`Conversations.DefaultAgentID`). */
@@ -329,7 +347,7 @@ export class ConversationAgentPickerComponent implements OnInit {
     public IsSavingUserDefault = false;
 
     public get OverlayPositions(): ConnectedPosition[] {
-        return this.Placement === 'above'
+        return this.Placement === 'above' || this.Compact
             ? ConversationAgentPickerComponent.abovePositions
             : ConversationAgentPickerComponent.belowPositions;
     }
@@ -343,9 +361,6 @@ export class ConversationAgentPickerComponent implements OnInit {
 
     public async ngOnInit(): Promise<void> {
         try {
-            // AIEngineBase is the live, cached agent catalog. Ensure it's
-            // loaded — most app shells warm it up at boot, but the picker
-            // could mount before that completes.
             await AIEngineBase.Instance.Config(false);
             if (UserInfoEngine?.Instance) {
                 await UserInfoEngine.Instance.Config(false, this.CurrentUser ?? undefined);
@@ -448,7 +463,15 @@ export class ConversationAgentPickerComponent implements OnInit {
     /** Narrows the catalog to the allowed agents. */
     private applyAllowedAgents(): void {
         this.EligibleAgents = this.catalogAgents.filter(a => IsAgentAllowed(a.ID, this._allowedAgentIDs));
-        this.cdr.markForCheck();
+        this.cdr?.markForCheck?.();
+    }
+
+    public get MenuPositions(): ConnectedPosition[] {
+        return this.OverlayPositions;
+    }
+
+    public get EffectiveAgentId(): string | null {
+        return this.Conversation?.DefaultAgentID ?? this.SelectedAgentId ?? null;
     }
 
     private isPersonalOwnedInstance(agent: MJAIAgentEntityExtended): boolean {
@@ -469,14 +492,14 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     private get currentPinnedAgent(): MJAIAgentEntityExtended | undefined {
-        const id = this.Conversation?.DefaultAgentID;
+        const id = this.EffectiveAgentId;
         if (!id) return undefined;
         return this.EligibleAgents.find(a => UUIDsEqual(a.ID, id))
             ?? (AIEngineBase.Instance.ReadableAgents ?? []).find(a => UUIDsEqual(a.ID, id));
     }
 
     public get CurrentAgentLabel(): string {
-        if (!this.Conversation?.DefaultAgentID) return 'Auto';
+        if (!this.EffectiveAgentId) return this.DefaultLabel;
         return this.currentPinnedAgent?.Name ?? 'Pinned agent';
     }
 
@@ -485,19 +508,22 @@ export class ConversationAgentPickerComponent implements OnInit {
         return url ? url : null;
     }
 
-    public get CurrentAgentIconClass(): string {
-        return this.currentPinnedAgent ? this.IconClassFor(this.currentPinnedAgent) : 'fa-solid fa-robot';
-    }
-
     public BaseAgentNameFor(agent: MJAIAgentEntityExtended): string | null {
         if (!agent.BaseAgentID) return null;
         return AIEngineBase.Instance.GetAgentByID(agent.BaseAgentID)?.Name ?? null;
     }
 
+    public get CurrentAgentIconClass(): string {
+        if (!this.EffectiveAgentId) {
+            return this.Compact ? 'fa-solid fa-wand-magic-sparkles' : 'fa-solid fa-robot';
+        }
+        return this.currentPinnedAgent ? this.IconClassFor(this.currentPinnedAgent) : 'fa-solid fa-robot';
+    }
+
     public get ButtonTitle(): string {
-        return this.Conversation?.DefaultAgentID
-            ? `This conversation routes to ${this.CurrentAgentLabel}. Click to change.`
-            : 'No agent pinned — messages route via the standard rules. Click to pin an agent.';
+        return this.EffectiveAgentId
+            ? `Routing to ${this.CurrentAgentLabel}. Click to change.`
+            : 'Using default routing. Click to choose an agent.';
     }
 
     public IconClassFor(agent: MJAIAgentEntityExtended): string {
@@ -510,28 +536,38 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     public IsSelected(agent: MJAIAgentEntityExtended): boolean {
-        return !!this.Conversation?.DefaultAgentID
-            && UUIDsEqual(agent.ID, this.Conversation.DefaultAgentID);
+        const id = this.EffectiveAgentId;
+        return !!id && UUIDsEqual(agent.ID, id);
     }
 
     public Toggle(event: MouseEvent): void {
         event.stopPropagation();
-        if (this.Disabled || !this.Conversation) return;
+        if (this.Disabled || (!this.Conversation && !this.AllowUnboundSelection)) return;
         this.IsOpen = !this.IsOpen;
         if (this.IsOpen) {
             this.refreshUserDefaultAgentId();
             this.rebuildCatalog();
         }
-        this.cdr.markForCheck();
+        this.cdr?.markForCheck?.();
     }
 
     public async PickAgent(agent: MJAIAgentEntityExtended | null): Promise<void> {
         this.IsOpen = false;
-        const conv = this.Conversation;
-        if (!conv) return;
         const newId = agent?.ID ?? null;
-        if (conv.DefaultAgentID === newId) {
-            this.cdr.markForCheck();
+        const conv = this.Conversation;
+        if (!conv) {
+            if (!this.AllowUnboundSelection) return;
+            if (this.SelectedAgentId === newId || (this.SelectedAgentId && newId && UUIDsEqual(this.SelectedAgentId, newId))) {
+                this.cdr?.markForCheck?.();
+                return;
+            }
+            this.SelectedAgentId = newId;
+            this.AgentChanged.emit(newId);
+            this.cdr?.markForCheck?.();
+            return;
+        }
+        if (conv.DefaultAgentID === newId || (conv.DefaultAgentID && newId && UUIDsEqual(conv.DefaultAgentID, newId))) {
+            this.cdr?.markForCheck?.();
             return;
         }
         const prev = conv.DefaultAgentID;
@@ -545,19 +581,20 @@ export class ConversationAgentPickerComponent implements OnInit {
                     'error', 4500);
                 return;
             }
+            this.SelectedAgentId = newId;
             this.AgentChanged.emit(newId);
         } catch (err) {
             conv.DefaultAgentID = prev;
             LogError(`ConversationAgentPicker.PickAgent: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
-            this.cdr.markForCheck();
+            this.cdr?.markForCheck?.();
         }
     }
 
     public Close(restoreFocus = false): void {
         if (!this.IsOpen) return;
         this.IsOpen = false;
-        this.cdr.markForCheck();
+        this.cdr?.markForCheck?.();
         if (restoreFocus) {
             this.triggerButton?.nativeElement?.focus();
         }
@@ -566,6 +603,7 @@ export class ConversationAgentPickerComponent implements OnInit {
     public OnOverlayKeydown(event: KeyboardEvent): void {
         if (event.key === 'Escape') {
             event.preventDefault();
+            event.stopPropagation();
             this.Close(true);
         }
     }

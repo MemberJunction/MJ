@@ -741,6 +741,9 @@ export class AgentCompactionHelper extends BaseAgentCompactionHelper {
         params: ExecuteAgentParams,
         agentRun: MJAIAgentRunEntityExtended
     ): Promise<void> {
+        if (params.SideQuestionContext?.ReadOnlyMode) {
+            return;
+        }
         const agent = params?.agent;
         const effectiveMemory = agent ? SafeResolveEffectiveAgentProperties(agent) : undefined;
         const injectNotes = effectiveMemory?.InjectNotes ?? agent?.InjectNotes;

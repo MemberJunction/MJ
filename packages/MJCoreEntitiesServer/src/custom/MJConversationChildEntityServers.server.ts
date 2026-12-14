@@ -2,7 +2,6 @@ import { BaseEntity, BaseEntityResult, CompositeKey, EntitySaveOptions, IMetadat
 import {
     MJAgentChannelEntity,
     MJConversationArtifactEntity,
-    MJConversationBranchEntityExtended,
     MJConversationDetailArtifactEntity,
     MJConversationDetailRatingEntity,
     MJConversationSkillEntity,
@@ -69,19 +68,8 @@ export class MJConversationArtifactEntityServer extends MJConversationArtifactEn
     }
 }
 
-@RegisterClass(BaseEntity, 'MJ: Conversation Branches')
-export class MJConversationBranchEntityServer extends MJConversationBranchEntityExtended {
-    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
-        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
-    }
-
-    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
-        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
-            return false;
-        }
-        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Branches');
-    }
-}
+// Note: MJConversationBranchEntityServer lives in ./MJConversationBranchEntityServer.server.ts
+// (handles both EnforceConversationEntityRecordReadAccess on Load/InnerLoad and atomic side-question cleanup on Delete).
 
 @RegisterClass(BaseEntity, 'MJ: Conversation Skills')
 export class MJConversationSkillEntityServer extends MJConversationSkillEntity {

@@ -113,6 +113,11 @@ export class AgentActionExecutionHelper {
             return untrustedSenderBlocked;
         }
 
+        const sideQuestionBlocked = policy.CheckSideQuestionReadOnlyAction(ctx, params, action, actionEntity, contextUser ?? params.contextUser);
+        if (sideQuestionBlocked) {
+            if (!skipBreaker) actionsHelper.LockOutAction(ctx, action, actionEntity, 'fatal');
+            return sideQuestionBlocked;
+        }
         const taintBlocked = policy.CheckTaintedEgress(
             ctx,
             params,

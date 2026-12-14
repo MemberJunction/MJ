@@ -16,7 +16,10 @@ export class MJAgentChannelFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'channelDetails', sectionName: 'Channel Details', isExpanded: true },
+            { sectionKey: 'loopGuardAndRateLimits', sectionName: 'Loop Guard and Rate Limits', isExpanded: true },
+            { sectionKey: 'mJConversations', sectionName: 'MJ: Conversations', isExpanded: true },
+            { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAgentChannelParticipants', sectionName: 'Agent Channel Participants', isExpanded: false }
         ]);
     }

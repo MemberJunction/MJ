@@ -341,22 +341,15 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.QueuedActionableCommands = [];
             ctx.QueuedAutomaticCommands = [];
 
+            const sq = wrappedParams.SideQuestionContext;
+            const convToolsConvId = sq?.ParentConversationID || wrappedParams.conversationId || null;
+            const convToolsBranchId = sq ? (sq.ParentBranchID ?? null) : (wrappedParams.ConversationBranchID ?? null);
+            const convToolsHistoryFrom = sq ? null : (wrappedParams.ConversationHistoryFrom ?? null);
             ctx.ConversationBranches =
-                wrappedParams.conversationId && wrappedParams.ConversationBranchID
-                    ? await ConversationEngine.LoadBranchesFresh(
-                          wrappedParams.conversationId,
-                          params.contextUser,
-                          ctx.ProviderToUse
-                      )
+                convToolsConvId && convToolsBranchId
+                    ? await ConversationEngine.LoadBranchesFresh(convToolsConvId, params.contextUser, ctx.ProviderToUse)
                     : [];
-            ctx.ConversationToolManager.Initialize(
-                wrappedParams.conversationId || null,
-                params.contextUser,
-                wrappedParams.ConversationHistoryFrom ?? null,
-                wrappedParams.ConversationBranchID ?? null,
-                ctx.ConversationBranches,
-                ctx.ProviderToUse
-            );
+            ctx.ConversationToolManager.Initialize(convToolsConvId, params.contextUser, convToolsHistoryFrom, convToolsBranchId, ctx.ConversationBranches, ctx.ProviderToUse);
             ctx.ConversationToolManager.SetSummaryHost(ctx.Hooks.BuildConversationSummaryHost(wrappedParams));
 
             this._init.InitializeArtifactToolWorkspace(ctx, wrappedParams);

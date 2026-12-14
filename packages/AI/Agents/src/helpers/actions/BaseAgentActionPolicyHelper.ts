@@ -319,9 +319,28 @@ export class BaseAgentActionPolicyHelper {
         _ctx: AgentRunContext,
         _agent: MJAIAgentEntityExtended,
         _extraData: Record<string, unknown> | undefined,
-        _withhold: boolean
+        _withholdCallerContext: boolean,
+        _withholdClientTools?: boolean
     ): { clientToolDetails: string; appContext: string } {
         throw new Error('BaseAgentActionPolicyHelper.CallerContextSections must be implemented by a registered subclass.');
+    }
+
+    public IsActionAllowedInReadOnlyMode(
+        _ctx: AgentRunContext,
+        _actionEntity: MJActionEntityExtended,
+        _params?: ExecuteAgentParams
+    ): boolean {
+        throw new Error('BaseAgentActionPolicyHelper.IsActionAllowedInReadOnlyMode must be implemented by a registered subclass.');
+    }
+
+    public CheckSideQuestionReadOnlyAction(
+        _ctx: AgentRunContext,
+        _params: ExecuteAgentParams,
+        _action: AgentAction,
+        _actionEntity: MJActionEntityExtended,
+        _contextUser?: UserInfo
+    ): ActionResult | null {
+        throw new Error('BaseAgentActionPolicyHelper.CheckSideQuestionReadOnlyAction must be implemented by a registered subclass.');
     }
 
     public ClientToolsRefusal(

@@ -36,6 +36,7 @@ import type { ArtifactToolCall } from '../../ArtifactToolManager';
 import { BindingsForAction, UnboundParams } from '../../bound-action-params';
 import { WrapUntrustedExternalData } from '../../client-tool-results';
 import { CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
+import { RuntimeStateFragmentBuilder } from '../../runtime-state-fragment';
 import {
     ConversationToolNames,
     GetMaxConversationToolCallsPerTurn,
@@ -734,13 +735,18 @@ export class AgentNativeToolsAndPrefixCacheHelper {
 
         const effectiveSystemPrompt = systemPrompt ?? (promptParams.prompt as MJAIPromptEntityExtended | undefined);
         const delivery = await ctx.Hooks.ResolveRuntimeStateDelivery(effectiveSystemPrompt, params.contextUser);
+        const isAppendOnly = ctx.Hooks.ShouldUseAppendOnlyTrailingState(promptParams);
+        const activeRunsSnapshot =
+            isAppendOnly && ctx.PromptTurnCount > 0
+                ? null
+                : (params.SideQuestionContext?.ActiveRunsSnapshot ?? null);
         if (delivery === 'embedded') {
             ctx.Hooks.LogStatus(
                 '⚠️ System prompt template still contains volatile blocks (database template unsynced); skipping trailing runtime-state fragment to avoid duplicate state.',
                 true,
                 params
             );
-            return null;
+            return this.buildActiveRunsSnapshotOnlyMessage(ctx, activeRunsSnapshot);
         }
         if (delivery === 'unsupported') {
             ctx.Hooks.LogStatus(
@@ -748,7 +754,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
                 true,
                 params
             );
-            return null;
+            return this.buildActiveRunsSnapshotOnlyMessage(ctx, activeRunsSnapshot);
         }
 
         const includeDateTime = agentTypePromptParams?.includeDateTimeInPrompt !== false;
@@ -771,6 +777,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             Payload: payload || {},
             IncludePayload: includePayload,
             Specialization: specialization,
+            ActiveRunsSnapshot: activeRunsSnapshot,
         });
         if (!fragment) {
             return null;
@@ -780,6 +787,18 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             true,
             params
         );
+        return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
+    }
+
+    private buildActiveRunsSnapshotOnlyMessage(ctx: AgentRunContext, activeRunsSnapshot: string | null): AgentChatMessage | null {
+        const trimmed = activeRunsSnapshot?.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const fragment = new RuntimeStateFragmentBuilder().Build({ ActiveRunsSnapshot: trimmed });
+        if (!fragment) {
+            return null;
+        }
         return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
     }
 

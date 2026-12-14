@@ -320,15 +320,21 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
     }
 
     public override GetEffectiveActionsForValidation(ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {
+        const isSideQuestionReadOnly = Boolean(ctx.ExecuteParams?.SideQuestionContext?.ReadOnlyMode);
+        const filterReadOnly = (actions: MJActionEntityExtended[]): MJActionEntityExtended[] => {
+            let result = ctx.ActiveToolPolicy === 'read-only' ? actions.filter((a) => IsReadOnlyAction(a)) : actions;
+            if (isSideQuestionReadOnly) {
+                result = result.filter((a) => ctx.ActionPolicyHelper.IsActionAllowedInReadOnlyMode(ctx, a, ctx.ExecuteParams));
+            }
+            return result;
+        };
         if (ctx.EffectiveCatalogComputed || ctx.EffectiveActions.length > 0) {
-            return ctx.ActiveToolPolicy === 'read-only'
-                ? ctx.EffectiveActions.filter((a) => IsReadOnlyAction(a))
-                : ctx.EffectiveActions;
+            return filterReadOnly(ctx.EffectiveActions);
         }
         const agentActions = ctx.Hooks.GetEffectiveAgentActions(agentId);
         const allowedActionIds = new UUIDSet(agentActions.map((aa) => aa.ActionID));
         const active = ActionEngineServer.Instance.Actions.filter((a) => allowedActionIds.Has(a.ID) && a.Status === 'Active');
-        return ctx.ActiveToolPolicy === 'read-only' ? active.filter((a) => IsReadOnlyAction(a)) : active;
+        return filterReadOnly(active);
     }
 
     public override GetFlowStepActions(_ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {

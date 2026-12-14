@@ -44,7 +44,7 @@ import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper
 export class AgentRunInitializationHelper {
     public InitializeArtifactToolWorkspace(ctx: AgentRunContext, params: ExecuteAgentParams): void {
         const inputArtifacts = params.inputArtifacts;
-        const workspaceEnabled = !IsUntrustedExternalSenderRun(params);
+        const workspaceEnabled = !IsUntrustedExternalSenderRun(params) && !params.SideQuestionContext?.ReadOnlyMode;
         ctx.ArtifactToolManager.Initialize(workspaceEnabled ? (inputArtifacts ?? []) : [], {
             contextUser: params.contextUser,
             provider: ctx.ProviderToUse,
@@ -53,7 +53,8 @@ export class AgentRunInitializationHelper {
             workspaceEnabled,
         });
         if (!workspaceEnabled) {
-            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
+            const reason = params.SideQuestionContext?.ReadOnlyMode ? 'read-only Side Question turn' : 'unverified external sender turn';
+            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for ${reason}`, true, params);
         } else if (inputArtifacts?.length) {
             ctx.Hooks.LogStatus(
                 `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
@@ -552,7 +553,8 @@ export class AgentRunInitializationHelper {
                             agentRun.ID,
                             runProvider,
                             params.contextUser,
-                            ctx.RunAbortController ?? undefined
+                            ctx.RunAbortController ?? undefined,
+                            () => this.buildLiveWatchdogHint(ctx)
                         );
                     }
                 },
@@ -572,7 +574,8 @@ export class AgentRunInitializationHelper {
                     agentRun.ID,
                     runProvider,
                     params.contextUser,
-                    ctx.RunAbortController ?? undefined
+                    ctx.RunAbortController ?? undefined,
+                    () => this.buildLiveWatchdogHint(ctx)
                 );
             }
         }
@@ -758,7 +761,8 @@ export class AgentRunInitializationHelper {
                 ctx.AgentRun.ID,
                 runProvider,
                 params.contextUser,
-                ctx.RunAbortController ?? undefined
+                ctx.RunAbortController ?? undefined,
+                () => this.buildLiveWatchdogHint(ctx)
             );
         }
         ctx.Hooks.RegisterActiveRunForCooperativePause();
@@ -770,6 +774,29 @@ export class AgentRunInitializationHelper {
         ctx.RunFinalized = false;
         ctx.StepSaveQueue.SetRunReady(undefined);
         treePersistence.RegisterActiveRun(ctx.AgentRun);
+    }
+
+    /**
+     * Reads same-replica live progress/scratchpad summary for {@link AgentRunWatchdog}
+     * so concurrent Side Question runs can see up-to-date in-flight run context.
+     */
+    private buildLiveWatchdogHint(ctx: AgentRunContext): string | null {
+        const parts: string[] = [];
+        if (ctx.PromptTurnCount > 0) {
+            parts.push(`promptTurn=${ctx.PromptTurnCount}`);
+        }
+        if (ctx.ScratchpadManager?.HasContent()) {
+            const summary = ctx.ScratchpadManager.GetTaskSummary();
+            if (summary) {
+                parts.push(`tasks: ${summary}`);
+            }
+            const notes = ctx.ScratchpadManager.GetNotes();
+            if (notes) {
+                const clipped = notes.length > 220 ? `${notes.slice(0, 220)}...` : notes;
+                parts.push(`notes: ${clipped}`);
+            }
+        }
+        return parts.length > 0 ? parts.join(' | ') : null;
     }
 
     public async ResolvePlanModeGate(

@@ -262,6 +262,10 @@ export class AgentPromptExecutionHelper {
             );
         }
 
+        if (params.SideQuestionContext && promptParams.data) {
+            promptParams.data._SIDE_QUESTION_MODE = true;
+        }
+
         return promptParams;
     }
 

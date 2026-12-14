@@ -50,6 +50,16 @@ export interface IActionConfiguration {
     disallowWhenTainted?: boolean;
 
     /**
+     * Explicit read-only classification for execution modes that forbid state mutations or outbound
+     * side effects (such as Conversation Side Questions):
+     *
+     *  - `true`: action only reads/queries/computes and is allowed in read-only mode.
+     *  - `false`: action mutates durable state or produces outbound side effects and is blocked in read-only mode.
+     *  - omitted: falls back to `sideEffectLevel`, `disallowWhenTainted`, integration `Verb`, and `BaseAgent.IsActionAllowedInReadOnlyMode`.
+     */
+    isReadOnly?: boolean;
+
+    /**
      * Default number of agent turns before this action's result expires from conversation context.
      * `0` expires immediately after the next turn; `N` expires after `N` turns; `undefined` means
      * results do not expire unless overridden on `AIAgentAction` or `ExecuteAgentParams.messageExpirationOverride`.

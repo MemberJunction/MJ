@@ -270,6 +270,9 @@ export class AgentTurnToolsAndFinishIfHelper {
     }
 
     public MemoryWriteSkip(ctx: AgentRunContext, params: ExecuteAgentParams): MemoryWriteSkip | null {
+        if (params.SideQuestionContext?.ReadOnlyMode) {
+            return { Reason: 'read-only side question', Told: 'memory writes are disabled in read-only side questions' };
+        }
         let effectiveAllowMemoryWrite: boolean | null | undefined;
         try {
             effectiveAllowMemoryWrite =

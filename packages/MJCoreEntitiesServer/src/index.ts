@@ -85,6 +85,7 @@ export * from './custom/ConversationSingleRecordReadHelper';
 export * from './custom/ConversationSupportAuditHelper';
 export * from './custom/MJConversationChildEntityServers.server';
 export * from './custom/MJResourcePermissionEntityServer.server';
+export * from './custom/MJConversationBranchEntityServer.server';
 export * from './custom/MJCommentEntityServer.server';
 export * from './custom/MJFieldSuggestionEntityServer.server';
 export * from './custom/ConversationAndCommentDrivers';

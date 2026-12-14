@@ -128,6 +128,10 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 activeActions = activeActions.filter((a) => IsReadOnlyAction(a));
                 actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
             }
+            if (withholding?.ReadOnlyMode) {
+                activeActions = activeActions.filter((a) => ctx.ActionPolicyHelper.IsActionAllowedInReadOnlyMode(ctx, a, ctx.ExecuteParams));
+                actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
+            }
             ctx.EffectiveActions = activeActions;
             ctx.EffectiveSubAgents = uniqueActiveSubAgents;
             ctx.EffectiveCatalogComputed = true;
@@ -188,7 +192,8 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 ctx,
                 agent,
                 extraData,
-                withholding?.CallerContext === true
+                withholding?.CallerContext === true,
+                withholding?.ClientTools === true
             );
 
             const subAgentConsultEnabled = uniqueActiveSubAgents.some((sa) =>

@@ -338,6 +338,9 @@ export class AgentSubAgentExecutionHelper {
                     SearchScopeIDs: params.SearchScopeIDs,
                     ...subAgentHelper.SubAgentTaint(ctx, params),
                     conversationDetailId: params.conversationDetailId,
+                    ...(params.SideQuestionContext
+                        ? { SideQuestionContext: { ...params.SideQuestionContext, ActiveRunsSnapshot: null } }
+                        : {}),
                     onAgentRunCreated: async (agentRunId: string) => {
                         stepEntity.TargetLogID = agentRunId;
                         ctx.Hooks.QueueStepSave(stepEntity, (s) => {

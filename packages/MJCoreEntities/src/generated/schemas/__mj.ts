@@ -11801,6 +11801,11 @@ export const MJAgentChannelSchema = z.object({
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    ParentBranchID: z.string().nullable().describe(`
+        * * Field Name: ParentBranchID
+        * * Display Name: Parent Branch
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)`),
 });
 
 export type MJAgentChannelEntityType = z.infer<typeof MJAgentChannelSchema>;
@@ -14611,6 +14616,11 @@ export const MJCommentSchema = z.object({
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    ParentBranchID: z.string().nullable().describe(`
+        * * Field Name: ParentBranchID
+        * * Display Name: Parent Branch ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)`),
     CommentType: z.string().nullable().describe(`
         * * Field Name: CommentType
         * * Display Name: Comment Type Name
@@ -21609,6 +21619,12 @@ export const MJConversationSchema = z.object({
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier
         * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
+    ParentBranchID: z.string().nullable().describe(`
+        * * Field Name: ParentBranchID
+        * * Display Name: Parent Branch
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)
+        * * Description: Optional ConversationBranch ID on the parent conversation identifying which fork path a child side-question thread is scoped to. NULL means the parent conversation's Main trunk.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -21660,6 +21676,10 @@ export const MJConversationSchema = z.object({
     Parent: z.string().nullable().describe(`
         * * Field Name: Parent
         * * Display Name: Parent
+        * * SQL Data Type: nvarchar(255)`),
+    ParentBranch: z.string().nullable().describe(`
+        * * Field Name: ParentBranch
+        * * Display Name: Parent Branch Name
         * * SQL Data Type: nvarchar(255)`),
     RootParentID: z.string().nullable().describe(`
         * * Field Name: RootParentID
@@ -29198,6 +29218,11 @@ export const MJFieldSuggestionSchema = z.object({
         * * Field Name: LinkedRecordUUID
         * * Display Name: Linked Record UUID
         * * SQL Data Type: uniqueidentifier`),
+    ParentBranchID: z.string().nullable().describe(`
+        * * Field Name: ParentBranchID
+        * * Display Name: Parent Branch
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Branches (vwConversationBranches.ID)`),
     AIPromptRun: z.string().nullable().describe(`
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details

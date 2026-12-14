@@ -53,6 +53,7 @@ import { CoerceActionArguments } from '../../native-tools/action-tool-builder';
 import type { PromptComponentScope } from '../../prompt-component-resolver';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateSideQuestionReadOnlyAction, IsActionAllowedInReadOnlyMode } from './AgentActionToolPolicyHelper';
 import {
     POLICY_APPROVAL_REQUIRED_RESULT_CODE,
     POLICY_DEFERRED_RESULT_CODE,
@@ -897,9 +898,19 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         ctx: AgentRunContext,
         agent: MJAIAgentEntityExtended,
         extraData: Record<string, unknown> | undefined,
-        withhold: boolean
+        withholdCallerContext: boolean,
+        withholdClientTools?: boolean
     ): { clientToolDetails: string; appContext: string } {
-        return this._scopeAndAudience.CallerContextSections(ctx, agent, extraData, withhold);
+        return this._scopeAndAudience.CallerContextSections(ctx, agent, extraData, withholdCallerContext, withholdClientTools);
+    }
+
+    public override IsActionAllowedInReadOnlyMode(_ctx: AgentRunContext, actionEntity: MJActionEntityExtended, _params?: ExecuteAgentParams): boolean {
+        return IsActionAllowedInReadOnlyMode(actionEntity);
+    }
+
+    public override CheckSideQuestionReadOnlyAction(ctx: AgentRunContext, params: ExecuteAgentParams, action: AgentAction, actionEntity: MJActionEntityExtended, contextUser?: UserInfo): ActionResult | null {
+        const actionParams = this.ToActionParams(ctx, { Params: action.params ?? {}, Bound: [] }, actionEntity);
+        return EvaluateSideQuestionReadOnlyAction(params, action, actionEntity, actionParams, contextUser ?? params.contextUser, (entity, runParams) => this.IsActionAllowedInReadOnlyMode(ctx, entity, runParams));
     }
 
     public override ClientToolsRefusal(
