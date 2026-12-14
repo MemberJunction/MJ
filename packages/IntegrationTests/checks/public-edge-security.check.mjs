@@ -451,6 +451,9 @@ async function createRealPlatformProvider() {
         const provider = new PostgreSQLDataProvider();
         const configured = await provider.Config(cfg);
         assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
+        if (typeof provider.ConfigureRLSEnforcementRollout === 'function') {
+            provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        }
         return {
             platform,
             provider,
@@ -481,6 +484,9 @@ async function createRealPlatformProvider() {
     const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
     const provider = new SQLServerDataProvider();
     await provider.Config(cfg);
+    if (typeof provider.ConfigureRLSEnforcementRollout === 'function') {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+    }
     return {
         platform: 'sqlserver',
         provider,
@@ -619,7 +625,7 @@ export async function runPublicEdgeSecurityDbCheck(providerOverride = null) {
             assert.ok(createdInviteId);
             assert.ok(mintedEmbed.rawToken);
 
-            const framePolicy = await mlService.GetEmbedFramePolicyForToken(mintedEmbed.rawToken);
+            const framePolicy = await mlService.GetEmbedFramePolicyForToken(mintedEmbed.rawToken, provider);
             assert.ok(framePolicy);
             assert.equal(framePolicy.IsAnonymousEmbed, true);
             assert.equal(framePolicy.CspHeader, 'frame-ancestors https://partner-portal.meridian.example');

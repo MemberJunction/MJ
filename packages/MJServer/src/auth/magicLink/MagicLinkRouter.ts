@@ -10,7 +10,7 @@
 
 import { Router, json, urlencoded, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { LogError, LogStatus, LogStatusEx, type AuthProviderConfig } from '@memberjunction/core';
+import { LogError, LogStatusEx, type AuthProviderConfig } from '@memberjunction/core';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { configInfo, type MagicLinkConfig } from '../../config.js';
 import { MagicLinkKeyManager } from './MagicLinkKeys.js';
