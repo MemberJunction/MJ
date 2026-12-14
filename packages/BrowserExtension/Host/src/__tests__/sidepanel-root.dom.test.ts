@@ -3881,9 +3881,9 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
         const configSpy = vi.spyOn(ConversationEngine.Instance, 'Config').mockImplementation(
             () =>
-                new Promise<boolean>((resolve) => {
+                new Promise<void>((resolve) => {
                     configCalls += 1;
-                    releaseConfig = () => resolve(true);
+                    releaseConfig = () => resolve();
                 })
         );
 

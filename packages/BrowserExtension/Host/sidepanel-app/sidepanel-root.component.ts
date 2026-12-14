@@ -4807,8 +4807,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       Seq: convSeq,
     };
     try {
-      const ok = await ConversationEngine.Instance.Config(true);
-      if (!ok || isStale()) {
+      await ConversationEngine.Instance.Config(true);
+      if (isStale()) {
         return;
       }
       const found = ConversationEngine.Instance.Conversations.find((c) =>
