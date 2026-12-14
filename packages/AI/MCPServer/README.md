@@ -236,6 +236,19 @@ Patterns support:
 
 To avoid rebuilding entity/agent/action/prompt tool definitions and Zod parameter schemas on every SSE or StreamableHTTP session initialization, the MCP server compiles and caches `ToolConfig` entries in memory on first access (`GetOrBuildCompiledToolConfigs`). Each session registers lightweight handler wrappers against the pre-compiled schemas while routing execution to the active request's authenticated `SessionContext`. Use `ClearCompiledToolCache()` when tool configuration or metadata changes at runtime and needs to be recompiled.
 
+## Access on an Open Session
+
+A session ID routes a request to its session. It is not a credential. Every request is authenticated, including each one on a session that is already open, on both `/mcp` and the legacy `/mcp/messages`:
+
+- **Credentials on every request.** A request without valid credentials gets the same `401` or `403` it would get when opening a session. A client whose access token expired refreshes it and carries on with the same session.
+- **One user per session.** A request authenticated as a different user is told the session does not exist (`404`).
+- **The user's current record.** After a request is admitted, the session's tools run as that user's current `UserInfo` (its current roles) and within the scopes of the credential on that request.
+- **Unknown sessions.** A request for an `Mcp-Session-Id` the server does not have (after a restart or redeploy, or once the session ended) gets HTTP **404**. The Streamable HTTP transport defines 404 as the signal to start a new session, so the client sends a new `initialize` request with the credentials it already holds.
+
+Users are deactivated and roles reassigned in MJAPI, which is a separate process, so before authenticating the MCP server compares its cached users and roles with the database (one small query, and the cache is reloaded only when something changed) whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
+
+This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.
+
 ## CLI Options
 
 | Option | Alias | Description |
