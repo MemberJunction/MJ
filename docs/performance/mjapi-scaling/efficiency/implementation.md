@@ -729,3 +729,31 @@ For 120 responses the transfer clock stopped at the HTTP response end. Parse tim
 4. Keep the earlier compression-capture prototype out of this change. It reduced warm field transfer from 145 to 119 ms with Brotli and 183 to 120 ms with gzip, while retaining extra bytes and leaving the original representation intact. The smaller payload won on both codecs. The smaller field response fits the existing 8 MiB precompression input limit. The full catalog still exceeds it, so its improvement came without compressed replay. No new compression setting is required.
 
 A follow-up in `45c2fb3a57` pins item codes and filter values before the cache wrapper reads storage. A controlled edit while the read was pending previously changed the requested filter from A to B. The new test edits it again during the server call, then verifies the original result is present under A only. All 4,791 Core tests passed.
+
+## Saving a metadata snapshot in Chrome · 5ca139807d
+
+For ordinary field definitions, spread the own properties into a fresh object and visit nested values on that copy. Preserve special objects, conversion through `toJSON` and the recursive isolation of nested values. Continue to use the legacy path for string-only stores. The ordinary copy with `Object.entries` beat the prior walk and the two alternative loops in the parsed Node screening run (18.8 vs 31.0, 24.1 and 24.6 ms). The decision rests on the full browser write.
+
+| Synthetic catalog | Prepare, ms | Full save, ms | Faster saves | Fresh reload, ms |
+| --- | ---: | ---: | ---: | ---: |
+| 8,864 parsed fields | 26.3 → 18.1 | 46.6 → 37.7 | 21/21 | 19.7 → 19.6 |
+| Same with every fifth entity loaded | 23.2 → 14.0 | 43.8 → 33.9 | 21/21 | 19.8 → 20.9 |
+| All eagerly loaded | 40.7 → 29.7 | 62.8 → 52.2 | 21/21 | 21.3 → 21.5 |
+| 160 parsed fields | 0.5 → 0.4 | 1.3 → 1.2 | 15/21 | 0.6 → 0.7 |
+
+Three offline Chrome launches with real IndexedDB, two priming pairs and seven alternating measured pairs per launch. The large parsed fixture had 81 properties per field and 19,152,711 JSON characters. The full save includes preparation. Compare the snapshot contents and hydrated field IDs on fresh providers. No consistent reload gain. These timings exclude download and Explorer rendering. See `storage55` in the evidence archive.
+
+## Scheduling pending reads · 60b3f643bc
+
+A bounded batch rescanned pending reads after each new slot opened. Most of those keys could never join the active work. Group pending indices by the initial full key, intersect with the active keys, restore slot order and verify eligibility and the current key again before joining. Keep the original scheduler for unsupported providers and transaction states. Revalidate pending work after an await, observe joined failures promptly and propagate the original batch failure. Release all index state when the batch completes.
+
+| Views / distinct | Thread CPU per batch, µs | Faster pairs | Row-filter evaluations |
+| --- | ---: | ---: | ---: |
+| 52 / 52 | 1,683 → 456 | 33/33 | 1,378 → 103 |
+| 52 / 9 | 325 → 215 | 33/33 | 296 → 141 |
+| 52 / 1 | 105 → 106 | 9/33 | 103 → 103 |
+| 128 / 128 | 7,530 → 963 | 33/33 | 8,256 → 255 |
+
+A prefix check still left most of the scan. A flat candidate list tied the grouped approach at 52 views in the pilot, then cost more at 128. The recorded comparison uses three processes with eleven paired blocks each. It exercises the built provider through SQL generation with simulated execution. Each arm executed exactly one SQL call and one permission check per distinct query in these static fixtures. No more than eight at once. The all-identical control has no gain. A caller changing keys while the batch is running can lose a reuse opportunity and cause an extra read. It must never join a now-incompatible result. These are CPU savings before database execution. They do not predict elapsed SQL time.
+
+The `batch57` harness checks both versions for bounded concurrency, duplicates, errors and transaction behavior. The package finished with 2,545 passed, zero failed and one skipped. See the archive README for replay commands.
