@@ -102,6 +102,7 @@ describe('TurnstileVerifier', () => {
 
     it('accepts valid wildcard/exact expectedHostnames and fails closed on upstream network failure', async () => {
         expect(DoesTurnstileHostnameMatch('sub.partner.example.com', ['*.partner.example.com'])).toBe(true);
+        expect(DoesTurnstileHostnameMatch('sub.partner.example.com', ['https://*.partner.example.com'])).toBe(true);
         expect(DoesTurnstileHostnameMatch('partner.example.com', ['*.partner.example.com'])).toBe(false);
 
         const okFetch: TurnstileFetchFn = async () => ({

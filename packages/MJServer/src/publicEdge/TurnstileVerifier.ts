@@ -150,19 +150,18 @@ export function DoesTurnstileHostnameMatch(
         return false;
     }
     for (const rawExpected of expectedHostnames) {
-        const expected = rawExpected?.trim().toLowerCase();
-        if (!expected || expected === '*') {
+        const normalizedExpected = NormalizeHostname(rawExpected);
+        if (!normalizedExpected) {
             continue;
         }
-        if (expected.startsWith('*.')) {
-            const suffix = expected.slice(1); // `.example.com`
+        if (normalizedExpected.startsWith('*.')) {
+            const suffix = normalizedExpected.slice(1); // `.example.com`
             if (suffix.length > 1 && normalizedActual.endsWith(suffix) && normalizedActual.length > suffix.length) {
                 return true;
             }
             continue;
         }
-        const normalizedExpected = NormalizeHostname(expected);
-        if (normalizedExpected && normalizedActual === normalizedExpected) {
+        if (normalizedActual === normalizedExpected) {
             return true;
         }
     }
