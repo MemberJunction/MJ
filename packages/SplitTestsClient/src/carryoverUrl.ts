@@ -3,13 +3,19 @@ import type { ParsedCarryoverTokenParts, SplitTestSubjectRef } from './types';
 /** Default URL query parameter carrying cross-channel split test group tokens. */
 export const SPLIT_TEST_CARRYOVER_QUERY_PARAM = 'mj_stg';
 
+const UUID_RECORD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function canonicalizeRecordIdSegment(recordId: string): string {
+  return UUID_RECORD_ID_PATTERN.test(recordId) ? recordId.toLowerCase() : recordId;
+}
+
 /**
  * Formats a canonical deduplication key matching `SplitTestAssignment.SubjectKey`.
  *
  * Format:
- * - Visitor: `v:<visitorId>`
- * - Principal: `p:<entityId>:<recordId>`
- * - User: `u:<entityId>:<recordId>` (when `EntityID` is supplied) or `u:<recordId>`
+ * - Visitor: `v:<visitorId>` (lowercased)
+ * - Principal: `p:<entityId>:<recordId>` (`entityId` lowercased; UUID-shaped `recordId` lowercased, non-UUID case-preserved)
+ * - User: `u:<entityId>:<recordId>` (when `EntityID` is supplied) or `u:<recordId>` (UUID-shaped `recordId` lowercased, non-UUID case-preserved)
  */
 export function FormatCanonicalSubjectKey(subject: SplitTestSubjectRef): string {
   switch (subject.SubjectKind) {
@@ -26,7 +32,7 @@ export function FormatCanonicalSubjectKey(subject: SplitTestSubjectRef): string 
       if (!entityId || !recordId) {
         throw new Error('Principal subject requires non-empty EntityID and RecordID.');
       }
-      return `p:${entityId.toLowerCase()}:${recordId}`;
+      return `p:${entityId.toLowerCase()}:${canonicalizeRecordIdSegment(recordId)}`;
     }
     case 'User': {
       const recordId = subject.RecordID?.trim();
@@ -34,7 +40,8 @@ export function FormatCanonicalSubjectKey(subject: SplitTestSubjectRef): string 
         throw new Error('User subject requires a non-empty RecordID.');
       }
       const entityId = subject.EntityID?.trim();
-      return entityId ? `u:${entityId.toLowerCase()}:${recordId}` : `u:${recordId}`;
+      const canonicalRecordId = canonicalizeRecordIdSegment(recordId);
+      return entityId ? `u:${entityId.toLowerCase()}:${canonicalRecordId}` : `u:${canonicalRecordId}`;
     }
     default: {
       const exhaustive: never = subject.SubjectKind;

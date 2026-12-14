@@ -61,23 +61,36 @@ describe('@memberjunction/split-tests-client', () => {
   });
 
   describe('Carryover URL and canonical SubjectKey helpers', () => {
-    it('formats canonical subject keys for Visitor, Principal, and User', () => {
+    it('formats canonical subject keys for Visitor, Principal, and User, lowercasing UUID RecordIDs while preserving non-UUID case', () => {
       expect(FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: 'VIS-ABC' })).toBe('v:vis-abc');
       expect(
         FormatCanonicalSubjectKey({
           SubjectKind: 'Principal',
           EntityID: 'ENT-1',
-          RecordID: 'rec-42',
+          RecordID: 'Key-Alpha',
         }),
-      ).toBe('p:ent-1:rec-42');
-      expect(FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'usr-9' })).toBe('u:usr-9');
+      ).toBe('p:ent-1:Key-Alpha');
+      expect(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: '10000000-0000-0000-0000-000000000012',
+          RecordID: 'AABBCCDD-1122-3344-5566-778899AABBCC',
+        }),
+      ).toBe('p:10000000-0000-0000-0000-000000000012:aabbccdd-1122-3344-5566-778899aabbcc');
+      expect(FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'Usr-9' })).toBe('u:Usr-9');
+      expect(
+        FormatCanonicalSubjectKey({
+          SubjectKind: 'User',
+          RecordID: 'DEADBEEF-0000-0000-0000-000000000001',
+        }),
+      ).toBe('u:deadbeef-0000-0000-0000-000000000001');
       expect(
         FormatCanonicalSubjectKey({
           SubjectKind: 'User',
           EntityID: 'ENT-USERS',
-          RecordID: 'usr-9',
+          RecordID: 'DEADBEEF-0000-0000-0000-000000000001',
         }),
-      ).toBe('u:ent-users:usr-9');
+      ).toBe('u:ent-users:deadbeef-0000-0000-0000-000000000001');
     });
 
     it('throws on missing required subject fields', () => {

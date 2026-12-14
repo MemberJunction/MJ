@@ -727,4 +727,55 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect([first.WasExisting, second.WasExisting].sort()).toEqual([false, true]);
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
   });
+
+  it('canonicalises UUID-shaped RecordID case in SubjectKey so upper- and lower-case principal UUIDs remain sticky', async () => {
+    const provider = CreateInMemorySplitTestProvider({ EnforceUniqueAssignments: true });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'UUID Case Stickiness Test',
+        Slug: 'uuid-case-stickiness-test',
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'treatment', Name: 'Treatment', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    const upperRecordId = 'AABBCCDD-1122-3344-5566-778899AABBCC';
+    const lowerRecordId = upperRecordId.toLowerCase();
+
+    const first = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts.toUpperCase(),
+          RecordID: upperRecordId,
+        },
+      },
+      opts,
+    );
+    expect(first.WasExisting).toBe(false);
+    expect(first.SubjectKey).toBe(`p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${lowerRecordId}`);
+
+    const second = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts.toLowerCase(),
+          RecordID: lowerRecordId,
+        },
+      },
+      opts,
+    );
+    expect(second.WasExisting).toBe(true);
+    expect(second.AssignmentID).toBe(first.AssignmentID);
+    expect(second.VariantID).toBe(first.VariantID);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+  });
 });
