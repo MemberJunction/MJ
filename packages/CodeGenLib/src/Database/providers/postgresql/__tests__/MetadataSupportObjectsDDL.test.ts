@@ -171,3 +171,29 @@ describe('R__RefreshMetadata.pg-only.sql calls the new routine', () => {
         expect(repeatable).toContain('"spDeleteUnneededEntityFields"');
     });
 });
+
+/**
+ * R__RefreshMetadata.pg-only.sql carries a generated copy of this DDL, so a migrate-only install
+ * gets the same routines a CodeGen'd one does (#6570). scripts/sync-pg-metadata-support-objects.mjs
+ * writes it and its `--check` runs in the PostgreSQL migrations workflow, which is not a required
+ * check; this test is. It runs whenever CodeGenLib is affected — the PR shape that drifts the copy,
+ * an edit to metadataSupportObjects.ts — and the full suite on every push to next is the backstop
+ * for a PR that edits only the R__ file. The markers and the trailing newline match the script.
+ */
+describe('R__RefreshMetadata.pg-only.sql generated section matches BuildMetadataSupportObjectsSQL', () => {
+    const BEGIN_MARKER = '-- >>> BEGIN GENERATED: CodeGen metadata support objects (scripts/sync-pg-metadata-support-objects.mjs) — do not edit by hand';
+    const END_MARKER = '-- <<< END GENERATED: CodeGen metadata support objects';
+    const repeatable = readFileSync(
+        join(__dirname, '../../../../../../../migrations-pg/v5/R__RefreshMetadata.pg-only.sql'),
+        'utf8'
+    );
+
+    it('holds exactly the current DDL for __mj; run node scripts/sync-pg-metadata-support-objects.mjs to fix', () => {
+        const start = repeatable.indexOf(BEGIN_MARKER);
+        const end = repeatable.indexOf(END_MARKER);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const section = repeatable.slice(start + BEGIN_MARKER.length + 1, end);
+        expect(section).toBe(`${BuildMetadataSupportObjectsSQL('__mj').trim()}\n`);
+    });
+});

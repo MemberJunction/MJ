@@ -1,0 +1,130 @@
+{
+  "TestId": "D6A19751-4E9E-447D-938D-14D3C461F578",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "144b188a",
+  "RecordedAt": "2026-11-23T00:46:44.994Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are in the AI app. I need to find the MCP section. Let's click on 'More' navigation items in the AI app top bar to see if MCP or Configuration/Servers is listed there.",
+      "UrlBefore": "http://localhost:4200/app/ai",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 601,
+            "YMin": 13,
+            "XMax": 716,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai"
+      }
+    },
+    {
+      "Instruction": "Clicking the 'More' menu revealed 'MCP'. I will click on 'MCP' (Index 9) to go to the MCP section.",
+      "UrlBefore": "http://localhost:4200/app/ai",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "MCP",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 602,
+            "YMin": 133,
+            "XMax": 800,
+            "YMax": 170
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    },
+    {
+      "Instruction": "We are on the MCP Dashboard in the Servers tab. The instruction states: '(1) server-card-expand \u2014 if any server cards are shown, click a server card header... to expand it...; if no servers are config",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Your First Server",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-empty-state[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 545,
+            "YMin": 404,
+            "XMax": 736,
+            "YMax": 448
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    },
+    {
+      "Instruction": "We are now on the 'Add MCP Server' dialog. Currently 'Transport Type' is 'Streamable HTTP', which reveals 'Server URL'. To complete the 'add-server-transport' checkpoint requirement, we need to change",
+      "UrlBefore": "http://localhost:4200/app/ai/MCP",
+      "Action": {
+        "Method": "select",
+        "Text": "Standard I/O",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Streamable HTTP\nServer-Sent Events\nStandard I/O\nWebSocket",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-mcp-resource[1]/mj-mcp-dashboard[1]/div[1]/div[1]/div[2]/div[3]/select[1]",
+          "BoundingBox": {
+            "XMin": 360,
+            "YMin": 336,
+            "XMax": 920,
+            "YMax": 374
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/MCP"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/ai/MCP",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "add-server-transport",
+    "server-card-expand"
+  ]
+}

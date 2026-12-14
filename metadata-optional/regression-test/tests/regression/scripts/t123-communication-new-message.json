@@ -1,0 +1,237 @@
+{
+  "TestId": "06CC28AF-89EC-4692-8773-7D1D9D5922FF",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "19d61146",
+  "RecordedAt": "2026-12-02T08:47:43.977Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications and switch to Communication.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and Communication is visible under RECENT at index 4. Click it to open the Communication app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Communication",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "We are in the Communication app. Click 'New Message' (index 3) in the top navigation bar to open the New Communication section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "New Message",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 319,
+            "YMin": 13,
+            "XMax": 475,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
+      }
+    },
+    {
+      "Instruction": "We are on the New Communication page. I will select 'Gmail' from the Channel dropdown (index 13) to test the channel-cascade checkpoint and see if the Message type dropdown appears/updates.",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "select",
+        "Text": "Gmail",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select a channel…\nGmail\nMicrosoft Graph\nSendGrid\nTwilio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/select[1]",
+          "BoundingBox": {
+            "XMin": 41,
+            "YMin": 218,
+            "XMax": 843,
+            "YMax": 256
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
+      }
+    },
+    {
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "type",
+        "Text": "test@example.com",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "sender@example.com",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 41,
+            "YMin": 289,
+            "XMax": 843,
+            "YMax": 328
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
+      },
+      "CheckpointsSeen": [
+        "channel-cascade"
+      ]
+    },
+    {
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "type",
+        "Text": "Test Subject",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Message subject",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/input[2]",
+          "BoundingBox": {
+            "XMin": 41,
+            "YMin": 361,
+            "XMax": 843,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "type",
+        "Text": "Hello, this is a test.",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Hi {{FirstName}},...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 41,
+            "YMin": 433,
+            "XMax": 843,
+            "YMax": 661
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "From, Subject, and Body are filled, and both 'Preview Audience' and 'Send' remain disabled, confirming the 'send-gating' checkpoint. Next, I will click 'Ad-hoc Filter' (index 19) in the Audience panel",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Ad-hoc Filter",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 1058,
+            "YMin": 201,
+            "XMax": 1174,
+            "YMax": 229
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
+      },
+      "CheckpointsSeen": [
+        "send-gating"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/communication/New%20Message",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "audience-picker"
+  ]
+}

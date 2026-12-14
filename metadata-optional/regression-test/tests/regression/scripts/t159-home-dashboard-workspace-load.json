@@ -10,16 +10,13 @@
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/home/Home",
+      "UrlPattern": "http://localhost:4200/app/home/Home",
       "Description": "final URL of the passing run"
     }
   ]
