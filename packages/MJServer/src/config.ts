@@ -365,6 +365,8 @@ export const ServerExtensionSchema = z.object({
 }).passthrough();
 
 const cacheSettingsSchema = z.object({
+  /** Per-process allowance for repeated columnar result bodies in MiB. Zero disables reuse. */
+  columnarMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -1456,6 +1458,12 @@ const configInfoSchema = z.object({
    *   `StartTaskGraphDispatcher`, `StartWorkQueueHost`, `SessionJanitor`, reconcilers).
    */
   serverRole: z.enum(['all', 'api', 'worker']).optional().default('all'),
+  /** Per-server async HTTP compression. Zero concurrency restores fully synchronous compression. */
+  responseCompression: z.object({
+    asyncMinBytes: z.number().int().positive().optional(),
+    maxConcurrent: z.number().int().nonnegative().optional(),
+    maxPendingBytes: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 export type { ServerRole };
@@ -1675,6 +1683,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
 
   // Cache settings defaults
   cacheSettings: {
+    // One large response's worth of storage, matching the compression cache's per-body allowance.
+    columnarMemoMB: 8,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',

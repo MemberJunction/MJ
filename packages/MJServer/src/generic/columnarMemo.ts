@@ -1,0 +1,105 @@
+import { LocalCacheManager } from '@memberjunction/core';
+
+export interface EncodedRows {
+    readonly Columns: string[];
+    readonly RowsJSON: string;
+}
+
+interface Entry extends EncodedRows {
+    readonly Dates: Date[];
+    readonly Timestamps: number[];
+}
+
+type ResultArray = readonly object[];
+type State = 'seen' | 'bypass' | Entry;
+
+/**
+ * Reuse the tuple body only for the exact result array that survived field protection.
+ * Never look up by query, entity or user. A projection or a cache update creates a new
+ * key. Neither the rows nor the caller's metadata are held by a strong key.
+ */
+export class ColumnarMemo {
+    private entries = new WeakMap<ResultArray, State>();
+    private estimatedBytes = 0;
+
+    constructor(private readonly budgetBytes: number) {}
+
+    public GetOrEncode(rows: ResultArray, encode: () => EncodedRows): EncodedRows {
+        if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) {
+            return encode();
+        }
+
+        const state = this.entries.get(rows);
+        if (typeof state === 'object') {
+            // Object.freeze does not prevent setTime(). Stop reusing a mutated result.
+            if (state.Dates.every((date, i) => Object.is(date.getTime(), state.Timestamps[i]))) {
+                return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
+            }
+            this.entries.set(rows, 'bypass');
+            return encode();
+        }
+
+        const body = encode();
+        if (state === undefined) {
+            // Avoid a second cell walk on one-off reads (including stale client snapshots).
+            this.entries.set(rows, 'seen');
+        } else if (state === 'seen') {
+            this.admit(rows, body);
+        }
+        return body;
+    }
+
+    private admit(rows: ResultArray, body: EncodedRows): void {
+        // Estimate UTF-16 storage, column references and fixed entry/array overhead.
+        // Each Date also needs a reference and a timestamp, with room for array growth.
+        const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
+        const bytesPerDate = 32;
+        const dates = bytes <= this.budgetBytes
+            ? this.collectDates(rows, body.Columns, (this.budgetBytes - bytes) / bytesPerDate)
+            : null;
+        if (!dates) {
+            this.entries.set(rows, 'bypass');
+            return;
+        }
+
+        const size = bytes + dates.length * bytesPerDate;
+        // Charge even collected entries until rotation. This avoids a strong-key LRU
+        // that would pin cached rows after eviction or require GC timing for correctness.
+        if (this.estimatedBytes + size > this.budgetBytes) {
+            this.entries = new WeakMap();
+            this.estimatedBytes = 0;
+        }
+        this.entries.set(rows, {
+            Columns: body.Columns.slice(), RowsJSON: body.RowsJSON,
+            Dates: dates, Timestamps: dates.map(date => date.getTime())
+        });
+        this.estimatedBytes += size;
+    }
+
+    /** Accept only dense frozen records of scalars and plain dates. Never invoke a getter here. */
+    private collectDates(rows: ResultArray, columns: string[], dateBudget: number): Date[] | null {
+        const dates: Date[] = [];
+        for (let i = 0; i < rows.length; i++) {
+            const slot = Object.getOwnPropertyDescriptor(rows, i);
+            if (!slot || !('value' in slot)) return null;
+            const row = rows[i];
+            if (!row || Object.getPrototypeOf(row) !== Object.prototype || !Object.isFrozen(row)) return null;
+
+            for (const column of columns) {
+                const cell = Object.getOwnPropertyDescriptor(row, column);
+                if (!cell || !('value' in cell)) return null;
+                const value = cell.value;
+                if (value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') continue;
+                // SQL drivers can attach precision metadata (e.g. nanosecondsDelta).
+                // Reject overrides of Date behavior, including toJSON and Symbol.toPrimitive.
+                if (!(value instanceof Date) || Object.getPrototypeOf(value) !== Date.prototype ||
+                    !Object.isFrozen(value) || Reflect.ownKeys(value).some(key => key in Date.prototype) ||
+                    dates.length + 1 > dateBudget) {
+                    return null;
+                }
+                dates.push(value);
+            }
+        }
+        return dates;
+    }
+}

@@ -3702,14 +3702,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
-    PredictiveStudioTrainModelServerOperation,
-    PredictiveStudioWithdrawScoringBindingServerOperation,
-    ProfilePredictionTargetAction,
-    IntegrationTestDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioTrainModelServerOperation,
+    PredictiveStudioWithdrawScoringBindingServerOperation,
+    ProfilePredictionTargetAction,
+    IntegrationTestDriver,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
@@ -3906,14 +3906,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
-    ReplyToInboundMessageAction,
-    ResolveAudienceAction,
-    RetryAction,
-    ReverseGeocodeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ReplyToInboundMessageAction,
+    ResolveAudienceAction,
+    RetryAction,
+    ReverseGeocodeAction,
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,

@@ -3107,14 +3107,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
-    MJUserRoleEntityServer,
-    MJUserRoutineEntityServer,
-    MJUserRoutineRecipientEntityServer,
-    MJUserViewEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserRoleEntityServer,
+    MJUserRoutineEntityServer,
+    MJUserRoutineRecipientEntityServer,
+    MJUserViewEntityServer,
     MJUserWorkSurfacePreferenceEntityServer,
     MJVectorIndexEntityServer,
     MJWorkActivityEntityServer,
@@ -3311,14 +3311,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
-    RunCanonDreamingCycleAction,
-    RunCanonHarnessRefinerAction,
-    RunCanonScorecardAction,
-    RunCanonWorkflowHealthAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunCanonDreamingCycleAction,
+    RunCanonHarnessRefinerAction,
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
