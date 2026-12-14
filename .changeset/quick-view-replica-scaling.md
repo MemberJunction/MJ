@@ -109,3 +109,5 @@ Skip unused cache fingerprints and storage metadata on uncached view batches. Pr
 Determine scatter plot dimensionality once per drawing pass and sort projected points by precomputed depth. Keep stable ties, custom point styling and in-place edits.
 
 Look up graph edge endpoints once per drawing pass, with a direct path for single edges and fresh coordinates after layout changes.
+
+Allow repeated date and number conversions on frozen Redis rows even when the cache check encoded the raw rows first. Keep the existing encoding when a converted copy would exceed the shared budget.

@@ -70,6 +70,12 @@ export class ColumnarMemo {
      * Charge collected entries until rotation so no list of strong keys is needed. */
     public Reserve(bytes: number, normalized?: ResultArray, source?: ResultArray): boolean {
         if (bytes > this.budgetBytes) return false;
+        // A raw cache check may already have an encoded reply. Retain its
+        // converted counterpart only in spare space. Otherwise alternating
+        // readers can drop each other's entries on every admission.
+        if (normalized && source && this.estimatedBytes + bytes > this.budgetBytes && this.HasEncodedView(source)) {
+            return false;
+        }
         // A rotation would drop the only reference to the projected or normalized
         // input. Decline its dependent copy instead of repeatedly clearing all views.
         if (source && this.estimatedBytes - this.datasetBytes - this.replyBytes + bytes > this.budgetBytes && this.dependentRows.has(source)) return false;

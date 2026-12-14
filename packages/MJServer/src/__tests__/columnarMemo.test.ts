@@ -90,6 +90,21 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         expect(memo.HasEncodedView(second)).toBe(false);
     });
 
+    it('declines a normalized copy that would displace the already encoded source', async () => {
+        const rotate = vi.fn();
+        const memo = new ColumnarMemo(1024, rotate);
+        const rows = await cacheRows([{ ID: 1 }]);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+        memo.GetOrEncode(rows, encode);
+        memo.GetOrEncode(rows, encode);
+        expect(memo.Reserve(900, [{ ID: 1 }], rows)).toBe(false);
+        expect(rotate).not.toHaveBeenCalled();
+        expect(memo.HasEncodedView(rows)).toBe(true);
+        expect(memo.Reserve(500, [{ ID: 1 }], rows)).toBe(true);
+        memo.GetOrEncode(rows, encode);
+        expect(encode).toHaveBeenCalledTimes(2);
+    });
+
     it('only lends spare bytes to native type checks on admitted views', async () => {
         const memo = new ColumnarMemo(1024);
         const rows = await cacheRows([{ ID: 1 }]);

@@ -319,6 +319,43 @@ describe('Read-only columnar normalization', () => {
         expect(rows[0].Balance).toBe(1234);
     });
 
+    it('can admit a repeated conversion after an earlier raw encoding without trusting string dates', () => {
+        const rows = [{ ID: 'a', OrderDate: timestamp, Balance: '003' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const reserve = vi.fn(() => true);
+        const native = { HasEncodedView: vi.fn(() => true), TryReserveNativeShape: vi.fn(() => true) };
+        ProviderBase.ConfigureColumnarNormalization(reserve, native);
+        const first = read(rows);
+        expect(first[0]).toEqual({ ID: 'a', OrderDate: new Date(timestamp), Balance: 3 });
+        expect(reserve).not.toHaveBeenCalled();
+
+        const next = read(rows);
+        expect(next).not.toBe(first);
+        expect(read(rows)).toBe(next);
+        expect(native.TryReserveNativeShape).not.toHaveBeenCalled();
+        expect(native.HasEncodedView).toHaveBeenCalledTimes(1);
+        expect(reserve).toHaveBeenCalledTimes(1);
+        expect(read(rows, StripServerOnlyRunViewParams(params))).not.toBe(next);
+
+        next[0].OrderDate.setTime(0);
+        const repaired = read(rows);
+        expect(repaired).not.toBe(next);
+        expect(repaired[0].OrderDate.toISOString()).toBe(timestamp);
+        expect(rows[0].OrderDate).toBe(timestamp);
+    });
+
+    it('stops after a failed conversion reservation on a raw hit', () => {
+        const rows = [{ OrderDate: timestamp }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const reserve = vi.fn(() => false);
+        ProviderBase.ConfigureColumnarNormalization(reserve, {
+            HasEncodedView: () => true, TryReserveNativeShape: () => true,
+        });
+        read(rows);
+        expect(read(rows)).not.toBe(read(rows));
+        expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
     it('reuses only the exact immutable batch and rechecks converted dates after setTime', () => {
         const rows = [{ ID: 'a', OrderDate: timestamp, Balance: '003' }];
         LocalCacheManager.FreezeSharedCachePayload({ results: rows });

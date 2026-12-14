@@ -37,7 +37,7 @@ interface NormalizedSnapshot {
  * This weak key releases the entire snapshot on eviction. No other cache owns it.
  */
 export class FrozenViewNormalization {
-    private static snapshots = new WeakMap<Rows, NormalizedSnapshot | 'seen' | 'bypass'>();
+    private static snapshots = new WeakMap<Rows, NormalizedSnapshot | 'not-native' | 'seen' | 'bypass'>();
     private static reserve?: (bytes: number, normalized: readonly object[], source: readonly object[]) => boolean;
 
     private static native?: NativeViewBudget;
@@ -71,7 +71,14 @@ export class FrozenViewNormalization {
         const shape = JSON.stringify([dateKeys, numberKeys]);
         // Entry, two empty arrays and the UTF-16 shape. Never evict an encoding for this.
         const bytes = 256 + 2 * shape.length;
-        if (!this.allNative(source, dateKeys.flat(), numberKeys.flat()) || !budget.TryReserveNativeShape(bytes)) {
+        if (!this.allNative(source, dateKeys.flat(), numberKeys.flat())) {
+            // A cache check can encode raw Redis strings before a direct read
+            // needs dates or numbers. A failed native proof says nothing about
+            // whether repeated conversions can pass their own admission checks.
+            this.snapshots.set(source, 'not-native');
+            return;
+        }
+        if (!budget.TryReserveNativeShape(bytes)) {
             this.snapshots.set(source, 'bypass');
             return;
         }
@@ -100,7 +107,7 @@ export class FrozenViewNormalization {
         if (!this.reserve) return;
         const state = this.snapshots.get(source);
         if (state === 'bypass') return;
-        if (!state) {
+        if (!state || state === 'not-native') {
             // One-time reads never pay for descriptor checks or a second freeze.
             this.snapshots.set(source, 'seen');
             return;
