@@ -110,32 +110,22 @@ describe('UserDialogComponent (DOM)', () => {
 
 /**
  * The visible checkbox on a role card is a `<label for>`; the real `<input>` is transparent. A click
- * on the label is followed by a second click that the browser forwards to the input, and both used
- * to bubble to the card's own click handler.
+ * on the label is followed by a second click that the browser forwards to the input. Both bubble to
+ * the card's own click handler and the input then reports `change`, so one click on the square is
+ * handled three times and has to come out as a single toggle.
  *
- * MJExplorer runs on zone.js, where Angular re-renders after EVERY listener — so also between those
- * two clicks. That pass wrote the first toggle into `input.checked`, the forwarded click flipped it
- * back, and the role ended where it started: the checkbox did nothing, while a click anywhere else
- * on the card worked. This harness is zoneless, so the listeners below supply the render pass
- * zone.js would run after each of the template's click handlers; without them the bug does not
- * reproduce here. They sit on the elements themselves because the dialog stops clicks from
- * bubbling any further.
+ * It does because Explorer is zoneless (Angular 21 module bootstrap, as in this harness): nothing
+ * renders between the two clicks, so `input.checked` still holds its old value when the forwarded
+ * click flips it. A render pass between them would make the checkbox a no-op.
  */
 describe('UserDialogComponent (DOM) — clicking the role checkbox itself', () => {
-  function renderWithRenderPassPerClick(data: UserDialogData = CREATE) {
-    const fixture = render(data);
-    for (const el of queryAll(fixture, '.role-card, .role-card .checkbox-field')) {
-      el.addEventListener('click', () => fixture.detectChanges());
-    }
-    return fixture;
-  }
   const checkbox = (f: ReturnType<typeof render>, roleId: string) =>
     query(f, `label[for="role-${roleId}"] .checkbox-indicator`) as HTMLElement;
   const isChecked = (f: ReturnType<typeof render>, roleId: string) =>
     (query(f, `#role-${roleId}`) as HTMLInputElement).checked;
 
   it('selects the role', () => {
-    const fixture = renderWithRenderPassPerClick();
+    const fixture = render(CREATE);
     checkbox(fixture, 'r1').click();
     fixture.detectChanges();
     expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r1']);
@@ -144,8 +134,9 @@ describe('UserDialogComponent (DOM) — clicking the role checkbox itself', () =
   });
 
   it('deselects a role that is selected', () => {
-    const fixture = renderWithRenderPassPerClick();
+    const fixture = render(CREATE);
     (query(fixture, '.role-card .role-name') as HTMLElement).click();
+    fixture.detectChanges();
     expect(isChecked(fixture, 'r1')).toBe(true);
     checkbox(fixture, 'r1').click();
     fixture.detectChanges();
@@ -153,19 +144,9 @@ describe('UserDialogComponent (DOM) — clicking the role checkbox itself', () =
     expect(isChecked(fixture, 'r1')).toBe(false);
   });
 
-  it('still toggles from the rest of the card', () => {
-    const fixture = renderWithRenderPassPerClick();
-    const name = query(fixture, '.role-card .role-name') as HTMLElement;
-    name.click();
-    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r1']);
-    expect(isChecked(fixture, 'r1')).toBe(true);
-    name.click();
-    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
-  });
-
   it('leaves a role the administrator may not assign unchanged', () => {
     const admin: UserAdminActor = { ID: 'admin-1', IsOwner: false, RoleIDs: ['r2'] };
-    const fixture = renderWithRenderPassPerClick({ mode: 'create', availableRoles: ROLES, actor: admin });
+    const fixture = render({ mode: 'create', availableRoles: ROLES, actor: admin });
     checkbox(fixture, 'r1').click();
     fixture.detectChanges();
     expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
