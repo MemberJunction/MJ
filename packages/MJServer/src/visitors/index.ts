@@ -94,7 +94,6 @@ export {
     DEFAULT_BEACON_MAX_BODY_BYTES,
     DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
     DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS,
-    DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS,
     InMemorySlidingWindowRateLimiter,
     GetPublicEdgeGuardContext,
     CreatePublicEdgeGuardMiddleware,
@@ -106,7 +105,7 @@ export {
     type PublicEdgeRateLimitDecision,
     type PublicEdgeRateLimiter,
     type PublicEdgeEndpointResolver,
-    type PublicEdgeGuardOptions,
+    type EngagementBeaconGuardOptions,
     type EngagementBeaconRouterOptions,
 } from './EngagementBeaconRouter.js';
 

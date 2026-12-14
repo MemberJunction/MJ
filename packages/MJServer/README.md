@@ -1684,7 +1684,7 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 
 ### Public Engagement Beacon Router (`EngagementBeaconRouter`)
 
-`EngagementBeaconRouter` (`src/visitors/EngagementBeaconRouter.ts`) and `MountEngagementBeaconRoute` (`src/visitors/MountEngagementBeaconRoute.ts`) mount the public beacon router strictly via `ApiRoute('/engagement')` (honoring `MJAPI_BASE_PATH`) and guard every route with fail-closed `PublicEdgeGuard` policy backed by `MJ: Public Endpoints` (publishable `X-MJ-Public-Key` verification, `Status = 'Active'`, fail-closed `AllowAnyOrigin` / `AllowedOrigins` CORS enforcement, `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting, and honeypot checks):
+`EngagementBeaconRouter` (`src/visitors/EngagementBeaconRouter.ts`) and `MountEngagementBeaconRoute` (`src/visitors/MountEngagementBeaconRoute.ts`) mount the public beacon router strictly via `ApiRoute('/engagement')` (honoring `MJAPI_BASE_PATH`) and guard every route through `PublicEdgeGuard` (`src/publicEdge/PublicEdgeGuard.ts`) backed by `MJ: Public Endpoints` (`PublicEndpointResolver` key lookup, `Status = 'Active'`, fail-closed `AllowAnyOrigin` / `AllowedOrigins` CORS enforcement, `Content-Security-Policy: frame-ancestors` + `X-Frame-Options: DENY`, max body bytes, `IPublicRateLimiter` sliding-window rate limiting, bot blocking, and honeypot trap checks):
 
 | Route (under `ApiRoute('/engagement')`) | Purpose |
 |---|---|

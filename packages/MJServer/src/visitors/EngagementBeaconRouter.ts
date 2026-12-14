@@ -33,8 +33,27 @@ import type {
     MJPublicEndpointEntity,
     MJPublicEndpointEntity_IPublicEndpointConfiguration,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
-import { NormalizeOrigin, ReadRequestOrigin } from '../requestOrigin.js';
+import {
+    EscapeSQLString,
+    type PublicRateLimitDecision,
+    type PublicRateLimitPolicy,
+} from '@memberjunction/global';
+import {
+    DEFAULT_HONEYPOT_FIELD_NAME,
+    DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS,
+    InMemoryPublicRateLimiter,
+    IsHoneypotTrapPopulated,
+    PublicClientIdentityResolver,
+    PublicEdgeGuard,
+    PublicEndpointResolver,
+    ReadRequestHeader,
+    type IPublicRateLimiter,
+    type PublicEdgeGuardResult,
+    type PublicEdgeGuardedRequest,
+    type PublicEndpointRowProjection,
+    type PublicHttpRequestLike,
+} from '../publicEdge/index.js';
+import { ReadRequestOrigin } from '../requestOrigin.js';
 import {
     BuildVisitorSetCookieHeader,
     CoreVisitorService,
@@ -54,7 +73,6 @@ import {
     type EngagementEventType,
     type IngestEngagementEventInput,
 } from './EngagementEventService.js';
-import { BotEventClassifier } from './BotEventClassifier.js';
 
 /** Mount path relative to `MJAPI_BASE_PATH` composed through {@link ApiRoute}. */
 export const ENGAGEMENT_BEACON_MOUNT_PATH = '/engagement';
@@ -71,9 +89,6 @@ export const DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS = 60_000;
 /** Default 120 requests per minute per (publicKey, clientIp) when endpoint config omits RateLimit.MaxRequests. */
 export const DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS = 120;
 
-/** 30s endpoint-policy cache TTL so Active/Paused/AllowedOrigins changes propagate promptly without per-request DB hits. */
-export const DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS = 30_000;
-
 /** Minimal projection of an `MJ: Public Endpoints` row needed by PublicEdgeGuard. */
 export interface PublicEdgePolicyRecord {
     ID: string;
@@ -86,9 +101,10 @@ export interface PublicEdgePolicyRecord {
     Configuration: MJPublicEndpointEntity_IPublicEndpointConfiguration | null;
 }
 
-/** Evaluated edge context attached to `res.locals.publicEdgeContext` after PublicEdgeGuard succeeds. */
+/** Evaluated edge context attached to the request/response after {@link PublicEdgeGuard} succeeds. */
 export interface PublicEdgeGuardContext {
     Endpoint: PublicEdgePolicyRecord;
+    EdgeResult: PublicEdgeGuardResult;
     Origin: string | undefined;
     ClientIP: string;
     CountryCode: string | null;
@@ -110,24 +126,30 @@ export interface PublicEdgeRateLimiter {
 /** Resolver loading a `PublicEdgePolicyRecord` by publishable key (`pk_live_*`). */
 export type PublicEdgeEndpointResolver = (publicKey: string) => Promise<PublicEdgePolicyRecord | null>;
 
-/** Options for {@link CreatePublicEdgeGuardMiddleware}. */
-export interface PublicEdgeGuardOptions {
+/** Options for {@link CreatePublicEdgeGuardMiddleware} delegating to canonical {@link PublicEdgeGuard}. */
+export interface EngagementBeaconGuardOptions {
+    /** Optional pre-configured canonical {@link PublicEdgeGuard} instance. */
+    Guard?: PublicEdgeGuard;
     /** Resolves an `MJ: Public Endpoints` policy by publishable key. */
     ResolveEndpoint?: PublicEdgeEndpointResolver;
     /** Provider factory used by the default `MJ: Public Endpoints` resolver. */
     ResolveProvider?: () => IMetadataProvider | null | undefined;
     /** Context user factory used by the default `MJ: Public Endpoints` resolver. */
     ResolveContextUser?: () => Promise<UserInfo | null | undefined> | UserInfo | null | undefined;
-    /** Optional custom rate limiter (defaults to an in-memory sliding-window limiter). */
-    RateLimiter?: PublicEdgeRateLimiter;
-    /** Whether to trust `X-Forwarded-For` when determining client IP (default true). */
+    /** Optional custom rate limiter (`IPublicRateLimiter` or {@link PublicEdgeRateLimiter}; defaults to {@link InMemoryPublicRateLimiter}). */
+    RateLimiter?: IPublicRateLimiter | PublicEdgeRateLimiter;
+    /** Optional pre-configured {@link PublicClientIdentityResolver} for proxy IP/geo extraction. */
+    IdentityResolver?: PublicClientIdentityResolver;
+    /** Whether to trust reverse-proxy forwarding and geo headers (`X-Forwarded-For`, `CF-IPCountry`) when determining client IP and country (default true). */
     TrustProxyHeaders?: boolean;
     /** Endpoint cache TTL in milliseconds (default {@link DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS}). */
     CacheTtlMs?: number;
+    /** Optional HMAC secret forwarded to {@link PublicEdgeGuard} for signed honeypot tokens. */
+    HoneypotSecret?: string;
 }
 
 /** Options for {@link CreateEngagementBeaconRouter} and {@link MountEngagementBeaconRoute}. */
-export interface EngagementBeaconRouterOptions extends PublicEdgeGuardOptions {
+export interface EngagementBeaconRouterOptions extends EngagementBeaconGuardOptions {
     /** Optional pre-built PublicEdgeGuard middleware (for host or external PublicEdgeGuard composition). */
     PublicEdgeGuard?: RequestHandler;
     /** Optional override of `EngagementEventService` instance (defaults to `EngagementEventService.Instance`). */
@@ -269,107 +291,6 @@ export class InMemorySlidingWindowRateLimiter implements PublicEdgeRateLimiter {
     }
 }
 
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-    const trimmed = raw?.trim();
-    if (!trimmed) {
-        return [];
-    }
-    try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (Array.isArray(parsed)) {
-            return parsed.filter((v): v is string => typeof v === 'string').map((s) => s.trim()).filter(Boolean);
-        }
-    } catch {
-        return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
-    }
-    return [];
-}
-
-function parseAllowedOriginsList(raw: string | null | undefined): string[] {
-    return parseJsonStringArray(raw).map((entry) => NormalizeOrigin(entry)).filter(Boolean);
-}
-
-function buildFrameAncestorsHeader(allowedFrameDomains: string | null | undefined): string {
-    const domains = parseJsonStringArray(allowedFrameDomains).filter(
-        (d) => !/[\r\n;]/.test(d),
-    );
-    if (domains.length === 0) {
-        return "frame-ancestors 'none'";
-    }
-    return `frame-ancestors ${domains.join(' ')}`;
-}
-
-function extractClientIP(req: Request, trustProxy: boolean): string {
-    if (trustProxy) {
-        const forwarded = req.headers['x-forwarded-for'];
-        const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-        if (typeof raw === 'string' && raw.trim()) {
-            const first = raw.split(',')[0]?.trim();
-            if (first) {
-                return first;
-            }
-        }
-    }
-    return req.ip || req.socket?.remoteAddress || 'unknown';
-}
-
-function extractCountryCode(req: Request): string | null {
-    const candidates = [
-        req.headers['cf-ipcountry'],
-        req.headers['x-vercel-ip-country'],
-        req.headers['x-mj-country'],
-    ];
-    for (const raw of candidates) {
-        const val = Array.isArray(raw) ? raw[0] : raw;
-        if (typeof val === 'string') {
-            const code = val.trim().toUpperCase();
-            if (/^[A-Z]{2}(-[A-Z0-9]{1,3})?$/.test(code) && code !== 'XX' && code !== 'T1') {
-                return code;
-            }
-        }
-    }
-    return null;
-}
-
-function readPublicKeyFromRequest(req: Request): string | null {
-    const headerVal = req.headers[PUBLIC_ENDPOINT_KEY_HEADER];
-    const fromHeader = Array.isArray(headerVal) ? headerVal[0] : headerVal;
-    if (typeof fromHeader === 'string' && fromHeader.trim()) {
-        return fromHeader.trim();
-    }
-    const queryVal = req.query?.publicKey;
-    if (typeof queryVal === 'string' && queryVal.trim()) {
-        return queryVal.trim();
-    }
-    if (req.body && typeof req.body === 'object') {
-        const bodyRecord = req.body as Record<string, unknown>;
-        const fromBody = bodyRecord.publicKey ?? bodyRecord.PublicKey;
-        if (typeof fromBody === 'string' && fromBody.trim()) {
-            return fromBody.trim();
-        }
-    }
-    return null;
-}
-
-function parseEndpointConfiguration(
-    entity: MJPublicEndpointEntity,
-): MJPublicEndpointEntity_IPublicEndpointConfiguration | null {
-    if (entity.ConfigurationObject) {
-        return entity.ConfigurationObject;
-    }
-    if (!entity.Configuration) {
-        return null;
-    }
-    try {
-        const parsed: unknown = JSON.parse(entity.Configuration);
-        return typeof parsed === 'object' && parsed !== null
-            ? (parsed as MJPublicEndpointEntity_IPublicEndpointConfiguration)
-            : null;
-    } catch {
-        return null;
-    }
-}
-
 function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunViewProvider {
     return (
         typeof provider === 'object' &&
@@ -379,183 +300,233 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
     );
 }
 
-function createDefaultEndpointResolver(options: PublicEdgeGuardOptions): PublicEdgeEndpointResolver {
-    const ttlMs = options.CacheTtlMs ?? DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS;
-    const cache = new Map<string, { Record: PublicEdgePolicyRecord | null; ExpiresAtMs: number }>();
-    let nextSweepAtMs = 0;
+function isCanonicalRateLimiter(
+    limiter: IPublicRateLimiter | PublicEdgeRateLimiter,
+): limiter is IPublicRateLimiter {
+    return 'CheckAndConsume' in limiter && typeof limiter.CheckAndConsume === 'function';
+}
 
-    return async (publicKey: string): Promise<PublicEdgePolicyRecord | null> => {
-        const now = Date.now();
-        if (now >= nextSweepAtMs) {
-            for (const [key, entry] of cache.entries()) {
-                if (entry.ExpiresAtMs <= now) {
-                    cache.delete(key);
-                }
-            }
-            nextSweepAtMs = now + ttlMs;
-        }
-        const cached = cache.get(publicKey);
-        if (cached && cached.ExpiresAtMs > now) {
-            return cached.Record;
-        }
-        const provider = options.ResolveProvider?.();
-        const contextUser = await options.ResolveContextUser?.();
-        if (!provider || !contextUser) {
-            return null;
-        }
-        const rv =
-            typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)
-                ? RunView.FromMetadataProvider(provider)
-                : new RunView();
-        const result = await rv.RunView<MJPublicEndpointEntity>(
-            {
-                EntityName: 'MJ: Public Endpoints',
-                ExtraFilter: `PublicKey = '${EscapeSQLString(publicKey)}'`,
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'entity_object',
-            },
-            contextUser,
-        );
-        const entity = result.Success && result.Results && result.Results.length > 0 ? result.Results[0] : null;
-        const record: PublicEdgePolicyRecord | null = entity
-            ? {
-                ID: entity.ID,
-                PublicKey: entity.PublicKey,
-                Status: entity.Status,
-                AllowAnyOrigin: Boolean(entity.AllowAnyOrigin),
-                AllowedOrigins: entity.AllowedOrigins,
-                AllowedFrameDomains: entity.AllowedFrameDomains,
-                RequireTurnstile: Boolean(entity.RequireTurnstile),
-                Configuration: parseEndpointConfiguration(entity),
-            }
-            : null;
-        cache.set(publicKey, { Record: record, ExpiresAtMs: now + ttlMs });
-        return record;
+function adaptRateLimiter(
+    limiter: IPublicRateLimiter | PublicEdgeRateLimiter | undefined,
+): IPublicRateLimiter {
+    if (!limiter) {
+        return new InMemoryPublicRateLimiter();
+    }
+    if (isCanonicalRateLimiter(limiter)) {
+        return limiter;
+    }
+    return {
+        async CheckAndConsume(
+            key: string,
+            policy: PublicRateLimitPolicy,
+            nowMs: number = Date.now(),
+        ): Promise<PublicRateLimitDecision> {
+            const decision = await limiter.Consume(key, policy.MaxRequests, policy.WindowMs);
+            return {
+                Allowed: decision.Allowed,
+                Limit: policy.MaxRequests,
+                Remaining: decision.Remaining,
+                ResetAtEpochMs: nowMs + policy.WindowMs,
+                RetryAfterSeconds: decision.RetryAfterSeconds,
+                Backend: 'memory',
+                Key: key,
+            };
+        },
     };
 }
 
-function applyCorsAndCspHeaders(
-    res: Response,
-    endpoint: PublicEdgePolicyRecord,
-    origin: string | undefined,
-): void {
-    res.setHeader('Content-Security-Policy', buildFrameAncestorsHeader(endpoint.AllowedFrameDomains));
-    res.setHeader('Vary', 'Origin');
-    if (origin) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-    } else if (endpoint.AllowAnyOrigin) {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-    }
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-MJ-Public-Key');
+function toRowProjectionFromPolicy(record: PublicEdgePolicyRecord): PublicEndpointRowProjection {
+    return {
+        ID: record.ID,
+        PublicKey: record.PublicKey,
+        Slug: null,
+        ResourceType: 'Page',
+        ResourceTypeDetails: null,
+        ResourceEntityID: '',
+        ResourceRecordID: '',
+        Status: record.Status,
+        AllowAnyOrigin: record.AllowAnyOrigin,
+        AllowedOrigins: record.AllowedOrigins,
+        AllowedFrameDomains: record.AllowedFrameDomains,
+        RequireTurnstile: record.RequireTurnstile,
+        Configuration: record.Configuration ? JSON.stringify(record.Configuration) : null,
+    };
 }
 
-function isHoneypotTriggered(req: Request, endpoint: PublicEdgePolicyRecord): boolean {
-    const honeypot = endpoint.Configuration?.Honeypot;
-    if (!honeypot?.Enabled || !req.body || typeof req.body !== 'object') {
+function toPolicyRecordFromGuardResult(result: PublicEdgeGuardResult): PublicEdgePolicyRecord {
+    const endpoint = result.Endpoint;
+    return {
+        ID: endpoint?.ID ?? '',
+        PublicKey: endpoint?.PublicKey ?? '',
+        Status: endpoint?.Status ?? 'Active',
+        AllowAnyOrigin: Boolean(endpoint?.AllowAnyOrigin),
+        AllowedOrigins: endpoint && endpoint.AllowedOrigins.length > 0 ? JSON.stringify(endpoint.AllowedOrigins) : null,
+        AllowedFrameDomains:
+            endpoint && endpoint.AllowedFrameDomains.length > 0
+                ? JSON.stringify(endpoint.AllowedFrameDomains)
+                : null,
+        RequireTurnstile: Boolean(endpoint?.RequireTurnstile),
+        Configuration: endpoint?.Configuration ?? null,
+    };
+}
+
+function createBeaconEndpointResolver(options: EngagementBeaconGuardOptions): PublicEndpointResolver {
+    const cacheTtlMs = options.CacheTtlMs ?? DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS;
+    if (options.ResolveEndpoint) {
+        const resolveCustom = options.ResolveEndpoint;
+        return new PublicEndpointResolver({
+            CacheTtlMs: cacheTtlMs,
+            LoadByPublicKey: async (publicKey: string): Promise<PublicEndpointRowProjection | null> => {
+                const record = await resolveCustom(publicKey);
+                return record ? toRowProjectionFromPolicy(record) : null;
+            },
+        });
+    }
+    if (options.ResolveProvider || options.ResolveContextUser) {
+        return new PublicEndpointResolver({
+            CacheTtlMs: cacheTtlMs,
+            LoadByPublicKey: async (publicKey: string): Promise<PublicEndpointRowProjection | null> => {
+                const provider = options.ResolveProvider?.();
+                const contextUser = await options.ResolveContextUser?.();
+                if (!provider || !contextUser) {
+                    return null;
+                }
+                const rv =
+                    typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)
+                        ? RunView.FromMetadataProvider(provider)
+                        : new RunView();
+                const result = await rv.RunView<MJPublicEndpointEntity>(
+                    {
+                        EntityName: 'MJ: Public Endpoints',
+                        ExtraFilter: `PublicKey = '${EscapeSQLString(publicKey)}'`,
+                        MaxRows: 1,
+                        SkipTotalRowCount: true,
+                        ResultType: 'entity_object',
+                    },
+                    contextUser,
+                );
+                const entity = result.Success && result.Results && result.Results.length > 0 ? result.Results[0] : null;
+                if (!entity) {
+                    return null;
+                }
+                return {
+                    ID: entity.ID,
+                    PublicKey: entity.PublicKey,
+                    Slug: entity.Slug,
+                    ResourceType: entity.ResourceType,
+                    ResourceTypeDetails: entity.ResourceTypeDetails,
+                    ResourceEntityID: entity.ResourceEntityID,
+                    ResourceRecordID: entity.ResourceRecordID,
+                    Status: entity.Status,
+                    AllowAnyOrigin: Boolean(entity.AllowAnyOrigin),
+                    AllowedOrigins: entity.AllowedOrigins,
+                    AllowedFrameDomains: entity.AllowedFrameDomains,
+                    RequireTurnstile: Boolean(entity.RequireTurnstile),
+                    Configuration: entity.Configuration,
+                };
+            },
+        });
+    }
+    return new PublicEndpointResolver({ CacheTtlMs: cacheTtlMs });
+}
+
+function readFallbackCountryCode(req: Request): string | null {
+    const raw = ReadRequestHeader(req as PublicHttpRequestLike, 'x-mj-country');
+    if (!raw) {
+        return null;
+    }
+    const code = raw.trim().toUpperCase();
+    return /^[A-Z]{2}(-[A-Z0-9]{1,3})?$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
+}
+
+function isBeaconHoneypotTripped(req: Request, result: PublicEdgeGuardResult): boolean {
+    const honeypot = result.Endpoint?.Configuration.Honeypot;
+    if (!honeypot?.Enabled || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         return false;
     }
-    const fieldName = honeypot.FieldName?.trim() || '_mj_hp';
-    const value = (req.body as Record<string, unknown>)[fieldName];
-    return typeof value === 'string' && value.trim().length > 0;
+    const fieldName = honeypot.FieldName?.trim() || DEFAULT_HONEYPOT_FIELD_NAME;
+    return IsHoneypotTrapPopulated((req.body as Record<string, unknown>)[fieldName]);
+}
+
+function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): PublicEdgeGuard {
+    if (options.Guard) {
+        return options.Guard;
+    }
+    const trustProxy = options.TrustProxyHeaders ?? true;
+    return new PublicEdgeGuard({
+        EndpointResolver: createBeaconEndpointResolver(options),
+        RateLimiter: adaptRateLimiter(options.RateLimiter),
+        IdentityResolver:
+            options.IdentityResolver ??
+            new PublicClientIdentityResolver({
+                TrustedProxyCount: trustProxy ? 1 : 0,
+                TrustCloudflareHeaders: trustProxy,
+            }),
+        HoneypotSecret: options.HoneypotSecret,
+        DefaultRateLimitPolicy: {
+            WindowMs: DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
+            MaxRequests: DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS,
+        },
+    });
 }
 
 /**
- * Creates a fail-closed PublicEdgeGuard Express middleware enforcing `MJ: Public Endpoints`
- * policy: publishable key verification, `Status === 'Active'`, fail-closed Origin/CORS allowlist,
+ * Creates a fail-closed {@link PublicEdgeGuard} Express middleware backed by `MJ: Public Endpoints`:
+ * publishable key verification, `Status === 'Active'`, fail-closed Origin/CORS allowlist,
  * `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting,
- * honeypot defense, and `Sec-GPC` / country extraction.
+ * bot blocking, honeypot trap defense, and trusted `Sec-GPC` / country extraction.
  */
-export function CreatePublicEdgeGuardMiddleware(options: PublicEdgeGuardOptions = {}): RequestHandler {
-    const resolveEndpoint = options.ResolveEndpoint ?? createDefaultEndpointResolver(options);
-    const rateLimiter = options.RateLimiter ?? new InMemorySlidingWindowRateLimiter();
+export function CreatePublicEdgeGuardMiddleware(options: EngagementBeaconGuardOptions = {}): RequestHandler {
+    const guard = buildBeaconPublicEdgeGuard(options);
     const trustProxy = options.TrustProxyHeaders ?? true;
 
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
         try {
-            const publicKey = readPublicKeyFromRequest(req);
-            if (!publicKey) {
-                res.status(403).json({ success: false, errorCode: 'missing_public_key', error: 'A valid public endpoint key is required.' });
-                return;
+            const result = await guard.EvaluateRequest(req as PublicHttpRequestLike, {
+                AllowedMethods: ['POST', 'OPTIONS'],
+                SkipWriteBotChecks: true,
+                Provider: options.ResolveProvider?.() ?? undefined,
+            });
+
+            for (const [headerName, headerVal] of Object.entries(result.Headers)) {
+                res.setHeader(headerName, headerVal);
+            }
+            const allowOrigin = result.Headers['Access-Control-Allow-Origin'];
+            if (result.Allowed && result.Endpoint && !result.Endpoint.AllowAnyOrigin && allowOrigin && allowOrigin !== '*') {
+                res.setHeader('Access-Control-Allow-Credentials', 'true');
             }
 
-            const endpoint = await resolveEndpoint(publicKey);
-            if (!endpoint) {
-                res.status(403).json({ success: false, errorCode: 'invalid_public_key', error: 'Unknown public endpoint key.' });
-                return;
-            }
-            if (endpoint.Status !== 'Active') {
-                res.status(403).json({ success: false, errorCode: 'endpoint_inactive', error: 'Public endpoint is not active.' });
-                return;
-            }
-
-            const origin = ReadRequestOrigin(req.headers.origin);
-            if (!endpoint.AllowAnyOrigin) {
-                const allowedOrigins = parseAllowedOriginsList(endpoint.AllowedOrigins);
-                if (!origin || allowedOrigins.length === 0 || !allowedOrigins.includes(origin)) {
-                    res.status(403).json({ success: false, errorCode: 'origin_not_allowed', error: 'Origin is not permitted for this public endpoint.' });
-                    return;
-                }
-            }
-
-            applyCorsAndCspHeaders(res, endpoint, origin);
-
-            if (req.method.toUpperCase() === 'OPTIONS') {
+            if (result.PreflightHandled) {
                 res.status(204).end();
                 return;
             }
-
-            const maxBodyBytes = endpoint.Configuration?.MaxBodyBytes ?? DEFAULT_BEACON_MAX_BODY_BYTES;
-            const contentLengthHeader = req.headers['content-length'];
-            const contentLength = typeof contentLengthHeader === 'string' ? Number.parseInt(contentLengthHeader, 10) : 0;
-            const estimatedBodyBytes =
-                Number.isFinite(contentLength) && contentLength > 0
-                    ? contentLength
-                    : req.body !== undefined
-                        ? Buffer.byteLength(typeof req.body === 'string' ? req.body : JSON.stringify(req.body), 'utf8')
-                        : 0;
-            if (estimatedBodyBytes > maxBodyBytes) {
-                res.status(413).json({ success: false, errorCode: 'payload_too_large', error: `Payload exceeds maximum size of ${maxBodyBytes} bytes.` });
-                return;
-            }
-
-            const clientIP = extractClientIP(req, trustProxy);
-            const ratePolicy = endpoint.Configuration?.RateLimit;
-            const windowMs = ratePolicy?.WindowMs ?? DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS;
-            const maxRequests = ratePolicy?.MaxRequests ?? DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS;
-            const limitDecision = await rateLimiter.Consume(`${endpoint.PublicKey}:${clientIP}`, maxRequests, windowMs);
-            if (!limitDecision.Allowed) {
-                res.setHeader('Retry-After', String(limitDecision.RetryAfterSeconds));
-                res.status(429).json({ success: false, errorCode: 'rate_limited', error: 'Too many requests.' });
-                return;
-            }
-
-            if (isHoneypotTriggered(req, endpoint)) {
-                res.status(403).json({ success: false, errorCode: 'honeypot_rejected', error: 'Request rejected by edge protection.' });
-                return;
-            }
-
-            if (endpoint.Configuration?.BlockKnownBots === true) {
-                const botResult = BotEventClassifier.Classify({
-                    UserAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+            if (!result.Allowed) {
+                res.status(result.StatusCode).json({
+                    success: false,
+                    errorCode: result.ErrorCode,
+                    error: result.ErrorMessage,
                 });
-                if (botResult.IsMachineEvent) {
-                    res.status(403).json({ success: false, errorCode: 'bot_blocked', error: 'Automated traffic is not permitted on this endpoint.' });
-                    return;
-                }
+                return;
+            }
+            if (isBeaconHoneypotTripped(req, result)) {
+                res.status(403).json({
+                    success: false,
+                    errorCode: 'honeypot_failed',
+                    error: 'Request rejected by edge protection.',
+                });
+                return;
             }
 
-            const gpcHeader = req.headers['sec-gpc'];
-            const gpcValue = Array.isArray(gpcHeader) ? gpcHeader[0] : gpcHeader;
+            const gpcValue = ReadRequestHeader(req as PublicHttpRequestLike, 'sec-gpc');
             const edgeContext: PublicEdgeGuardContext = {
-                Endpoint: endpoint,
-                Origin: origin,
-                ClientIP: clientIP,
-                CountryCode: extractCountryCode(req),
-                GlobalPrivacyControl: gpcValue?.trim() === '1',
+                Endpoint: toPolicyRecordFromGuardResult(result),
+                EdgeResult: result,
+                Origin: ReadRequestOrigin(req.headers.origin),
+                ClientIP: result.ClientIdentity?.ClientIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown',
+                CountryCode: result.ClientIdentity?.CountryCode ?? (trustProxy ? readFallbackCountryCode(req) : null),
+                GlobalPrivacyControl: gpcValue === '1',
             };
+            (req as PublicEdgeGuardedRequest).publicEdgeContext = result;
             edgeContextByResponse.set(res, edgeContext);
             next();
         } catch (err) {
@@ -953,7 +924,7 @@ export class EngagementBeaconRouter {
     }
 
     /** Creates the fail-closed PublicEdgeGuard middleware backed by `MJ: Public Endpoints`. */
-    public static CreatePublicEdgeGuard(options: PublicEdgeGuardOptions = {}): RequestHandler {
+    public static CreatePublicEdgeGuard(options: EngagementBeaconGuardOptions = {}): RequestHandler {
         return CreatePublicEdgeGuardMiddleware(options);
     }
 
