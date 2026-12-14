@@ -1983,6 +1983,69 @@ function invalidateWorkerHandoffState() {
   lastCommittedHandoff = null;
 }
 
+function applyRecoveredHandoffInit(items) {
+  if (items && typeof items === 'object') {
+    const storedGen = Number(items.mj_ext_handoff_generation) || 0;
+    const sessionGen =
+      items.mj_ext_handoff_session && typeof items.mj_ext_handoff_session.HandoffGeneration === 'number'
+        ? items.mj_ext_handoff_session.HandoffGeneration
+        : 0;
+    const recoveredGen = Math.max(storedGen, sessionGen);
+    if (recoveredGen > durableGenerationBase) {
+      durableGenerationBase = recoveredGen;
+    }
+    if (
+      handoffSignOutArrivalSeq === 0 &&
+      items.mj_ext_handoff_session &&
+      typeof items.mj_ext_handoff_session === 'object'
+    ) {
+      lastCommittedHandoff = items.mj_ext_handoff_session;
+    }
+  }
+  workerInitResolved = true;
+}
+
+function readLocalStorageKeysSyncOrAsync(keys, onResult) {
+  if (!extApi || !extApi.storage || !extApi.storage.local || typeof extApi.storage.local.get !== 'function') {
+    onResult(null);
+    return null;
+  }
+  const getFn = extApi.storage.local.get;
+  if (getFn.length >= 2) {
+    let syncDone = false;
+    let asyncResolve = null;
+    const promise = new Promise((resolve) => {
+      asyncResolve = resolve;
+    });
+    try {
+      getFn.call(extApi.storage.local, keys, (items) => {
+        syncDone = true;
+        onResult(items || null);
+        if (asyncResolve) asyncResolve(items || null);
+      });
+    } catch {
+      syncDone = true;
+      onResult(null);
+      if (asyncResolve) asyncResolve(null);
+    }
+    return syncDone ? null : promise;
+  }
+  try {
+    return Promise.resolve(getFn.call(extApi.storage.local, keys))
+      .then((items) => {
+        onResult(items || null);
+        return items || null;
+      })
+      .catch(() => {
+        onResult(null);
+        return null;
+      });
+  } catch {
+    onResult(null);
+    return null;
+  }
+}
+
 async function readLocalStorageKeys(keys) {
   if (!extApi || !extApi.storage || !extApi.storage.local || typeof extApi.storage.local.get !== 'function') {
     return null;
@@ -2004,36 +2067,16 @@ function ensureWorkerHandoffInitialized() {
   if (workerInitResolved) {
     return null;
   }
-  if (!extApi || !extApi.storage || !extApi.storage.local || typeof extApi.storage.local.get !== 'function') {
-    workerInitResolved = true;
-    return null;
-  }
   if (!workerInitPromise) {
-    workerInitPromise = (async () => {
-      const items = await readLocalStorageKeys(['mj_ext_handoff_generation', 'mj_ext_handoff_session']);
-      if (items && typeof items === 'object') {
-        const storedGen = Number(items.mj_ext_handoff_generation) || 0;
-        const sessionGen =
-          items.mj_ext_handoff_session && typeof items.mj_ext_handoff_session.HandoffGeneration === 'number'
-            ? items.mj_ext_handoff_session.HandoffGeneration
-            : 0;
-        const recoveredGen = Math.max(storedGen, sessionGen);
-        if (recoveredGen > durableGenerationBase) {
-          durableGenerationBase = recoveredGen;
-        }
-        if (
-          handoffSignOutArrivalSeq === 0 &&
-          items.mj_ext_handoff_session &&
-          typeof items.mj_ext_handoff_session === 'object'
-        ) {
-          lastCommittedHandoff = items.mj_ext_handoff_session;
-        }
-      }
-      workerInitResolved = true;
-    })();
+    workerInitPromise = readLocalStorageKeysSyncOrAsync(
+      ['mj_ext_handoff_generation', 'mj_ext_handoff_session'],
+      applyRecoveredHandoffInit
+    );
   }
   return workerInitPromise;
 }
+
+ensureWorkerHandoffInitialized();
 
 if (
   extApi &&
