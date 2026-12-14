@@ -64,7 +64,7 @@
     "marked": "^17.0.1",
     "mathjs": "12.2.1",
     "metro-runtime": "^0.83.0",
-    "moment": "2.29.4",
+    "moment": "2.31.0",
     "prismjs": "^1.30.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
