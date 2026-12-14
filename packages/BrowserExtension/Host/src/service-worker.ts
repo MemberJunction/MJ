@@ -140,6 +140,7 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
     private brandSlug = '';
     private version = '';
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+    private externalHandoffSeq = 0;
 
     protected constructor() {
         super();
@@ -205,6 +206,7 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         if (config?.RunPrivacyMode) {
             this.runPrivacyMode = config.RunPrivacyMode;
         }
+        this.externalHandoffSeq += 1;
 
         const coordinator = ExtensionSessionHandoffCoordinator.Instance;
         coordinator.Configure({
@@ -265,26 +267,60 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
             RunPrivacyMode: resolvedPrivacyMode,
         };
 
+        const handoffSeq = ++this.externalHandoffSeq;
+        const coordinatorGeneration = coordinator.ReserveHandoffGeneration();
+        const isSuperseded = (): boolean =>
+            handoffSeq !== this.externalHandoffSeq ||
+            !coordinator.IsHandoffGenerationCurrent(coordinatorGeneration);
+
         if (
             message.Type === 'MJ_EXT_START_SHARED_DAEMON' ||
             normalizedPayload.Topology === 'topology-a-shared-daemon'
         ) {
             await WebExtensionBrowserBridge.EnsureAudioDaemonHost();
+            if (isSuperseded()) {
+                return {
+                    Accepted: false,
+                    ActiveTopology: normalizedPayload.Topology,
+                    ZeroBlipGuaranteed: false,
+                    ExtensionVersion: this.version,
+                    BrandSlug: this.brandSlug,
+                    RunPrivacyMode: resolvedPrivacyMode,
+                    ErrorMessage: 'Session handoff superseded by a newer request.',
+                };
+            }
             ExtensionOffscreenAudioDaemon.Instance.StartOrAttachSession({
                 SessionID: normalizedPayload.SessionID,
                 ConversationID: normalizedPayload.ConversationID,
                 AgentID: normalizedPayload.AgentID,
             });
-            coordinator.StartTopologyASharedDaemon({
-                SessionID: normalizedPayload.SessionID,
-                ConversationID: normalizedPayload.ConversationID,
-                AgentID: normalizedPayload.AgentID,
-                HostOrigin: normalizedPayload.HostOrigin,
-                RunPrivacyMode: resolvedPrivacyMode,
-            });
+            coordinator.StartTopologyASharedDaemon(
+                {
+                    SessionID: normalizedPayload.SessionID,
+                    ConversationID: normalizedPayload.ConversationID,
+                    AgentID: normalizedPayload.AgentID,
+                    HostOrigin: normalizedPayload.HostOrigin,
+                    RunPrivacyMode: resolvedPrivacyMode,
+                },
+                { ExpectedGeneration: coordinatorGeneration }
+            );
         }
 
-        return coordinator.HandleExternalHandoffRequest(normalizedPayload);
+        if (isSuperseded()) {
+            return {
+                Accepted: false,
+                ActiveTopology: normalizedPayload.Topology,
+                ZeroBlipGuaranteed: false,
+                ExtensionVersion: this.version,
+                BrandSlug: this.brandSlug,
+                RunPrivacyMode: resolvedPrivacyMode,
+                ErrorMessage: 'Session handoff superseded by a newer request.',
+            };
+        }
+
+        return coordinator.HandleExternalHandoffRequest(normalizedPayload, {
+            ExpectedGeneration: coordinatorGeneration,
+        });
     }
 
     private configureSidePanelBehavior(): void {

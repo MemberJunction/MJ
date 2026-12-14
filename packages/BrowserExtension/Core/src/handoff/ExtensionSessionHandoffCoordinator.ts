@@ -154,19 +154,44 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
     }
 
     /**
+     * Reserves a monotonic handoff generation token prior to asynchronous initialization work
+     * (such as `EnsureAudioDaemonHost`) so superseded requests cannot overwrite newer handoffs.
+     */
+    public ReserveHandoffGeneration(): number {
+        this.handoffGeneration += 1;
+        return this.handoffGeneration;
+    }
+
+    /**
+     * Returns true when `generation` is still the latest reserved or active handoff generation.
+     */
+    public IsHandoffGenerationCurrent(generation: number): boolean {
+        return generation === this.handoffGeneration;
+    }
+
+    /**
      * Starts or registers a Topology A shared session daemon inside the Extension's Offscreen/SidePanel host.
      * When the user navigates away from MJ Central/Explorer to an external site, the WebRTC/WebSocket
      * audio connection stays 100% live with 0ms interruption.
      */
-    public StartTopologyASharedDaemon(params: {
-        SessionID: string;
-        ConversationID: string;
-        AgentID: string;
-        HostOrigin?: string;
-        VoiceTransportLive?: boolean;
-        RunPrivacyMode?: ExtensionRunPrivacyMode;
-    }): ExtensionDaemonSessionState {
-        this.handoffGeneration += 1;
+    public StartTopologyASharedDaemon(
+        params: {
+            SessionID: string;
+            ConversationID: string;
+            AgentID: string;
+            HostOrigin?: string;
+            VoiceTransportLive?: boolean;
+            RunPrivacyMode?: ExtensionRunPrivacyMode;
+        },
+        options?: { ExpectedGeneration?: number }
+    ): ExtensionDaemonSessionState {
+        if (options?.ExpectedGeneration !== undefined) {
+            if (options.ExpectedGeneration !== this.handoffGeneration) {
+                return this.CurrentState;
+            }
+        } else {
+            this.handoffGeneration += 1;
+        }
         const privacyMode: ExtensionRunPrivacyMode = params.RunPrivacyMode ?? this.defaultRunPrivacyMode;
         const next: ExtensionDaemonSessionState = {
             Topology: 'topology-a-shared-daemon',
@@ -188,9 +213,9 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
      * Handles an incoming `externally_connectable` handoff or ping request from MJ Central or MJ Explorer.
      */
     public async HandleExternalHandoffRequest(
-        payload: ExtensionSessionHandoffPayload
+        payload: ExtensionSessionHandoffPayload,
+        options?: { ExpectedGeneration?: number }
     ): Promise<ExtensionSessionHandoffAck> {
-        const generation = ++this.handoffGeneration;
         const runtimeConfig = readRuntimeBrandConfig();
         const effectiveBrandSlug = this.brandSlug || runtimeConfig.BrandSlug || '';
         const effectiveVersion = this.extensionVersion || runtimeConfig.Version || '';
@@ -199,6 +224,24 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
             ...payload,
             RunPrivacyMode: privacyMode,
         };
+
+        let generation: number;
+        if (options?.ExpectedGeneration !== undefined) {
+            if (options.ExpectedGeneration !== this.handoffGeneration) {
+                return {
+                    Accepted: false,
+                    ActiveTopology: normalizedPayload.Topology,
+                    ZeroBlipGuaranteed: false,
+                    ExtensionVersion: effectiveVersion,
+                    BrandSlug: effectiveBrandSlug,
+                    RunPrivacyMode: privacyMode,
+                    ErrorMessage: 'Session handoff superseded by a newer request.',
+                };
+            }
+            generation = options.ExpectedGeneration;
+        } else {
+            generation = ++this.handoffGeneration;
+        }
 
         if (this.sidePanelOpener) {
             await this.sidePanelOpener.OpenSidePanel();
