@@ -431,4 +431,76 @@ describe('SplitTestEngine.CreateAndPartition', () => {
       'Region=na|Tier=enterprise',
     ]);
   });
+
+  it('invokes the Predictive Studio scorer before opening any transaction and chunks large assignment writes across bounded transactions', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+
+    let activeTransactions = 0;
+    let totalTransactionsStarted = 0;
+    const origBegin = provider.BeginEntityTransaction.bind(provider);
+    provider.BeginEntityTransaction = async () => {
+      activeTransactions += 1;
+      totalTransactionsStarted += 1;
+      const scope = await origBegin();
+      return {
+        IsNested: scope.IsNested,
+        async Commit() {
+          await scope.Commit();
+          activeTransactions -= 1;
+        },
+        async Rollback() {
+          await scope.Rollback();
+          activeTransactions -= 1;
+        },
+      };
+    };
+
+    const scorerTxDepths: number[] = [];
+    const audienceIds = Array.from(
+      { length: 240 },
+      (_, i) => `21000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`,
+    );
+    for (const id of audienceIds) {
+      provider.InsertRow('Contacts', { ID: id, Name: `Bulk Contact ${id}`, Region: 'NA', Tier: 'Growth' });
+    }
+
+    const result = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Chunked Pre-Scored Partition Test',
+        Slug: 'chunked-pre-scored-partition',
+        TargetKind: 'Email',
+        AudienceSource: {
+          Kind: 'adhoc',
+          EntityName: 'Contacts',
+          RecordIDs: audienceIds,
+        },
+        PartitionStrategy: 'Stratified',
+        StratifyByFields: ['Region'],
+        Configuration: { PredictiveModelID: 'ml-model-tx-boundary' },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 50 },
+        ],
+      },
+      {
+        ContextUser: contextUser,
+        Provider: provider,
+        PredictiveScorer: {
+          async ScoreVariant(input) {
+            scorerTxDepths.push(activeTransactions);
+            return { PredictedScore: input.VariantKey === 'challenger' ? 0.65 : 0.45 };
+          },
+        },
+      },
+    );
+
+    // Predictive scorer MUST have executed completely outside any database transaction
+    expect(scorerTxDepths).toEqual([0, 0]);
+    expect(activeTransactions).toBe(0);
+    // 1 metadata+lists transaction + 3 assignment write chunks (100 + 100 + 40) = 4 transactions
+    expect(totalTransactionsStarted).toBe(4);
+    expect(result.TotalAudienceCount).toBe(240);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(240);
+  });
 });

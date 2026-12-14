@@ -95,6 +95,7 @@ const DEFAULT_HOLDOUT_VARIANT_KEY = 'holdout';
 const DEFAULT_HOLDOUT_VARIANT_NAME = 'Holdout';
 const LIST_NAME_MAX_LENGTH = 100; // SQL nvarchar(100) column width on MJ: Lists.Name
 const STRATA_BATCH_SIZE = 200; // Batch size for IN(...) predicates when loading stratification fields
+const ASSIGNMENT_WRITE_CHUNK_SIZE = 100; // Tuning: bounded per-transaction chunk size for pre-partitioned assignment writes so large audiences do not hold one long-lived transaction
 const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface CommsActivityProjection {
@@ -185,13 +186,25 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const now = options.Now ?? new Date();
 
-    return RunInEntityTransaction(this.asTransactionalProvider(md), async () => {
-      const splitTest = await this.createSplitTestRecord(md, input, options, now);
-      const variants = await this.createVariantRecords(md, splitTest, input, options);
+    // 1. Pre-allocate unsaved entities, invoke external Predictive Studio scorer, and resolve/stratify
+    // read-only audience data BEFORE opening any database transaction so locks are never held across external I/O.
+    const splitTest = await this.prepareSplitTestEntity(md, input, options, now);
+    const preparedVariants = await this.prepareVariantEntitiesAndScores(md, splitTest, input, options);
+    const preparedPartition = input.AudienceSource
+      ? await this.prepareAudiencePartition(md, splitTest, preparedVariants, input, options)
+      : null;
+
+    // 2. Persist core test metadata (SplitTest, Variants, Goals) and materialize MJ: Lists atomically.
+    const txProvider = this.asTransactionalProvider(md);
+    const metadataOutcome = await RunInEntityTransaction(txProvider, async () => {
+      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+      for (const variant of preparedVariants) {
+        await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
+      }
       const goals = await this.createGoalRecords(md, splitTest.ID, input, options);
 
       const variantIdsByKey: Record<string, string> = {};
-      for (const v of variants) {
+      for (const v of preparedVariants) {
         variantIdsByKey[v.VariantKey] = v.ID;
       }
       const goalIdsByName: Record<string, string> = {};
@@ -201,45 +214,59 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
       const variantListIds: Record<string, string> = {};
       let holdoutListId: string | null = null;
-      let totalAudienceCount = 0;
       const partitionCounts: Record<string, number> = {};
-      let holdoutCount = 0;
-      let unassignedCount = 0;
-      let strataBreakdown: Record<string, Record<string, number>> = {};
+      const pendingAssignments: Array<{ Variant: MJSplitTestVariantEntity; RecordID: string }> = [];
 
-      if (input.AudienceSource) {
-        const partitionOutcome = await this.executeAudiencePartitioning(
-          md,
+      if (preparedPartition) {
+        const materialized = await this.materializePartitionListsInTransaction(
           splitTest,
-          variants,
+          preparedVariants,
+          preparedPartition,
           input,
           options,
-          now,
         );
-        Object.assign(variantListIds, partitionOutcome.VariantListIDs);
-        holdoutListId = partitionOutcome.HoldoutListID;
-        totalAudienceCount = partitionOutcome.TotalAudienceCount;
-        Object.assign(partitionCounts, partitionOutcome.PartitionCounts);
-        holdoutCount = partitionOutcome.HoldoutCount;
-        unassignedCount = partitionOutcome.UnassignedCount;
-        strataBreakdown = partitionOutcome.StrataBreakdown;
+        Object.assign(variantListIds, materialized.VariantListIDs);
+        holdoutListId = materialized.HoldoutListID;
+        Object.assign(partitionCounts, materialized.PartitionCounts);
+        pendingAssignments.push(...materialized.PendingAssignments);
       }
 
       return {
-        SplitTestID: splitTest.ID,
-        Slug: splitTest.Slug,
-        Status: splitTest.Status,
-        VariantListIDs: variantListIds,
-        HoldoutListID: holdoutListId,
         VariantIDsByKey: variantIdsByKey,
         GoalIDsByName: goalIdsByName,
-        TotalAudienceCount: totalAudienceCount,
+        VariantListIDs: variantListIds,
+        HoldoutListID: holdoutListId,
         PartitionCounts: partitionCounts,
-        HoldoutCount: holdoutCount,
-        UnassignedCount: unassignedCount,
-        StrataBreakdown: strataBreakdown,
+        PendingAssignments: pendingAssignments,
       };
     });
+
+    // 3. Persist pre-partitioned sticky assignments in bounded per-chunk transactions.
+    if (preparedPartition && metadataOutcome.PendingAssignments.length > 0) {
+      await this.persistPartitionAssignmentsInChunks(
+        md,
+        splitTest,
+        preparedPartition.EntityInfo.ID,
+        metadataOutcome.PendingAssignments,
+        now,
+        options,
+      );
+    }
+
+    return {
+      SplitTestID: splitTest.ID,
+      Slug: splitTest.Slug,
+      Status: splitTest.Status,
+      VariantListIDs: metadataOutcome.VariantListIDs,
+      HoldoutListID: metadataOutcome.HoldoutListID,
+      VariantIDsByKey: metadataOutcome.VariantIDsByKey,
+      GoalIDsByName: metadataOutcome.GoalIDsByName,
+      TotalAudienceCount: preparedPartition?.TotalAudienceCount ?? 0,
+      PartitionCounts: metadataOutcome.PartitionCounts,
+      HoldoutCount: preparedPartition?.Partition.HoldoutRecordIDs.length ?? 0,
+      UnassignedCount: preparedPartition?.Partition.UnassignedRecordIDs.length ?? 0,
+      StrataBreakdown: preparedPartition?.Partition.StrataBreakdown ?? {},
+    };
   }
 
   /**
@@ -1116,7 +1143,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
   }
 
-  private async createSplitTestRecord(
+  private async prepareSplitTestEntity(
     md: IMetadataProvider,
     input: CreateAndPartitionInput,
     options: SplitTestExecutionOptions,
@@ -1148,11 +1175,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (splitTest.Status === 'Running') {
       splitTest.StartedAt = now;
     }
-    await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
     return splitTest;
   }
 
-  private async createVariantRecords(
+  private async prepareVariantEntitiesAndScores(
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
     input: CreateAndPartitionInput,
@@ -1177,7 +1203,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         ]
       : input.Variants;
 
-    const created: MJSplitTestVariantEntity[] = [];
+    const prepared: MJSplitTestVariantEntity[] = [];
     for (const vInput of variantInputs) {
       const variant = await md.GetEntityObject<MJSplitTestVariantEntity>(
         'MJ: Split Test Variants',
@@ -1214,11 +1240,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         }
       }
 
-      await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
-      created.push(variant);
+      prepared.push(variant);
     }
 
-    return created;
+    return prepared;
   }
 
   private async createGoalRecords(
@@ -1244,21 +1269,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return goals;
   }
 
-  private async executeAudiencePartitioning(
+  private async prepareAudiencePartition(
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
     input: CreateAndPartitionInput,
     options: SplitTestExecutionOptions,
-    now: Date,
   ): Promise<{
-    VariantListIDs: Record<string, string>;
-    HoldoutListID: string | null;
+    EntityInfo: EntityInfo;
     TotalAudienceCount: number;
-    PartitionCounts: Record<string, number>;
-    HoldoutCount: number;
-    UnassignedCount: number;
-    StrataBreakdown: Record<string, Record<string, number>>;
+    Partition: ReturnType<typeof PartitionAudienceRecords>;
   }> {
     const audienceSource = input.AudienceSource!;
     const resolved = await this.resolveAudienceRecords(audienceSource, options);
@@ -1292,18 +1312,46 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       HashSalt: hashSalt,
     });
 
+    return {
+      EntityInfo: entityInfo,
+      TotalAudienceCount: stratifiableRecords.length,
+      Partition: partition,
+    };
+  }
+
+  private async materializePartitionListsInTransaction(
+    splitTest: MJSplitTestEntity,
+    variants: readonly MJSplitTestVariantEntity[],
+    prepared: {
+      EntityInfo: EntityInfo;
+      TotalAudienceCount: number;
+      Partition: ReturnType<typeof PartitionAudienceRecords>;
+    },
+    input: CreateAndPartitionInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<{
+    VariantListIDs: Record<string, string>;
+    HoldoutListID: string | null;
+    PartitionCounts: Record<string, number>;
+    PendingAssignments: Array<{ Variant: MJSplitTestVariantEntity; RecordID: string }>;
+  }> {
     const listOps = new ListOperations(options.ContextUser, options.Provider);
     const variantListIds: Record<string, string> = {};
     const partitionCounts: Record<string, number> = {};
+    const pendingAssignments: Array<{ Variant: MJSplitTestVariantEntity; RecordID: string }> = [];
     let holdoutListId: string | null = null;
 
     for (const variant of variants) {
       if (variant.IsHoldout) {
-        if (partition.HoldoutRecordIDs.length > 0 || splitTest.HoldoutPct > 0 || (splitTest.HoldoutCount ?? 0) > 0) {
+        if (
+          prepared.Partition.HoldoutRecordIDs.length > 0 ||
+          splitTest.HoldoutPct > 0 ||
+          (splitTest.HoldoutCount ?? 0) > 0
+        ) {
           holdoutListId = await this.materializePartitionList(
             listOps,
-            entityInfo.Name,
-            partition.HoldoutRecordIDs,
+            prepared.EntityInfo.Name,
+            prepared.Partition.HoldoutRecordIDs,
             `${splitTest.Name} — Holdout`,
             `Holdout list for split test '${splitTest.Slug}'`,
             input.ListCategoryID,
@@ -1312,24 +1360,18 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
           splitTest.HoldoutListID = holdoutListId;
           await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
-          await this.persistPartitionAssignments(
-            md,
-            splitTest,
-            variant,
-            entityInfo.ID,
-            partition.HoldoutRecordIDs,
-            now,
-            options,
-          );
+          for (const recordId of prepared.Partition.HoldoutRecordIDs) {
+            pendingAssignments.push({ Variant: variant, RecordID: recordId });
+          }
         }
         continue;
       }
 
-      const memberIds = partition.VariantRecordIDs[variant.VariantKey] ?? [];
+      const memberIds = prepared.Partition.VariantRecordIDs[variant.VariantKey] ?? [];
       partitionCounts[variant.VariantKey] = memberIds.length;
       const listId = await this.materializePartitionList(
         listOps,
-        entityInfo.Name,
+        prepared.EntityInfo.Name,
         memberIds,
         `${splitTest.Name} — ${variant.Name}`,
         `Variant '${variant.VariantKey}' list for split test '${splitTest.Slug}'`,
@@ -1338,26 +1380,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       variantListIds[variant.VariantKey] = listId;
       variant.TargetListID = listId;
       await this.saveEntityOrThrow(variant, 'MJ: Split Test Variants');
-
-      await this.persistPartitionAssignments(
-        md,
-        splitTest,
-        variant,
-        entityInfo.ID,
-        memberIds,
-        now,
-        options,
-      );
+      for (const recordId of memberIds) {
+        pendingAssignments.push({ Variant: variant, RecordID: recordId });
+      }
     }
 
     return {
       VariantListIDs: variantListIds,
       HoldoutListID: holdoutListId,
-      TotalAudienceCount: stratifiableRecords.length,
       PartitionCounts: partitionCounts,
-      HoldoutCount: partition.HoldoutRecordIDs.length,
-      UnassignedCount: partition.UnassignedRecordIDs.length,
-      StrataBreakdown: partition.StrataBreakdown,
+      PendingAssignments: pendingAssignments,
     };
   }
 
@@ -1490,39 +1522,44 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return applyRes.CreatedListId;
   }
 
-  private async persistPartitionAssignments(
+  private async persistPartitionAssignmentsInChunks(
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
-    variant: MJSplitTestVariantEntity,
     entityId: string,
-    recordIds: readonly string[],
+    items: ReadonlyArray<{ Variant: MJSplitTestVariantEntity; RecordID: string }>,
     now: Date,
     options: SplitTestExecutionOptions,
   ): Promise<void> {
-    for (const recordId of recordIds) {
-      const subjectKey = FormatCanonicalSubjectKey({
-        SubjectKind: 'Principal',
-        EntityID: entityId,
-        RecordID: recordId,
+    const txProvider = this.asTransactionalProvider(md);
+    for (let offset = 0; offset < items.length; offset += ASSIGNMENT_WRITE_CHUNK_SIZE) {
+      const chunk = items.slice(offset, offset + ASSIGNMENT_WRITE_CHUNK_SIZE);
+      await RunInEntityTransaction(txProvider, async () => {
+        for (const item of chunk) {
+          const subjectKey = FormatCanonicalSubjectKey({
+            SubjectKind: 'Principal',
+            EntityID: entityId,
+            RecordID: item.RecordID,
+          });
+          const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
+            'MJ: Split Test Assignments',
+            options.ContextUser,
+          );
+          assignment.NewRecord();
+          assignment.SplitTestID = splitTest.ID;
+          assignment.SplitTestVariantID = item.Variant.ID;
+          assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
+          assignment.SubjectKind = 'Principal';
+          assignment.EntityID = entityId;
+          assignment.RecordID = item.RecordID;
+          assignment.VisitorID = null;
+          assignment.SubjectKey = subjectKey;
+          assignment.AssignmentSource = 'Audience Partition';
+          assignment.PromotedFromVisitorID = null;
+          assignment.AssignedAt = now;
+          assignment.ExposureCount = 0;
+          await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
+        }
       });
-      const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
-        'MJ: Split Test Assignments',
-        options.ContextUser,
-      );
-      assignment.NewRecord();
-      assignment.SplitTestID = splitTest.ID;
-      assignment.SplitTestVariantID = variant.ID;
-      assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
-      assignment.SubjectKind = 'Principal';
-      assignment.EntityID = entityId;
-      assignment.RecordID = recordId;
-      assignment.VisitorID = null;
-      assignment.SubjectKey = subjectKey;
-      assignment.AssignmentSource = 'Audience Partition';
-      assignment.PromotedFromVisitorID = null;
-      assignment.AssignedAt = now;
-      assignment.ExposureCount = 0;
-      await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
     }
   }
 
