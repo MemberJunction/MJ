@@ -126,6 +126,31 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     expect(entityDel).toBeGreaterThan(Math.max(pgmNullHier, ragDelTarget, ragDelSource, rhcDel, eapDelTarget, eapDelSource));
     expect(statements.some((s) => s.includes(`SET ${col('SourceEntityID')} = NULL`))).toBe(false);
   });
+
+  it('EntityIndexField.EntityFieldID nullable FK DELETEs rows before EntityField delete instead of SET NULL (#7575)', () => {
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityField', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityIndex', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'EntityField', parentRefCol: 'ID', childTable: 'EntityIndexField', childCol: 'EntityFieldID', childNullable: true },
+      { parentTable: 'EntityIndex', parentRefCol: 'ID', childTable: 'EntityIndexField', childCol: 'EntityIndexID', childNullable: false },
+    ];
+    const { statements } = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    // Must NEVER SET NULL on EntityIndexField.EntityFieldID (violates CK_EntityIndexField_ColumnOrExpression on column indexes).
+    expect(statements.some((s) => s.includes(`UPDATE ${q('EntityIndexField')}`) && s.includes(`SET ${col('EntityFieldID')} = NULL`))).toBe(false);
+
+    const eifByFieldDel = at(statements, `DELETE FROM ${q('EntityIndexField')} WHERE ${col('EntityFieldID')}`);
+    const efDel = at(statements, `DELETE FROM ${q('EntityField')} WHERE ${col('EntityID')}`);
+    const eifByIndexDel = at(statements, `DELETE FROM ${q('EntityIndexField')} WHERE ${col('EntityIndexID')}`);
+    const eiDel = at(statements, `DELETE FROM ${q('EntityIndex')} WHERE ${col('EntityID')}`);
+    const entityDel = at(statements, `DELETE FROM ${q('Entity')} WHERE`);
+
+    expect(eifByFieldDel).toBeGreaterThan(-1);
+    expect(eifByFieldDel).toBeLessThan(efDel);
+    expect(eifByIndexDel).toBeGreaterThan(-1);
+    expect(eifByIndexDel).toBeLessThan(eiDel);
+    expect(entityDel).toBeGreaterThan(Math.max(efDel, eiDel));
+  });
 });
 
 describe('buildRootDoomedPredicate — dialect-quoted, case-insensitive', () => {

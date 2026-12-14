@@ -55,21 +55,25 @@ export interface TeardownPlan {
 }
 
 /**
- * Nullable FK columns referencing `Entity.ID` whose rows carry provenance/grants/policies owned
- * by that source entity and must be deleted (never unlinked via `SET NULL`) on teardown so no
- * orphaned grants, memberships, or access policies remain attached to surviving Core/sibling entities.
+ * Nullable FK edges (`parentTable.childTable.childCol`) whose referencing rows must be deleted
+ * rather than unlinked via `SET NULL` on teardown:
+ * - `SourceEntityID` provenance/grant/policy FKs: unlinking would leave orphaned grants or policies.
+ * - `EntityField.EntityIndexField.EntityFieldID`: `EntityIndexField` enforces
+ *   `CK_EntityIndexField_ColumnOrExpression` (`EntityFieldID IS NOT NULL OR Expression IS NOT NULL`),
+ *   so setting `EntityFieldID = NULL` on plain column indexes violates the check constraint.
  */
-const DELETE_ON_NULLABLE_ENTITY_FK: ReadonlySet<string> = new Set([
-  'PrincipalGroupMember.SourceEntityID',
-  'RecordAccessGrant.SourceEntityID',
-  'EntityAccessPolicy.SourceEntityID',
+const DELETE_ON_NULLABLE_FK: ReadonlySet<string> = new Set([
+  'Entity.PrincipalGroupMember.SourceEntityID',
+  'Entity.RecordAccessGrant.SourceEntityID',
+  'Entity.EntityAccessPolicy.SourceEntityID',
+  'EntityField.EntityIndexField.EntityFieldID',
 ]);
 
 function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
   if (!edge.childNullable) {
     return true;
   }
-  return parentTable === 'Entity' && DELETE_ON_NULLABLE_ENTITY_FK.has(`${edge.childTable}.${edge.childCol}`);
+  return DELETE_ON_NULLABLE_FK.has(`${parentTable}.${edge.childTable}.${edge.childCol}`);
 }
 
 /**
