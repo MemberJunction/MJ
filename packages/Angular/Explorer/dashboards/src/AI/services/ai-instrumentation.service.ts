@@ -128,6 +128,21 @@ export interface ChartData {
   tokenEfficiency: { inputTokens: number; outputTokens: number; cost: number | null; model: string }[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
+/**
+ * One analytics read whose last attempt failed. A failed read and an empty one both give no rows, so
+ * without this the dashboard shows a failure as a confident zero. The entry stays until the same read
+ * succeeds.
+ */
+export interface AnalyticsLoadError {
+  /** The read that failed: a saved query name such as 'AIUsageHourly', or a view such as 'live prompt runs'. */
+  Source: string;
+  /** The server's error text, for example the saved-query refusal. */
+  Message: string;
+}
+
+/** Source label for a load that threw before any single read could report its own failure. */
+const DASHBOARD_LOAD_SOURCE = 'AI analytics data';
+
 /** Internal shape for the single data load that all derived streams share */
 interface DashboardRawData {
   hourlyRows: AIUsageHourlyRow[];
@@ -180,6 +195,16 @@ export class AIInstrumentationService {
   // Expose loading state as observable
   readonly IsLoading$ = this._isLoading$.asObservable();
 
+  private readonly loadErrors = new Map<string, string>();
+  private readonly _loadErrors$ = new BehaviorSubject<readonly AnalyticsLoadError[]>([]);
+
+  /**
+   * Every analytics read whose last attempt failed; empty when all succeeded. Pages show this instead
+   * of letting the failed figures read as zero (#7624: a refused saved query made the whole AI
+   * Analytics dashboard read 0 with no visible error).
+   */
+  readonly LoadErrors$ = this._loadErrors$.asObservable();
+
   /** @deprecated Use {@link IsLoading$}. */
   get isLoading$() {
     return this.IsLoading$;
@@ -199,8 +224,10 @@ export class AIInstrumentationService {
   private readonly rawData$ = combineLatest([this._refreshTrigger$, this._dateRange$]).pipe(
     tap(() => this._isLoading$.next(true)),
     switchMap(([, range]) => from(this.loadAllData()).pipe(
+      tap(() => this.recordReadOutcome(DASHBOARD_LOAD_SOURCE, null)),
       catchError((error: unknown) => {
         console.error('AI analytics: dashboard data failed to load; showing an empty period until the next refresh.', error);
+        this.recordReadOutcome(DASHBOARD_LOAD_SOURCE, error instanceof Error ? error.message : String(error));
         return of(this.emptyRawData(range.start, range.end));
       })
     )),
@@ -337,6 +364,7 @@ export class AIInstrumentationService {
       // A failed aggregate read is not an empty period. Say so rather than let every KPI read zero.
       console.error(`AI analytics: AIUsageHourly failed to load; usage figures will be empty. ${queryResult.ErrorMessage}`);
     }
+    this.recordReadOutcome('AIUsageHourly', queryResult.Success ? null : queryResult.ErrorMessage);
     const hourlyRows = (queryResult.Success && Array.isArray(queryResult.Results) ? queryResult.Results : []) as AIUsageHourlyRow[];
 
     const livePromptRuns = this.resultRows<PromptRunRecord>(rvResults[0], 'live prompt runs');
@@ -388,13 +416,36 @@ export class AIInstrumentationService {
   private resultRows<T>(result: RunViewResult<unknown> | undefined, what: string): T[] {
     if (!result) {
       console.error(`AI analytics: no result returned for ${what}`);
+      this.recordReadOutcome(what, 'no result returned');
       return [];
     }
     if (!result.Success) {
       console.error(`AI analytics: ${what} failed to load. ${result.ErrorMessage}`);
+      this.recordReadOutcome(what, result.ErrorMessage);
       return [];
     }
+    this.recordReadOutcome(what, null);
     return (Array.isArray(result.Results) ? result.Results : []) as T[];
+  }
+
+  /**
+   * Records how a read ended: an error message adds or updates its entry in {@link LoadErrors$}, null
+   * clears it. Emits only when the set of failures changes, so a page that re-reads every refresh does
+   * not re-render for nothing.
+   */
+  private recordReadOutcome(source: string, errorMessage: string | null | undefined): void {
+    if (errorMessage === null) {
+      if (!this.loadErrors.delete(source)) {
+        return;
+      }
+    } else {
+      const message = errorMessage?.trim() || 'the server returned no error message';
+      if (this.loadErrors.get(source) === message) {
+        return;
+      }
+      this.loadErrors.set(source, message);
+    }
+    this._loadErrors$.next([...this.loadErrors].map(([Source, Message]) => ({ Source, Message })));
   }
 
   // ─── Execution Details (on-demand, not part of initial load) ──────
@@ -564,8 +615,10 @@ export class AIInstrumentationService {
     });
     if (!res.Success) {
       console.error(`AI analytics: ${queryName} failed to load. ${res.ErrorMessage}`);
+      this.recordReadOutcome(queryName, res.ErrorMessage);
       return [];
     }
+    this.recordReadOutcome(queryName, null);
     return (Array.isArray(res.Results) ? res.Results : []) as T[];
   }
 

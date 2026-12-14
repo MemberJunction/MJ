@@ -21,7 +21,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { AIAnalyticsPreferences, GlobalFilterState } from '../../interfaces/analytics-preferences.interface';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { FilterFieldConfig, MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
-import { AIInstrumentationService } from '../../services/ai-instrumentation.service';
+import { AIInstrumentationService, AnalyticsLoadError } from '../../services/ai-instrumentation.service';
 
 interface NavItem {
     Label?: string;
@@ -107,6 +107,18 @@ interface NavItem {
             </mj-page-header-interior>
             <mj-page-body-interior [Padding]="false">
             <div class="analytics-content">
+                @if (LoadErrors.length > 0) {
+                    <!-- A failed read must not pass for an empty period (#7624). -->
+                    <mj-alert Variant="error" class="analytics-load-error"
+                        Title="Some analytics data could not be loaded"
+                        Message="Figures that depend on it are missing or read as zero until it loads.">
+                        <ul class="analytics-load-error__list">
+                            @for (err of LoadErrors; track err.Source) {
+                                <li><strong>{{ err.Source }}:</strong> {{ err.Message }}</li>
+                            }
+                        </ul>
+                    </mj-alert>
+                }
                 @switch (ActiveSection) {
                     @case ('executive-summary') {
                         <app-analytics-executive-summary
@@ -212,6 +224,12 @@ interface NavItem {
             padding: 24px;
         }
 
+        .analytics-load-error__list {
+            margin: var(--mj-space-2) 0 0;
+            padding-left: var(--mj-space-5);
+            overflow-wrap: anywhere;
+        }
+
         /* ── Section Placeholders ── */
 
         .section-placeholder {
@@ -272,6 +290,9 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
     private settingsLoaded = false;
     private cdr = inject(ChangeDetectorRef);
     private instrumentation = inject(AIInstrumentationService);
+
+    /** Reads whose last attempt failed, shown as one banner above the active section. */
+    public LoadErrors: readonly AnalyticsLoadError[] = [];
 
     @ViewChild('executiveSummary') private executiveSummary?: AnalyticsExecutiveSummaryComponent;
     @ViewChild('promptRuns') private promptRuns?: AnalyticsPromptRunsComponent;
@@ -716,6 +737,10 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
         this.instrumentation.Provider = this.ProviderToUse;
+        this.instrumentation.LoadErrors$.pipe(takeUntil(this.destroy$)).subscribe(errors => {
+            this.LoadErrors = errors;
+            this.cdr.markForCheck();
+        });
         this.setupSettingsDebounce();
         // AIEngineBase is deferred at startup — ensure it's loaded, then build the
         // option lists ONCE so the precomputed filter-field config has real data.
