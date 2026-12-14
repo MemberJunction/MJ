@@ -16,6 +16,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
+import type { FindUserOptions } from '@memberjunction/generic-database-provider';
 
 // ─── Hoisted state ──────────────────────────────────────────────────────────
 const {
@@ -23,6 +24,7 @@ const {
     mockCacheUsers,
     mockSystemUserId,
     mockRefresh,
+    mockFindUser,
     mockGetEntityObject,
     mockRunViewFn,
     mockLogError,
@@ -64,6 +66,7 @@ const {
         // would read as real data while being unrepresentable in the column it stands for.
         mockSystemUserId: { value: '00000000-0000-0000-0000-00000000d1f5' },
         mockRefresh: vi.fn(),
+        mockFindUser: vi.fn<(criteria: { Email?: string }, options?: FindUserOptions) => Promise<HoistedCacheUser | undefined>>(),
         mockGetEntityObject: vi.fn(),
         mockRunViewFn: vi.fn(),
         mockLogError: vi.fn(),
@@ -110,14 +113,7 @@ vi.mock('@memberjunction/generic-database-provider', () => {
          * The real cache falls back to a database read on a miss. The stub answers from
          * the same array `Users` exposes, so these tests still describe the cache's behaviour.
          */
-        FindUser: vi.fn(async ({ Email }: { Email?: string }) =>
-            mockCacheUsers.find((u: UserInfo) => {
-                if (!u.Email || u.Email.trim() === '') {
-                    console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
-                    return false;
-                }
-                return u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim();
-            })),
+        FindUser: mockFindUser,
     };
     return {
         UserCache: class MockUserCache {
@@ -328,6 +324,14 @@ beforeEach(() => {
         return entity;
     });
     mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
+    mockFindUser.mockImplementation(async ({ Email }: { Email?: string }) =>
+        mockCacheUsers.find((u) => {
+            if (!u.Email || u.Email.trim() === '') {
+                console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
+                return false;
+            }
+            return u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim();
+        }));
     mockGetDefaultApplicationsForNewUser.mockReturnValue([]);
 
     mockGlobalProviderCalls.length = 0;
@@ -796,12 +800,15 @@ describe('verifyUserRecord', () => {
     });
 
     describe('cache-refresh retry', () => {
-        it('refreshes the cache once and retries when updateCacheWhenNotFound is set', async () => {
+        it('looks up the user in the database once with IgnoreRecentMiss and retries when updateCacheWhenNotFound is set', async () => {
             mockConfig.userHandling.autoCreateNewUsers = false;
             mockConfig.userHandling.updateCacheWhenNotFound = true;
             mockConfig.userHandling.updateCacheWhenNotFoundDelay = 0;
-            mockRefresh.mockImplementation(async () => {
-                addCacheUser('late@example.com');
+            mockFindUser.mockImplementation(async ({ Email }, options) => {
+                if (options?.IgnoreRecentMiss && Email === 'late@example.com') {
+                    addCacheUser('late@example.com');
+                }
+                return mockCacheUsers.find((u) => u.Email.toLowerCase().trim() === (Email ?? '').toLowerCase().trim());
             });
             const dataSource = {} as unknown as import('mssql').ConnectionPool;
 
@@ -809,10 +816,12 @@ describe('verifyUserRecord', () => {
 
             expect(user).toBeDefined();
             expect((user as unknown as { Email: string }).Email).toBe('late@example.com');
-            expect(mockRefresh).toHaveBeenCalledTimes(1); // no infinite retry loop
+            expect(mockRefresh).not.toHaveBeenCalled();
+            expect(mockFindUser).toHaveBeenCalledWith({ Email: 'late@example.com' }, { IgnoreRecentMiss: true });
+            expect(mockFindUser.mock.calls.filter((call) => call[1]?.IgnoreRecentMiss)).toHaveLength(1); // no infinite retry loop
         });
 
-        it('gives up after one refresh when the user still is not found', async () => {
+        it('gives up after one IgnoreRecentMiss lookup when the user still is not found', async () => {
             mockConfig.userHandling.autoCreateNewUsers = false;
             mockConfig.userHandling.updateCacheWhenNotFound = true;
             const dataSource = {} as unknown as import('mssql').ConnectionPool;
@@ -820,7 +829,9 @@ describe('verifyUserRecord', () => {
             const user = await VerifyUserRecord('never@example.com', undefined, undefined, undefined, dataSource);
 
             expect(user).toBeUndefined();
-            expect(mockRefresh).toHaveBeenCalledTimes(1);
+            expect(mockRefresh).not.toHaveBeenCalled();
+            expect(mockFindUser).toHaveBeenCalledWith({ Email: 'never@example.com' }, { IgnoreRecentMiss: true });
+            expect(mockFindUser.mock.calls.filter((call) => call[1]?.IgnoreRecentMiss)).toHaveLength(1);
         });
     });
 });
