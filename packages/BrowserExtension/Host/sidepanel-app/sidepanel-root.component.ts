@@ -2724,7 +2724,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     void this.OnLaunchOAuthPopup(kind, entry);
   }
 
-  private resolveOAuthRedirectUri(catalogEntry: DiscoveredAuthProviderCatalogEntry | null): string {
+  private resolveOAuthRedirectUri(
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): string {
     const chromeApi = this.getChromeApi();
     if (this.BrandProfile.UseChromeIdentityRedirect !== false && chromeApi?.identity?.getRedirectURL) {
       return chromeApi.identity.getRedirectURL('oauth-callback');
@@ -2732,9 +2735,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (catalogEntry?.RedirectUri) {
       return catalogEntry.RedirectUri;
     }
-    const matchingBrandProvider = this.EffectiveOAuthProviders.find((p) => p.RedirectUri);
-    if (matchingBrandProvider?.RedirectUri) {
-      return matchingBrandProvider.RedirectUri;
+    if (brandProvider?.RedirectUri) {
+      return brandProvider.RedirectUri;
     }
     if (chromeApi?.runtime?.getURL) {
       return chromeApi.runtime.getURL('oauth-callback');
@@ -2907,15 +2909,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     providerType: ExtensionOAuthProviderKind,
     catalogEntry: DiscoveredAuthProviderCatalogEntry | null
   ): Promise<void> {
-    const brandProvider =
-      (catalogEntry?.ClientId
-        ? this.EffectiveOAuthProviders.find(
-            (p) => p.Type === providerType && p.ClientId === catalogEntry.ClientId
-          )
-        : undefined) ??
-      this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ??
-      null;
-    const clientId = (catalogEntry?.ClientId || brandProvider?.ClientId || '').trim();
+    const catalogClientId = catalogEntry?.ClientId?.trim() || '';
+    const brandProvider = catalogClientId
+      ? (this.EffectiveOAuthProviders.find(
+          (p) => p.Type === providerType && p.ClientId === catalogClientId
+        ) ?? null)
+      : (this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ?? null);
+    const clientId = (catalogClientId || brandProvider?.ClientId || '').trim();
     if (!clientId) {
       this.showToast(
         `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
@@ -2923,7 +2923,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    const redirectUri = this.resolveOAuthRedirectUri(catalogEntry);
+    const redirectUri = this.resolveOAuthRedirectUri(catalogEntry, brandProvider);
     if (!redirectUri) {
       this.showToast(
         'OAuth redirect URI unavailable (chrome.identity.getRedirectURL or provider RedirectUri required).'
