@@ -1539,6 +1539,62 @@ describe('RecordExposure lifecycle gating', () => {
     expect(persistedAssignment['LastExposedAt']).toEqual(t0);
     expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(eventsBeforeKill);
   });
+
+  it('reloads the assignment before incrementing ExposureCount so a concurrent exposure increment is preserved', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:05:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Exposure Reload Test',
+        Slug: 'exposure-reload-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+    const assigned = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '77777777-0000-0000-0000-000000000088' },
+        RecordExposureImmediately: true,
+      },
+      opts,
+    );
+
+    // Intercept RunView for 'MJ: Split Tests' status check to simulate a concurrent exposure bumping ExposureCount 1 -> 2
+    // after the initial assignment load but right before RecordExposure reloads & increments.
+    const originalRunView = provider.RunView.bind(provider);
+    let injected = false;
+    provider.RunView = async (params) => {
+      const res = await originalRunView(params);
+      if (!injected && params.EntityName === 'MJ: Split Tests' && params.Fields?.includes('Status')) {
+        injected = true;
+        const row = provider
+          .GetTableRows('MJ: Split Test Assignments')
+          .find((a) => a['ID'] === assigned.AssignmentID)!;
+        row['ExposureCount'] = 2;
+      }
+      return res;
+    };
+
+    const recorded = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: assigned.AssignmentID, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+
+    expect(recorded.Recorded).toBe(true);
+    expect(recorded.ExposureCount).toBe(3);
+    const persisted = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === assigned.AssignmentID)!;
+    expect(persisted['ExposureCount']).toBe(3);
+  });
 });
 
 describe('concurrent visitor promotion race recovery', () => {

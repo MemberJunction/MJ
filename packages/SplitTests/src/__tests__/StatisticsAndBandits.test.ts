@@ -1801,6 +1801,115 @@ describe('ComputeSnapshots must not mutate non-Running tests', () => {
       }
     }
   });
+
+  it('reloads SplitTest status before guardrail kill, bandit weight update, and winner auto-promotion and skips mutation if concurrently paused', async () => {
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:30:00.000Z');
+    let concurrentPauseArmed = false;
+    let pausedSplitTestId = '';
+
+    const provider = CreateInMemorySplitTestProvider({
+      BeforeSaveHook(entityName) {
+        // Simulate an operator pausing the test mid-ComputeSnapshots while snapshots are persisting
+        if (concurrentPauseArmed && entityName === 'MJ: Split Test Snapshots') {
+          concurrentPauseArmed = false;
+          const row = provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === pausedSplitTestId);
+          if (row) {
+            row['Status'] = 'Paused';
+          }
+        }
+      },
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: t0 };
+    const ids = Array.from({ length: 12 }, (_, i) => `42900000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Concurrent Pause Race Test',
+        Slug: 'concurrent-pause-race-test',
+        TargetKind: 'Email',
+        PartitionStrategy: 'Thompson Sampling',
+        MinSampleSizePerVariant: 2,
+        Configuration: { AutoPromoteWinner: true, AutoKillOnGuardrailBreach: true },
+        AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: ids },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Primary',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete' },
+          },
+          {
+            Name: 'Bounce',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.2,
+            Configuration: { EventType: 'Custom' },
+          },
+        ],
+      },
+      opts,
+    );
+    pausedSplitTestId = created.SplitTestID;
+
+    const rows = provider.GetTableRows('MJ: Split Test Assignments').filter((a) => a['SplitTestID'] === created.SplitTestID);
+    for (const a of rows) {
+      await SplitTestEngine.Instance.RecordExposure({ AssignmentID: String(a['ID']), Channel: 'Email' }, opts);
+    }
+    for (const a of rows.filter((r) => r['SplitTestVariantID'] === created.VariantIDsByKey['alt'])) {
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: a['SplitTestVariantID'],
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: a['RecordID'],
+        EventType: 'Checkout Complete',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: a['SplitTestVariantID'],
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: a['RecordID'],
+        EventType: 'Custom',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+    }
+
+    // Arm the concurrent pause so SplitTest starts as 'Running' when ComputeSnapshots begins,
+    // then transitions to 'Paused' before guardrail/bandit/auto-promote mutations execute.
+    concurrentPauseArmed = true;
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ...opts, Now: new Date('2026-12-14T11:00:00.000Z'), Seed: 19 },
+    );
+
+    expect(snap.BreachedGuardrails.length).toBeGreaterThan(0);
+    expect(snap.Status).toBe('Paused');
+    expect(snap.Killed).toBe(false);
+    expect(snap.KillReason).toBeNull();
+    expect(snap.WinnerVariantID).toBeNull();
+    expect(snap.BanditWeightsUpdated).toBe(false);
+    const persistedTest = provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!;
+    expect(persistedTest['Status']).toBe('Paused');
+    expect(persistedTest['KillReason'] ?? null).toBeNull();
+    expect(persistedTest['WinnerVariantID'] ?? null).toBeNull();
+    const savedVariants = provider
+      .GetTableRows('MJ: Split Test Variants')
+      .filter((v) => v['SplitTestID'] === created.SplitTestID);
+    for (const v of savedVariants) {
+      expect(v['TrafficWeight']).toBe(50);
+    }
+  });
 });
 
 describe('SelectBanditArm honors MinWeightFloor after burn-in', () => {

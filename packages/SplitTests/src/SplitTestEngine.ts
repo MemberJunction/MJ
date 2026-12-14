@@ -449,6 +449,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
    * with `SkipReason: 'LifecycleNotRunning'` without mutating the assignment or
    * emitting an engagement event; machine/bot hits (`IsMachineEvent === true`) on
    * active tests never increment exposure counts (`SkipReason: 'MachineEvent'`).
+   *
+   * Reloads the assignment immediately before incrementing `ExposureCount` to minimize
+   * stale read-modify-write overwrites under concurrent requests. Snapshot denominators
+   * count distinct exposed assignments (`ExposureCount > 0`), which is monotonic once
+   * exposed; callers needing exact atomic hit totals under high-concurrency bursts can
+   * aggregate `'Split Test Expose'` rows in `MJ: Engagement Events`.
    */
   public async RecordExposure(
     input: RecordExposureInput,
@@ -467,15 +473,25 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return this.recordSkippedMachineExposure(md, assignment, splitTestStatus, input, now, options);
     }
 
-    if (!assignment.FirstExposedAt) {
-      assignment.FirstExposedAt = now;
+    // Reload immediately before incrementing so concurrent exposures are not overwritten by a stale entity copy.
+    const freshAssignment = await this.reloadAssignmentForExposure(md, assignment, options);
+    if (!freshAssignment.FirstExposedAt) {
+      freshAssignment.FirstExposedAt = now;
     }
-    assignment.LastExposedAt = now;
-    assignment.ExposureCount = (assignment.ExposureCount ?? 0) + 1;
-    await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
+    freshAssignment.LastExposedAt = now;
+    freshAssignment.ExposureCount = (freshAssignment.ExposureCount ?? 0) + 1;
+    await this.saveEntityOrThrow(freshAssignment, 'MJ: Split Test Assignments');
 
     if (input.EmitEngagementEvent !== false) {
-      await this.emitExposureEngagementEvent(md, assignment, input.Channel ?? 'Web', now, input.Properties, options, false);
+      await this.emitExposureEngagementEvent(
+        md,
+        freshAssignment,
+        input.Channel ?? 'Web',
+        now,
+        input.Properties,
+        options,
+        false,
+      );
     }
 
     return {
@@ -483,12 +499,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       SkippedAsMachineEvent: false,
       SkipReason: null,
       SplitTestStatus: splitTestStatus,
-      AssignmentID: assignment.ID,
-      SplitTestID: assignment.SplitTestID,
-      SplitTestVariantID: assignment.SplitTestVariantID,
-      ExposureCount: assignment.ExposureCount,
-      FirstExposedAt: assignment.FirstExposedAt,
-      LastExposedAt: assignment.LastExposedAt,
+      AssignmentID: freshAssignment.ID,
+      SplitTestID: freshAssignment.SplitTestID,
+      SplitTestVariantID: freshAssignment.SplitTestVariantID,
+      ExposureCount: freshAssignment.ExposureCount,
+      FirstExposedAt: freshAssignment.FirstExposedAt,
+      LastExposedAt: freshAssignment.LastExposedAt,
     };
   }
 
@@ -592,11 +608,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const config = this.parseSplitTestConfig(splitTest);
     const isRunning = splitTest.Status === 'Running';
     const guardrailOutcome = await this.applyRunningGuardrailKillSwitch(
+      rv,
       splitTest,
       goalOutcome.GuardrailInputs,
       config,
       isRunning,
       now,
+      options,
     );
 
     const activeVariants = batch.Variants.filter((v) => !v.IsHoldout);
@@ -605,30 +623,32 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const inBurnIn = activeVariants.some((v) => (exposedByVariant.Get(v.ID) ?? 0) < minSample);
 
     const banditOutcome = await this.applyRunningBanditAndAutoPromote(
-      splitTest,
+      rv,
+      guardrailOutcome.SplitTest,
       batch.Variants,
       activeVariants,
       goalOutcome.PrimaryGoalStats,
       goalOutcome.PrimaryGoalDirection,
       exposedByVariant,
       config,
-      isRunning && !guardrailOutcome.Killed,
+      guardrailOutcome.SplitTest.Status === 'Running' && !guardrailOutcome.Killed,
       inBurnIn,
       now,
       options,
     );
 
+    const finalSplitTest = banditOutcome.SplitTest;
     return {
-      SplitTestID: splitTest.ID,
+      SplitTestID: finalSplitTest.ID,
       SnapshotAt: now,
-      Status: splitTest.Status,
-      Killed: guardrailOutcome.Killed,
-      KillReason: guardrailOutcome.KillReason,
+      Status: finalSplitTest.Status,
+      Killed: guardrailOutcome.Killed || finalSplitTest.Status === 'Killed',
+      KillReason: guardrailOutcome.KillReason ?? finalSplitTest.KillReason ?? null,
       BreachedGuardrails: guardrailOutcome.BreachedGuardrails,
       InBurnIn: inBurnIn,
       BanditWeightsUpdated: banditOutcome.BanditWeightsUpdated,
       UpdatedWeights: banditOutcome.UpdatedWeights,
-      WinnerVariantID: splitTest.WinnerVariantID ?? null,
+      WinnerVariantID: finalSplitTest.WinnerVariantID ?? null,
       ExcludedMachineEventCount: batch.ExcludedEngagementMachineCount + comms.excludedMachineCount,
       Snapshots: goalOutcome.Snapshots,
     };
@@ -2696,10 +2716,24 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return { Assignment: existing, SplitTestStatus: splitTest.Status };
   }
 
+  private async reloadAssignmentForExposure(
+    md: IMetadataProvider,
+    assignment: MJSplitTestAssignmentEntity,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity> {
+    const fresh = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      options.ContextUser,
+    );
+    const loaded = await fresh.Load(assignment.ID);
+    return loaded ? fresh : assignment;
+  }
+
   private async loadSplitTestStatus(
     rv: RunView,
     splitTestId: string,
     options: SplitTestExecutionOptions,
+    bypassCache: boolean = false,
   ): Promise<MJSplitTestEntity['Status']> {
     const res = await rv.RunView<{ ID: string; Status: MJSplitTestEntity['Status'] }>(
       {
@@ -2708,6 +2742,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         MaxRows: 1,
         Fields: ['ID', 'Status'],
         ResultType: 'simple',
+        BypassCache: bypassCache,
       },
       options.ContextUser,
     );
@@ -2925,29 +2960,48 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async applyRunningGuardrailKillSwitch(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     guardrailInputs: readonly GuardrailEvaluationInput[],
     config: MJSplitTestEntity_ISplitTestConfiguration | null,
     isRunning: boolean,
     now: Date,
-  ): Promise<{ Killed: boolean; KillReason: string | null; BreachedGuardrails: GuardrailBreachInfo[] }> {
+    options: SplitTestExecutionOptions,
+  ): Promise<{
+    SplitTest: MJSplitTestEntity;
+    Killed: boolean;
+    KillReason: string | null;
+    BreachedGuardrails: GuardrailBreachInfo[];
+  }> {
     const breachedGuardrails = EvaluateGuardrailBreaches(guardrailInputs);
-    let killed = splitTest.Status === 'Killed';
-    let killReason: string | null = splitTest.KillReason ?? null;
+    let currentTest = splitTest;
+    let killed = currentTest.Status === 'Killed';
+    let killReason: string | null = currentTest.KillReason ?? null;
 
     if (isRunning && breachedGuardrails.length > 0 && config?.AutoKillOnGuardrailBreach !== false) {
+      // Reload immediately before lifecycle mutation so concurrent pauses/completions are never overwritten.
+      currentTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
+      if (currentTest.Status !== 'Running') {
+        return {
+          SplitTest: currentTest,
+          Killed: currentTest.Status === 'Killed',
+          KillReason: currentTest.KillReason ?? null,
+          BreachedGuardrails: breachedGuardrails,
+        };
+      }
       killReason = FormatGuardrailKillReason(breachedGuardrails);
-      splitTest.Status = 'Killed';
-      splitTest.KillReason = killReason;
-      splitTest.EndedAt = splitTest.EndedAt ?? now;
-      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+      currentTest.Status = 'Killed';
+      currentTest.KillReason = killReason;
+      currentTest.EndedAt = currentTest.EndedAt ?? now;
+      await this.saveEntityOrThrow(currentTest, 'MJ: Split Tests');
       killed = true;
     }
 
-    return { Killed: killed, KillReason: killReason, BreachedGuardrails: breachedGuardrails };
+    return { SplitTest: currentTest, Killed: killed, KillReason: killReason, BreachedGuardrails: breachedGuardrails };
   }
 
   private async applyRunningBanditAndAutoPromote(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
     activeVariants: readonly MJSplitTestVariantEntity[],
@@ -2959,17 +3013,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     inBurnIn: boolean,
     now: Date,
     options: SplitTestExecutionOptions,
-  ): Promise<{ BanditWeightsUpdated: boolean; UpdatedWeights: BanditWeightUpdateInfo[] }> {
+  ): Promise<{
+    SplitTest: MJSplitTestEntity;
+    BanditWeightsUpdated: boolean;
+    UpdatedWeights: BanditWeightUpdateInfo[];
+  }> {
+    let currentTest = splitTest;
     let banditWeightsUpdated = false;
     let updatedWeights: BanditWeightUpdateInfo[] = [];
 
     if (
       canMutateRunningTest &&
-      (splitTest.PartitionStrategy === 'Thompson Sampling' ||
-        splitTest.PartitionStrategy === 'Upper Confidence Bound')
+      (currentTest.PartitionStrategy === 'Thompson Sampling' ||
+        currentTest.PartitionStrategy === 'Upper Confidence Bound')
     ) {
       const banditResult = await this.updateBanditWeights(
-        splitTest,
+        rv,
+        currentTest,
         variants,
         primaryGoalStats,
         primaryGoalDirection,
@@ -2977,15 +3037,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         config,
         options,
       );
+      currentTest = banditResult.SplitTest;
       banditWeightsUpdated = banditResult.WeightsShifted;
       updatedWeights = banditResult.UpdatedWeights;
     }
 
-    if (canMutateRunningTest && !inBurnIn && config?.AutoPromoteWinner === true && primaryGoalStats) {
-      await this.tryAutoPromoteWinner(splitTest, activeVariants, primaryGoalStats, now);
+    if (
+      canMutateRunningTest &&
+      currentTest.Status === 'Running' &&
+      !inBurnIn &&
+      config?.AutoPromoteWinner === true &&
+      primaryGoalStats
+    ) {
+      currentTest = await this.tryAutoPromoteWinner(rv, currentTest, activeVariants, primaryGoalStats, now, options);
     }
 
-    return { BanditWeightsUpdated: banditWeightsUpdated, UpdatedWeights: updatedWeights };
+    return {
+      SplitTest: currentTest,
+      BanditWeightsUpdated: banditWeightsUpdated,
+      UpdatedWeights: updatedWeights,
+    };
   }
 
   private async loadResultsBatchInputs(
@@ -4004,6 +4075,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async updateBanditWeights(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
     primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null,
@@ -4011,7 +4083,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     exposedByVariant: UUIDMap<number>,
     config: MJSplitTestEntity_ISplitTestConfiguration | null,
     options: SplitTestExecutionOptions,
-  ): Promise<{ WeightsShifted: boolean; UpdatedWeights: BanditWeightUpdateInfo[] }> {
+  ): Promise<{
+    SplitTest: MJSplitTestEntity;
+    WeightsShifted: boolean;
+    UpdatedWeights: BanditWeightUpdateInfo[];
+  }> {
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = primaryGoalStats?.get(v.ID.toLowerCase());
       return {
@@ -4036,7 +4112,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     });
 
     if (computed.InBurnIn || !computed.WeightsShifted) {
-      return { WeightsShifted: false, UpdatedWeights: [] };
+      return { SplitTest: splitTest, WeightsShifted: false, UpdatedWeights: [] };
+    }
+
+    // Re-check persisted lifecycle status immediately before shifting bandit traffic weights.
+    const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
+    if (freshTest.Status !== 'Running') {
+      return { SplitTest: freshTest, WeightsShifted: false, UpdatedWeights: [] };
     }
 
     const variantsById = IndexByUUID(variants, (v) => v.ID);
@@ -4048,26 +4130,34 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       }
     }
 
-    return { WeightsShifted: true, UpdatedWeights: computed.Weights };
+    return { SplitTest: freshTest, WeightsShifted: true, UpdatedWeights: computed.Weights };
   }
 
   private async tryAutoPromoteWinner(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     activeVariants: readonly MJSplitTestVariantEntity[],
     primaryGoalStats: Map<string, VariantGoalSnapshotDTO>,
     now: Date,
-  ): Promise<void> {
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestEntity> {
     const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
     for (const variant of activeVariants) {
       const snap = primaryGoalStats.get(variant.ID.toLowerCase());
       if (snap && snap.BayesianProbBeatBest != null && snap.BayesianProbBeatBest >= threshold) {
-        splitTest.WinnerVariantID = variant.ID;
-        splitTest.Status = 'Promoted';
-        splitTest.EndedAt = now;
-        await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
-        return;
+        // Reload immediately before promotion so concurrent status changes are never overwritten.
+        const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
+        if (freshTest.Status !== 'Running') {
+          return freshTest;
+        }
+        freshTest.WinnerVariantID = variant.ID;
+        freshTest.Status = 'Promoted';
+        freshTest.EndedAt = now;
+        await this.saveEntityOrThrow(freshTest, 'MJ: Split Tests');
+        return freshTest;
       }
     }
+    return splitTest;
   }
 
   // -------------------------------------------------------------------------
@@ -4079,6 +4169,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     splitTestId: string | undefined,
     slug: string | undefined,
     options: SplitTestExecutionOptions,
+    bypassCache: boolean = false,
   ): Promise<MJSplitTestEntity> {
     if (!splitTestId && !slug) {
       throw new Error('Either SplitTestID or Slug must be provided.');
@@ -4093,6 +4184,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         ExtraFilter: filter,
         MaxRows: 1,
         ResultType: 'entity_object',
+        BypassCache: bypassCache,
       },
       options.ContextUser,
     );
