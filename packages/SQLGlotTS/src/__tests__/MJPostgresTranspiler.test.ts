@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
 /**
@@ -9,6 +9,14 @@ import { MJPostgresTranspiler } from '../MJPostgresTranspiler.js';
 
 let pythonAvailable = false;
 const pythonPath = process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
+const hasSqlGlotPython = (() => {
+  try {
+    execFileSync(pythonPath, ['-c', 'import sqlglot'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 beforeAll(() => {
   try {
@@ -163,4 +171,20 @@ describe('MJPostgresTranspiler — extending the BIT registry after construction
     const r = await t.transpile("INSERT INTO [__mj].[EntityField] ([ID],[IsVirtual]) VALUES ('a', 0);");
     expect(r.sql.join('\n')).toMatch(/FALSE/i);
   });
+
+  it.skipIf(!hasSqlGlotPython)(
+    'protects and restores bare ${mjSchema} in Open App CREATE TABLE FKs alongside ${flyway:defaultSchema} (issue #7618)',
+    async () => {
+      const t = new MJPostgresTranspiler({ pythonPath });
+      const r = await t.transpile(
+        'CREATE TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt (ID UNIQUEIDENTIFIER NOT NULL, ResolvedByUserID UNIQUEIDENTIFIER NULL, CONSTRAINT FK_Attempt_User FOREIGN KEY (ResolvedByUserID) REFERENCES ${mjSchema}.[User](ID) ON DELETE NO ACTION);',
+      );
+      expect(r.unhandled).toEqual([]);
+      const sql = r.sql.join('\n');
+      expect(sql).toContain('CREATE TABLE ${flyway:defaultSchema}."SocialPostPublishAttempt"');
+      expect(sql).toContain('REFERENCES ${mjSchema}."User"');
+      expect(sql).not.toContain('__mj_flyway_');
+    },
+    30000,
+  );
 });
