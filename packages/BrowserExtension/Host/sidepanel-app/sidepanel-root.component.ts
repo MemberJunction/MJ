@@ -2810,8 +2810,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private resolveCurrentDomainHostname(): string | null {
     return (
-      this.PageSnapshot?.Hostname ||
       this.activeDomainHostname ||
+      this.PageSnapshot?.Hostname ||
       this.extractHostnameSafe(this.ActiveTabUrl) ||
       null
     );
@@ -2843,6 +2843,40 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public async ScanActiveTab(): Promise<void> {
     const scanSeq = ++this.activeScanSeq;
+    const tabTarget = await this.resolveActiveTabTarget();
+    if (scanSeq !== this.activeScanSeq) {
+      return;
+    }
+
+    if (!tabTarget) {
+      this.ActiveTabId = null;
+      this.clearPagePerceptionState({ keepDomainHostname: false });
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const nextTabHostname = this.extractHostnameSafe(tabTarget.TabUrl);
+    const prevTabHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
+    const hostChanged =
+      this.PageSnapshot === null || prevTabHostname === null || prevTabHostname !== nextTabHostname;
+    const isNavBeforeRead =
+      this.PageSnapshot !== null && prevTabHostname !== null && prevTabHostname !== nextTabHostname;
+
+    // Track active tab identity and hostname independently of DOM perception while suppressed
+    this.ActiveTabId = tabTarget.TabId;
+    this.activeDomainHostname = nextTabHostname;
+    if (isNavBeforeRead) {
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+    }
+
+    if (hostChanged) {
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+      if (scanSeq !== this.activeScanSeq) {
+        return;
+      }
+    }
+
     if (this.isPerceptionSuppressed()) {
       this.clearPagePerceptionState({ keepDomainHostname: true });
       this.rebuildAgentAppContext();
@@ -2850,7 +2884,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    const tabResult = await this.sendToActiveTabWithMeta<BrowserPageStateSnapshot>(
+    const tabResult = await this.sendMessageToTab<BrowserPageStateSnapshot>(
+      tabTarget.TabId,
+      tabTarget.TabUrl,
       'MJ_CS_GET_PAGE_STATE',
       {}
     );
@@ -2867,28 +2903,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
 
-    const nextHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
-    const prevHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
-    const isInitialOrHostChange =
-      this.PageSnapshot === null || prevHostname === null || prevHostname !== nextHostname;
-    const isNavigation =
-      this.PageSnapshot !== null && prevHostname !== null && prevHostname !== nextHostname;
+    const snapHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
+    const snapHostChanged = snapHostname !== null && snapHostname !== this.activeDomainHostname;
 
     // Commit tab identity and snapshot together only after sequence & perception checks pass
     this.ActiveTabId = tabResult.TabId;
     this.PageSnapshot = snap;
     this.ActiveTabUrl = snap.Url;
-    this.activeDomainHostname = nextHostname;
+    this.activeDomainHostname = snapHostname;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
 
-    if (isInitialOrHostChange) {
-      this.applyMdmPolicyPrecedence();
+    if (snapHostChanged) {
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       if (this.isScanStaleOrPaused(scanSeq)) {
         return;
       }
     }
 
-    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
+    await this.browserChannel.UpdatePageSnapshot(snap, isNavBeforeRead || snapHostChanged);
     if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
@@ -3357,7 +3389,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private applyMdmPolicyPrecedence(): void {
+  private applyMdmPolicyPrecedence(options?: { invalidateInFlightScans?: boolean }): void {
     const hostname = this.resolveCurrentDomainHostname() || '';
     const savedDomain = hostname
       ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
@@ -3413,7 +3445,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       OrgCeilingLevel: this.SupportPermissionCeiling,
     });
     if (this.isPerceptionSuppressed()) {
-      this.activeScanSeq += 1;
+      if (options?.invalidateInFlightScans !== false) {
+        this.activeScanSeq += 1;
+      }
       this.clearPagePerceptionState({ keepDomainHostname: true });
     }
     this.rebuildAgentAppContext();
@@ -4965,13 +4999,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private async sendToActiveTabWithMeta<TResponse>(
-    type: string,
-    payload: Record<string, string | number | boolean | undefined>
-  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+  private async resolveActiveTabTarget(): Promise<{ TabId: number; TabUrl: string | undefined } | null> {
     const chromeApi = this.getChromeApi();
     if (!chromeApi?.tabs) {
-      return { TabId: null, TabUrl: null, Response: null };
+      return null;
     }
 
     const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
@@ -4985,35 +5016,59 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
     }
     if (!targetTab?.id) {
+      return null;
+    }
+    return { TabId: targetTab.id, TabUrl: targetTab.url };
+  }
+
+  private async sendMessageToTab<TResponse>(
+    tabId: number,
+    tabUrl: string | undefined,
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>
+  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.tabs) {
       return { TabId: null, TabUrl: null, Response: null };
     }
 
     try {
       const response = await chromeApi.tabs.sendMessage<TResponse>(
-        targetTab.id,
+        tabId,
         { Type: type, Payload: payload },
         { frameId: 0 }
       );
-      return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: response };
+      return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
     } catch {
-      if (chromeApi.scripting && targetTab.url && /^https?:\/\//.test(targetTab.url)) {
+      if (chromeApi.scripting && tabUrl && /^https?:\/\//.test(tabUrl)) {
         try {
           await chromeApi.scripting.executeScript({
-            target: { tabId: targetTab.id },
+            target: { tabId },
             files: ['content-script.js'],
           });
           const response = await chromeApi.tabs.sendMessage<TResponse>(
-            targetTab.id,
+            tabId,
             { Type: type, Payload: payload },
             { frameId: 0 }
           );
-          return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: response };
+          return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
         } catch {
-          return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: null };
+          return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
         }
       }
-      return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: null };
+      return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
     }
+  }
+
+  private async sendToActiveTabWithMeta<TResponse>(
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>
+  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+    const target = await this.resolveActiveTabTarget();
+    if (!target) {
+      return { TabId: null, TabUrl: null, Response: null };
+    }
+    return this.sendMessageToTab<TResponse>(target.TabId, target.TabUrl, type, payload);
   }
 
   private async sendToActiveTab<TResponse>(
