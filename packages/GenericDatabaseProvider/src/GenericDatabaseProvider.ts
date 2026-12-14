@@ -13637,22 +13637,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const definition = GenericDatabaseProvider.datasetDefinitionTime(item);
             if (!Number.isFinite(definition)) throw new RangeError('Invalid dataset definition timestamp');
             const native = item['DatasetItemUpdatedAt'] instanceof Date || item['DatasetUpdatedAt'] instanceof Date;
-            const common = { definition, native, standard: field === '__mj_UpdatedAt' };
+            const common = { definition, native };
             // Scope checks have already succeeded for every item. Mirror the
             // data path only for its exact empty filter, never for a substring.
             const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
-            if (common.standard && GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+            if (GenericDatabaseProvider.isNoRowItemFilter(filter)) {
                 return { ...common, query: -1 };
             }
 
-            // For the standard timestamp only, apply the already-read floor
-            // locally. Custom fields retain the database's type coercions.
-            const max = `MAX(${provider.QuoteIdentifier(field)})`;
-            let expression = max;
-            if (!common.standard) {
-                const floor = new Date(definition).toISOString();
-                expression = `CASE WHEN ${max} > '${floor}' THEN ${max} ELSE '${floor}' END`;
-            }
+            // Compare the definition in the same precision as the data path.
+            // SQL CASE could round it to a custom column's coarser date type.
+            const expression = `MAX(${provider.QuoteIdentifier(field)})`;
             const where = this.datasetItemWhereClause(scopes[index]);
             const view = provider.QuoteSchemaAndView(String(item['EntitySchemaName'] ?? schema), String(item['EntityBaseView']));
             const query = queries.length;
@@ -13675,14 +13670,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         for (let i = 0; i < itemMeta.length; i++) {
             const meta = itemMeta[i];
             const skipped = meta.query < 0;
-            const row = skipped ? undefined : batchResults[meta.query]?.[0];
-            // A partial aggregate batch cannot prove the dataset is current.
-            if (!skipped && !row) break;
-            const rawDate = row?.[dateAlias];
-            const value = skipped || (meta.standard && rawDate === null)
-                ? meta.definition
-                : GenericDatabaseProvider.datasetTimestamp(rawDate);
-            const updateDate = new Date(meta.standard ? Math.max(value, meta.definition) : value);
+            const result = batchResults[meta.query];
+            if (!skipped && result?.length !== 1) break;
+            const row = result?.[0];
+            const rawDate = skipped ? null : row?.[dateAlias];
+            const rawCount = skipped ? 0 : row?.[countAlias];
+            // PostgreSQL returns COUNT(*) as a decimal string. Missing values
+            // cannot establish freshness. A SQL NULL maximum is valid.
+            const count = typeof rawCount === 'number' ? rawCount :
+                typeof rawCount === 'bigint' || (typeof rawCount === 'string' && /^\d+$/.test(rawCount))
+                    ? Number(rawCount) : NaN;
+            if (!Number.isSafeInteger(count) || count < 0) break;
+            const value = rawDate === null ? meta.definition : GenericDatabaseProvider.datasetTimestamp(rawDate);
+            if (!Number.isFinite(value)) break;
+            const updateDate = new Date(Math.max(value, meta.definition));
             if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName &&
                 (rawDate instanceof Date || (rawDate == null && meta.native))) {
                 GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
@@ -13690,7 +13691,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             updateDates.push({
                 EntityID: String(items[i]['EntityID']),
                 EntityName: String(items[i]['Entity']),
-                RowCount: skipped ? 0 : Number(row?.[countAlias]),
+                RowCount: count,
                 UpdateDate: updateDate,
             });
             if (updateDate > overallLatestDate) overallLatestDate = updateDate;
@@ -13702,7 +13703,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             verboseOnly: true
         });
 
-        if (updateDates.length !== items.length) {
+        if (batchResults.length !== queries.length || updateDates.length !== items.length) {
             return {
                 DatasetID: String(items[0]['DatasetID']),
                 DatasetName: datasetName,

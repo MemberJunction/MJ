@@ -361,6 +361,26 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
         expect(result.LatestUpdateDate).toEqual(edited);
     });
 
+    it('rejects a removed item even if the remaining item matches', async () => {
+        const held = dataset(2);
+        held.Results.push({ ...held.Results[0], EntityID: 'removed', Code: 'Removed' });
+        expect(provider.RowCountsMatch(held, status(2))).toBe(false);
+        await provider.CacheDataset(DATASET, null, held);
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Results).toHaveLength(1);
+        expect(provider.DatasetFetchCount).toBe(1);
+    });
+
+    it('requires all status items in a successful full fallback', async () => {
+        await provider.CacheDataset(DATASET, null, dataset(2));
+        const info = status(2);
+        info.EntityUpdateDates.push({ ...info.EntityUpdateDates[0], EntityID: 'other', EntityName: 'Other' });
+        provider.StatusToReturn = info;
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Success).toBe(false);
+        expect(await provider.IsDatasetCached(DATASET)).toBe(false);
+    });
+
     it('does not pair two codes for one entity by their order in status', async () => {
         const newer = new Date(CACHED_AT.getTime() + 857);
         const response = dataset(2, newer);

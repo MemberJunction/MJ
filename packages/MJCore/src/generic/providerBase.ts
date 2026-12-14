@@ -8782,6 +8782,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 status?.Success &&
                 Array.isArray(status.EntityUpdateDates) &&
                 status.EntityUpdateDates.length > 1 &&
+                status.EntityUpdateDates.length === cachedDataset.Results?.length &&
                 !ambiguous?.Size &&
                 Array.isArray(cachedDataset.Results) &&
                 cachedDataset.Results.length > 0 &&
@@ -8795,7 +8796,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             const merged = this.mergeDatasetItemDelta(cachedDataset, delta, status);
                             // A different replica can answer the delta. Never certify older
                             // or missing rows with the fresher status read from its peer.
-                            if (this.findStaleDatasetItemCodes(merged, status, localDate).length === 0) {
+                            if (merged.Results.length === status.EntityUpdateDates.length &&
+                                this.findStaleDatasetItemCodes(merged, status, localDate).length === 0) {
                                 await this.CacheDataset(datasetName, itemFilters, merged);
                                 return merged;
                             }
@@ -8809,13 +8811,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
         // Cold path or stale: fetch from server and cache only when the load succeeded.
         let dataset = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, !!ambiguous?.Size);
-        if (dataset?.Success && status?.Success && this.hasOlderDatasetRows(dataset, status, ambiguous)) {
+        if (dataset?.Success && status?.Success && this.datasetResponseBehindStatus(dataset, status, ambiguous)) {
             // A full read can land on the same stale peer as a rejected delta.
             // Retry once, bypassing local slots where the provider supports it.
             dataset = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, true);
-            if (dataset?.Success && this.hasOlderDatasetRows(dataset, status, ambiguous)) {
+            if (dataset?.Success && this.datasetResponseBehindStatus(dataset, status, ambiguous)) {
                 await this.ClearDatasetCache(datasetName, itemFilters);
-                return { ...dataset, Success: false, Status: 'Dataset rows are older than the live status', Results: [] };
+                return { ...dataset, Success: false, Status: 'Dataset items are incomplete or older than the live status', Results: [] };
             }
         }
         if (dataset?.Success) {
@@ -8895,14 +8897,21 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         return repeated;
     }
 
-    /** A deletion can reduce a maximum. Reject only dated equal-count regressions. */
-    private hasOlderDatasetRows(data: DatasetResultType, status: DatasetStatusResultType, ambiguous?: UUIDSet): boolean {
-        const rows = IndexByUUID(data.Results ?? [], item => item.EntityID);
-        return status.EntityUpdateDates?.some(entry => {
-            if (ambiguous?.Has(entry.EntityID)) return false;
-            const row = rows.Get(entry.EntityID);
-            return row?.Results?.length === entry.RowCount && this.datasetItemIsOlder(row?.LatestUpdateDate, entry.UpdateDate);
-        }) ?? false;
+    /** Require the complete set of reported items. A row deletion can lower a
+     * maximum, so only compare dates on equal-count, unambiguous items. */
+    private datasetResponseBehindStatus(data: DatasetResultType, status: DatasetStatusResultType, ambiguous?: UUIDSet): boolean {
+        const entries = status.EntityUpdateDates;
+        if (!entries?.length) return false;
+        if (data.Results?.length !== entries.length) return true;
+        const rows = GroupByUUID(data.Results, item => item.EntityID);
+        for (const entry of entries) {
+            const group = rows.Get(entry.EntityID);
+            const row = group?.pop();
+            if (!row || row.Success === false || !Array.isArray(row.Results)) return true;
+            if (!ambiguous?.Has(entry.EntityID) && row.Results.length === entry.RowCount &&
+                this.datasetItemIsOlder(row.LatestUpdateDate, entry.UpdateDate)) return true;
+        }
+        return false;
     }
 
     /** Missing or failed items must never inherit a newer dataset timestamp.
@@ -9060,7 +9069,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @returns true when the counts agree and no dated item is behind the server
      */
     protected DatasetRowCountsMatch(cachedDataset: DatasetResultType | null | undefined, status: DatasetStatusResultType): boolean {
+        if (!status.EntityUpdateDates?.length) return true;
         const items = cachedDataset?.Results ?? [];
+        if (items.length !== status.EntityUpdateDates.length) return false;
         const rows = IndexByUUID(items, item => item.EntityID);
         if (rows.Size !== items.length) return false;
         const checked = new UUIDSet();

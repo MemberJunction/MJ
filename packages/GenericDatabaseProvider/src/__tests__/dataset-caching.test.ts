@@ -501,12 +501,38 @@ describe('Dataset Caching in GetDatasetStatusByName', () => {
         }
     );
 
-    it('keeps database comparisons for custom date fields', async () => {
+    it.each([
+        { n: 1 }, { d: null }, { d: null, n: null }, { d: null, n: -1 },
+        { d: 'malformed', n: 1 }, { d: null, n: '' }, { d: null, n: '1.25' },
+    ])('rejects invalid aggregate %j', async row => {
+        provider.setExecuteSQLResults([[buildDatasetItemRow()], [row]]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        expect(result.Success).toBe(false);
+        expect(result.EntityUpdateDates).toHaveLength(0);
+    });
+
+    it('refuses more than one aggregate row per item', async () => {
+        provider.setExecuteSQLResults([[buildDatasetItemRow()], [{ d: null, n: 1 }, { d: null, n: 2 }]]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        expect(result.Success).toBe(false);
+    });
+
+    it('applies the live floor to coarser custom fields without rounding it in SQL', async () => {
+        const definition = new Date('2026-04-01T00:00:00.999Z');
+        const item = buildDatasetItemRow({ DateFieldToCheck: 'ChangedOn', DatasetUpdatedAt: definition });
+        provider.setExecuteSQLResults([[item], [{ d: new Date('2026-04-01T00:00:00.000Z'), n: '2' }]]);
+        const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
+        expect(result.LatestUpdateDate).toEqual(definition);
+        expect(result.EntityUpdateDates[0].RowCount).toBe(2);
+        expect(provider.executeSQLCalls[1].sql).not.toContain(definition.toISOString());
+    });
+
+    it('keeps database maxima for custom date fields', async () => {
         const item = buildDatasetItemRow({ DateFieldToCheck: 'ChangedOn' });
         provider.setExecuteSQLResults([[item], [{ d: '2026-04-01T00:00:00.432Z', n: 1 }]]);
         const result = await provider.GetDatasetStatusByName('MJ_Metadata', undefined, mockUser);
         expect(result.LatestUpdateDate).toEqual(new Date('2026-04-01T00:00:00.432Z'));
-        expect(provider.executeSQLCalls[1].sql).toContain('CASE WHEN MAX("ChangedOn")');
+        expect(provider.executeSQLCalls[1].sql).toContain('MAX("ChangedOn")');
     });
 
     it('skips only exact empty filters while preserving item order, timestamps and row counts', async () => {
