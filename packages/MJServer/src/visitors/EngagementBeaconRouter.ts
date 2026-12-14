@@ -41,6 +41,7 @@ import {
     EvaluateVisitorConsent,
     ExtractVisitorKeyFromCookieHeader,
     GenerateVisitorKey,
+    MAX_VISITOR_KEY_LENGTH,
     VISITOR_COOKIE_NAME,
     type VisitorTrackingConsentState,
 } from './CoreVisitorService.js';
@@ -220,10 +221,15 @@ export function GetPublicEdgeGuardContext(res: Response): PublicEdgeGuardContext
  */
 export class InMemorySlidingWindowRateLimiter implements PublicEdgeRateLimiter {
     private readonly buckets = new Map<string, number[]>();
+    private nextSweepAtMs = 0;
 
     public Consume(key: string, maxRequests: number, windowMs: number): PublicEdgeRateLimitDecision {
         const now = Date.now();
         const cutoff = now - windowMs;
+        if (now >= this.nextSweepAtMs) {
+            this.pruneExpiredBuckets(cutoff);
+            this.nextSweepAtMs = now + windowMs;
+        }
         const existing = this.buckets.get(key) ?? [];
         const active = existing.filter((ts) => ts > cutoff);
 
@@ -250,6 +256,16 @@ export class InMemorySlidingWindowRateLimiter implements PublicEdgeRateLimiter {
     /** Clears all sliding-window buckets (for deterministic test resets). */
     public Clear(): void {
         this.buckets.clear();
+        this.nextSweepAtMs = 0;
+    }
+
+    private pruneExpiredBuckets(cutoff: number): void {
+        for (const [bucketKey, timestamps] of this.buckets.entries()) {
+            const latest = timestamps[timestamps.length - 1];
+            if (latest === undefined || latest <= cutoff) {
+                this.buckets.delete(bucketKey);
+            }
+        }
     }
 }
 
@@ -366,9 +382,18 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
 function createDefaultEndpointResolver(options: PublicEdgeGuardOptions): PublicEdgeEndpointResolver {
     const ttlMs = options.CacheTtlMs ?? DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS;
     const cache = new Map<string, { Record: PublicEdgePolicyRecord | null; ExpiresAtMs: number }>();
+    let nextSweepAtMs = 0;
 
     return async (publicKey: string): Promise<PublicEdgePolicyRecord | null> => {
         const now = Date.now();
+        if (now >= nextSweepAtMs) {
+            for (const [key, entry] of cache.entries()) {
+                if (entry.ExpiresAtMs <= now) {
+                    cache.delete(key);
+                }
+            }
+            nextSweepAtMs = now + ttlMs;
+        }
         const cached = cache.get(publicKey);
         if (cached && cached.ExpiresAtMs > now) {
             return cached.Record;
@@ -697,7 +722,16 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
         let rawVisitorKey = ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME);
         if (!rawVisitorKey && req.body && typeof req.body === 'object') {
             const topBody = req.body as Record<string, unknown>;
-            rawVisitorKey = readStringField(topBody.VisitorKey, topBody.visitorKey) ?? undefined;
+            const bodyKey = readStringField(topBody.VisitorKey, topBody.visitorKey);
+            if (bodyKey && bodyKey.length > MAX_VISITOR_KEY_LENGTH) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_visitor_key',
+                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+                });
+                return;
+            }
+            rawVisitorKey = bodyKey ?? undefined;
         }
 
         const initialConsent = EvaluateVisitorConsent({
@@ -757,6 +791,14 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             undefined;
         if (!rawVisitorKey) {
             res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+            return;
+        }
+        if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
+            res.status(400).json({
+                success: false,
+                errorCode: 'invalid_visitor_key',
+                error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+            });
             return;
         }
 
@@ -829,6 +871,14 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             undefined;
         if (!rawVisitorKey) {
             res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+            return;
+        }
+        if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
+            res.status(400).json({
+                success: false,
+                errorCode: 'invalid_visitor_key',
+                error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+            });
             return;
         }
         const applicationID = readStringField(body.ApplicationID, body.applicationId) ?? undefined;

@@ -399,6 +399,37 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
                 body: JSON.stringify({ EventType: 'Page View', PageURL: 'https://marketing.example.com/edge' }),
             });
             expect(res.status).toBe(202);
+
+            const oversizedKeyRes = await fetch(`${baseUrl}/edge/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View', visitorKey: 'x'.repeat(300) }),
+            });
+            expect(oversizedKeyRes.status).toBe(400);
+            const errBody = (await oversizedKeyRes.json()) as { errorCode: string };
+            expect(errBody.errorCode).toBe('invalid_visitor_key');
         });
+    });
+
+    it('lazily prunes expired buckets in InMemorySlidingWindowRateLimiter when window elapses', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-12-14T12:00:00.000Z'));
+            const limiter = new InMemorySlidingWindowRateLimiter();
+            expect(limiter.Consume('pk:1.1.1.1', 1, 1000).Allowed).toBe(true);
+            expect(limiter.Consume('pk:1.1.1.1', 1, 1000).Allowed).toBe(false);
+
+            vi.advanceTimersByTime(1500);
+            // Triggers time-based sweep and allows fresh window
+            expect(limiter.Consume('pk:2.2.2.2', 1, 1000).Allowed).toBe(true);
+            expect(limiter.Consume('pk:1.1.1.1', 1, 1000).Allowed).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

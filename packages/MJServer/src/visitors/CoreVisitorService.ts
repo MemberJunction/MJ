@@ -1033,6 +1033,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             }
         }
 
+        const priorChildren = await this.loadMergedChildrenOfVisitor(source.ID, contextUser, provider);
+
         const savePair = async (): Promise<boolean> => {
             const targetSaved = await canonicalTarget.Save();
             if (!targetSaved) {
@@ -1051,6 +1053,30 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     }`,
                 );
                 return false;
+            }
+            for (const child of priorChildren) {
+                if (child.IsErased || UUIDsEqual(child.ID, canonicalTarget.ID)) {
+                    continue;
+                }
+                child.MergedIntoVisitorID = canonicalTarget.ID;
+                if (canonicalTarget.PrincipalEntityID && canonicalTarget.PrincipalRecordID) {
+                    child.PrincipalEntityID = canonicalTarget.PrincipalEntityID;
+                    child.PrincipalRecordID = canonicalTarget.PrincipalRecordID;
+                    child.IdentityConfidence = canonicalTarget.IdentityConfidence;
+                    child.ResolvedAt = child.ResolvedAt ?? canonicalTarget.ResolvedAt;
+                    if (!child.ResolutionSource && canonicalTarget.ResolutionSource) {
+                        child.ResolutionSource = canonicalTarget.ResolutionSource;
+                    }
+                }
+                const childSaved = await child.Save();
+                if (!childSaved) {
+                    LogError(
+                        `[CoreVisitorService] MergeVisitorIdentity failed repointing child ${child.ID}: ${
+                            child.LatestResult?.CompleteMessage ?? 'unknown'
+                        }`,
+                    );
+                    return false;
+                }
             }
             return true;
         };
@@ -1311,8 +1337,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             dirty = true;
         }
         if (decision.TrackingAllowed) {
-            existing.LastSeenAt = seenAt;
-            dirty = true;
+            const existingLastMs = toTimestampMs(existing.LastSeenAt);
+            if (existingLastMs == null || seenAt.getTime() > existingLastMs) {
+                existing.LastSeenAt = seenAt;
+                dirty = true;
+            }
             if (input.Attribution) {
                 const snapshot: VisitorAttributionSnapshot = {
                     CapturedAt: seenAt.toISOString(),
@@ -1322,6 +1351,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     this.assignFirstTouchAttribution(existing, snapshot);
                 }
                 this.assignLastTouchAttribution(existing, snapshot);
+                dirty = true;
             }
         }
 
@@ -1506,6 +1536,26 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             return null;
         }
         return result.Results[0];
+    }
+
+    private async loadMergedChildrenOfVisitor(
+        parentVisitorID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity[]> {
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: `MergedIntoVisitorID = '${EscapeSQLString(parentVisitorID)}'`,
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success || !result.Results) {
+            return [];
+        }
+        return result.Results;
     }
 
     private async wouldCreateMergeCycle(

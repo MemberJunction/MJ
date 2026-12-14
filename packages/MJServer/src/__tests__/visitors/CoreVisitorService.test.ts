@@ -480,6 +480,44 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             { FollowMergeChain: true },
         );
         expect(resolved?.ID).toBe(laterKnown.Visitor.ID);
+
+        // Multi-hop merge (device-a -> device-b, now device-b -> device-c) compresses path and propagates principal
+        const thirdDevice = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'device-c-cookie',
+                JurisdictionCode: 'US',
+                SeenAt: new Date('2026-12-06T12:00:00.000Z'),
+            },
+            harness.User,
+            harness.Provider,
+        );
+        const secondMerge = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: laterKnown.Visitor.ID,
+                TargetVisitorID: thirdDevice.Visitor.ID,
+                Principal: { EntityID: '30000000-0000-0000-0000-000000000001', RecordID: '20000000-0000-0000-0000-000000000001' },
+                IdentityConfidence: 'Verified',
+                ResolutionSource: 'Login',
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(secondMerge.Success).toBe(true);
+        const repointedFirst = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => r.ID === earlyAnon.Visitor.ID);
+        expect(repointedFirst?.MergedIntoVisitorID).toBe(thirdDevice.Visitor.ID);
+        expect(repointedFirst?.PrincipalRecordID).toBe('20000000-0000-0000-0000-000000000001');
+
+        // Out-of-order older SeenAt does not move LastSeenAt backward
+        const olderVisit = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'device-c-cookie',
+                JurisdictionCode: 'US',
+                SeenAt: new Date('2026-12-02T00:00:00.000Z'),
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(new Date(olderVisit.Visitor.LastSeenAt).toISOString()).toBe('2026-12-06T12:00:00.000Z');
     });
 
     it('erases PII, enrichment, attribution, and principal links via ForgetVisitor setting IsErased = true across merged clusters', async () => {

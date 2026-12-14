@@ -513,4 +513,71 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         );
         expect(retryOutcome.Kind).toBe('Retry');
     });
+
+    it('rejects oversized RawVisitorKey cleanly without throwing and enforces opt-in consent on merged canonical jurisdiction', async () => {
+        const oversizedRes = EngagementEventService.Instance.EnqueueEvent({
+            EventType: 'Page View',
+            Channel: 'Web',
+            RawVisitorKey: 'k'.repeat(300),
+            BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+        });
+        expect(oversizedRes.Accepted).toBe(false);
+        expect(oversizedRes.DroppedReason).toBe('invalid_visitor_key');
+
+        const harness = createEventTestHarness();
+        // Source visitor has no jurisdiction; canonical target is in DE (opt-in) with Unknown consent
+        const source = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'merged-src-no-jur', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        const canonicalDe = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'merged-canonical-de', JurisdictionCode: 'DE', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        const mergeRes = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: source.Visitor.ID, TargetVisitorID: canonicalDe.Visitor.ID },
+            harness.User,
+            harness.Provider,
+        );
+        expect(mergeRes.Success).toBe(true);
+
+        // Batch only references source's hash (canonicalDe was not in initial visitorsByHash lookup)
+        const batchResult = await EngagementEventService.Instance.ProcessIngestBatch(
+            [
+                {
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: source.VisitorKeyHash,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/de-merged',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: '2026-12-12T12:00:00.000Z',
+                    JurisdictionCode: null,
+                    GlobalPrivacyControl: false,
+                },
+            ],
+            harness.User,
+            harness.Provider,
+        );
+        expect(batchResult.PersistedCount).toBe(0);
+        expect(batchResult.SkippedConsentOrErasedCount).toBe(1);
+    });
 });

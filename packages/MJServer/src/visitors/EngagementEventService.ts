@@ -55,6 +55,7 @@ import {
     EvaluateVisitorConsent,
     HashVisitorKey,
     IsValidVisitorKeyHash,
+    MAX_VISITOR_KEY_LENGTH,
     type ResolvedVisitorPrincipal,
     type VisitorAttributionSnapshot,
     type VisitorConfiguration,
@@ -216,7 +217,7 @@ export interface EngagementIngestWorkPayload {
 /** Result of enqueueing a single event into the in-memory ingestion buffer. */
 export interface EnqueueEngagementEventResult {
     Accepted: boolean;
-    DroppedReason?: 'invalid_event_type' | 'invalid_channel' | 'buffer_overflow';
+    DroppedReason?: 'invalid_event_type' | 'invalid_channel' | 'invalid_visitor_key' | 'buffer_overflow';
     Classification?: BotClassificationResult;
     NormalizedEvent?: NormalizedEngagementEventItem;
 }
@@ -629,6 +630,9 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         if (!IsValidEngagementChannel(channel)) {
             return { Accepted: false, DroppedReason: 'invalid_channel' };
         }
+        if (typeof input.RawVisitorKey === 'string' && input.RawVisitorKey.trim().length > MAX_VISITOR_KEY_LENGTH) {
+            return { Accepted: false, DroppedReason: 'invalid_visitor_key' };
+        }
         if (this.pending.length >= this.maxBufferedEvents) {
             this.overflowDroppedCount++;
             return { Accepted: false, DroppedReason: 'buffer_overflow' };
@@ -966,6 +970,13 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             : visitor;
 
         const config = parseVisitorConfiguration(canonical);
+        if (canonical.JurisdictionID && !jurisdictionCodesByID.Has(canonical.JurisdictionID)) {
+            const extraJurisdictions = await this.loadJurisdictionCodesForVisitors([canonical], contextUser, provider);
+            const resolvedCode = extraJurisdictions.Get(canonical.JurisdictionID);
+            if (resolvedCode) {
+                jurisdictionCodesByID.Set(canonical.JurisdictionID, resolvedCode);
+            }
+        }
         const jurisdictionCode =
             event.JurisdictionCode ??
             (canonical.JurisdictionID ? jurisdictionCodesByID.Get(canonical.JurisdictionID) ?? null : null);
@@ -983,12 +994,27 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
 
         const attribution = event.IsMachineEvent ? null : buildAttributionFromEvent(event);
         if (attribution) {
-            canonical.LastSeenAt = new Date(event.OccurredAt);
+            const eventDate = new Date(event.OccurredAt);
+            const existingLastMs = canonical.LastSeenAt instanceof Date
+                ? canonical.LastSeenAt.getTime()
+                : canonical.LastSeenAt
+                    ? Date.parse(String(canonical.LastSeenAt))
+                    : NaN;
+            if (!Number.isFinite(existingLastMs) || eventDate.getTime() > existingLastMs) {
+                canonical.LastSeenAt = eventDate;
+            }
             if (!canonical.FirstTouchAttribution) {
                 canonical.FirstTouchAttribution = JSON.stringify(attribution);
             }
             canonical.LastTouchAttribution = JSON.stringify(attribution);
-            await canonical.Save();
+            const canonicalSaved = await canonical.Save();
+            if (!canonicalSaved) {
+                LogError(
+                    `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
+                        canonical.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`,
+                );
+            }
         }
 
         return { Allowed: true, VisitorID: visitor.ID };
