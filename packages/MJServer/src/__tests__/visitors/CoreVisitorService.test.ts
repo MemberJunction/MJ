@@ -73,11 +73,19 @@ class InMemoryVisitorEntityProxy {
     }
 
     public CreateProxy(): Record<string, unknown> {
-        return new Proxy(this as unknown as Record<string, unknown>, {
+        const host: Record<string, unknown> = {
+            LatestResult: this.LatestResult,
+            NewRecord: () => this.NewRecord(),
+            Save: async () => {
+                const ok = await this.Save();
+                host.LatestResult = this.LatestResult;
+                return ok;
+            },
+        };
+        return new Proxy(host, {
             get: (target, prop: string) => {
                 if (prop in target) {
-                    const val = target[prop];
-                    return typeof val === 'function' ? val.bind(target) : val;
+                    return target[prop];
                 }
                 if (prop.endsWith('Object')) {
                     const base = prop.slice(0, -6);
