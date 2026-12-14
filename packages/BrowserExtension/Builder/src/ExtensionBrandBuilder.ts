@@ -1593,7 +1593,8 @@ export class ExtensionBrandBuilder {
           ActiveTopology: (p && p.Topology) || 'topology-a-shared-daemon',
           ZeroBlipGuaranteed: true,
           ExtensionVersion: EXTENSION_VERSION,
-          BrandSlug: BRAND_SLUG
+          BrandSlug: BRAND_SLUG,
+          RunPrivacyMode: (p && p.RunPrivacyMode) || ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')}
         };
       default:
         return { Success: false, ErrorMessage: 'Unknown command: ' + cmd.Type };
@@ -1820,7 +1821,8 @@ if (extApi && extApi.runtime && extApi.runtime.onMessageExternal) {
         ActiveTopology: (msg.Payload && msg.Payload.Topology) || 'topology-a-shared-daemon',
         ZeroBlipGuaranteed: true,
         ExtensionVersion: EXTENSION_VERSION,
-        BrandSlug: BRAND_SLUG
+        BrandSlug: BRAND_SLUG,
+        RunPrivacyMode: (msg.Payload && msg.Payload.RunPrivacyMode) || hydratedBrandConfig.RunPrivacyMode || 'EphemeralPayload'
       });
       return true;
     }
