@@ -23,10 +23,11 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 
 ```json
 {
-  "permissions": ["sidePanel", "activeTab", "scripting", "storage", "offscreen", "tabs"],
+  "permissions": ["sidePanel", "activeTab", "scripting", "storage", "offscreen", "tabs", "identity"],
   "optional_permissions": ["debugger"]
 }
 ```
+> `"identity"` is included for Chromium builds when `BrandProfile.UseChromeIdentityRedirect !== false` and omitted when configured to use non-identity popup fallback (`UseChromeIdentityRedirect: false`).
 
 - **Mode 1 (`'content-script'`, Recommended Default)** runs 100% cleanly on install with **zero Chrome debugger banner**.
 - **Mode 2 (`'debugger-cdp'`, Power Mode)** and **Mode 3 (`'auto'`)** request `"debugger"` permission on-demand via `ChromeDebuggerServiceWorkerTransport` only when trusted hardware input or closed Shadow DOM piercing is required.
@@ -55,7 +56,7 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 
 ### Dynamic Brand Hydration (`service-worker.ts`)
 
-`ExtensionServiceWorkerRuntime` imports `brand-config.js` (`HydrateFromBrandConfig()`) and reads `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and `chrome.runtime.getManifest().version`, ensuring zero hardcoded brand slugs or version constants. External session handoffs propagate `RunPrivacyMode: 'EphemeralPayload'`.
+`ExtensionServiceWorkerRuntime` imports `brand-config.js` (`HydrateFromBrandConfig()`) and reads `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and `chrome.runtime.getManifest().version`, ensuring zero hardcoded brand slugs or version constants. External session handoffs normalize and persist `RunPrivacyMode` (`'EphemeralPayload'` by default) in `mj_ext_handoff_session` (`chrome.storage.local`), which the Side Panel consumes on bootstrap and live `chrome.storage.onChanged` updates and clears on `OnSignOut()`.
 
 ### Enterprise MDM, Permission Ladder & Pre-Act Supervisor (`sidepanel-bootstrap.ts`)
 
