@@ -111,3 +111,5 @@ Determine scatter plot dimensionality once per drawing pass and sort projected p
 Look up graph edge endpoints once per drawing pass, with a direct path for single edges and fresh coordinates after layout changes.
 
 Allow repeated date and number conversions on frozen Redis rows even when the cache check encoded the raw rows first. Keep the existing encoding when a converted copy would exceed the shared budget.
+
+Release each dynamic renderer’s output subscriptions when Explorer discards it on a context change. Keep subscriptions active while a cached renderer is hidden.
