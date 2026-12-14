@@ -29,3 +29,5 @@ Recheck item timestamps before accepting cached rows and dataset deltas. Store n
 Index application settings and entity links once during metadata assembly and remove three nested UUID scans from the guard baseline.
 
 Reduce live dataset status traffic by applying the definition timestamp floor after the aggregate returns and omitting exact no-row aggregates after all scope checks. Require a complete response before treating status as current.
+
+Use the native message snapshot for warm browser storage reads. Retain separate copies for custom senders and check for decorated port methods. Prefer decoded rows when text expansion can overwhelm the savings from compact tuples.

@@ -3691,10 +3691,24 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         if (!eligible || !wire.Success || !wire.RowsJSON || wire.RowsJSON.includes(COLUMNAR_OMITTED_SENTINEL)) {
             return decoded;
         }
+        // One non-Latin-1 character can widen an entire tuple string, and
+        // quoted or control-heavy text expands under JSON escaping. If the
+        // payload outweighs the repeated property names we save, keep the
+        // decoded rows for those cases. This estimates transfer size without
+        // serializing the objects a second time.
+        if (GraphQLDataProvider.mayExpandKernelText(wire.RowsJSON, wire.Columns, decoded.Results.length)) {
+            return decoded;
+        }
         const { Results, ...metadata } = decoded;
         const compact = { ...metadata, RowsJSON: wire.RowsJSON };
         owned.set(compact, decoded);
         return compact;
+    }
+
+    private static mayExpandKernelText(rows: string, columns: string[] | null | undefined, count: number): boolean {
+        // A field name in object JSON includes its two quotes and colon.
+        const nameCost = columns?.reduce((cost, name) => cost + name.length + '"":'.length, 0) ?? 0;
+        return rows.length > count * nameCost && /[\\\u0100-\uffff]/.test(rows);
     }
 
     /** Provider callers receive only decoded rows. Never retain both forms in a cache. */

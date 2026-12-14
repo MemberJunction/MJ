@@ -514,11 +514,23 @@ interface NativeDomSharedWorkerGlobalScope {
 // A structural port may hand the message straight to its peer. Only trust our
 // own wrapper's exact sender and the same realm's original MessagePort method.
 const nativeSenders = new WeakMap<TabPortLike['PostMessage'], MessagePort>();
-const nativePostMessage = typeof MessagePort !== 'undefined' ? MessagePort.prototype.postMessage : undefined;
+// A recorder may already have replaced the prototype before this module ran.
+// Only the named intrinsic is a candidate for eliminating the defensive copy.
+// Unrecognized engines, bound functions and wrappers keep the regular clone.
+function getNativePostMessage(): MessagePort['postMessage'] | undefined {
+    if (typeof MessagePort === 'undefined') return undefined;
+    const send = MessagePort.prototype.postMessage;
+    if (typeof send !== 'function') return undefined;
+    const namedIntrinsic = /^function\s+postMessage\s*\([^)]*\)\s*\{\s*\[native code\]\s*\}$/;
+    return namedIntrinsic.test(Function.prototype.toString.call(send)) ? send : undefined;
+}
+const nativePostMessage = getNativePostMessage();
 
-/** Sends a host reply, isolating each RunView result at the port boundary. */
+/** Protect host-owned view and storage values at the last send boundary. */
 export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToClientMessage): void {
-    if (message.Type !== 'kernel_rv_acquire_ack' || !('Data' in message)) {
+    const view = message.Type === 'kernel_rv_acquire_ack' && 'Data' in message;
+    const storage = message.Type === 'kernel_storage_response' && ('Value' in message || 'Items' in message);
+    if (!view && !storage) {
         port.PostMessage(message);
         return;
     }
@@ -535,7 +547,16 @@ export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToCl
             if (!err || typeof err !== 'object' || !('name' in err) || err.name !== 'DataCloneError') throw err;
         }
     }
-    port.PostMessage({ ...message, Data: CloneKernelValue(message.Data) });
+    if (message.Type === 'kernel_rv_acquire_ack') {
+        port.PostMessage({ ...message, Data: CloneKernelValue(message.Data) });
+    } else {
+        // Structural ports may keep or mutate any reference they receive.
+        // Clone each key separately, even when two keys share a source.
+        const reply = { ...message };
+        if ('Value' in message) reply.Value = CloneKernelValue(message.Value);
+        if (message.Items) reply.Items = message.Items.map(([key, value]) => [key, CloneKernelValue(value)]);
+        port.PostMessage(reply);
+    }
 }
 
 /**

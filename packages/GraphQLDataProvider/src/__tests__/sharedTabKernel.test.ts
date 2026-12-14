@@ -1065,6 +1065,67 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         }
     });
 
+    it.each(['structural', 'decorated wrapper', 'decorated port'])('protects single and batched storage hits on a %s sender', kind => {
+        const { port1, port2 } = new MessageChannel();
+        const data = { nested: { value: 4 }, when: new Date(9876) };
+        const header = { Type: 'kernel_storage_response', ScopeKey: 'test', RequestId: 'get', Success: true } as const;
+        const single = { ...header, Value: data };
+        const pair = (key: string): [string, typeof data] => [key, data];
+        const batch = { ...header, Items: [pair('A'), pair('B')] };
+        const capture = vi.fn<(message: typeof single | typeof batch) => void>();
+        const port = WrapNativeMessagePortForKernel(kind === 'structural' ? { postMessage: capture } : port1);
+        try {
+            if (kind === 'decorated wrapper') port.PostMessage = capture;
+            if (kind === 'decorated port') port1.postMessage = capture;
+            PostKernelHostMessage(port, single);
+            PostKernelHostMessage(port, batch);
+            const first = capture.mock.calls[0][0];
+            const second = capture.mock.calls[1][0];
+            if (!('Value' in first) || !('Items' in second)) throw new Error('Missing storage values');
+            first.Value.nested.value = 9;
+            second.Items[0][1].when.setTime(1);
+            expect(data.nested.value).toBe(4);
+            expect(data.when.getTime()).toBe(9876);
+            expect(second.Items[1][1].when.getTime()).toBe(9876);
+        } finally {
+            port1.close();
+            port2.close();
+        }
+    });
+
+    it('keeps native storage snapshots independent on warm single and batch replies without another clone', async () => {
+        const { host } = await createRunViewTabs(1);
+        const { port1, port2 } = new MessageChannel();
+        host.AttachPort(WrapNativeMessagePortForKernel(port1));
+        const tab = createTestTabProvider({
+            sessionId: 'native-storage', kernelEnv: { CreateKernelPort: () => WrapNativeMessagePortForKernel(port2) },
+        });
+        providersToDispose.push(tab);
+        tab.SubscribeToCacheInvalidation();
+        const client = tab.SharedTabKernel!;
+        await client.WaitUntilReady();
+        const value = { nested: { name: 'Ada' }, when: new Date(123456) };
+        for (const Key of ['A', 'B']) await client.SendStorageRequest('set_item', { Key, Value: value });
+        const before = host.GetStats().StorageL1HitCount;
+        const clone = vi.spyOn(globalThis, 'structuredClone');
+        try {
+            const one = await client.SendStorageRequest('get_item', { Key: 'A' });
+            const two = await client.SendStorageRequest('get_items', { Keys: ['A', 'A', 'B'] });
+            expect(clone).not.toHaveBeenCalledWith(value);
+            expect(host.GetStats().StorageL1HitCount - before).toBe(3);
+            expect(two.Items).toEqual([['A', value], ['B', value]]);
+            const first = one.Value as typeof value;
+            first.nested.name = 'modified';
+            first.when.setTime(1);
+            expect(two.Items?.[0][1]).toEqual(value);
+            expect((await client.SendStorageRequest('get_item', { Key: 'A' })).Value).toEqual(value);
+        } finally {
+            clone.mockRestore();
+            port1.close();
+            port2.close();
+        }
+    });
+
     async function createRunViewTabs(count: number) {
         const host = new SharedTabKernelHost({
             CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
@@ -1329,6 +1390,25 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         warm.Results.splice(0);
         warm.AggregateResults!.splice(0);
         expect(await read(tabs[2])).toStrictEqual([expected]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+    });
+
+    it('avoids expanding escaped and mixed-width text while keeping long plain tuples compact', async () => {
+        const { tabs: [owner, reader] } = await createRunViewTabs(2);
+        const values = ['x'.repeat(2048), '"'.repeat(2048), '\x01'.repeat(2048), 'x'.repeat(2048) + '羊'];
+        const inputs = values.map((_, index) => ({ EntityName: 'Users', ExtraFilter: 'case-' + index }));
+        const responses = values.map(value => ({
+            Success: true, Columns: ['ID', 'Note'], RowCount: 2,
+            RowsJSON: JSON.stringify([[1, value], [2, 'x'.repeat(2048)]]),
+        }));
+        GraphQLWire.EnqueueResponse({ RunViews: responses });
+        const complete = vi.spyOn(owner.SharedTabKernel!, 'CompleteRunViewSlot');
+        const first = await owner.CallInternalRunViews(inputs);
+        const messages = complete.mock.calls.map(call => call[5]);
+        complete.mockRestore();
+        expect(messages[0]).toEqual({ Success: true, Data: responses[0] });
+        expect(messages.slice(1)).toEqual(first.slice(1).map(Data => ({ Success: true, Data })));
+        expect(await reader.CallInternalRunViews(inputs)).toStrictEqual(first);
         expect(GraphQLWire.Requests).toHaveLength(1);
     });
 

@@ -1950,7 +1950,8 @@ export class SharedTabKernelHost {
             bucket.StorageL1.delete(l1Key);
             bucket.StorageL1.set(l1Key, hit);
             this._stats.StorageL1HitCount++;
-            return CloneKernelValue(hit);
+            // PostKernelHostMessage isolates this cache-owned value on delivery.
+            return hit;
         }
 
         const inflight = bucket.InFlightStorageReads.get(l1Key);
@@ -2002,7 +2003,8 @@ export class SharedTabKernelHost {
                 bucket.StorageL1.delete(l1Key);
                 bucket.StorageL1.set(l1Key, hit);
                 this._stats.StorageL1HitCount++;
-                out.set(k, CloneKernelValue(hit));
+                // The final sender snapshots each warm L1 hit.
+                out.set(k, hit);
             } else {
                 const inflight = bucket.InFlightStorageReads.get(l1Key);
                 if (inflight) {
