@@ -2208,21 +2208,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const select = event.target as HTMLSelectElement | null;
     const val = select?.value;
     if (val === 'state' || val === 'pixels' || val === 'none') {
+      const prevRequestedExposure = this.requestedExposureMode;
       this.requestedExposureMode = val;
       const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
       this.ExposureMode = clamped;
       this.browserChannel.ApplyExposure({
         User: clamped,
       });
-      const prefPromise = this.persistDomainPreferences({ Exposure: clamped });
+      const prefPromise = this.persistDomainPreferences(
+        { Exposure: clamped },
+        { Exposure: prevRequestedExposure }
+      );
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else {
         const triggerScanSeq = ++this.activeScanSeq;
-        void prefPromise.then(() => {
-          if (triggerScanSeq === this.activeScanSeq) {
+        void prefPromise.then((persisted) => {
+          if (persisted && triggerScanSeq === this.activeScanSeq) {
             return this.scanActiveTabInternal(triggerScanSeq);
           }
           return;
@@ -2277,6 +2281,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       requested === 'ActSupervised'
     ) {
       const prevSuppressed = this.isPerceptionSuppressed();
+      const prevRequestedSupportPermission = this.requestedSupportPermissionLevel;
       this.requestedSupportPermissionLevel = requested;
       const resolved = SupportPermissionLadder.Resolve({
         UserRequestedLevel: requested,
@@ -2287,7 +2292,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         UserRequestedLevel: requested,
         OrgCeilingLevel: this.SupportPermissionCeiling,
       });
-      const prefPromise = this.persistDomainPreferences({ SupportPermissionLevel: resolved.EffectiveLevel });
+      const prefPromise = this.persistDomainPreferences(
+        { SupportPermissionLevel: resolved.EffectiveLevel },
+        { SupportPermissionLevel: prevRequestedSupportPermission }
+      );
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
         this.clearPagePerceptionState({ keepDomainHostname: true });
@@ -2295,8 +2303,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       } else if (prevSuppressed) {
         const triggerScanSeq = ++this.activeScanSeq;
         this.rebuildAgentAppContext();
-        void prefPromise.then(() => {
-          if (triggerScanSeq === this.activeScanSeq) {
+        void prefPromise.then((persisted) => {
+          if (persisted && triggerScanSeq === this.activeScanSeq) {
             return this.scanActiveTabInternal(triggerScanSeq);
           }
           return;
@@ -3551,11 +3559,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
   }
 
-  private async persistDomainPreferences(update: {
-    ControlBackend?: BrowserControlBackendMode;
-    Exposure?: RealtimeChannelExposure;
-    SupportPermissionLevel?: SupportPermissionLevel;
-  }): Promise<void> {
+  private async persistDomainPreferences(
+    update: {
+      ControlBackend?: BrowserControlBackendMode;
+      Exposure?: RealtimeChannelExposure;
+      SupportPermissionLevel?: SupportPermissionLevel;
+    },
+    previousRequested?: {
+      Exposure?: RealtimeChannelExposure;
+      SupportPermissionLevel?: SupportPermissionLevel;
+    }
+  ): Promise<boolean> {
     const fieldTokens: {
       Exposure?: number;
       ControlBackend?: number;
@@ -3574,13 +3588,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const startTabActivatedEpoch = this.tabActivatedEpoch;
     const startActiveTabId = this.ActiveTabId;
     const startDomainHostname = this.activeDomainHostname;
-    const target = await this.resolveActiveTabTarget();
-    if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target) {
-      return;
-    }
-    const resolvedHostname = this.extractHostnameSafe(target.TabUrl);
-    if (!resolvedHostname) {
-      return;
+    const target = await this.resolveCurrentWindowActiveWebTabTarget();
+    const resolvedHostname = target ? this.extractHostnameSafe(target.TabUrl) : null;
+    if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target || !resolvedHostname) {
+      if (
+        (!target || !resolvedHostname) &&
+        startTabActivatedEpoch === this.tabActivatedEpoch &&
+        this.activeDomainHostname === startDomainHostname
+      ) {
+        if (
+          previousRequested?.Exposure !== undefined &&
+          fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+        ) {
+          this.requestedExposureMode = previousRequested.Exposure;
+        }
+        if (
+          previousRequested?.SupportPermissionLevel !== undefined &&
+          fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+        ) {
+          this.requestedSupportPermissionLevel = previousRequested.SupportPermissionLevel;
+        }
+        if (this.resolveCurrentDomainHostname()) {
+          this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+        }
+      }
+      return false;
     }
     if (
       (this.ActiveTabId !== null &&
@@ -3590,7 +3622,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.activeDomainHostname !== startDomainHostname &&
         this.activeDomainHostname !== resolvedHostname)
     ) {
-      return;
+      return false;
     }
 
     const filteredUpdate: {
@@ -3622,7 +3654,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       filteredUpdate.ControlBackend === undefined &&
       filteredUpdate.SupportPermissionLevel === undefined
     ) {
-      return;
+      return false;
     }
 
     if (this.ActiveTabId === startActiveTabId || this.ActiveTabId === null) {
@@ -3630,6 +3662,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.activeDomainHostname = resolvedHostname;
     }
     DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
+    return true;
   }
 
   /**
@@ -5283,6 +5316,34 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.showToast(`PKCE token exchange failed: ${msg}`);
       }
     }
+  }
+
+  /**
+   * Resolves the active HTTP(S) web tab strictly within the current browser window.
+   * Keeps preference persistence isolated from background-tab fallbacks so switching to a
+   * non-web internal page (e.g. `chrome://newtab/`) never mutates a background domain's policy.
+   */
+  private async resolveCurrentWindowActiveWebTabTarget(): Promise<{
+    TabId: number;
+    TabUrl: string;
+  } | null> {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.tabs) {
+      return null;
+    }
+
+    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    const targetTab = tabs.find(
+      (t) =>
+        typeof t.id === 'number' &&
+        typeof t.url === 'string' &&
+        (t.url.startsWith('http://') || t.url.startsWith('https://')) &&
+        Boolean(this.extractHostnameSafe(t.url))
+    );
+    if (!targetTab?.id || !targetTab.url) {
+      return null;
+    }
+    return { TabId: targetTab.id, TabUrl: targetTab.url };
   }
 
   private async resolveActiveTabTarget(): Promise<{ TabId: number; TabUrl: string | undefined } | null> {
