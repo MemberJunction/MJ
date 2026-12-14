@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { CommonModule } from '@angular/common';
 import { renderComponentFixture, query, text, hasClass, click, capture } from '@memberjunction/ng-test-utils';
 import { CreateAgentSlideInComponent } from './create-agent-slidein.component';
@@ -8,6 +9,8 @@ import type { CreateAgentConfig, CreateAgentResult } from './create-agent-panel.
 /** Stub for the data-bound <mj-create-agent-panel> child (see create-agent-dialog spec). */
 @Component({ standalone: false, selector: 'mj-create-agent-panel', template: '' })
 class StubCreateAgentPanelComponent {
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input() PickerResultType?: string;
   @Input() Config: CreateAgentConfig = {};
   @Output() Created = new EventEmitter<unknown>();
   @Output() Cancelled = new EventEmitter<void>();

@@ -4397,9 +4397,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
             const entities = result.Results || [];
 
             // Process entities into row data
-            const rowData = entities.map((entity, index) => {
-              return this.entityToRowData(entity, startRow + index);
-            });
+            const rowData = this.buildGridRows(entities, startRow);
 
             // Update total row count
             this.totalRowCount = result.TotalRowCount || 0;
@@ -4425,37 +4423,47 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     };
   }
 
-  /**
-   * Converts a Record<string, unknown> to AG Grid row data format.
-   * This is used by both client and infinite scroll modes for consistent data formatting.
-   */
-  private entityToRowData(entity: Record<string, unknown>, index: number): Record<string, unknown> {
-    const key = this.getRowKey(entity);
+  /** Build independent display records for one ordinary page or infinite-scroll block. */
+  private buildGridRows(entities: readonly Record<string, unknown>[], offset: number): Record<string, unknown>[] {
+    if (!entities.length) return [];
+    const fields = this._entityInfo?.Fields ?? [];
+    // Chrome showed a layout win at 19 fields plus __pk. At 81 fields, five
+    // rows still lost time to setup and 25 rows amortized it. Leave inherited
+    // names on the assignment path to preserve normal object semantics.
+    const useShape = entities.length >= 25 && fields.length >= 19 &&
+      fields.every(field => typeof field.Name === 'string' && !(field.Name in Object.prototype));
+    const shape = useShape
+      ? Object.fromEntries([['__pk', undefined], ...fields.map(field => [field.Name, undefined])])
+      : undefined;
 
-    // Store in row data map for later retrieval
-    const rowData: GridRowData = {
-      key,
-      index,
-      entity,
-      selected: this._selectedKeys.includes(key),
-      editing: this._editingRowKey === key,
-      dirty: this._pendingChanges.some(c => c.rowKey === key),
-      cssClasses: this.computeRowClasses(index, entity)
-    };
-    this._rowDataMap.set(key, rowData);
+    // Snapshot membership only for this synchronous pass. Individual changes
+    // may share a row key. Keep the original edit list and selection intact.
+    const selected = this._selectedKeys.length && entities.length > 1 ? new Set(this._selectedKeys) : undefined;
+    const dirty = this._pendingChanges.length && entities.length > 1
+      ? new Set(this._pendingChanges.map(change => change.rowKey)) : undefined;
 
-    // Build AG Grid row data
-    const row: Record<string, unknown> = {
-      __pk: key
-    };
+    return entities.map((entity, position) => {
+      const key = this.getRowKey(entity);
+      const index = offset + position;
+      this._rowDataMap.set(key, {
+        key,
+        index,
+        entity,
+        selected: selected ? selected.has(key) : this._selectedKeys.includes(key),
+        editing: this._editingRowKey === key,
+        dirty: dirty ? dirty.has(key) : this._pendingChanges.some(change => change.rowKey === key),
+        cssClasses: this.computeRowClasses(index, entity)
+      });
 
-    if (this._entityInfo) {
-      for (const field of this._entityInfo.Fields) {
+      const row: Record<string, unknown> = shape ? { ...shape } : {};
+      row.__pk = key;
+      // Include undefined fields as own properties, as before. Quick filter,
+      // live updates and grid editing all see the complete field layout.
+      for (const field of fields) {
         row[field.Name] = entity[field.Name];
       }
-    }
-
-    return row;
+      return row;
+    });
   }
 
   /**
@@ -4498,35 +4506,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     this._rowDataMap.clear();
     const dataSource = this._useExternalData ? this._data : this._allData;
 
-    this.RowData = dataSource.map((entity, index) => {
-      const key = this.getRowKey(entity);
-
-      const rowData: GridRowData = {
-        key,
-        index,
-        entity,
-        selected: this._selectedKeys.includes(key),
-        editing: this._editingRowKey === key,
-        dirty: this._pendingChanges.some(c => c.rowKey === key),
-        cssClasses: this.computeRowClasses(index, entity)
-      };
-
-      this._rowDataMap.set(key, rowData);
-
-      // Build AG Grid row data
-      const row: Record<string, unknown> = {
-        __pk: key
-      };
-
-      if (this._entityInfo) {
-        for (const field of this._entityInfo.Fields) {
-          row[field.Name] = entity[field.Name];
-        }
-      }
-
-      return row;
-    });
-
+    this.RowData = this.buildGridRows(dataSource, 0);
     this.recomputeConditionalFormatBounds();
 
     if (this._entityInfo && this.RowData.length > 0) {
@@ -4952,17 +4932,25 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   OnAgSelectionChanged(event: SelectionChangedEvent): void {
     const selectedNodes = event.api.getSelectedNodes();
+    this.applyGridSelection(selectedNodes.map(node => node.data['__pk'] as string));
+  }
+
+  private applyGridSelection(newSelection: string[]): void {
     const previousSelection = [...this._selectedKeys];
-    const newSelection = selectedNodes.map(node => node.data['__pk'] as string);
+    // The event arrays retain AG Grid order, duplicate keys and case. Index
+    // membership only for this change, never across mutable input assignments.
+    const current = newSelection.length > 1 ? new Set(newSelection) : undefined;
+    const previous = previousSelection.length > 1 && newSelection.length > 1
+      ? new Set(previousSelection) : undefined;
+    const addedKeys = newSelection.filter(k => !(previous ? previous.has(k) : previousSelection.includes(k)));
+    const removedKeys = previousSelection.filter(k => !(current ? current.has(k) : newSelection.includes(k)));
 
-    // Find newly selected rows
-    const addedKeys = newSelection.filter(k => !previousSelection.includes(k));
-    const removedKeys = previousSelection.filter(k => !newSelection.includes(k));
-
+    // Each event constructor copies the selection. Only construct a snapshot
+    // for an observed output. Check again after each synchronous callback.
     // Handle deselections
     for (const key of removedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.BeforeRowDeselect.observed) {
         const beforeEvent = new BeforeRowDeselectEventArgs(
           this,
           rowData.entity,
@@ -4978,7 +4966,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Handle selections
     for (const key of addedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.BeforeRowSelect.observed) {
         const beforeEvent = new BeforeRowSelectEventArgs(
           this,
           rowData.entity,
@@ -4993,12 +4981,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
 
     this._selectedKeys = newSelection;
-    this.updateRowSelectionState();
+    this.updateRowSelectionState(current);
 
     // Fire after events
     for (const key of removedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.AfterRowDeselect.observed) {
         const afterEvent = new AfterRowDeselectEventArgs(
           this,
           rowData.entity,
@@ -5013,7 +5001,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
     for (const key of addedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.AfterRowSelect.observed) {
         const afterEvent = new AfterRowSelectEventArgs(
           this,
           rowData.entity,
@@ -5422,9 +5410,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
   }
 
-  private updateRowSelectionState(): void {
+  private updateRowSelectionState(selected?: ReadonlySet<string>): void {
+    if (!selected && this._selectedKeys.length > 1 && this._rowDataMap.size > 1) {
+      selected = new Set(this._selectedKeys);
+    }
     for (const rowData of this._rowDataMap.values()) {
-      rowData.selected = this._selectedKeys.includes(rowData.key);
+      rowData.selected = selected ? selected.has(rowData.key) : this._selectedKeys.includes(rowData.key);
     }
     this.cdr.detectChanges();
   }

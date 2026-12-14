@@ -80,6 +80,25 @@ type Fx = ReturnType<typeof render>;
 afterEach(() => vi.restoreAllMocks());
 
 describe('EntityDataGridComponent (DOM)', () => {
+  it('only materializes the selection for an open bulk editor', () => {
+    const f = render();
+    const grid = f.componentInstance;
+    const read = vi.spyOn(grid, 'SelectedRowDataForBulk', 'get').mockReturnValue([{ ID: 'one' }]);
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+    grid.OnBulkEditCancelled();
+    read.mockClear();
+    f.detectChanges();
+    expect(read).not.toHaveBeenCalled();
+    read.mockReturnValue([{ ID: 'replacement' }]);
+    grid.OnOpenBulkEditDialog();
+    f.detectChanges();
+    expect(read).toHaveBeenCalled();
+  });
+
   // Pinned because a broken template expression still type-checks and would pass a presence check.
   it('names the entity in the empty-state title once metadata is set', () => {
     const named = { DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;

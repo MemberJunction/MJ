@@ -683,7 +683,8 @@ check("sys.columns existence guard → information_schema.columns (no sys.* emit
       "    ALTER TABLE ${flyway:defaultSchema}.Foo ADD Bar INT NULL;\n"
       "END",
       must_contain=["DO $$", "NOT EXISTS (SELECT 1 FROM information_schema.columns",
-                    "table_schema = '${flyway:defaultSchema}'", "table_name = 'Foo'",
+                    "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
+                    "table_name = 'Foo'",
                     "column_name = 'Bar'", 'ADD COLUMN "Bar" INT'],
       must_not_contain=["sys.", "OBJECT_ID"])
 
@@ -704,7 +705,8 @@ check("sys.indexes guard → pg_indexes",
       "BEGIN\n"
       "    CREATE INDEX IDX_AUTO_MJ_FKEY_Entity_ParentID ON [${flyway:defaultSchema}].[Entity] ([ParentID]);\n"
       "END",
-      must_contain=["pg_indexes", "schemaname = '${flyway:defaultSchema}'",
+      must_contain=["pg_indexes",
+                    "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
                     "tablename = 'Entity'", "indexname = 'IDX_AUTO_MJ_FKEY_Entity_ParentID'",
                     "CREATE INDEX"],
       must_not_contain=["sys.", "OBJECT_ID"])
@@ -728,7 +730,8 @@ check("block-less IF NOT EXISTS(sys.indexes) CREATE INDEX → pg_indexes DO bloc
       "      AND object_id = OBJECT_ID('${flyway:defaultSchema}.CompanyIntegrationRun'))\n"
       "    CREATE INDEX IDX_AUTO_MJ_FKEY_CompanyIntegrationRun_ScheduledJobRunID\n"
       "        ON ${flyway:defaultSchema}.CompanyIntegrationRun ([ScheduledJobRunID]);",
-      must_contain=["DO $$", "pg_indexes", "schemaname = '${flyway:defaultSchema}'",
+      must_contain=["DO $$", "pg_indexes",
+                    "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
                     "tablename = 'CompanyIntegrationRun'",
                     "indexname = 'IDX_AUTO_MJ_FKEY_CompanyIntegrationRun_ScheduledJobRunID'",
                     "CREATE INDEX", "END IF;"],
@@ -1460,7 +1463,7 @@ check_7618(
     "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('${mjSchema}_BizAppsCommon.Person') AND name = 'Foo') "
     "BEGIN ALTER TABLE ${mjSchema}_BizAppsCommon.Person ADD Foo INT NULL; END",
     must_contain=[
-        "table_schema = '${mjSchema}_BizAppsCommon'",
+        "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}_BizAppsCommon'))",
         'ALTER TABLE ${mjSchema}_BizAppsCommon."Person" ADD COLUMN "Foo" INT NULL',
     ],
     must_not_contain=["'_BizAppsCommon'", '"_BizAppsCommon"'],
@@ -1510,14 +1513,22 @@ check_7618(
     "issue #7618 R4: sys.columns OBJECT_ID('${mjSchema}.Entity') guard preserves ${mjSchema}",
     "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('${mjSchema}.Entity') AND name = 'Foo') "
     "BEGIN ALTER TABLE ${mjSchema}.[Entity] ADD Foo INT NULL; END",
-    must_contain=["table_schema = '${mjSchema}'", "table_name = 'Entity'", "column_name = 'Foo'"],
+    must_contain=[
+        "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}'))",
+        "table_name = 'Entity'",
+        "column_name = 'Foo'",
+    ],
     must_not_contain=["'mjSchema'"],
 )
 check_7618(
     "issue #7618 R4: sys.indexes OBJECT_ID('${mjSchema}.Entity') guard preserves ${mjSchema}",
     "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('${mjSchema}.Entity') AND name = 'IX_Foo') "
     "BEGIN CREATE INDEX IX_Foo ON ${mjSchema}.[Entity](Name); END",
-    must_contain=["schemaname = '${mjSchema}'", "tablename = 'Entity'", "indexname = 'IX_Foo'"],
+    must_contain=[
+        "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}'))",
+        "tablename = 'Entity'",
+        "indexname = 'IX_Foo'",
+    ],
     must_not_contain=["'mjSchema'"],
 )
 check_7618(
@@ -1529,7 +1540,7 @@ check_7618(
 check_7618(
     "issue #7618 R4: IF OBJECT_ID('${mjSchema}.spFoo', 'P') routine GRANT preserves ${mjSchema}",
     "IF OBJECT_ID('${mjSchema}.spFoo', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON ${mjSchema}.[spFoo] TO [cdp_UI]; END",
-    must_contain=["n.nspname = '${mjSchema}'", "p.proname = 'spFoo'", 'GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"'],
+    must_contain=["n.oid = to_regnamespace('${mjSchema}')", "p.proname = 'spFoo'", 'GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"'],
 )
 check_7618(
     "issue #7618 R4: _collect_bit_columns registers BIT columns on CREATE TABLE with bare ${mjSchema} FK for later batches",
@@ -1660,6 +1671,141 @@ check_7618(
         'SELECT ${mjSchema}_BizAppsCommon."fnGetOrg"(1);',
     ],
     must_not_contain=['"${mjSchema}_BizAppsCommon"', '"${flyway:defaultSchema}_Ext"'],
+)
+
+# ==============================================================================
+# Issue #7670: Catalog-guard schema resolution via to_regnamespace / to_regclass
+# matching DDL quoting (macros unquoted so PG folds; literals double-quoted so PG
+# preserves exact case; pg_namespace subquery instead of ::text; full escaping).
+# ==============================================================================
+
+# 1. Macro exact, macro composed (bare & bracketed), and unqualified default across
+#    sys.columns, sys.indexes, and routine DCL
+for _label, _obj_expr, _expected_sch in (
+    ("exact ${mjSchema}", "${mjSchema}.Person", "${mjSchema}"),
+    ("bare composed ${mjSchema}_BizAppsCommon", "${mjSchema}_BizAppsCommon.Person", "${mjSchema}_BizAppsCommon"),
+    ("bracketed composed [${mjSchema}_BizAppsCommon]", "[${mjSchema}_BizAppsCommon].[Person]", "${mjSchema}_BizAppsCommon"),
+    ("unqualified default", "Person", "${flyway:defaultSchema}"),
+):
+    check_7618(
+        f"issue #7670: sys.columns ({_label}) uses unquoted macro in to_regnamespace subquery",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{_obj_expr}') AND name = 'Bio') "
+        f"BEGIN ALTER TABLE {_obj_expr} ADD Bio NVARCHAR(100) NULL; END",
+        must_contain=[
+            f"table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_expected_sch}'))",
+            "table_name = 'Person'",
+            "column_name = 'Bio'",
+        ],
+        must_not_contain=["::text"],
+    )
+    check_7618(
+        f"issue #7670: sys.indexes ({_label}) uses unquoted macro in to_regnamespace subquery",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('{_obj_expr}') AND name = 'IX_Person_Bio') "
+        f"BEGIN CREATE INDEX IX_Person_Bio ON {_obj_expr} (Bio); END",
+        must_contain=[
+            f"schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_expected_sch}'))",
+            "tablename = 'Person'",
+            "indexname = 'IX_Person_Bio'",
+        ],
+        must_not_contain=["::text"],
+    )
+
+for _label, _proc_expr, _expected_sch in (
+    ("exact ${mjSchema}", "${mjSchema}.spSyncPerson", "${mjSchema}"),
+    ("bare composed ${mjSchema}_BizAppsCommon", "${mjSchema}_BizAppsCommon.spSyncPerson", "${mjSchema}_BizAppsCommon"),
+    ("bracketed composed [${mjSchema}_BizAppsCommon]", "[${mjSchema}_BizAppsCommon].[spSyncPerson]", "${mjSchema}_BizAppsCommon"),
+    ("unqualified default", "spSyncPerson", "${flyway:defaultSchema}"),
+):
+    check_7618(
+        f"issue #7670: routine DCL ({_label}) uses n.oid = to_regnamespace('{_expected_sch}')",
+        f"IF OBJECT_ID('{_proc_expr}', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON {_proc_expr} TO [cdp_UI]; END",
+        must_contain=[
+            f"WHERE n.oid = to_regnamespace('{_expected_sch}') AND p.proname = 'spSyncPerson'",
+        ],
+        must_not_contain=["n.nspname =", "::text"],
+    )
+
+# 2. Literal mixed-case schema written three ways ([__mj_UDT], __mj_UDT, "__mj_UDT") —
+#    all emit double-quoted '"__mj_UDT"' across to_regnamespace and to_regclass (R1 + R2)
+for _spelling, _tbl_expr, _proc_expr in (
+    ("bracketed [__mj_UDT]", "[__mj_UDT].[Foo]", "[__mj_UDT].[spFoo]"),
+    ("bare __mj_UDT", "__mj_UDT.Foo", "__mj_UDT.spFoo"),
+    ('double-quoted "__mj_UDT"', '"__mj_UDT"."Foo"', '"__mj_UDT"."spFoo"'),
+):
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in sys.columns quotes schema in to_regnamespace",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{_tbl_expr}') AND name = 'Bar') "
+        f"BEGIN ALTER TABLE {_tbl_expr} ADD Bar INT NULL; END",
+        must_contain=[
+            'table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj_UDT"\'))',
+            'ALTER TABLE "__mj_UDT"."Foo" ADD COLUMN "Bar" INT NULL',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in sys.indexes quotes schema in to_regnamespace",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('{_tbl_expr}') AND name = 'IX_Foo_Bar') "
+        f"BEGIN CREATE INDEX IX_Foo_Bar ON {_tbl_expr} (Bar); END",
+        must_contain=[
+            'schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj_UDT"\'))',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in routine DCL quotes schema in to_regnamespace",
+        f"IF OBJECT_ID('{_proc_expr}', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON {_proc_expr} TO [cdp_UI]; END",
+        must_contain=[
+            'WHERE n.oid = to_regnamespace(\'"__mj_UDT"\') AND p.proname = \'spFoo\'',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R2: literal mixed-case {_spelling} in sys.objects and table DCL quotes schema in to_regclass",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID('{_tbl_expr}') AND type = 'U') "
+        f"BEGIN CREATE TABLE {_tbl_expr} (ID INT NOT NULL); END\nGO\n"
+        f"IF OBJECT_ID('{_tbl_expr}', 'U') IS NOT NULL BEGIN GRANT SELECT ON {_tbl_expr} TO [cdp_UI]; END",
+        must_contain=[
+            'to_regclass(\'"__mj_UDT"."Foo"\') IS NULL',
+            'IF to_regclass(\'"__mj_UDT"."Foo"\') IS NOT NULL THEN',
+        ],
+        must_not_contain=['to_regclass(\'__mj_UDT."Foo"\')'],
+    )
+
+# 3. Literal lowercase [__mj] emits quoted '"__mj"' in both to_regnamespace and to_regclass
+check_7618(
+    "issue #7670 R1+R2: literal lowercase [__mj] emits double-quoted '\"__mj\"' across guards",
+    "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('[__mj].[Entity]') AND name = 'X') "
+    "BEGIN ALTER TABLE [__mj].[Entity] ADD X INT NULL; END\nGO\n"
+    "IF OBJECT_ID('[__mj].[Entity]', 'U') IS NOT NULL BEGIN GRANT SELECT ON [__mj].[Entity] TO [cdp_UI]; END",
+    must_contain=[
+        'table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj"\'))',
+        'IF to_regclass(\'"__mj"."Entity"\') IS NOT NULL THEN',
+    ],
+)
+
+# 4. SCHEMA_ID('...') branch with macro and with literal
+check_7618(
+    "issue #7670 R1+R2: sys.tables SCHEMA_ID with composed macro vs literal schema",
+    "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Person' AND schema_id = SCHEMA_ID('${mjSchema}_BizAppsCommon')) "
+    "BEGIN CREATE TABLE ${mjSchema}_BizAppsCommon.[Person] (ID INT NOT NULL); END\nGO\n"
+    "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Widget' AND schema_id = SCHEMA_ID('__mj_UDT')) "
+    "BEGIN CREATE TABLE [__mj_UDT].[Widget] (ID INT NOT NULL); END",
+    must_contain=[
+        'to_regclass(\'${mjSchema}_BizAppsCommon."Person"\') IS NULL',
+        'to_regclass(\'"__mj_UDT"."Widget"\') IS NULL',
+    ],
+)
+
+# 5. Escaping double quotes inside a literal schema name (R4)
+check_7618(
+    'issue #7670 R4: double-quote inside literal schema name is doubled in to_regnamespace and to_regclass',
+    'IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(\'[my"schema].[Foo]\') AND name = \'Bar\') '
+    'BEGIN ALTER TABLE [my"schema].[Foo] ADD Bar INT NULL; END\nGO\n'
+    'IF OBJECT_ID(\'[my"schema].[Foo]\', \'U\') IS NOT NULL BEGIN GRANT SELECT ON [my"schema].[Foo] TO [cdp_UI]; END',
+    must_contain=[
+        'to_regnamespace(\'"my""schema"\')',
+        'to_regclass(\'"my""schema"."Foo"\')',
+    ],
 )
 
 check_exp_attribute_references()

@@ -87,6 +87,10 @@ describe('GraphQLAIClient idle-stall reconciliation', () => {
         expect(result.agentRun).toBe(run);
 
         // Selector is the stable, operation-specific ConversationDetailID — not a scraped run id.
+        expect(runView.mock.calls[0][0]).toMatchObject({
+            MaxRows: 1, SkipTotalRowCount: true, OrderBy: '__mj_CreatedAt DESC',
+            BypassCache: true, ResultType: 'entity_object',
+        });
         const filter = runView.mock.calls[0][0].ExtraFilter as string;
         expect(filter).toBe("ConversationDetailID='cd-123'");
     });
