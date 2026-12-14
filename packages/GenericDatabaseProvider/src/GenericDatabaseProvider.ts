@@ -119,6 +119,9 @@ import {
     CompositeFilter,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    RegisterDeclaredQueryRelation,
+    GetDeclaredQueryRelations,
+    type DeclaredQueryRelation,
     ListFilterError,
     ParseRuntimeCompiledUserViewFilter,
     RequiresRuntimeFilterCompilation,
@@ -140,7 +143,7 @@ import {
     MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
-import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BytesToBase64, EscapeSQLString, GetGlobalObjectStore, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { createHash, type Hash } from 'node:crypto';
@@ -195,7 +198,7 @@ import { ActionResult, BuildEntityChangeContext, DurableEntityActionRegistry } f
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
-import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -2204,10 +2207,141 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const configured = await super.Config(data, providerToUse);
         if (configured && !providerToUse) {
+            GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
+            await this.RefreshDeclaredQueryRelationReferences();
             this.validateRLSEnforcementRolloutIfChanged();
             this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
+    }
+
+    /**
+     * Declares the non-entity objects MJ's own Approved saved queries read, so the saved-query
+     * relation gate resolves them to the entities they read instead of refusing them for every
+     * non-Owner user (#7624). Each list was read off the object's definition in both
+     * `migrations/` and `migrations-pg/`; when a migration changes what one of them reads, change
+     * its list here in the same PR.
+     *
+     * - `vwAIUsageFacts` — the AI usage fact view behind the `MJ/AI/AIUsage*` queries and
+     *   `CalculateRunCost` (AI > Analytics). RLS rollout's default `sensitive` mode protects all
+     *   three entities, so the gate admits the view only because it reads their base views, which
+     *   apply that security; {@link RefreshDeclaredQueryRelationReferences} confirms that from
+     *   the database catalog at startup.
+     * - `flyway_schema_history` — Flyway's own table, read by `Server Installed Version History` and
+     *   `Predictive Studio: Schema Column Fingerprint`; holds no entity data.
+     * - `sys.columns` — the SQL Server catalog the fingerprint query checksums; holds no entity data.
+     *   The PostgreSQL variant reads `pg_attribute` unqualified, which no declaration can match
+     *   (see `ClientClauseScreen`), and that query is SQL Server only (D-057).
+     *
+     * Called from {@link Config} once the core schema is known; repeat calls change nothing.
+     */
+    public static RegisterMJDeclaredQueryRelations(coreSchemaName: string): void {
+        RegisterDeclaredQueryRelation({
+            SchemaName: coreSchemaName,
+            ObjectName: 'vwAIUsageFacts',
+            ReadsEntities: ['MJ: AI Prompt Runs', 'MJ: AI Agent Run Steps', 'MJ: AI Agent Runs'],
+        });
+        RegisterDeclaredQueryRelation({ SchemaName: coreSchemaName, ObjectName: 'flyway_schema_history', ReadsEntities: [] });
+        RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    }
+
+    /** Global-object-store key for {@link GetDeclaredQueryRelationReferences}: one map per process, shared by every provider instance. */
+    private static readonly DECLARED_RELATION_REFERENCES_KEY = '___MJ_DeclaredQueryRelationReferences';
+
+    private static declaredRelationReferenceKey(schemaName: string, objectName: string): string {
+        return `${schemaName.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+    }
+
+    private static declaredRelationReferenceStore(): Map<string, readonly DeclaredRelationReference[]> {
+        const gos = GetGlobalObjectStore();
+        const existing = gos?.[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] as Map<string, readonly DeclaredRelationReference[]> | undefined;
+        if (existing) {
+            return existing;
+        }
+        const created = new Map<string, readonly DeclaredRelationReference[]>();
+        if (gos) {
+            gos[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] = created;
+        }
+        return created;
+    }
+
+    /**
+     * The objects the database catalog says the declared relation `schemaName.objectName` reads
+     * directly, as of the last {@link RefreshDeclaredQueryRelationReferences}; `undefined` when the
+     * catalog was not read for it. The saved-query relation gate needs this to admit a declared
+     * relation over a row-level-security-protected entity (#7624).
+     */
+    public static GetDeclaredQueryRelationReferences(schemaName: string, objectName: string): readonly DeclaredRelationReference[] | undefined {
+        return GenericDatabaseProvider.declaredRelationReferenceStore().get(GenericDatabaseProvider.declaredRelationReferenceKey(schemaName, objectName));
+    }
+
+    /**
+     * How a saved query's relations are resolved: views and table functions declared with
+     * `RegisterDeclaredQueryRelation` are allowed, and one over a row-level-security-protected entity
+     * is checked against the catalog reading ({@link GetDeclaredQueryRelationReferences}). The
+     * saved-query relation gate and the agent data-policy guard both use this, so they cannot
+     * disagree on what a saved query may read (#7624).
+     */
+    public static get SavedQueryRelationOptions(): ResolveStatementEntitiesOptions {
+        return {
+            AllowDeclaredRelations: true,
+            DeclaredRelationReferences: (schemaName, objectName) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schemaName, objectName),
+        };
+    }
+
+    /** Forgets every catalog reading taken by {@link RefreshDeclaredQueryRelationReferences}. For testing only. */
+    public static ClearDeclaredQueryRelationReferences(): void {
+        GenericDatabaseProvider.declaredRelationReferenceStore().clear();
+    }
+
+    /**
+     * Reads, from the database catalog, what each declared query relation that reads entity data
+     * reads directly, and keeps it for the saved-query relation gate
+     * ({@link GetDeclaredQueryRelationReferences}). {@link Config} calls it once declarations are
+     * registered; a relation declared later stays unread, so the gate keeps refusing it over a
+     * protected entity until this runs again.
+     *
+     * Never throws: a failed read is logged and leaves those relations unread (any earlier reading
+     * of them is forgotten), which fails closed.
+     */
+    public async RefreshDeclaredQueryRelationReferences(): Promise<void> {
+        const relations = GetDeclaredQueryRelations().filter((r) => r.ReadsEntities.length > 0);
+        if (relations.length === 0) {
+            return;
+        }
+        const store = GenericDatabaseProvider.declaredRelationReferenceStore();
+        try {
+            const loaded = await this.LoadDeclaredRelationReferences(relations);
+            for (const relation of relations) {
+                const key = GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName);
+                const references = loaded.get(key);
+                if (references) {
+                    store.set(key, references);
+                } else {
+                    store.delete(key);
+                }
+            }
+        } catch (e) {
+            // An earlier reading may no longer describe the objects, so forget it: unread fails closed.
+            for (const relation of relations) {
+                store.delete(GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName));
+            }
+            const names = relations.map((r) => `${r.SchemaName}.${r.ObjectName}`).join(', ');
+            LogError(
+                `Could not read what the declared query relations ${names} read from the database catalog: ` +
+                `${e instanceof Error ? e.message : String(e)}. Saved queries over them that read row-level-security-protected entities stay refused.`,
+            );
+        }
+    }
+
+    /**
+     * Platform hook for {@link RefreshDeclaredQueryRelationReferences}: the objects each of
+     * `relations` reads directly, per the database catalog, keyed `schema.object` lowercased. Leave a
+     * relation out when the catalog does not record what it reads. The base returns nothing, so a
+     * platform that does not override it admits no declared relation over a protected entity.
+     */
+    protected async LoadDeclaredRelationReferences(_relations: readonly DeclaredQueryRelation[]): Promise<Map<string, DeclaredRelationReference[]>> {
+        return new Map();
     }
 
     /**
@@ -9303,6 +9437,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.Dialect,
                 `query '${query.Name}'`,
                 this.GetProtectedRLSBaseTables(),
+                GenericDatabaseProvider.SavedQueryRelationOptions,
             );
             return null;
         } catch (e) {
@@ -10984,7 +11119,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const readEntities = [...(FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey) ?? []), ...this.declaredQueryEntities(query)];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
 

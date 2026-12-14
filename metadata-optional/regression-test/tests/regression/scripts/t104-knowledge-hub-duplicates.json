@@ -1,0 +1,139 @@
+{
+  "TestId": "B3D25DBB-40A3-4E1E-985F-51E71AF671DC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "9090174e",
+  "RecordedAt": "2026-12-13T22:51:02.033Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are in Knowledge Hub on the Classify tab. 'Duplicates' is under the 'More' navigation menu. I will click 'More navigation items' (index 6) to open the dropdown.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 649,
+            "YMin": 13,
+            "XMax": 766,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "The More menu is open and 'Duplicates' is visible at index 7. I will click it to navigate to the Duplicates section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Duplicates",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Duplicates"
+      }
+    },
+    {
+      "Instruction": "The Duplicates page is open. The entity dropdown currently shows 'Canon Grounding — Entities (MJ: Entities)'. I need to select 'Actions Search (MJ: Actions)' via SelectOption on the combobox at index ",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Duplicates",
+      "Action": {
+        "Method": "select",
+        "Text": "Actions Search (MJ: Actions)",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select entity document…\nCanon Grounding — Entities (MJ: Entities)\nActions Search (MJ: Actions)\nBizApps Tasks Meeting Not",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-duplicate-detection-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 510,
+            "YMin": 94,
+            "XMax": 1096,
+            "YMax": 126
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Duplicates"
+      }
+    },
+    {
+      "Instruction": "The entity document dropdown now shows 'Actions Search (MJ: Actions)'. Next, I will click the 'Run Detection' button (index 13) to start duplicate detection.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Duplicates",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Detection",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-duplicate-detection-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1108,
+            "YMin": 93,
+            "XMax": 1256,
+            "YMax": 127
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Duplicates"
+      }
+    },
+    {
+      "Instruction": "Wait for vector duplicate detection to finish and render the KPI strip and kanban board.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Duplicates",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 25000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Duplicates"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Duplicates",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

@@ -3,63 +3,63 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9f3510f7",
-  "RecordedAt": "2026-12-05T15:14:38.365Z",
+  "RecordedAt": "2026-11-13T08:43:38.343Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "Navigating directly to the MJ: AI Prompts entity grid URL as suggested in the instructions.",
-      "UrlBefore": "%baseUrl%/",
+      "Instruction": "I will navigate directly to the MJ: AI Prompts entity grid URL to efficiently access the requested grid.",
+      "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "navigate",
-        "Url": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/"
+        "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
       }
     },
     {
-      "Instruction": "The MJ: AI Prompts entity grid is loaded with 159 records. I will click the first prompt row ('ActionSmith Agent Prompt') to open its preview.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Instruction": "The AI Prompts grid is currently open. I need to click a prompt row to reveal its preview panel or selection, then click 'Open Full Record'. Let's click on the first prompt row: 'Activity Tagging and ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "row",
-          "Name": "ActionSmith Agent Prompt\nSystem prompt for ActionSmith — the meta-agent that builds Runtime actions by defining a contra",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Role": "link",
+          "Name": "Activity Tagging and Sentiment Derivation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]/div[9]/span[1]/a[1]",
           "BoundingBox": {
-            "XMin": 282,
-            "YMin": 406,
-            "XMax": 1982,
-            "YMax": 446
+            "XMin": 1395,
+            "YMin": 416,
+            "XMax": 1664,
+            "YMax": 434
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}"
       }
     },
     {
-      "Instruction": "The preview panel for 'ActionSmith Agent Prompt' is open on the right. I will click 'Open Full Record' (index 140) to load the full record form.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Instruction": "The preview side panel for 'Activity Tagging and Sentiment Derivation' is open. I will click 'Open Full Record' (element index 160) to load the full editable form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -79,17 +79,17 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Prompts&record=ID|{uuid}"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20AI%20Prompts/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]
