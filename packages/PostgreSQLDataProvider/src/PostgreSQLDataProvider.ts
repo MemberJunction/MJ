@@ -38,6 +38,7 @@ import {
     type RLSStampSQLParts,
     type RLSStatementClassification,
     type RLSTransactionLocalClient,
+    type DeclaredQueryRelation,
 } from '@memberjunction/core';
 
 
@@ -58,14 +59,18 @@ import {
     DoomedTransactionError,
     ExtractRLSRuleHashFromSQL,
     ExtractRLSExprMd5FromSQL,
+    ParseDeclaredRelationReferenceRows,
 } from '@memberjunction/generic-database-provider';
 import type {
     DatabasePoolStats,
+    DeclaredRelationReference,
+    DeclaredRelationReferenceRow,
     DescribeStatementResult,
     RLSIntrospectionQueryRunner,
     RLSLiveEnforcementState,
     RLSLiveIntrospectionOptions,
 } from '@memberjunction/generic-database-provider';
+import { BuildPostgreSQLDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL.js';
 import {
     DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
     type PostgreSQLDescribeCatalogRow,
@@ -676,6 +681,23 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             HasElevatedDDLPrivilege: hasElevatedDDLPrivilege,
             ...(elevatedDDLPrivilegeReason ? { ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
         };
+    }
+
+    /**
+     * What each declared query relation reads directly, from `pg_depend`, for the saved-query
+     * relation gate (#7624). See {@link BuildPostgreSQLDeclaredRelationReferencesSQL} for which
+     * relations count as readable.
+     */
+    protected override async LoadDeclaredRelationReferences(
+        relations: readonly DeclaredQueryRelation[]
+    ): Promise<Map<string, DeclaredRelationReference[]>> {
+        const rows = await this.ExecuteSQL<DeclaredRelationReferenceRow>(
+            BuildPostgreSQLDeclaredRelationReferencesSQL(relations),
+            undefined,
+            MarkInternalRLSSessionStampSkip({ description: 'read what declared query relations read', ignoreLogging: true }, 'clear-only'),
+            this.CurrentUser
+        );
+        return ParseDeclaredRelationReferenceRows(rows ?? []);
     }
 
     public override async IntrospectLiveRLSEnforcementState(
