@@ -17,6 +17,7 @@ vi.mock('@memberjunction/open-app-engine', () => ({
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
