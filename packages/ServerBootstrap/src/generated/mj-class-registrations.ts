@@ -1433,7 +1433,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (70 classes)
+// @memberjunction/core-entities-server (74 classes)
 import {
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
@@ -1454,9 +1454,13 @@ import {
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
@@ -2818,9 +2822,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
@@ -3139,7 +3147,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1277;
+export const CLASS_REGISTRATIONS_COUNT = 1281;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

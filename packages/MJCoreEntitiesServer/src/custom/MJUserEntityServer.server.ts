@@ -1,6 +1,15 @@
 import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJUserEntity } from '@memberjunction/core-entities';
+import { LastOwnerRefusal, LeavesActiveOwners, OwnerState } from './lastOwnerGuard';
+
+/**
+ * The columns that link a user to a business record (an Employee row, or any record in another
+ * entity). Row-level security filters can read them through `{{UserEmployeeID}}` /
+ * `{{UserLinkedEntityRecordID}}` tokens — a "see your own records" filter is what they exist for —
+ * so only an Owner may change them.
+ */
+const LINK_FIELDS = ['EmployeeID', 'LinkedRecordType', 'LinkedEntityID', 'LinkedEntityRecordID'] as const;
 
 /**
  * Server-side `MJ: Users` entity enforcing MJ's privilege-elevation invariant (issue #4260).
@@ -104,6 +113,14 @@ import { MJUserEntity } from '@memberjunction/core-entities';
  *      deactivates users via `IsActive`; it does not delete them. An unguarded delete would let a
  *      non-Owner remove ANY account — Owners included, which destroys the very accounts every
  *      exemption above depends on.
+ *   4c. The columns linking the user to a business record (`EmployeeID`, `LinkedRecordType`,
+ *      `LinkedEntityID`, `LinkedEntityRecordID`) may not be changed on an existing row. Row-level
+ *      security filters can scope rows through `{{UserEmployeeID}}` / `{{UserLinkedEntityRecordID}}`,
+ *      so these links are an access decision.
+ *
+ * ONE RULE APPLIES TO OWNERS TOO — the last-Owner rule (`lastOwnerGuard.ts`): no save or delete
+ * may leave the platform without an active Owner other than the system user, because then nobody
+ * could administer users or access without editing the database.
  *
  * Owner-type callers are exempt from all five — CONDITIONALLY on the deployment's own configuration
  * keeping `contextUserForNewUserCreation` / `contextUserForProvisioning` pointed at an Owner (see
@@ -138,6 +155,7 @@ export class MJUserEntityServer extends MJUserEntity {
                 this.validateOwnRowOnly(result);
                 this.validateNameImmutable(result);
                 this.validateEmailImmutable(result);
+                this.validateLinkFieldsImmutable(result);
             }
         }
         result.Success = result.Success && result.Errors.length === 0;
@@ -179,7 +197,37 @@ export class MJUserEntityServer extends MJUserEntity {
         if (options?.ReplayOnly && !this.callerIsOwner()) {
             return this.refuseSave();
         }
+        if (this.IsSaved && LeavesActiveOwners(this.ID, this.storedOwnerState(), this.currentOwnerState())) {
+            const refusal = await LastOwnerRefusal(this.ID, this.RunViewProviderToUse, this.ContextCurrentUser);
+            if (refusal) {
+                return this.refuseWith('update', refusal);
+            }
+        }
         return super.Save(options);
+    }
+
+    /** This user's Owner state as stored, i.e. before the pending edits. */
+    private storedOwnerState(): OwnerState {
+        return {
+            Type: this.GetFieldByName('Type')?.OldValue as string | null | undefined,
+            IsActive: this.GetFieldByName('IsActive')?.OldValue as boolean | null | undefined,
+        };
+    }
+
+    /** This user's Owner state as it would be after the pending edits. */
+    private currentOwnerState(): OwnerState {
+        return { Type: this.Type, IsActive: this.IsActive };
+    }
+
+    private refuseWith(type: 'update' | 'delete', message: string): boolean {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
     }
 
     private refuseSave(): boolean {
@@ -211,6 +259,12 @@ export class MJUserEntityServer extends MJUserEntity {
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (!this.callerIsOwner()) {
             return this.refuseDelete();
+        }
+        if (LeavesActiveOwners(this.ID, this.storedOwnerState(), null)) {
+            const refusal = await LastOwnerRefusal(this.ID, this.RunViewProviderToUse, this.ContextCurrentUser);
+            if (refusal) {
+                return this.refuseWith('delete', refusal);
+            }
         }
         return super.Delete(options);
     }
@@ -337,6 +391,27 @@ export class MJUserEntityServer extends MJUserEntity {
             this.Email,
             ValidationErrorType.Failure
         ));
+    }
+
+    /**
+     * Invariant 4c — a non-Owner may not change the columns that link their user record to a
+     * business record ({@link LINK_FIELDS}). Row-level security filters can scope rows to those
+     * links, so they are an access decision.
+     */
+    private validateLinkFieldsImmutable(result: ValidationResult): void {
+        for (const fieldName of LINK_FIELDS) {
+            const field = this.GetFieldByName(fieldName);
+            if (!field?.Dirty) {
+                continue;
+            }
+            result.Errors.push(new ValidationErrorInfo(
+                fieldName,
+                `Only an Owner may change a user's ${fieldName}. It links the account to a business record, ` +
+                'and row-level security can grant access through that link.',
+                field.Value,
+                ValidationErrorType.Failure
+            ));
+        }
     }
 
     /**
