@@ -3,6 +3,7 @@ import type { ActionResultSimple, RunActionParams } from '@memberjunction/action
 import { RegisterClass } from '@memberjunction/global';
 
 import { SplitTestEngine } from '../SplitTestEngine';
+import { ValidateManualGoalMetricsParam } from './actionParamValidators';
 import { BaseSplitTestAction } from './BaseSplitTestAction';
 
 /**
@@ -23,15 +24,20 @@ export class ComputeSplitTestSnapshotsAction extends BaseSplitTestAction {
       }
 
       const options = this.BuildExecutionOptions(params);
-      const manualGoalMetrics = this.GetJsonParam<
-        Record<string, { ConversionsCount: number; ValueSum?: number }>
-      >(params, 'ManualGoalMetrics');
+      const manualGoalMetricsParam = this.GetValidatedJsonParam(
+        params,
+        'ManualGoalMetrics',
+        ValidateManualGoalMetricsParam,
+      );
+      if (manualGoalMetricsParam.Provided && !manualGoalMetricsParam.Ok) {
+        return this.InvalidParameterMessage(manualGoalMetricsParam.Error);
+      }
 
       const result = await SplitTestEngine.Instance.ComputeSnapshots(
         {
           SplitTestID: splitTestId,
           Slug: slug,
-          ManualGoalMetrics: manualGoalMetrics,
+          ManualGoalMetrics: manualGoalMetricsParam.Provided ? manualGoalMetricsParam.Value : undefined,
         },
         options,
       );

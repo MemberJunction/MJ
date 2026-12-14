@@ -5,6 +5,7 @@ import { RegisterClass } from '@memberjunction/global';
 import type { SplitTestSubjectRef } from '@memberjunction/split-tests-client';
 
 import { SplitTestEngine } from '../SplitTestEngine';
+import { ValidateSubjectParam } from './actionParamValidators';
 import { BaseSplitTestAction } from './BaseSplitTestAction';
 
 const ALLOWED_SUBJECT_KINDS: readonly MJSplitTestAssignmentEntity['SubjectKind'][] = [
@@ -43,6 +44,9 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
       }
 
       const subjectResolution = this.resolveSubjectFromParams(params);
+      if (subjectResolution.InvalidError !== undefined) {
+        return this.InvalidParameterMessage(subjectResolution.InvalidError);
+      }
       if (subjectResolution.InvalidSubjectKind !== undefined) {
         return this.InvalidParameter('SubjectKind', subjectResolution.InvalidSubjectKind, ALLOWED_SUBJECT_KINDS);
       }
@@ -89,14 +93,13 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
 
   private resolveSubjectFromParams(
     params: RunActionParams,
-  ): { Subject: SplitTestSubjectRef | null; InvalidSubjectKind?: string } {
-    const explicit = this.GetJsonParam<SplitTestSubjectRef>(params, 'Subject');
-    if (explicit && explicit.SubjectKind) {
-      const valid = ALLOWED_SUBJECT_KINDS.includes(explicit.SubjectKind);
-      if (!valid) {
-        return { Subject: null, InvalidSubjectKind: String(explicit.SubjectKind) };
+  ): { Subject: SplitTestSubjectRef | null; InvalidSubjectKind?: string; InvalidError?: string } {
+    const explicit = this.GetValidatedJsonParam(params, 'Subject', ValidateSubjectParam);
+    if (explicit.Provided) {
+      if (!explicit.Ok) {
+        return { Subject: null, InvalidError: explicit.Error };
       }
-      return { Subject: explicit };
+      return { Subject: explicit.Value };
     }
     const kindParam = this.GetAllowedStringParam(params, 'SubjectKind', ALLOWED_SUBJECT_KINDS);
     if (kindParam.InvalidValue !== undefined) {

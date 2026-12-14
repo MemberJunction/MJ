@@ -296,4 +296,84 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
     expect(out.CarryoverTokenStatus).toBe('InvalidSignature');
     expect(out.VariantKey).toBe('control');
   });
+
+  it('validates parsed JSON shapes for Variants, Goals, AudienceSource, Subject, and ManualGoalMetrics before invoking the engine', async () => {
+    LoadSplitTestActions();
+    const user = CreateTestContextUser();
+    const createAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Create And Partition',
+    )!;
+
+    // Malformed JSON in Variants -> INVALID_PARAMETER
+    const malformedParams = new RunActionParams();
+    malformedParams.ContextUser = user;
+    malformedParams.Params = [
+      { Name: 'Name', Type: 'Input', Value: 'Bad JSON' },
+      { Name: 'Slug', Type: 'Input', Value: 'bad-json' },
+      { Name: 'TargetKind', Type: 'Input', Value: 'Page' },
+      { Name: 'Variants', Type: 'Input', Value: '{not-valid-json' },
+    ];
+    const malformedRes = await createAction.Run(malformedParams);
+    expect(malformedRes.Success).toBe(false);
+    expect(malformedRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    // Wrong shape for Goals (invalid GoalKind) -> INVALID_PARAMETER
+    const badGoalsParams = new RunActionParams();
+    badGoalsParams.ContextUser = user;
+    badGoalsParams.Params = [
+      { Name: 'Name', Type: 'Input', Value: 'Bad Goal' },
+      { Name: 'Slug', Type: 'Input', Value: 'bad-goal' },
+      { Name: 'TargetKind', Type: 'Input', Value: 'Page' },
+      { Name: 'Variants', Type: 'Input', Value: JSON.stringify([{ VariantKey: 'control', Name: 'Control' }]) },
+      { Name: 'Goals', Type: 'Input', Value: JSON.stringify([{ Name: 'G1', GoalKind: 'NotAGoalKind' }]) },
+    ];
+    const badGoalsRes = await createAction.Run(badGoalsParams);
+    expect(badGoalsRes.Success).toBe(false);
+    expect(badGoalsRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    // Wrong shape for AudienceSource (missing EntityName) -> INVALID_PARAMETER
+    const badAudienceParams = new RunActionParams();
+    badAudienceParams.ContextUser = user;
+    badAudienceParams.Params = [
+      { Name: 'Name', Type: 'Input', Value: 'Bad Audience' },
+      { Name: 'Slug', Type: 'Input', Value: 'bad-audience' },
+      { Name: 'TargetKind', Type: 'Input', Value: 'Page' },
+      { Name: 'Variants', Type: 'Input', Value: JSON.stringify([{ VariantKey: 'control', Name: 'Control' }]) },
+      { Name: 'AudienceSource', Type: 'Input', Value: JSON.stringify({ Kind: 'list' }) },
+    ];
+    const badAudienceRes = await createAction.Run(badAudienceParams);
+    expect(badAudienceRes.Success).toBe(false);
+    expect(badAudienceRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    // Wrong shape for Subject JSON (Visitor missing VisitorID) -> INVALID_PARAMETER
+    const assignAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Assign Subject',
+    )!;
+    const badSubjectJson = new RunActionParams();
+    badSubjectJson.ContextUser = user;
+    badSubjectJson.Params = [
+      { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+      { Name: 'Subject', Type: 'Input', Value: JSON.stringify({ SubjectKind: 'Visitor' }) },
+    ];
+    const badSubjectJsonRes = await assignAction.Run(badSubjectJson);
+    expect(badSubjectJsonRes.Success).toBe(false);
+    expect(badSubjectJsonRes.ResultCode).toBe('INVALID_PARAMETER');
+
+    // Wrong shape for ManualGoalMetrics (negative ConversionsCount) -> INVALID_PARAMETER
+    const computeAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Compute Snapshots',
+    )!;
+    const badMetricsParams = new RunActionParams();
+    badMetricsParams.ContextUser = user;
+    badMetricsParams.Params = [
+      { Name: 'Slug', Type: 'Input', Value: 'some-test' },
+      { Name: 'ManualGoalMetrics', Type: 'Input', Value: JSON.stringify({ 'control:g': { ConversionsCount: -5 } }) },
+    ];
+    const badMetricsRes = await computeAction.Run(badMetricsParams);
+    expect(badMetricsRes.Success).toBe(false);
+    expect(badMetricsRes.ResultCode).toBe('INVALID_PARAMETER');
+  });
 });

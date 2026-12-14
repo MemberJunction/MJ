@@ -304,7 +304,7 @@ export interface PromoteVisitorInput {
   /** Resolved principal record ID. */
   PrincipalRecordID: string;
   /** Optional `SubjectKind` override (`'Principal'` or `'User'`, defaults to `'Principal'`). */
-  TargetSubjectKind?: 'Principal' | 'User';
+  TargetSubjectKind?: Exclude<MJSplitTestAssignmentEntity['SubjectKind'], 'Visitor'>;
   /** Optional split test ID to scope promotion; when omitted, promotes across all tests. */
   SplitTestID?: string;
 }

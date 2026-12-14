@@ -1,14 +1,16 @@
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import type {
-  MJSplitTestEntity,
-  MJSplitTestEntity_ISplitTestAudienceSource,
-  MJSplitTestEntity_ISplitTestConfiguration,
-} from '@memberjunction/core-entities';
+import type { MJSplitTestEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
 import { SplitTestEngine } from '../SplitTestEngine';
-import type { CreateSplitTestGoalInput, CreateSplitTestVariantInput } from '../types';
+import {
+  ValidateAudienceSourceParam,
+  ValidateGoalsParam,
+  ValidateSplitTestConfigParam,
+  ValidateStratifyByFieldsParam,
+  ValidateVariantsParam,
+} from './actionParamValidators';
 import { BaseSplitTestAction } from './BaseSplitTestAction';
 
 const ALLOWED_TARGET_KINDS: readonly MJSplitTestEntity['TargetKind'][] = [
@@ -63,7 +65,6 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
       );
       const allocationModeParam = this.GetAllowedStringParam(params, 'AllocationMode', ALLOWED_ALLOCATION_MODES);
       const statusParam = this.GetAllowedStringParam(params, 'Status', ALLOWED_STATUSES);
-      const variants = this.GetJsonParam<CreateSplitTestVariantInput[]>(params, 'Variants');
 
       if (!name) return this.MissingParameter('Name');
       if (!slug) return this.MissingParameter('Slug');
@@ -84,7 +85,22 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
       if (statusParam.InvalidValue !== undefined) {
         return this.InvalidParameter('Status', statusParam.InvalidValue, ALLOWED_STATUSES);
       }
-      if (!variants || variants.length === 0) return this.MissingParameter('Variants');
+
+      const variantsParam = this.GetValidatedJsonParam(params, 'Variants', ValidateVariantsParam);
+      if (!variantsParam.Provided) return this.MissingParameter('Variants');
+      if (!variantsParam.Ok) return this.InvalidParameterMessage(variantsParam.Error);
+
+      const goalsParam = this.GetValidatedJsonParam(params, 'Goals', ValidateGoalsParam);
+      if (goalsParam.Provided && !goalsParam.Ok) return this.InvalidParameterMessage(goalsParam.Error);
+
+      const audienceParam = this.GetValidatedJsonParam(params, 'AudienceSource', ValidateAudienceSourceParam);
+      if (audienceParam.Provided && !audienceParam.Ok) return this.InvalidParameterMessage(audienceParam.Error);
+
+      const configParam = this.GetValidatedJsonParam(params, 'Configuration', ValidateSplitTestConfigParam);
+      if (configParam.Provided && !configParam.Ok) return this.InvalidParameterMessage(configParam.Error);
+
+      const stratifyParam = this.GetValidatedJsonParam(params, 'StratifyByFields', ValidateStratifyByFieldsParam);
+      if (stratifyParam.Provided && !stratifyParam.Ok) return this.InvalidParameterMessage(stratifyParam.Error);
 
       const options = this.BuildExecutionOptions(params);
       const result = await SplitTestEngine.Instance.CreateAndPartition(
@@ -96,20 +112,20 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
           TargetKind: targetKindParam.Value,
           OwnerEntityID: this.GetStringParam(params, 'OwnerEntityID'),
           OwnerRecordID: this.GetStringParam(params, 'OwnerRecordID'),
-          AudienceSource: this.GetJsonParam<MJSplitTestEntity_ISplitTestAudienceSource>(params, 'AudienceSource'),
+          AudienceSource: audienceParam.Provided ? audienceParam.Value : undefined,
           PartitionStrategy: partitionStrategyParam.Value,
-          StratifyByFields: this.GetJsonParam<string[]>(params, 'StratifyByFields'),
+          StratifyByFields: stratifyParam.Provided ? stratifyParam.Value : undefined,
           AllocationMode: allocationModeParam.Value,
           HoldoutPct: this.GetNumberParam(params, 'HoldoutPct'),
           HoldoutCount: this.GetNumberParam(params, 'HoldoutCount'),
           AttributionWindowHours: this.GetNumberParam(params, 'AttributionWindowHours'),
           MinSampleSizePerVariant: this.GetNumberParam(params, 'MinSampleSizePerVariant'),
           ConfidenceThreshold: this.GetNumberParam(params, 'ConfidenceThreshold'),
-          Configuration: this.GetJsonParam<MJSplitTestEntity_ISplitTestConfiguration>(params, 'Configuration'),
+          Configuration: configParam.Provided ? configParam.Value : undefined,
           Status: statusParam.Value,
           ListCategoryID: this.GetStringParam(params, 'ListCategoryID'),
-          Variants: variants,
-          Goals: this.GetJsonParam<CreateSplitTestGoalInput[]>(params, 'Goals'),
+          Variants: variantsParam.Value,
+          Goals: goalsParam.Provided ? goalsParam.Value : undefined,
         },
         options,
       );

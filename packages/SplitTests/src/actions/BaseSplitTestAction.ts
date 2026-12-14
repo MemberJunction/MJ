@@ -3,6 +3,7 @@ import type { ActionParam, ActionResultSimple, RunActionParams } from '@memberju
 import { LogError } from '@memberjunction/core';
 
 import type { SplitTestExecutionOptions } from '../types';
+import { type ParamValidationResult, ParseRawJsonValue } from './actionParamValidators';
 
 /**
  * Shared abstract base class for Split Tests Core Actions, providing strongly-typed
@@ -50,19 +51,35 @@ export abstract class BaseSplitTestAction extends BaseAction {
     return defaultValue;
   }
 
-  protected GetJsonParam<T>(params: RunActionParams, name: string): T | undefined {
+  protected GetValidatedJsonParam<T>(
+    params: RunActionParams,
+    name: string,
+    validator: (raw: unknown) => ParamValidationResult<T>,
+  ): { Provided: false } | { Provided: true; Ok: true; Value: T } | { Provided: true; Ok: false; Error: string } {
     const param = this.FindParam(params, name);
     if (!param || param.Value === undefined || param.Value === null) {
-      return undefined;
+      return { Provided: false };
     }
-    if (typeof param.Value === 'string') {
-      const trimmed = param.Value.trim();
-      if (trimmed.length === 0) {
-        return undefined;
-      }
-      return JSON.parse(trimmed) as T;
+    const parsed = ParseRawJsonValue(param.Value, name);
+    if (!parsed.Ok) {
+      return { Provided: true, Ok: false, Error: parsed.Error };
     }
-    return param.Value as T;
+    if (parsed.Value === undefined) {
+      return { Provided: false };
+    }
+    const validated = validator(parsed.Value);
+    if (!validated.Ok) {
+      return { Provided: true, Ok: false, Error: validated.Error };
+    }
+    return { Provided: true, Ok: true, Value: validated.Value };
+  }
+
+  protected InvalidParameterMessage(reason: string): ActionResultSimple {
+    return {
+      Success: false,
+      ResultCode: 'INVALID_PARAMETER',
+      Message: reason,
+    };
   }
 
   protected AddOutputParam(params: RunActionParams, name: string, value: unknown): void {

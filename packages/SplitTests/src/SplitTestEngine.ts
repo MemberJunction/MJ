@@ -19,6 +19,7 @@ import {
   MJSplitTestEntity_ISplitTestVariantConfiguration,
   MJSplitTestGoalEntity,
   MJSplitTestGroupEntity,
+  MJSplitTestGroupEntity_ISplitTestGroupConfiguration,
   MJSplitTestSnapshotEntity,
   MJSplitTestVariantEntity,
 } from '@memberjunction/core-entities';
@@ -1636,7 +1637,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       },
       options.ContextUser,
     );
-    if (!groupRes.Success || groupRes.Results.length === 0) {
+    if (!groupRes.Success) {
+      throw new Error(
+        `Failed to query group carryover assignments for group '${splitTest.SplitTestGroupID}': ${groupRes.ErrorMessage}`,
+      );
+    }
+    if (groupRes.Results.length === 0) {
       return { Variant: null, Status: 'NotProvided' };
     }
 
@@ -1650,7 +1656,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       },
       options.ContextUser,
     );
-    const priorVariantKey = priorVariantRes.Success ? priorVariantRes.Results[0]?.VariantKey : undefined;
+    if (!priorVariantRes.Success) {
+      throw new Error(
+        `Failed to load prior carryover variant '${priorAssignment.SplitTestVariantID}': ${priorVariantRes.ErrorMessage}`,
+      );
+    }
+    const priorVariantKey = priorVariantRes.Results[0]?.VariantKey;
     if (!priorVariantKey) {
       return { Variant: null, Status: 'NotProvided' };
     }
@@ -1991,6 +2002,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!humanRes.Success) {
       throw new Error(`Failed to load engagement events for split test '${splitTestId}': ${humanRes.ErrorMessage}`);
     }
+    if (!machineCountRes.Success) {
+      throw new Error(
+        `Failed to count machine engagement events for split test '${splitTestId}': ${machineCountRes.ErrorMessage}`,
+      );
+    }
 
     // Defense-in-depth: also filter out any IsMachineEvent = true rows in memory in case a custom provider ignores SQL filters.
     const humanEvents: MJEngagementEventEntity[] = [];
@@ -2002,7 +2018,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         humanEvents.push(event);
       }
     }
-    const sqlMachineCount = machineCountRes?.Success ? (machineCountRes.TotalRowCount ?? 0) : 0;
+    const sqlMachineCount = machineCountRes.TotalRowCount ?? 0;
     // When inMemoryExcluded > 0, the provider ignored the SQL IsMachineEvent predicate so in-memory count is authoritative.
     return {
       humanEvents,
@@ -2910,7 +2926,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       },
       options.ContextUser,
     );
-    if (!res.Success || res.Results.length === 0) {
+    if (!res.Success) {
+      throw new Error(`Failed to load split test '${splitTestId ?? slug}': ${res.ErrorMessage}`);
+    }
+    if (res.Results.length === 0) {
       throw new Error(`Split test '${splitTestId ?? slug}' not found.`);
     }
     return res.Results[0];
@@ -3060,8 +3079,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   private parseGroupConfig(
     entity: MJSplitTestGroupEntity | null,
-  ): { CarryoverTokenTTLHours?: number; MissingVariantFallback?: 'control' | 'reassign' | 'none' } | null {
-    return entity ? this.safeParseJson(entity.Configuration) : null;
+  ): MJSplitTestGroupEntity_ISplitTestGroupConfiguration | null {
+    return entity ? this.safeParseJson<MJSplitTestGroupEntity_ISplitTestGroupConfiguration>(entity.Configuration) : null;
   }
 
   private safeParseJson<T>(raw: string | null | undefined): T | null {
