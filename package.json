@@ -174,7 +174,7 @@
     "expo": "~54.0.0",
     "expo-router": "~6.0.0",
     "extract-files": "~13.0.0",
-    "simple-git": "^3.30.0",
+    "simple-git": "^4.0.1",
     "unzipper": "^0.12.5"
   },
   "devDependencies": {

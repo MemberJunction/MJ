@@ -19,7 +19,7 @@
     "minimatch": "^9.0.5",
     "mssql": "^12.2.0",
     "pg": "^8.13.3",
-    "simple-git": "^3.30.0"
+    "simple-git": "^4.0.1"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.7",
