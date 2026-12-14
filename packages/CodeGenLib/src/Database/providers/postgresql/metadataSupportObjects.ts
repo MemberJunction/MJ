@@ -523,6 +523,7 @@ BEGIN
       OR __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue")
       OR ef."AutoIncrement" <> (sq."AutoIncrement" <> 0)
       OR ef."IsVirtual" <> (sq."IsVirtual" <> 0)
+      OR ef."IsComputed" <> (sq."IsComputed" <> 0)
       -- Soft-FK guard: preserve soft FKs and respect AutoUpdateRelatedEntityInfo; IS-A inherited
       -- rows keep the relationship copied from the parent field
       OR (ef."AutoUpdateRelatedEntityInfo" AND NOT ef."IsSoftForeignKey"
@@ -537,7 +538,7 @@ BEGIN
       -- the PK/unique material-change predicate and their flags are frozen in the UPDATE.
       OR (NOT ef."IsSoftPrimaryKey" AND ef."IsPrimaryKey" <> (pk."ColumnName" IS NOT NULL))
       OR (NOT ef."IsSoftPrimaryKey" AND ef."IsUnique" <> ((pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1) OR uk."ColumnName" IS NOT NULL))
-      OR (ef."AllowUpdateAPI" = TRUE AND sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE)
+      OR (ef."AllowUpdateAPI" = TRUE AND ((sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) OR sq."IsComputed" <> 0))
     ) AS is_material_change,
     concat_ws(',',
       CASE WHEN COALESCE(TRIM(ef."Description"), '') <> COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '') THEN 'Description' END,
@@ -556,7 +557,7 @@ BEGIN
                 AND COALESCE(TRIM(ef."RelatedEntityFieldName"), '') <> COALESCE(TRIM(fk."referenced_column"::text), '') THEN 'RelatedEntityFieldName' END,
       CASE WHEN (NOT ef."IsSoftPrimaryKey" AND ef."IsPrimaryKey" <> (pk."ColumnName" IS NOT NULL)) THEN 'IsPrimaryKey' END,
       CASE WHEN (NOT ef."IsSoftPrimaryKey" AND ef."IsUnique" <> ((pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1) OR uk."ColumnName" IS NOT NULL)) THEN 'IsUnique' END,
-      CASE WHEN (ef."AllowUpdateAPI" = TRUE AND sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) THEN 'AllowUpdateAPI' END,
+      CASE WHEN (ef."AllowUpdateAPI" = TRUE AND ((sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) OR sq."IsComputed" <> 0)) THEN 'AllowUpdateAPI' END,
       CASE WHEN (ef."Sequence" <> sq."Sequence") THEN 'Sequence' END
     ) AS change_reasons,
     -- A pure Sequence renumber: persisted by the UPDATE below (renumbering is real) but NOT
@@ -616,8 +617,8 @@ BEGIN
     -- U2 — soft-PK guard: never let the physical-schema sync wipe a soft PK's flags
     "IsPrimaryKey"  = CASE WHEN tgt."IsSoftPrimaryKey" THEN tgt."IsPrimaryKey" ELSE fr.new_is_primary_key END,
     "IsUnique"      = CASE WHEN tgt."IsSoftPrimaryKey" THEN tgt."IsUnique"     ELSE fr.new_is_unique     END,
-    -- when a field transitions to virtual it can no longer be written to
-    "AllowUpdateAPI" = CASE WHEN fr.new_is_virtual AND NOT tgt."IsVirtual" THEN FALSE ELSE tgt."AllowUpdateAPI" END,
+    -- when a field transitions to virtual or is computed it can no longer be written to
+    "AllowUpdateAPI" = CASE WHEN (fr.new_is_virtual AND NOT tgt."IsVirtual") OR fr.new_is_computed THEN FALSE ELSE tgt."AllowUpdateAPI" END,
     "__mj_UpdatedAt" = now()
   FROM _uef_filtered fr
   WHERE tgt."ID" = fr.entity_field_id;

@@ -1841,7 +1841,7 @@ ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
     override GeneratePreInsertDefaultAssignments(entity: EntityInfo): string {
         const lines: string[] = [];
         for (const ef of entity.Fields) {
-            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField || ef.IsSpecialUserAuditField) {
+            if (ef.IsPrimaryKey || ef.IsVirtual || ef.IsComputed || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField || ef.IsSpecialUserAuditField) {
                 continue;
             }
             if (!ef.HasDefaultValue || !this.isPreInsertDefault(ef)) {
@@ -2382,7 +2382,7 @@ NumberedRows AS (
       sf.AllowsNull,
       sf.DefaultValue,
       sf.AutoIncrement,
-      IIF(sf.IsVirtual = 1, 0, IIF(sf.FieldName = '${EntityInfo.CreatedAtFieldName}' OR
+      IIF(sf.IsVirtual = 1 OR sf.IsComputed = 1, 0, IIF(sf.FieldName = '${EntityInfo.CreatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.UpdatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.DeletedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.CreatedByUserIDFieldName}' OR

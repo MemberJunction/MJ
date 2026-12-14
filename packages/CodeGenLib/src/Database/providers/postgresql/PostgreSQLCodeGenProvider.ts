@@ -3654,6 +3654,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 if (
                     !f.IsPrimaryKey &&
                     !f.IsVirtual &&
+                    !f.IsComputed &&
                     f.AllowUpdateAPI &&
                     !f.AutoIncrement &&
                     !f.IsSpecialDateField &&
@@ -4155,7 +4156,7 @@ ORDER BY "EntityID", "Sequence";
         // sf is the schema view (vwSQLColumnsAndEntityFields), whose "IsVirtual"
         // is an INTEGER 1/0 (not the EntityField table's BOOLEAN). Compare with
         // <> 0, not `= true`, or PG raises `operator does not exist: integer = boolean`.
-        return `CASE WHEN sf."IsVirtual" <> 0 THEN FALSE
+        return `CASE WHEN sf."IsVirtual" <> 0 OR sf."IsComputed" <> 0 THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.CreatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.UpdatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.DeletedAtFieldName}' THEN FALSE

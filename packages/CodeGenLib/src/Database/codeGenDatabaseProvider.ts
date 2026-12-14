@@ -1566,13 +1566,14 @@ export abstract class CodeGenDatabaseProvider {
             // the other key columns are still caller-supplied and must stay in the list.
             const isCallerSuppliedPK = ef.IsPrimaryKey && !ef.AutoIncrement && !excludePrimaryKey;
             const isEnabledUserAuditField =
-                ef.IsSpecialUserAuditField && !ef.IsVirtual && this.IsUserAuditTrackingEnabledForEntity(entity);
+                ef.IsSpecialUserAuditField && !ef.IsVirtual && !ef.IsComputed && this.IsUserAuditTrackingEnabledForEntity(entity);
             if (ef.IsSpecialUserAuditField && !isEnabledUserAuditField) {
                 continue;
             }
             if (
                 (excludePrimaryKey && ef.IsPrimaryKey) ||
                 ef.IsVirtual ||
+                ef.IsComputed ||
                 (!ef.AllowUpdateAPI && !isCallerSuppliedPK && !isEnabledUserAuditField) ||
                 ef.AutoIncrement
             ) {
@@ -1666,6 +1667,7 @@ export abstract class CodeGenDatabaseProvider {
             if (
                 ef.IsPrimaryKey ||
                 ef.IsVirtual ||
+                ef.IsComputed ||
                 !ef.AllowUpdateAPI ||
                 ef.AutoIncrement ||
                 ef.IsSpecialDateField ||
