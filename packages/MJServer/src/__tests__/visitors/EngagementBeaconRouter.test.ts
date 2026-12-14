@@ -514,4 +514,34 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             vi.useRealTimers();
         }
     });
+
+    it('returns structured JSON 500 forget_failed when /forget encounters an unexpected context error', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => ({ Entities: [], EntityByName: () => undefined }) as Partial<IMetadataProvider> as IMetadataProvider,
+            ResolveContextUser: async () => {
+                throw new Error('simulated system user failure');
+            },
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=forget_err_cookie`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({}),
+            });
+            expect(res.status).toBe(500);
+            const body = (await res.json()) as { success: boolean; errorCode: string };
+            expect(body.success).toBe(false);
+            expect(body.errorCode).toBe('forget_failed');
+        });
+    });
 });

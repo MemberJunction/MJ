@@ -1643,8 +1643,19 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!target.JurisdictionID && source.JurisdictionID) {
             target.JurisdictionID = source.JurisdictionID;
         }
-        if (target.TrackingConsentState === 'Unknown' && source.TrackingConsentState !== 'Unknown') {
+        // Conservative privacy rule: explicit opt-out ('Denied') on either device wins on merge.
+        if (source.TrackingConsentState === 'Denied') {
+            target.TrackingConsentState = 'Denied';
+        } else if (target.TrackingConsentState === 'Unknown' && source.TrackingConsentState !== 'Unknown') {
             target.TrackingConsentState = source.TrackingConsentState;
+        }
+        const sourceConfig = readVisitorConfiguration(source);
+        const targetConfig = readVisitorConfiguration(target);
+        if (sourceConfig?.GlobalPrivacyControl === true && targetConfig?.GlobalPrivacyControl !== true) {
+            this.assignConfiguration(target, {
+                ...(targetConfig ?? {}),
+                GlobalPrivacyControl: true,
+            });
         }
     }
 

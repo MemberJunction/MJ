@@ -829,49 +829,54 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
     });
 
     router.post('/forget', async (req: Request, res: Response): Promise<void> => {
-        const provider = options.ResolveProvider?.();
-        const contextUser = await options.ResolveContextUser?.();
-        if (!provider || !contextUser) {
-            res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
-            return;
-        }
-        const body = (req.body ?? {}) as ForgetRequestBody;
-        const rawVisitorKey =
-            ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
-            readStringField(body.VisitorKey, body.visitorKey) ??
-            undefined;
-        if (!rawVisitorKey) {
-            res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
-            return;
-        }
-        if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
-            res.status(400).json({
-                success: false,
-                errorCode: 'invalid_visitor_key',
-                error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-            });
-            return;
-        }
-        const applicationID = readStringField(body.ApplicationID, body.applicationId) ?? undefined;
+        try {
+            const provider = options.ResolveProvider?.();
+            const contextUser = await options.ResolveContextUser?.();
+            if (!provider || !contextUser) {
+                res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
+                return;
+            }
+            const body = (req.body ?? {}) as ForgetRequestBody;
+            const rawVisitorKey =
+                ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
+                readStringField(body.VisitorKey, body.visitorKey) ??
+                undefined;
+            if (!rawVisitorKey) {
+                res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+                return;
+            }
+            if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_visitor_key',
+                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+                });
+                return;
+            }
+            const applicationID = readStringField(body.ApplicationID, body.applicationId) ?? undefined;
 
-        const result = await visitorService.ForgetVisitor(
-            {
-                RawVisitorKey: rawVisitorKey,
-                ApplicationID: applicationID,
-            },
-            contextUser,
-            provider,
-        );
-        res.setHeader(
-            'Set-Cookie',
-            BuildVisitorSetCookieHeader('', { MaxAgeSeconds: 0, Secure: secureCookies }),
-        );
-        res.status(200).json({
-            success: true,
-            visitorsErased: result.VisitorsErased,
-            notesArchived: result.NotesArchived,
-            conversationsCleared: result.ConversationsCleared,
-        });
+            const result = await visitorService.ForgetVisitor(
+                {
+                    RawVisitorKey: rawVisitorKey,
+                    ApplicationID: applicationID,
+                },
+                contextUser,
+                provider,
+            );
+            res.setHeader(
+                'Set-Cookie',
+                BuildVisitorSetCookieHeader('', { MaxAgeSeconds: 0, Secure: secureCookies }),
+            );
+            res.status(200).json({
+                success: true,
+                visitorsErased: result.VisitorsErased,
+                notesArchived: result.NotesArchived,
+                conversationsCleared: result.ConversationsCleared,
+            });
+        } catch (err) {
+            LogError(`[EngagementBeaconRouter] /forget failed: ${err instanceof Error ? err.message : String(err)}`);
+            res.status(500).json({ success: false, errorCode: 'forget_failed', error: 'Failed erasing visitor.' });
+        }
     });
 
     return router;

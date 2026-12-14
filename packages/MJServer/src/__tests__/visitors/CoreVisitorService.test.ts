@@ -712,4 +712,39 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             RecordID: mjUserId,
         });
     });
+
+    it('preserves Denied tracking consent and GlobalPrivacyControl conservatively when merging devices', async () => {
+        const grantedTarget = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'consent-merge-target-granted',
+                JurisdictionCode: 'US',
+                TrackingConsentState: 'Granted',
+            },
+            harness.User,
+            harness.Provider,
+        );
+        const deniedSource = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'consent-merge-source-denied',
+                JurisdictionCode: 'US',
+                TrackingConsentState: 'Denied',
+                GlobalPrivacyControl: true,
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        const merged = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: deniedSource.Visitor.ID,
+                TargetVisitorID: grantedTarget.Visitor.ID,
+            },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(merged.Success).toBe(true);
+        expect(merged.CanonicalVisitor?.TrackingConsentState).toBe('Denied');
+        expect(merged.CanonicalVisitor?.ConfigurationObject?.GlobalPrivacyControl).toBe(true);
+    });
 });
