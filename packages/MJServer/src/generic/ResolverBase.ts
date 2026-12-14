@@ -58,6 +58,11 @@ import { Subscription } from 'rxjs';
 // not the client.
 // `mj: files`: its server entity refuses a change to `ProviderID` or `ProviderKey` on an existing row, a rule that
 // decides on `Dirty`, so the baseline must be the stored row even where a host turns record-change tracking off.
+// `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+// time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+// the baseline must be the stored row.
+// `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+// `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
   'mj: conversations',
@@ -66,6 +71,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: collection permissions',
   'mj: dashboard permissions',
   'mj: files',
+  'mj: resource permissions',
+  'mj: user routines',
 ]);
 
 export class ResolverBase {
