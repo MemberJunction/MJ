@@ -272,7 +272,8 @@ export async function runAllExtractorsOnPage(pageSpec, html, options = {}) {
  */
 export async function runBakeoff(options = {}) {
     const corpusDir = options.corpusDir ? resolve(options.corpusDir) : DEFAULT_CORPUS_DIR;
-    const manifestPath = join(corpusDir, 'manifest.json');
+    const localManifestPath = join(corpusDir, 'manifest.json');
+    const manifestPath = existsSync(localManifestPath) ? localManifestPath : join(DEFAULT_CORPUS_DIR, 'manifest.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 
     let pages = manifest.pages ?? [];

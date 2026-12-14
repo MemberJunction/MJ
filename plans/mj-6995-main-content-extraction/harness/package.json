@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Isolated benchmark and evaluation harness for comparing selector-free main-content extractors against MemberJunction baselines and trafilatura reference.",
   "scripts": {
-    "test": "node --test extractors.test.mjs",
+    "test": "node --test scoring.test.mjs",
     "bakeoff": "node run-bakeoff.mjs"
   },
   "dependencies": {

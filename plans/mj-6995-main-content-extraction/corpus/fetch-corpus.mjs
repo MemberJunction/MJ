@@ -3,24 +3,26 @@
  * Reproducible fetch-and-freeze script for the MJ #6995 main-content-extraction corpus.
  *
  * Usage:
- *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs
- *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs --manifest-only
- *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs --only=news-bbc-article
+ *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs --out=/tmp/mj-6995-corpus
+ *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs --out=/tmp/mj-6995-corpus --only=news-bbc-article
+ *   node plans/mj-6995-main-content-extraction/corpus/fetch-corpus.mjs --manifest-only --write-manifest
  *
  * Fetches curated public URLs via plain HTTP (no headless browser rendering), writes raw
- * UTF-8 HTML snapshots under ./pages/<category>/<id>.html, parses DOM landmark tags via
- * jsdom, and builds ./manifest.json with curated ground-truth content, boilerplate, and
- * metadata probes.
+ * UTF-8 HTML snapshots under <out>/pages/<category>/<id>.html, parses DOM landmark tags via
+ * jsdom, and builds <out>/manifest.json with curated ground-truth content, boilerplate, and
+ * metadata probes. Never overwrites the committed ./manifest.json unless --write-manifest is passed.
  */
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JSDOM, VirtualConsole } from 'jsdom';
+
+const harnessRequire = createRequire(new URL('../harness/package.json', import.meta.url));
+const { JSDOM, VirtualConsole } = harnessRequire('jsdom');
 
 const CORPUS_DIR = dirname(fileURLToPath(import.meta.url));
-const PAGES_DIR = join(CORPUS_DIR, 'pages');
 const MANIFEST_PATH = join(CORPUS_DIR, 'manifest.json');
 
 const FETCH_TIMEOUT_MS = 15_000;
@@ -1381,10 +1383,18 @@ async function fetchPage(source) {
 async function run() {
     const args = process.argv.slice(2);
     const manifestOnly = args.includes('--manifest-only');
+    const writeCommittedManifest = args.includes('--write-manifest');
+    const outArg = args.find((a) => a.startsWith('--out='));
     const onlyArg = args.find((a) => a.startsWith('--only='));
     const onlyIds = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',').filter(Boolean)) : null;
 
-    const existingManifest = existsSync(MANIFEST_PATH) ? JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) : null;
+    const targetDir = outArg ? resolve(outArg.slice('--out='.length)) : CORPUS_DIR;
+    const isExternalOut = resolve(targetDir) !== resolve(CORPUS_DIR);
+    const targetPagesDir = join(targetDir, 'pages');
+    const targetManifestPath = join(targetDir, 'manifest.json');
+
+    const seedManifestPath = existsSync(targetManifestPath) ? targetManifestPath : MANIFEST_PATH;
+    const existingManifest = existsSync(seedManifestPath) ? JSON.parse(readFileSync(seedManifestPath, 'utf8')) : null;
     const existingById = new Map((existingManifest?.pages ?? []).map((entry) => [entry.id, entry]));
 
     const targets = onlyIds ? CORPUS_SOURCES.filter((s) => onlyIds.has(s.id)) : CORPUS_SOURCES;
@@ -1399,7 +1409,7 @@ async function run() {
                     try {
                         const fetched = await fetchPage(source);
                         const snapshotRelPath = `pages/${source.category}/${source.id}.html`;
-                        const snapshotAbsPath = resolve(CORPUS_DIR, snapshotRelPath);
+                        const snapshotAbsPath = resolve(targetDir, snapshotRelPath);
                         mkdirSync(dirname(snapshotAbsPath), { recursive: true });
                         writeFileSync(snapshotAbsPath, fetched.html, 'utf8');
 
@@ -1435,7 +1445,7 @@ async function run() {
 
     const orderedPages = CORPUS_SOURCES.map((source) => {
         const snapshotRelPath = `pages/${source.category}/${source.id}.html`;
-        const snapshotAbsPath = resolve(CORPUS_DIR, snapshotRelPath);
+        const snapshotAbsPath = resolve(targetDir, snapshotRelPath);
         const existing = resultsById.get(source.id);
         if (!existsSync(snapshotAbsPath)) {
             return existing ?? null;
@@ -1479,13 +1489,19 @@ async function run() {
         pages: orderedPages,
     };
 
-    mkdirSync(PAGES_DIR, { recursive: true });
-    writeFileSync(MANIFEST_PATH, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-    console.log(
-        `\nManifest written: ${orderedPages.length} pages, ${nonSemanticCount} without <main>/<article> (${(
-            manifest.nonSemanticLandmarkRatio * 100
-        ).toFixed(1)}%), ${failures.length} failure(s).`
-    );
+    mkdirSync(targetPagesDir, { recursive: true });
+    if (isExternalOut || writeCommittedManifest) {
+        writeFileSync(targetManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+        console.log(
+            `\nManifest written to ${targetManifestPath}: ${orderedPages.length} pages, ${nonSemanticCount} without <main>/<article> (${(
+                manifest.nonSemanticLandmarkRatio * 100
+            ).toFixed(1)}%), ${failures.length} failure(s).`
+        );
+    } else {
+        console.log(
+            `\nFetched into ${targetPagesDir} (${failures.length} failure(s)). Committed manifest.json was left untouched (pass --out=<dir> or --write-manifest to write a manifest).`
+        );
+    }
     if (failures.length > 0) {
         process.exitCode = 1;
     }

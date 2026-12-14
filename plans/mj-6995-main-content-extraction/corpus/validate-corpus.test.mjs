@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JSDOM, VirtualConsole } from 'jsdom';
 
-const CORPUS_DIR = dirname(fileURLToPath(import.meta.url));
-const MANIFEST_PATH = join(CORPUS_DIR, 'manifest.json');
+const harnessRequire = createRequire(new URL('../harness/package.json', import.meta.url));
+const { JSDOM, VirtualConsole } = harnessRequire('jsdom');
+
+const DEFAULT_CORPUS_DIR = dirname(fileURLToPath(import.meta.url));
+const CORPUS_DIR = process.env.MJ_6995_CORPUS_DIR ? resolve(process.env.MJ_6995_CORPUS_DIR) : DEFAULT_CORPUS_DIR;
+const MANIFEST_PATH = existsSync(join(CORPUS_DIR, 'manifest.json'))
+    ? join(CORPUS_DIR, 'manifest.json')
+    : join(DEFAULT_CORPUS_DIR, 'manifest.json');
 const REQUIRED_CATEGORIES = ['association', 'news', 'documentation', 'forums', 'product'];
 const MIN_CORPUS_SIZE = 50;
 const MAX_CORPUS_SIZE = 100;
