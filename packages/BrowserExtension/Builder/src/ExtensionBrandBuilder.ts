@@ -206,6 +206,11 @@ export interface LoadBrandProfileFromMetadataOptions {
  * Options for building one or more browser extension packages directly from `mj-sync` metadata rows.
  */
 export interface BuildFromMetadataOptions extends LoadBrandProfileFromMetadataOptions {
+    /**
+     * Optional base directory for resolving relative brand assets (such as `HeaderLogoUrl`).
+     * Defaults to {@link MetadataDir}.
+     */
+    BrandSourceDir?: string;
     /** Output root directory where unpacked folders and `.zip` archives will be written. */
     OutputRootDir: string;
     /** Single target browser (`'chrome'` default) when building a single target. */
@@ -794,8 +799,8 @@ export class ExtensionBrandBuilder {
         );
 
         // 4. Copy or generate icons and relative header logo assets
-        this.ensureBrandIcons(unpackedDir, brandSourceDir, profile);
-        this.ensureHeaderLogoAsset(unpackedDir, brandSourceDir, profile);
+        const currentBuildGeneratedAssets = this.ensureBrandIcons(unpackedDir, brandSourceDir, profile);
+        this.ensureHeaderLogoAsset(unpackedDir, brandSourceDir, profile, currentBuildGeneratedAssets);
 
         // 5. Create deterministic .zip archive if requested
         let zipPath: string | null = null;
@@ -864,6 +869,9 @@ export class ExtensionBrandBuilder {
      */
     public BuildFromMetadata(options: BuildFromMetadataOptions): BuildFromMetadataResult {
         const profile = this.LoadBrandProfileFromMetadata(options);
+        const metadataAssetRoot = options.BrandSourceDir
+            ? path.resolve(options.BrandSourceDir)
+            : path.resolve(options.MetadataDir);
         const browsers: BrowserTarget[] =
             options.TargetBrowsers && options.TargetBrowsers.length > 0
                 ? options.TargetBrowsers
@@ -878,6 +886,7 @@ export class ExtensionBrandBuilder {
         for (const browser of browsers) {
             const built = this.BuildBrandedExtension({
                 BrandSource: profile,
+                BrandSourceDir: metadataAssetRoot,
                 OutputRootDir: options.OutputRootDir,
                 TargetBrowser: browser,
                 IncludeBrowserSubdir: multiBrowser,
@@ -919,7 +928,8 @@ export class ExtensionBrandBuilder {
         unpackedDir: string,
         brandSourceDir: string | null,
         profile: ExtensionBrandProfile
-    ): void {
+    ): Set<string> {
+        const generatedInCurrentBuild = new Set<string>();
         const iconSpecs: Array<{ relPath: string; size: 16 | 32 | 48 | 128 }> = [
             { relPath: profile.Icons.Icon16, size: 16 },
             { relPath: profile.Icons.Icon32, size: 32 },
@@ -928,6 +938,7 @@ export class ExtensionBrandBuilder {
         ];
 
         for (const spec of iconSpecs) {
+            const normalizedRel = spec.relPath.replace(/^(?:\.\/)+/, '').replace(/\\/g, '/');
             const targetPath = path.join(unpackedDir, spec.relPath);
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
             const candidateSrc = brandSourceDir ? path.join(brandSourceDir, spec.relPath) : null;
@@ -940,14 +951,17 @@ export class ExtensionBrandBuilder {
                     profile.ThemeSeeds.accent
                 );
                 fs.writeFileSync(targetPath, rasterized);
+                generatedInCurrentBuild.add(normalizedRel);
             }
         }
+        return generatedInCurrentBuild;
     }
 
     private ensureHeaderLogoAsset(
         unpackedDir: string,
         brandSourceDir: string | null,
-        profile: ExtensionBrandProfile
+        profile: ExtensionBrandProfile,
+        generatedInCurrentBuild: ReadonlySet<string>
     ): void {
         const rawLogo = profile.HeaderLogoUrl?.trim();
         if (!rawLogo) {
@@ -974,10 +988,17 @@ export class ExtensionBrandBuilder {
         }
 
         const targetPath = path.join(unpackedDir, ...segments);
+        const generatedThisBuild =
+            generatedInCurrentBuild.has(normalizedRel) &&
+            fs.existsSync(targetPath) &&
+            fs.statSync(targetPath).isFile();
+
         if (!brandSourceDir) {
-            // Allow extension-relative assets already rasterized or copied into unpackedDir (e.g. icons/icon-32.png)
-            if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+            if (generatedThisBuild) {
                 return;
+            }
+            if (fs.existsSync(targetPath)) {
+                fs.rmSync(targetPath, { force: true });
             }
             throw new Error(
                 `BrandProfile.HeaderLogoUrl "${rawLogo}" cannot be packaged without a file-backed BrandSource directory.`
@@ -997,8 +1018,11 @@ export class ExtensionBrandBuilder {
             fs.copyFileSync(sourceAssetPath, targetPath);
             return;
         }
-        if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+        if (generatedThisBuild) {
             return;
+        }
+        if (fs.existsSync(targetPath)) {
+            fs.rmSync(targetPath, { force: true });
         }
         throw new Error(
             `BrandProfile.HeaderLogoUrl source asset not found: "${sourceAssetPath}".`
