@@ -445,7 +445,8 @@ describe('MJ-132 MagicLinkService.provisionUser finds the invitee in the databas
 
         expect(result).toBe(created);
         expect(createScopedUser).toHaveBeenCalledTimes(1);
-        expect(createScopedUser).toHaveBeenCalledWith(asInvite(inviteDouble('nobody@example.org')), role, contextUser, iso);
+        // Match the invite by identity rather than a freshly built double: the double's ExpiresAt is Date.now()-based.
+        expect(createScopedUser).toHaveBeenCalledWith(expect.objectContaining({ ID: inviteDouble('nobody@example.org').ID, Email: 'nobody@example.org' }), role, contextUser, iso);
         expect(ensureRoleAndApp).not.toHaveBeenCalled();
         expect(db.UserReadsByEmail).toHaveLength(2); // through the index, then by LOWER()
         expect(db.UnfilteredUserReads).toBe(0);
