@@ -136,7 +136,7 @@
 }
 .wf-inbox-items {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: var(--mj-space-2);
 }
 .wf-inbox-card {
@@ -190,7 +190,7 @@
 /* ── Blueprint Gallery Grid ───────────────────────────────────────────────── */
 .wf-blueprints-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: var(--mj-space-4);
 }
 
@@ -641,4 +641,17 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .wf-studio-runs-split {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 768px) {
+  mj-page-body {
+    padding-bottom: 88px;
+  }
 }
