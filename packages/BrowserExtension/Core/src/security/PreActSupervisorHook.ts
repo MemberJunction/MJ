@@ -19,10 +19,10 @@ import type {
 import { SupportPermissionLadder } from './SupportPermissionLadder.js';
 
 /**
- * Maximum character length retained for sanitized selector metadata in supervisor hooks.
- * Prevents oversized selector strings or embedded payloads from crossing the supervisor boundary.
+ * Maximum character length retained for playbook/step/action identifier metadata in supervisor hooks.
+ * Prevents oversized identifier strings from crossing the supervisor boundary.
  */
-const MAX_SUPERVISOR_SELECTOR_CHARS = 200;
+const MAX_SUPERVISOR_ID_CHARS = 200;
 
 /**
  * Strictly zero-DOM, zero-HTML, zero-pixel metadata passed to {@link PreActSupervisorHook}.
@@ -36,11 +36,11 @@ export interface PreActSupervisorContext {
     IsMutating: boolean;
     /** Human-readable intent summary constructed strictly from verb and non-sensitive target metadata. */
     IntentSummary: string;
-    /** Strictly sanitized verb parameter metadata (never contains raw DOM, HTML, input values, or pixel buffers). */
+    /** Strictly sanitized verb parameter metadata (never contains raw DOM, HTML, selector strings, input values, or pixel buffers). */
     SanitizedMetadata: {
         TargetUrlHostname?: string;
-        Selector?: string;
-        ElementIndex?: number;
+        HasSelector?: boolean;
+        HasElementIndex?: boolean;
         HasInputValue?: boolean;
         InputValueLength?: number;
         PlaybookId?: string;
@@ -80,18 +80,6 @@ export type PreActSupervisorHook = (
     context: PreActSupervisorContext
 ) => PreActSupervisorDecision | Promise<PreActSupervisorDecision>;
 
-function sanitizeSelectorForSupervisor(raw: unknown): string | undefined {
-    if (typeof raw !== 'string') {
-        return undefined;
-    }
-    // Strip angle brackets so HTML/markup fragments can never cross the supervisor boundary.
-    const cleaned = raw.replace(/[<>]/g, '').trim();
-    if (!cleaned) {
-        return undefined;
-    }
-    return cleaned.slice(0, MAX_SUPERVISOR_SELECTOR_CHARS);
-}
-
 function extractHostnameSafe(rawUrl: unknown): string | undefined {
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
         return undefined;
@@ -105,8 +93,8 @@ function extractHostnameSafe(rawUrl: unknown): string | undefined {
 
 /**
  * Builds a strictly sanitized {@link PreActSupervisorContext} containing ONLY verb intent,
- * non-secret structural target metadata, and active security policy — zero raw DOM nodes,
- * zero HTML, zero plaintext form values, and zero screenshot/pixel buffers.
+ * non-secret structural presence indicators, and active security policy — zero raw DOM nodes,
+ * zero HTML, zero selector contents, zero plaintext form values, and zero screenshot/pixel buffers.
  */
 export function BuildPreActSupervisorContext(params: {
     Verb: string;
@@ -121,33 +109,34 @@ export function BuildPreActSupervisorContext(params: {
     ActiveTabUrl?: string;
 }): PreActSupervisorContext {
     const isMutating = SupportPermissionLadder.IsMutatingVerb(params.Verb);
-    const selector = sanitizeSelectorForSupervisor(params.Args['selector']);
-    const elementIndex = typeof params.Args['index'] === 'number' ? params.Args['index'] : undefined;
+    const hasSelector = typeof params.Args['selector'] === 'string' && params.Args['selector'].trim().length > 0;
+    const hasElementIndex =
+        typeof params.Args['index'] === 'number' && Number.isFinite(params.Args['index']);
     const targetHostname =
         extractHostnameSafe(params.Args['url']) ?? extractHostnameSafe(params.ActiveTabUrl);
     const rawValue = typeof params.Args['value'] === 'string' ? params.Args['value'] : undefined;
     const playbookId =
         typeof params.Args['playbookId'] === 'string'
-            ? params.Args['playbookId'].slice(0, MAX_SUPERVISOR_SELECTOR_CHARS)
+            ? params.Args['playbookId'].slice(0, MAX_SUPERVISOR_ID_CHARS)
             : undefined;
     const stepId =
         typeof params.Args['stepId'] === 'string'
-            ? params.Args['stepId'].slice(0, MAX_SUPERVISOR_SELECTOR_CHARS)
+            ? params.Args['stepId'].slice(0, MAX_SUPERVISOR_ID_CHARS)
             : undefined;
     const actionKind =
         typeof params.Args['actionKind'] === 'string'
-            ? params.Args['actionKind'].slice(0, MAX_SUPERVISOR_SELECTOR_CHARS)
+            ? params.Args['actionKind'].slice(0, MAX_SUPERVISOR_ID_CHARS)
             : undefined;
 
     const sanitizedMetadata: PreActSupervisorContext['SanitizedMetadata'] = {};
     if (targetHostname !== undefined) {
         sanitizedMetadata.TargetUrlHostname = targetHostname;
     }
-    if (selector !== undefined) {
-        sanitizedMetadata.Selector = selector;
+    if (hasSelector) {
+        sanitizedMetadata.HasSelector = true;
     }
-    if (elementIndex !== undefined) {
-        sanitizedMetadata.ElementIndex = elementIndex;
+    if (hasElementIndex) {
+        sanitizedMetadata.HasElementIndex = true;
     }
     if (rawValue !== undefined) {
         sanitizedMetadata.HasInputValue = true;
@@ -167,10 +156,10 @@ export function BuildPreActSupervisorContext(params: {
     if (targetHostname) {
         targetParts.push(`host=${targetHostname}`);
     }
-    if (elementIndex !== undefined) {
-        targetParts.push(`index=${elementIndex}`);
-    } else if (selector) {
-        targetParts.push(`selector=${selector}`);
+    if (hasElementIndex) {
+        targetParts.push('target=indexed-element');
+    } else if (hasSelector) {
+        targetParts.push('target=selector');
     }
     if (playbookId && stepId) {
         targetParts.push(`playbook=${playbookId}/${stepId}`);

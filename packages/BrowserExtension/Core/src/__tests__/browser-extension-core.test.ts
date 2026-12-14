@@ -961,6 +961,26 @@ describe('@memberjunction/browser-extension-core', () => {
             await channel.ApplyVerb('HighlightElement', { selector: 'button[data-label="Open"]' }, 'user');
             expect(seen).toHaveLength(1);
             expect(JSON.stringify(seen[0])).not.toContain('data-label');
+            expect(seen[0].SanitizedMetadata).toEqual({ HasSelector: true });
+            expect(seen[0].IntentSummary).toBe('user invoked HighlightElement (target=selector)');
+            expect('Selector' in seen[0].SanitizedMetadata).toBe(false);
+
+            await channel.ApplyVerb(
+                'FillInput',
+                { selector: 'input[name="ssn"]', index: 4, value: '123-45-6789' },
+                'agent'
+            );
+            expect(seen).toHaveLength(2);
+            const fullSerialized = JSON.stringify(seen[1]);
+            expect(fullSerialized).not.toContain('ssn');
+            expect(fullSerialized).not.toContain('123-45-6789');
+            expect(seen[1].SanitizedMetadata).toEqual({
+                HasSelector: true,
+                HasElementIndex: true,
+                HasInputValue: true,
+                InputValueLength: 11,
+            });
+            expect(seen[1].IntentSummary).toBe('agent invoked FillInput (target=indexed-element)');
         });
     });
 
