@@ -113,8 +113,11 @@ See the **[Agent Skills & Plan Mode Guide](../../../../guides/AGENT_SKILLS_AND_P
 #### Embeddable Panel
 
 Set `PickerResultType="simple"` when you only need to select prompts and actions.
-The panel requests `ID`, `Name` and `Description` once per list in a single batch and
-searches those rows locally. The dialog and slide-in use this mode automatically.
+The dialog and slide-in use this mode automatically. They request `ID`, `Name` and
+`Description` for up to 1,000 active prompts and actions per list in a single batch.
+Complete lists are searched locally. For larger lists, typing pauses for 250 ms
+before a scoped search across all active names and descriptions. The picker
+shows pages of 20 choices, sorted by name and then ID.
 
 ```html
 <mj-create-agent-panel
@@ -157,13 +160,17 @@ Pass `[Provider]` to the panel, dialog or slide-in to use a specific MJ connecti
 
 ### Programmatic Dialog Access
 
+Pass the provider as the final argument to `OpenDialog(config, provider)`,
+`OpenSlideIn(config, provider)`, `OpenSubAgentDialog(id, name, provider)` or
+`OpenSubAgentSlideIn(id, name, provider)`. Omitting it uses the default connection.
+
 ```typescript
 import { CreateAgentService } from '@memberjunction/ng-agents';
 
 constructor(private createAgentService: CreateAgentService) {}
 
 public OpenCreateAgent() {
-  this.createAgentService.OpenDialog().subscribe(({ Cancelled, Result }) => {
+  this.createAgentService.OpenDialog({}, this.ProviderToUse).subscribe(({ Cancelled, Result }) => {
     if (!Cancelled && Result) {
       this.onAgentCreated(Result);
     }
