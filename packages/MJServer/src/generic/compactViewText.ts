@@ -35,9 +35,10 @@ export class CompactViewText {
 
     /** Only compact the incoming view. Leave an existing hot reply alone.
      * Validate both sizes before allocating and both round trips before
-     * replacing either string. UTF-8 can be larger than UTF-16. */
-    public static TryFit(tuple: StoredText, reply: string, spare: number) {
-        const plain = typeof tuple === 'string';
+     * replacing either string. UTF-8 can be larger than UTF-16. A shared
+     * tuple stays as-is so the first reply never pays to decode its rows. */
+    public static TryFit(tuple: StoredText, reply: string, spare: number, shared = false) {
+        const plain = !shared && typeof tuple === 'string';
         const previous = plain ? 2 * tuple.length : 0;
         const available = spare + previous;
         const overhead = this.overhead;

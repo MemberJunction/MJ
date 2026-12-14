@@ -33,12 +33,50 @@ function fixture(kib: number, value = 'é“🧪”', projected = false) {
 }
 
 describe('Two large views compete for one memo allowance', () => {
+    it.each([true, false])('packs only the new reply when a single view and one-item batch share rows (batch first %s)', batchFirst => {
+        // 8,000 ASCII characters fit as a tuple and one reply in both
+        // allowances. Only the larger allowance can fit a second compact
+        // reply as well, without changing the shared row representation.
+        const rows = [{ ID: 'é🧪' + 'x'.repeat(8000) }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const expected = JSON.stringify([[rows[0].ID]]);
+        for (const kib of [37, 43]) {
+            const rotate = vi.fn();
+            const memo = new ColumnarMemo(kib * 1024, rotate);
+            const read = () => memo.GetOrEncode(rows, () => ({ Columns: ['ID'], RowsJSON: expected }), true);
+            read();
+            read();
+            const serialize = vi.fn((body: string) => body);
+            const reply = (batch: boolean) => {
+                const view = { ...read(), Success: true };
+                const payload = { data: batch ? { RunViews: [view] } : { RunDynamicView: view } };
+                const body = JSON.stringify(payload) + '\n';
+                const result = memo.TryStringifyView((json, columns, mapped) => {
+                    expect(json).toBe(expected);
+                    return ViewResponseSignature(payload, json, columns, mapped);
+                }, () => serialize(body));
+                expect(result).toBe(body);
+                return memo.ReplyIdentity(body);
+            };
+            const first = reply(batchFirst);
+            expect(first).toBeDefined();
+            const next = reply(!batchFirst);
+            if (kib === 43) expect(next).toBeDefined();
+            else expect(next).toBeUndefined();
+            expect(next).not.toBe(first);
+            expect(reply(batchFirst)).toBe(first);
+            expect(reply(!batchFirst)).toBe(next);
+            expect(serialize).toHaveBeenCalledTimes(kib === 43 ? 2 : 3);
+            expect(rotate).not.toHaveBeenCalled();
+        }
+    });
+
     it('declines replacements, UTF-8 expansion and accounting below the exact allocation', () => {
         const ascii = 'A'.repeat(2048);
         const needed = 2 * (512 + ascii.length) - 2 * ascii.length;
         expect(CompactViewText.TryFit(ascii, ascii, needed - 1)).toBeUndefined();
         const compact = CompactViewText.TryFit(ascii, ascii, needed);
-        expect(compact?.Rows.Read()).toBe(ascii);
+        expect(compact && CompactViewText.Value(compact.Rows)).toBe(ascii);
         expect(compact?.Text.Read()).toBe(ascii);
         expect(CompactViewText.TryFit(ascii + '\ud800', ascii, 4096)).toBeUndefined();
         expect(CompactViewText.TryFit(ascii, ascii + '\udc00', 4096)).toBeUndefined();

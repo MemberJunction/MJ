@@ -198,7 +198,7 @@ export class ColumnarMemo {
         const tuple = state.RowsJSON;
         // A projected tuple already has a deferred credit for its original
         // cost. Never discount it twice. A lone view keeps the fast exit.
-        const competing = !replies && !state.Projected && this.replyBytes > 0;
+        const competing = !state.Projected && this.replyBytes > 0;
         const spare = this.budgetBytes - this.estimatedBytes;
         if (!replies && typeof tuple === 'string' && 2 * tuple.length > spare && !competing) return;
         const shape = signatureFor(tuple, state.Columns, hint.Mapped);
@@ -221,7 +221,7 @@ export class ColumnarMemo {
         // replaced the memo or already filled the slot.
         if (this.recentView !== hint || this.replies?.get(state)?.[kind]) return text;
         if (competing && this.estimatedBytes + bytes > this.budgetBytes) {
-            const compact = CompactViewText.TryFit(tuple, text, this.budgetBytes - this.estimatedBytes - overhead);
+            const compact = CompactViewText.TryFit(tuple, text, this.budgetBytes - this.estimatedBytes - overhead, !!replies);
             if (!compact) return text;
             state.RowsJSON = compact.Rows;
             this.estimatedBytes -= compact.Saved;
