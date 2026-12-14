@@ -215,3 +215,20 @@ At `2262db0387` a completion for a visible message loads the final message, vali
 Each artifact pass processes the entire window, including preceding task steps. A failed assignment can still retry using a preceding AI message. The server creates the delegated row before publishing completion. The client checks both conversation and fork generations at the asynchronous boundaries. It retains the replay entry on a switch. There is no shared promise across unrelated completions.
 
 Three assertions failed on the old implementation. The final 16 focused tests passed, along with the full 3,609-test conversation package, its type checks and its build. These are deterministic component checks of call counts and state using a controlled store. A window refresh may page through more than one database result. There is no inference that one fewer call halves render time or network bytes.
+
+## Dense result memory in Chrome
+
+**Low complexity, high memory impact for wide views.** At `59ae36cbc6` the decoder makes a field layout once and spreads it into independent, mutable records. Chrome previously used considerably more memory as rows got wider. The experiment ran the previous and new TypeScript sources compiled with esbuild in three offline Chrome 159 launches. Each launch measured 13 pairs in alternate orders, forced collection before and after retaining a decoded response, and verified all output using JSON. These numbers cover decoding and live JS heap, separate from the network and painting.
+
+| 1,000 records | Median decode before → after | Live result bytes before → after | Reduction |
+| --- | ---: | ---: | ---: |
+| 20 fields | 0.38 → 0.33 ms | 863,916 → 542,676 | 37% |
+| 35 fields | 0.75 → 0.70 ms | 1,593,516 → 949,104 | 40% |
+| 81 fields | 2.05 → 1.80 ms | 3,332,716 → 2,102,816 | 37% |
+| 150 fields | 4.40 → 3.30 ms | 6,409,516 → 3,923,024 | 39% |
+
+1. Map fields once, then use ordinary assignment below 20 columns or ten rows. The wide-row pilot lost time at one and five rows. The first measured heap saving was at 20 columns. Revisit the thresholds with engine upgrades.
+2. Skip the common shape for inherited names or invalid keys. Keep the last assigned value and the original property position when a custom mapper gives two keys the same name.
+3. Only spread the shape on a complete tuple without the omission marker. Short, long, malformed and sparse tuples follow the general decoder even after a dense row. Never create an omitted field with value `undefined`. Preserve null, zero and empty strings.
+4. Compare the pilot alternatives. Using `Object.fromEntries` on every row reduced memory but took 2.75 ms at 81 fields, up from 1.95 ms. Spreading an already built record cost 1.95 ms. Reusing a shape took 1.75 ms. The compiled implementation won 35/39 pairs at 81 columns. Sparse results had no consistent speed or memory gain.
+5. Keep a native browser run in the matrix. This measures a Chrome engine on a Mac. Phone browsers and installed desktop clients need their own timing and heap data.

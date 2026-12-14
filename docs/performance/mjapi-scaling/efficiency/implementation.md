@@ -396,3 +396,39 @@ An exploratory 24-window comparison of the existing path, copying only relevant 
 The TypeGraphQL change extends the existing workspace patch for both ESM and CommonJS. It indexes the first input registration at schema build time. A missing index, append or replaced input list falls back to the normal search. A same-length edit in place requires rebuilding. Each request still resolves field types and constructs its own input objects. A separate fix keeps each field-resolver index local to the schema that built it, preserving first-registration order. Before this correction, two real schema builds could invoke the first resolver twice and duplicate names selected the last registration. Both module formats now match stock behavior in all four execution checks.
 
 The root `pnpm.patchedDependencies` entry applies this change. A consumer installing published packages outside this workspace needs an equivalent patch for the lookup benefit. The pinned version is unchanged. A separate validation-worktree frozen install and both entry points were checked. The measurement archive includes the two exploratory comparisons, final HTTP windows, memory trials and a standalone resolver reproduction.
+
+## Where the eight-worker budget went
+
+At `5e177d392a`, eight independent MJAPI processes shared Redis 7, the same SQL Server and an 18-core Mac with their HTTP load processes. All 508,473 timed replies across 88 windows passed validation. The table shows both passes in order. A range would hide the effect of reversing the order.
+
+| Read | 2-worker efficiency | 4-worker efficiency | 8-worker efficiency | 8-worker requests/s | 8-worker p95 in ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000 × 81 named | 94 / 89% | 58 / 90% | 63 / 60% | 1,490 / 1,343 | 75 / 101 |
+| 1,000 × 81 implicit | 94 / 93% | 80 / 95% | 62 / 73% | 1,380 / 1,712 | 94 / 66 |
+| 100 × 2 page | 81 / 95% | 52 / 55% | 44 / 41% | 9,894 / 9,875 | 11.46 / 11.53 |
+| Live metadata status | 102 / 79% | 61 / 49% | 31 / 30% | 1,480 / 1,509 | 60 / 59 |
+
+**How to read this.** Divide aggregate throughput by the sum of the same workers’ solo rates. Equivalently divide the ratio of process CPU cores consumed by the ratio of CPU cost per completed request. Weight the solo CPU cost by throughput, using total solo cores divided by total solo requests/s. Treat small overshoots above 100% as variation. The measurements give an accounting identity. They cannot identify which subsystem caused a change in cost.
+
+* **Page.** Eight workers used 87% / 91% of the sum of their solo cores, yet paid 1.98× / 2.20× as much CPU per reply. Simply provisioning 9% more API CPU would leave most of this gap. Separate core placement, allocator overhead and sustained work from the client load on a dedicated host.
+* **Wide.** CPU cost rose to 2.11× / 1.29× with named fields and 1.54× / 0.90× with implicit fields. The first named run served 728 to 761 replies per worker. The first four workers each consumed 1.75–1.79 cores, the other four 1.05–1.07. Similar load distribution hides different costs. Extend each window beyond the transition to steady garbage collection. The results do not establish a winner between equivalent field lists.
+* **Live status.** Eight workers used 42% / 50% of their summed solo CPU while the shared machine was 98–99% occupied. Going from four to eight raised throughput 6% / 18% and p95 by 87% / 68%. Repeat with isolated SQL and separate load generation before attributing this to Redis, SQL CPU, connection waits or API scheduling.
+* **Scope.** Same identity, repeated reads, eight active callers per process, fixed local ports and direct connections. No load balancer, WAN or multi-user working set. First validate and hash the decoded seed per worker. Compare every subsequent status, content encoding and compressed body to its seed. The older driver performed decoding during each request. Compare revisions under one driver before claiming a gain.
+
+See `scale30` in the evidence archive for the controller inputs, checks, throughput, process and load-generator cores, worker balance, RSS, event-loop delays and wire sizes.
+
+## Normalization and the first mapped encoding
+
+In `59ae36cbc6` a protected, budgeted subset records its exact array in a weak set. A single metadata pass builds the date and number aliases that exist on that verified shape. Ordinary arrays still check every alias, so later-only fields convert. Provider changes are read on each call and budget rotation discards the shape proof. A newly converted Date still uses the existing snapshot and mutation checks.
+
+| Component on synthetic data | Previous → selected median thread CPU | Faster pairs |
+| --- | ---: | ---: |
+| Warm 1,000 × 2 subset, no numeric or date columns | 0.192 → 0.036 ms | 11/11 |
+| Warm 1,000 × 6 subset with numbers and dates | 0.283 → 0.109 ms | 11/11 |
+| Warm dense subset | 1.066 → 1.050 ms | 8/11 |
+| Encode 100 × 12 with two reserved names | 0.187 → 0.138 ms | 11/11 |
+| Encode 1,000 × 81 with two reserved names | 6.484 → 4.234 ms | 11/11 |
+
+For normalization the benchmark includes columnar encoding, JSON, UTF-8 and SHA-256. The separate mapping test uses a one-byte memo budget to force every encode. These costs occur at different stages. Do not sum them or extrapolate to HTTP throughput.
+
+The mapper moves renamed fields to the end of a record. Run it once on source positions, check for lost columns, then validate every row's ordered enumerable keys before reading any cell. Read each value once in its original order and emit it at its mapped position. Keep object spread and per-record mapping on collisions, differing shapes, sparse slots, symbols, custom arrays and unrenamed rows. The raw cache-check representation remains separate. Tests exercise getters, aliases in both orders, late differences, malformed input and partial metadata.
