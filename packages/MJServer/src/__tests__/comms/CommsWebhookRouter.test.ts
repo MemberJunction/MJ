@@ -1,0 +1,189 @@
+/**
+ * Regression & unit tests for pluggable CommsWebhookRouter mounted strictly via ApiRoute() (REQ-2.2.1 Bug 4).
+ */
+import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockConfig = vi.hoisted(() => ({
+    configInfo: {
+        graphqlRootPath: '/',
+        apiBasePath: '/',
+        publicUrl: '',
+        baseUrl: 'http://localhost',
+        graphqlPort: 4000,
+    } as Record<string, unknown>,
+}));
+vi.mock('../../config.js', () => mockConfig);
+
+import {
+    CommsWebhookRouter,
+    CreateCommsWebhookRouter,
+    MountCommsWebhookRouter,
+    type CommsWebhookProviderAdapter,
+} from '../../comms/CommsWebhookRouter.js';
+import type { CommsActivityWorkPayload } from '../../rest/CommsWebhookHandler.js';
+
+async function withMountedApp(
+    mountFn: (app: express.Application) => void,
+    fn: (baseUrl: string) => Promise<void>,
+): Promise<void> {
+    const app = express();
+    mountFn(app);
+    const server = app.listen(0, '127.0.0.1');
+    try {
+        await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+        const { port } = server.address() as AddressInfo;
+        await fn(`http://127.0.0.1:${port}`);
+    } finally {
+        server.close();
+    }
+}
+
+describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
+    let publicKeyPem: string;
+    let privateKeyPem: string;
+    let published: CommsActivityWorkPayload[];
+
+    beforeEach(() => {
+        mockConfig.configInfo.apiBasePath = '/';
+        published = [];
+        const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        publicKeyPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+        privateKeyPem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    });
+
+    function signSendGridBody(rawBody: string, tsSec: number): { signature: string; timestamp: string } {
+        const timestamp = String(tsSec);
+        const signer = crypto.createSign('SHA256');
+        signer.update(timestamp);
+        signer.update(rawBody);
+        signer.end();
+        return { signature: signer.sign(privateKeyPem, 'base64'), timestamp };
+    }
+
+    it('mounts strictly via ApiRoute() and respects MJAPI_BASE_PATH=/api', async () => {
+        mockConfig.configInfo.apiBasePath = '/api';
+        const nowSec = 1_700_000_000;
+        const rawBody = JSON.stringify([{ event: 'delivered', email: 'a@example.test', sg_event_id: 'sg-1' }]);
+        const { signature, timestamp } = signSendGridBody(rawBody, nowSec);
+
+        await withMountedApp(
+            (app) => {
+                MountCommsWebhookRouter(app, {
+                    ResolveWebhookKey: async () => publicKeyPem,
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    NowSeconds: () => nowSec,
+                });
+            },
+            async (baseUrl) => {
+                const wrongRoot = await fetch(`${baseUrl}/comms/webhooks/sendgrid`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-twilio-email-event-webhook-signature': signature,
+                        'x-twilio-email-event-webhook-timestamp': timestamp,
+                    },
+                    body: rawBody,
+                });
+                expect(wrongRoot.status).toBe(404);
+
+                const prefixed = await fetch(`${baseUrl}/api/comms/webhooks/sendgrid`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-twilio-email-event-webhook-signature': signature,
+                        'x-twilio-email-event-webhook-timestamp': timestamp,
+                    },
+                    body: rawBody,
+                });
+                expect(prefixed.status).toBe(202);
+                expect(published).toHaveLength(1);
+                expect(published[0].Source).toBe('sendgrid-webhook');
+            },
+        );
+    });
+
+    it('dispatches custom pluggable provider adapters at POST /comms/webhooks/:provider/:credentialId', async () => {
+        const customAdapter: CommsWebhookProviderAdapter = {
+            ProviderKey: 'postmark',
+            HandleWebhook: async (ctx) => {
+                if (ctx.Headers['x-postmark-token'] !== 'valid-secret') {
+                    return { Status: 401, Body: { error: 'Invalid Postmark token' } };
+                }
+                await ctx.PublishActivity({
+                    Source: 'provider-webhook',
+                    ProviderKey: 'postmark',
+                    OccurredAt: new Date(ctx.NowSeconds() * 1000).toISOString(),
+                    ...(ctx.CredentialID ? { CredentialID: ctx.CredentialID } : {}),
+                    RawBody: ctx.RawBody.toString('utf8'),
+                    SignatureVerifiedAtIngress: true,
+                    Headers: ctx.Headers,
+                });
+                return { Status: 202, Body: { accepted: true, provider: 'postmark' } };
+            },
+        };
+
+        await withMountedApp(
+            (app) => {
+                const router = new CommsWebhookRouter({
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    Providers: [customAdapter],
+                });
+                router.Mount(app);
+            },
+            async (baseUrl) => {
+                const unauthorized = await fetch(`${baseUrl}/comms/webhooks/postmark/cred-pm-1`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ RecordType: 'Bounce', Email: 'bounced@example.test' }),
+                });
+                expect(unauthorized.status).toBe(401);
+
+                const ok = await fetch(`${baseUrl}/comms/webhooks/postmark/cred-pm-1`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-postmark-token': 'valid-secret',
+                    },
+                    body: JSON.stringify({ RecordType: 'Bounce', Email: 'bounced@example.test' }),
+                });
+                expect(ok.status).toBe(202);
+                expect(published).toHaveLength(1);
+                expect(published[0]).toMatchObject({
+                    Source: 'provider-webhook',
+                    ProviderKey: 'postmark',
+                    CredentialID: 'cred-pm-1',
+                    SignatureVerifiedAtIngress: true,
+                });
+            },
+        );
+    });
+
+    it('returns 404 for unknown providers and 400 for invalid provider keys', async () => {
+        await withMountedApp(
+            (app) => {
+                app.use('/comms/webhooks', CreateCommsWebhookRouter({
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    ResolveDynamicProvider: async () => null,
+                }));
+            },
+            async (baseUrl) => {
+                const unknown = await fetch(`${baseUrl}/comms/webhooks/nonexistent-provider`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify([]),
+                });
+                expect(unknown.status).toBe(404);
+
+                const badSlug = await fetch(`${baseUrl}/comms/webhooks/bad!provider`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify([]),
+                });
+                expect(badSlug.status).toBe(400);
+            },
+        );
+    });
+});
