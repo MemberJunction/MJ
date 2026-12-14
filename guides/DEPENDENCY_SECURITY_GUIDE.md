@@ -199,7 +199,7 @@ One pull request per repository, cut from `next`:
    on:
      schedule:
        - cron: '17 */4 * * *'
-       - cron: '17 5-7,9-11 * * 1'
+       - cron: '17 10 * * 1'
      workflow_dispatch:
    jobs:
      renovate:
@@ -245,5 +245,6 @@ Suggested order, from where code runs in production to where it does not:
 | `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on `pnpm add` or `pnpm update` | Nothing in range is three days old yet. For a same-day security fix, add that one package to `minimumReleaseAgeExclude` in the same PR. Renovate's security PRs do this for the package they update (`toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates`), but not for new versions the fix pulls in underneath it; add those by hand if the PR shows a lockfile error. |
 | `pnpm add` installed an older version than the newest | The newest is younger than three days, and pnpm took the newest one old enough, with no warning. |
 | A Renovate PR is green but has not merged | It is Tier 1 or 2; or a ruleset requires a review; or Renovate has not run since the checks finished. |
+| A Renovate PR is behind `next` and Renovate has not rebuilt it | By design. Renovate rebuilds a Tier 1 or Tier 2 PR only when it conflicts, because each rebuild runs the full CI suite. Tick the rebase box in the PR body and it is rebuilt on the next run. Tier 0 PRs are kept current so they can merge themselves. |
 | A Dependency Dashboard checkbox was ticked but no PR opened yet | Renovate runs on a 4-hour schedule; wait for the next run or trigger `Renovate` manually via `workflow_dispatch`. |
 | A governed package shows in the report | It is fixed through its pinning model (an MJ, Open App or Angular upgrade), not by Renovate. |

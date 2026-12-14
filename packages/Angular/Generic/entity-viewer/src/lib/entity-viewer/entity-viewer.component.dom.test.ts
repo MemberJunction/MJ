@@ -5,7 +5,8 @@ import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction
 import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityViewerComponent } from './entity-viewer.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
-import type { IViewTypeDescriptor } from '../view-types/view-type.contracts';
+import { BaseViewTypeDescriptor, type IViewTypeDescriptor, type ViewRelatedRecordNavigation,
+  type ViewDataRequest, type ViewDrilldownFilterRequest } from '../view-types/view-type.contracts';
 
 /**
  * DOM coverage for <mj-entity-viewer> — the container that renders an entity's records through a
@@ -54,6 +55,86 @@ function render(state: State = {}) {
 type Fx = ReturnType<typeof render>;
 
 afterEach(() => vi.restoreAllMocks());
+
+@Component({ standalone: true, template: '' })
+class LifecycleRenderer {
+  readonly recordSelected = new EventEmitter<object>();
+  readonly recordOpened = new EventEmitter<object>();
+  readonly configChanged = new EventEmitter<object>();
+  readonly openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  readonly DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  readonly createRecordRequested = new EventEmitter<void>();
+  readonly dataRequest = new EventEmitter<ViewDataRequest>();
+  readonly configureRequested = new EventEmitter<void>();
+
+  get ObservedOutputs(): number {
+    return [this.recordSelected, this.recordOpened, this.configChanged, this.openRelatedRecordRequested,
+      this.DrilldownToGridRequested, this.createRecordRequested, this.dataRequest, this.configureRequested]
+      .filter(output => output.observed).length;
+  }
+}
+
+class LifecycleDescriptor extends BaseViewTypeDescriptor {
+  readonly Name = 'LifecycleRenderer';
+  readonly DisplayName = 'Lifecycle';
+  readonly Icon = 'fa-table';
+  readonly RendererComponent = LifecycleRenderer;
+}
+
+describe('Entity viewer renderer lifetime', () => {
+  const grid = '11111111-1111-4111-8111-111111111111';
+  const cards = '22222222-2222-4222-8222-222222222222';
+  function show(viewer: EntityViewerComponent, viewTypeId: string): LifecycleRenderer {
+    const descriptor = new LifecycleDescriptor();
+    viewer['selectDynamicRenderer']({
+      viewTypeId, descriptor, key: descriptor.Name, label: descriptor.DisplayName,
+      icon: descriptor.Icon, mode: null, isDynamic: true,
+    });
+    const instance = viewer['dynamicRendererRef']?.instance;
+    if (!(instance instanceof LifecycleRenderer)) throw new Error('Renderer was not mounted');
+    return instance;
+  }
+
+  it('keeps cached renderers wired once and detaches all outputs on a context change', () => {
+    const viewer = render({ entity: ENTITY }).componentInstance;
+    const onCreate = vi.fn();
+    viewer.CreateRecordRequested.subscribe(onCreate);
+    const first = show(viewer, grid);
+    const second = show(viewer, cards);
+    expect(first.ObservedOutputs).toBe(8);
+    expect(show(viewer, grid)).toBe(first);
+    first.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(1);
+
+    viewer['clearDynamicRendererCache']();
+    expect(first.ObservedOutputs).toBe(0);
+    expect(second.ObservedOutputs).toBe(0);
+    first.createRecordRequested.emit();
+    second.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    const next = show(viewer, grid);
+    expect(next).not.toBe(first);
+    next.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases only the destroyed component and releases the rest on viewer teardown', () => {
+    const fixture = render({ entity: ENTITY });
+    const viewer = fixture.componentInstance;
+    const first = show(viewer, grid);
+    const second = show(viewer, cards);
+    viewer['dynamicRendererRef']!.destroy();
+    expect(second.ObservedOutputs).toBe(0);
+    expect(first.ObservedOutputs).toBe(8);
+    expect(viewer['dynamicRendererRef']).toBeNull();
+    const replacement = show(viewer, cards);
+    expect(replacement).not.toBe(second);
+    expect(show(viewer, grid)).toBe(first);
+    fixture.destroy();
+    expect(first.ObservedOutputs).toBe(0);
+    expect(replacement.ObservedOutputs).toBe(0);
+  });
+});
 
 describe('EntityViewerComponent (DOM)', () => {
   it('shows the "select an entity" empty state when no entity is set', () => {

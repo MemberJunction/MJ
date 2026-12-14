@@ -15,7 +15,7 @@ overrides:
   inflight: ^1.0.6
   fstream: npm:tar-fs@^3.0.4
   lodash.isequal: npm:fast-deep-equal@^3.1.3
-  unzipper: ^0.12.3
+  unzipper: ^0.12.5
   react: 19.1.0
   react-dom: 19.1.0
   react-native: 0.81.5
@@ -40,7 +40,7 @@ overrides:
 
 patchedDependencies:
   type-graphql@2.0.0-beta.3:
-    hash: 4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67
+    hash: a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e
     path: patches/type-graphql@2.0.0-beta.3.patch
 
 importers:
@@ -63,8 +63,8 @@ importers:
         specifier: ^3.30.0
         version: 3.30.0
       unzipper:
-        specifier: ^0.12.3
-        version: 0.12.3
+        specifier: ^0.12.5
+        version: 0.12.5
     devDependencies:
       '@analogjs/vite-plugin-angular':
         specifier: ^2.6.1
@@ -567,8 +567,8 @@ importers:
         specifier: ^4.4.0
         version: 4.4.0
       lodash:
-        specifier: ^4.17.23
-        version: 4.17.23
+        specifier: ^4.18.1
+        version: 4.18.1
       mammoth:
         specifier: ^1.8.0
         version: 1.11.0
@@ -4122,8 +4122,8 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
       lodash:
-        specifier: ^4.17.23
-        version: 4.17.23
+        specifier: ^4.18.1
+        version: 4.18.1
       mathjs:
         specifier: ^15.1.0
         version: 15.1.0
@@ -4490,8 +4490,8 @@ importers:
         specifier: ^7.2.2
         version: 7.2.2
       unzipper:
-        specifier: ^0.12.3
-        version: 0.12.3
+        specifier: ^0.12.5
+        version: 0.12.5
       w3c-xmlserializer:
         specifier: ^5.0.0
         version: 5.0.0
@@ -8871,6 +8871,12 @@ importers:
       '@angular/compiler-cli':
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.4
+        version: link:../test-utils
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/Angular/Generic/hierarchy-tree:
     dependencies:
@@ -12160,8 +12166,8 @@ importers:
         specifier: ^10.6.0
         version: 10.6.0
       form-data:
-        specifier: ^4.0.5
-        version: 4.0.5
+        specifier: ^4.0.6
+        version: 4.0.6
       html-encoding-sniffer:
         specifier: ^6.0.0
         version: 6.0.0
@@ -14033,8 +14039,8 @@ importers:
         specifier: ^2.7.4
         version: 2.19.2(@types/dom-mediacapture-record@1.0.22)
       lodash:
-        specifier: ^4.17.23
-        version: 4.17.23
+        specifier: ^4.18.1
+        version: 4.18.1
       mammoth:
         specifier: ^1.8.0
         version: 1.11.0
@@ -14186,8 +14192,8 @@ importers:
         specifier: ^8.15.0
         version: 8.15.0
       lodash:
-        specifier: ^4.17.23
-        version: 4.17.23
+        specifier: ^4.18.1
+        version: 4.18.1
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -14691,7 +14697,7 @@ importers:
         version: 7.8.2
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       typedi:
         specifier: ^0.10.0
         version: 0.10.0
@@ -15189,8 +15195,8 @@ importers:
         specifier: ^16.11.0
         version: 16.12.0
       lodash:
-        specifier: 4.17.21
-        version: 4.17.21
+        specifier: 4.18.1
+        version: 4.18.1
       luxon:
         specifier: 3.7.1
         version: 3.7.1
@@ -15311,8 +15317,8 @@ importers:
         specifier: ^1.0.463
         version: 1.0.615
       esbuild:
-        specifier: ^0.26.0
-        version: 0.26.0
+        specifier: ^0.28.1
+        version: 0.28.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -17306,7 +17312,7 @@ importers:
         version: 5.2.1
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       ws:
         specifier: ^8.23.0
         version: 8.23.2
@@ -18121,8 +18127,8 @@ importers:
         specifier: 24.10.11
         version: 24.10.11
       esbuild:
-        specifier: ^0.26.0
-        version: 0.26.0
+        specifier: ^0.28.1
+        version: 0.28.2
       jsdom:
         specifier: 26.1.0
         version: 26.1.0
@@ -18171,8 +18177,8 @@ importers:
         specifier: 24.10.11
         version: 24.10.11
       esbuild:
-        specifier: ^0.27.3
-        version: 0.27.3
+        specifier: ^0.28.1
+        version: 0.28.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -18196,8 +18202,8 @@ importers:
         specifier: 24.10.11
         version: 24.10.11
       esbuild:
-        specifier: ^0.27.3
-        version: 0.27.3
+        specifier: ^0.28.1
+        version: 0.28.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -18262,6 +18268,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../../MJGlobal
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.4
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.4
         version: link:../../SQLDialect
@@ -18316,8 +18325,8 @@ importers:
         specifier: 24.10.11
         version: 24.10.11
       esbuild:
-        specifier: ^0.27.3
-        version: 0.27.3
+        specifier: ^0.28.1
+        version: 0.28.2
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -28489,6 +28498,10 @@ packages:
   fs-constants@1.0.0:
     resolution: {integrity: sha512-y6OAwoSIf7FyjMIv94u+b5rdheZEjzR63GTyZJm5qh4Bi+2YgwLCcI/fPFZkL5PSixOt6ZNKm+w+Hfp/Bciwow==}
 
+  fs-extra@11.3.1:
+    resolution: {integrity: sha512-eXvGGwZ5CL17ZSwHWd3bbgk7UUpF6IFHtP57NYYakPvHOs8GDgDe5KJI36jIJzDkJ6eJjuzRA8eBQb6SkKue0g==}
+    engines: {node: '>=14.14'}
+
   fs-extra@11.3.4:
     resolution: {integrity: sha512-CTXd6rk/M3/ULNQj8FBqBWHYBVYybQ3VPBw0xGKFe3tuH7ytT6ACnvzpIQ3UZtB8yvUKC2cXn1a+x+5EVQLovA==}
     engines: {node: '>=14.14'}
@@ -28845,10 +28858,6 @@ packages:
 
   hash.js@1.1.7:
     resolution: {integrity: sha512-taOaskGt4z4SOANNseOviYDvjEJinIkRgmp7LbKP2YTTmVxWBl87s/uzK9r+44BclBSp2X7K1hqeNfz9JbBeXA==}
-
-  hasown@2.0.2:
-    resolution: {integrity: sha512-0hJU9SCPvmMzIBdZFqNPXWa6dqh7WdH0cII9y+CyS8rG3nL48Bclra9HmKhVVUHyPWNH5Y7xDwAB7bfgSjkUMQ==}
-    engines: {node: '>= 0.4'}
 
   hasown@2.0.4:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
@@ -30064,11 +30073,11 @@ packages:
   lodash.uniq@4.5.0:
     resolution: {integrity: sha512-xfBaXQd9ryd9dlSDvnvI0lvxfLJlYAZzXomUYzLKtUeOQvOP5piqAWuGtrhWeqaXK9hhoM/iyJc5AV+XfsX3HQ==}
 
-  lodash@4.17.21:
-    resolution: {integrity: sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==}
-
   lodash@4.17.23:
     resolution: {integrity: sha512-LgVTMpQtIopCi79SJeDiP0TfWi5CNEc/L/aRdTh3yIvmZXTnheWpKjSZhnvMl8iXbC1tFg9gdHHDMLoV7CnG+w==}
+
+  lodash@4.18.1:
+    resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
 
   log-symbols@2.2.0:
     resolution: {integrity: sha512-VeIAFslyIerEJLXHziedo2basKbMKtTw3vfn5IzG0XTjhAVEJyNHnL2p7vc+wBDSdQuUpNw3M2u6xb9QsAY5Eg==}
@@ -33573,8 +33582,8 @@ packages:
     resolution: {integrity: sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==}
     engines: {node: '>= 0.8'}
 
-  unzipper@0.12.3:
-    resolution: {integrity: sha512-PZ8hTS+AqcGxsaQntl3IRBw65QrBI6lxzqDEL7IAo/XCEqRTKGfOX56Vea5TH9SZczRVxuzk1re04z/YjuYCJA==}
+  unzipper@0.12.5:
+    resolution: {integrity: sha512-tXYOi9R57Uj/2Z25SOs5RRSzq886MBQj2gY8dPL+xl/kv6s6SvByoKfAtvfVeEuhntWDgjd2o9p2lb4TVPAz0A==}
 
   update-browserslist-db@1.2.3:
     resolution: {integrity: sha512-Js0m9cx+qOgDxo0eMiFGEueWztz+d4+M3rGlmKPT+T4IS/jP4ylw3Nwpu6cpTTP8R1MAC1kF4VbdLt3ARf209w==}
@@ -34388,7 +34397,7 @@ snapshots:
 
   '@75lb/deep-merge@1.1.4':
     dependencies:
-      lodash: 4.17.23
+      lodash: 4.18.1
       typical: 7.3.0
 
   '@acemir/cssom@0.9.32': {}
@@ -35114,7 +35123,7 @@ snapshots:
     dependencies:
       '@aws-amplify/core': 6.16.1
       '@aws-sdk/types': 3.973.1
-      lodash: 4.17.23
+      lodash: 4.18.1
       tslib: 2.8.1
 
   '@aws-amplify/storage@6.13.2(@aws-amplify/core@6.16.1)':
@@ -42582,7 +42591,7 @@ snapshots:
       '@types/retry': 0.12.0
       axios: 1.19.0
       eventemitter3: 5.0.4
-      form-data: 4.0.5
+      form-data: 4.0.6
       is-electron: 2.2.2
       is-stream: 2.0.1
       p-queue: 6.6.2
@@ -44416,7 +44425,7 @@ snapshots:
       graceful-fs: 4.2.11
       is-stream: 2.0.1
       lazystream: 1.0.1
-      lodash: 4.17.23
+      lodash: 4.18.1
       normalize-path: 3.0.0
       readable-stream: 4.7.0
 
@@ -45029,7 +45038,7 @@ snapshots:
   box-node-sdk@10.3.0(encoding@0.1.13):
     dependencies:
       buffer: 6.0.3
-      form-data: 4.0.5
+      form-data: 4.0.6
       hash-wasm: 4.12.0
       jose: 5.10.0
       node-fetch: 2.7.0(encoding@0.1.13)
@@ -45086,7 +45095,7 @@ snapshots:
 
   browser-tabs-lock@1.3.0:
     dependencies:
-      lodash: 4.17.23
+      lodash: 4.18.1
 
   browserslist@4.28.1:
     dependencies:
@@ -46915,7 +46924,7 @@ snapshots:
       readable-stream: 3.6.2
       saxes: 5.0.1
       tmp: 0.2.5
-      unzipper: 0.12.3
+      unzipper: 0.12.5
       uuid: 8.3.2
     transitivePeerDependencies:
       - bare-abort-controller
@@ -47705,7 +47714,7 @@ snapshots:
       asynckit: 0.4.0
       combined-stream: 1.0.8
       es-set-tostringtag: 2.1.0
-      hasown: 2.0.2
+      hasown: 2.0.4
       mime-types: 2.1.35
 
   form-data@4.0.6:
@@ -47744,6 +47753,12 @@ snapshots:
   fresh@2.0.0: {}
 
   fs-constants@1.0.0: {}
+
+  fs-extra@11.3.1:
+    dependencies:
+      graceful-fs: 4.2.11
+      jsonfile: 6.2.0
+      universalify: 2.0.1
 
   fs-extra@11.3.4:
     dependencies:
@@ -48170,10 +48185,6 @@ snapshots:
       inherits: 2.0.4
       minimalistic-assert: 1.0.1
 
-  hasown@2.0.2:
-    dependencies:
-      function-bind: 1.1.2
-
   hasown@2.0.4:
     dependencies:
       function-bind: 1.1.2
@@ -48495,7 +48506,7 @@ snapshots:
       cli-cursor: 3.1.0
       cli-width: 3.0.0
       figures: 3.2.0
-      lodash: 4.17.23
+      lodash: 4.18.1
       mute-stream: 0.0.8
       ora: 5.4.1
       run-async: 2.4.1
@@ -48593,7 +48604,7 @@ snapshots:
 
   is-core-module@2.16.1:
     dependencies:
-      hasown: 2.0.2
+      hasown: 2.0.4
 
   is-data-view@1.0.2:
     dependencies:
@@ -49454,9 +49465,9 @@ snapshots:
 
   lodash.uniq@4.5.0: {}
 
-  lodash@4.17.21: {}
-
   lodash@4.17.23: {}
+
+  lodash@4.18.1: {}
 
   log-symbols@2.2.0:
     dependencies:
@@ -53438,7 +53449,7 @@ snapshots:
 
   type-fest@4.41.0: {}
 
-  type-graphql@2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
+  type-graphql@2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
     dependencies:
       '@types/node': 24.10.11
       '@types/semver': 7.7.1
@@ -53622,11 +53633,11 @@ snapshots:
 
   unpipe@1.0.0: {}
 
-  unzipper@0.12.3:
+  unzipper@0.12.5:
     dependencies:
       bluebird: 3.7.2
       duplexer2: 0.1.4
-      fs-extra: 11.3.4
+      fs-extra: 11.3.1
       graceful-fs: 4.2.11
       node-int64: 0.4.0
 

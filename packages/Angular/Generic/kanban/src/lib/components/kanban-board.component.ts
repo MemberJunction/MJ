@@ -33,6 +33,11 @@ import {
     KanbanSwimlaneDefinition,
 } from '../models/kanban.models';
 
+interface SwimlaneCards<T> {
+    Count: number;
+    Columns?: Map<string, KanbanCardData<T>[]>;
+}
+
 /**
  * Pure L1 generic Kanban board component with calm-surface styling, horizontal swimlanes,
  * WIP limit indicators, column summary metrics, 44px collapsed vertical rails, multi-select
@@ -48,6 +53,8 @@ import {
     imports: [NgTemplateOutlet, MJButtonDirective],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
+        @let selection = IndexSelection();
+        @let lanes = IndexSwimlanes();
         <div
             class="mj-kanban-shell"
             [class.has-selection]="SelectedIDs.length > 0"
@@ -56,7 +63,7 @@ import {
                 <div class="mj-kanban-swimlanes" role="region" aria-label="Kanban board swimlanes">
                     @for (lane of Swimlanes; track lane.Key) {
                         @let laneCollapsed = IsSwimlaneCollapsed(lane);
-                        @let laneCards = GetSwimlaneCards(lane.Key);
+                        @let laneCards = lanes?.get(lane.Key);
                         <section
                             class="mj-kanban-swimlane"
                             [class.is-collapsed]="laneCollapsed"
@@ -93,7 +100,7 @@ import {
                                     <span class="mj-kanban-swimlane-subtitle">{{ lane.Subtitle }}</span>
                                 }
                                 <div class="mj-kanban-swimlane-meta">
-                                    <span class="mj-kanban-lane-count">{{ laneCards.length }}</span>
+                                    <span class="mj-kanban-lane-count">{{ laneCards?.Count ?? 0 }}</span>
                                     @if (lane.Summary) {
                                         <span class="mj-kanban-lane-summary">
                                             @if (lane.Summary.Label) {
@@ -131,7 +138,7 @@ import {
         </div>
 
         <ng-template #columnTpl let-col let-lane="lane">
-            @let colCards = GetCellCards(col.Key, lane?.Key);
+            @let colCards = lanes && lane ? (lanes.get(lane.Key)?.Columns?.get(col.Key) ?? []) : GetColumnCards(col.Key);
             @let colCollapsed = IsColumnCollapsed(col);
             @let isOverWip = IsColumnOverWip(col, colCards.length);
             @let isAtWip = IsColumnAtWip(col, colCards.length);
@@ -255,7 +262,7 @@ import {
 
                     <div class="column-body">
                         @for (card of colCards; track card.ID) {
-                            @let cardSelected = IsCardSelected(card.ID);
+                            @let cardSelected = selection && card.ID != null ? selection.Has(card.ID) : IsCardSelected(card.ID);
                             <div
                                 class="mj-kanban-card"
                                 [class.dragging]="IsDragging(card.ID)"
@@ -1329,6 +1336,38 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         return () => this.ToggleColumnCollapsed(columnKey);
     }
 
+    /** Rebuild on each checked render so parent arrays can be edited in place.
+     * UUIDSet maps nullish values to the empty string. Use UUIDsEqual for them. */
+    protected IndexSelection(): UUIDSet | undefined {
+        const ids = this.SelectedIDs;
+        if (ids.length < 2) return;
+        for (const id of ids) {
+            if (id == null) return;
+        }
+        return new UUIDSet(ids);
+    }
+
+    /** Group once for all visible cells. Hidden lanes only need their count,
+     * including cards from columns absent from this board. Keep key casing exact. */
+    protected IndexSwimlanes(): Map<string, SwimlaneCards<T>> | undefined {
+        if (!this.Swimlanes.length) return;
+        const lanes = new Map<string, SwimlaneCards<T>>();
+        for (const lane of this.Swimlanes) {
+            lanes.set(lane.Key, { Count: 0, Columns: this.IsSwimlaneCollapsed(lane) ? undefined : new Map() });
+        }
+        for (const card of this.Cards) {
+            if (card?.SwimlaneKey == null) continue;
+            const lane = lanes.get(card.SwimlaneKey);
+            if (!lane) continue;
+            lane.Count++;
+            if (!lane.Columns) continue;
+            const cards = lane.Columns.get(card.ColumnKey);
+            if (cards) cards.push(card);
+            else lane.Columns.set(card.ColumnKey, [card]);
+        }
+        return lanes;
+    }
+
     /** Returns true if a card ID is currently selected. */
     public IsCardSelected(cardID: string): boolean {
         return this.SelectedIDs.some((id) => UUIDsEqual(id, cardID));
@@ -1600,7 +1639,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
     }
 
     private applyCardSelectionToggle(card: KanbanCardData<T>, shiftKey: boolean): void {
-        const orderedIDs = this.getOrderedVisibleCardIDs();
+        const orderedIDs = shiftKey && this.selectionAnchorID ? this.getOrderedVisibleCardIDs() : [];
         const result = ComputeKanbanSelection(orderedIDs, this.SelectedIDs, this.selectionAnchorID, card.ID, {
             ShiftKey: shiftKey,
             Toggle: true,
@@ -1621,12 +1660,13 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     private getOrderedVisibleCardIDs(): string[] {
         const ids: string[] = [];
-        if (this.Swimlanes.length > 0) {
+        const lanes = this.IndexSwimlanes();
+        if (lanes) {
             for (const lane of this.Swimlanes) {
                 if (this.IsSwimlaneCollapsed(lane)) continue;
                 for (const col of this.Columns) {
                     if (this.IsColumnCollapsed(col)) continue;
-                    for (const card of this.GetCellCards(col.Key, lane.Key)) {
+                    for (const card of lanes.get(lane.Key)?.Columns?.get(col.Key) ?? []) {
                         ids.push(card.ID);
                     }
                 }

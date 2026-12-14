@@ -143,8 +143,10 @@ import { MJAuditLogTypeFormComponent } from "./Entities/MJAuditLogType/mjauditlo
 import { MJAuthenticationProviderFormComponent } from "./Entities/MJAuthenticationProvider/mjauthenticationprovider.form.component";
 import { MJAuthorizationFormComponent } from "./Entities/MJAuthorization/mjauthorization.form.component";
 import { MJAuthorizationRoleFormComponent } from "./Entities/MJAuthorizationRole/mjauthorizationrole.form.component";
+import { MJBrandFormComponent } from "./Entities/MJBrand/mjbrand.form.component";
 import { MJBrandKitAssetFormComponent } from "./Entities/MJBrandKitAsset/mjbrandkitasset.form.component";
 import { MJBrandKitFormComponent } from "./Entities/MJBrandKit/mjbrandkit.form.component";
+import { MJBrandKitVersionFormComponent } from "./Entities/MJBrandKitVersion/mjbrandkitversion.form.component";
 import { MJCalendarEventLinkFormComponent } from "./Entities/MJCalendarEventLink/mjcalendareventlink.form.component";
 import { MJCalendarSyncStateFormComponent } from "./Entities/MJCalendarSyncState/mjcalendarsyncstate.form.component";
 import { MJClusterAnalysisClusterFormComponent } from "./Entities/MJClusterAnalysisCluster/mjclusteranalysiscluster.form.component";
@@ -178,6 +180,7 @@ import { MJCommunicationSenderTypeFormComponent } from "./Entities/MJCommunicati
 import { MJCommunicationSendingDomainFormComponent } from "./Entities/MJCommunicationSendingDomain/mjcommunicationsendingdomain.form.component";
 import { MJCommunicationSubscriptionFormComponent } from "./Entities/MJCommunicationSubscription/mjcommunicationsubscription.form.component";
 import { MJCommunicationSuppressionFormComponent } from "./Entities/MJCommunicationSuppression/mjcommunicationsuppression.form.component";
+import { MJCommunicationSuppressionListFormComponent } from "./Entities/MJCommunicationSuppressionList/mjcommunicationsuppressionlist.form.component";
 import { MJCommunicationSuppressionPolicyFormComponent } from "./Entities/MJCommunicationSuppressionPolicy/mjcommunicationsuppressionpolicy.form.component";
 import { MJCompanyFormComponent } from "./Entities/MJCompany/mjcompany.form.component";
 import { MJCompanyIntegrationEntityMapFormComponent } from "./Entities/MJCompanyIntegrationEntityMap/mjcompanyintegrationentitymap.form.component";
@@ -255,6 +258,7 @@ import { MJEmployeeSkillFormComponent } from "./Entities/MJEmployeeSkill/mjemplo
 import { MJEncryptionAlgorithmFormComponent } from "./Entities/MJEncryptionAlgorithm/mjencryptionalgorithm.form.component";
 import { MJEncryptionKeyFormComponent } from "./Entities/MJEncryptionKey/mjencryptionkey.form.component";
 import { MJEncryptionKeySourceFormComponent } from "./Entities/MJEncryptionKeySource/mjencryptionkeysource.form.component";
+import { MJEngagementEventFormComponent } from "./Entities/MJEngagementEvent/mjengagementevent.form.component";
 import { MJEntityAIActionFormComponent } from "./Entities/MJEntityAIAction/mjentityaiaction.form.component";
 import { MJEntityAccessPolicyFormComponent } from "./Entities/MJEntityAccessPolicy/mjentityaccesspolicy.form.component";
 import { MJEntityActionFilterFormComponent } from "./Entities/MJEntityActionFilter/mjentityactionfilter.form.component";
@@ -401,12 +405,16 @@ import { MJOpenAppFormComponent } from "./Entities/MJOpenApp/mjopenapp.form.comp
 import { MJOpenAppInstallHistoryFormComponent } from "./Entities/MJOpenAppInstallHistory/mjopenappinstallhistory.form.component";
 import { MJOutputDeliveryTypeFormComponent } from "./Entities/MJOutputDeliveryType/mjoutputdeliverytype.form.component";
 import { MJOutputFormatTypeFormComponent } from "./Entities/MJOutputFormatType/mjoutputformattype.form.component";
+import { MJPageDomainFormComponent } from "./Entities/MJPageDomain/mjpagedomain.form.component";
+import { MJPageFormComponent } from "./Entities/MJPage/mjpage.form.component";
+import { MJPageVersionFormComponent } from "./Entities/MJPageVersion/mjpageversion.form.component";
 import { MJPermissionDomainFormComponent } from "./Entities/MJPermissionDomain/mjpermissiondomain.form.component";
 import { MJPhoneNumberFormComponent } from "./Entities/MJPhoneNumber/mjphonenumber.form.component";
 import { MJPrincipalGroupMemberFormComponent } from "./Entities/MJPrincipalGroupMember/mjprincipalgroupmember.form.component";
 import { MJProcessRunDetailFormComponent } from "./Entities/MJProcessRunDetail/mjprocessrundetail.form.component";
 import { MJProcessRunFormComponent } from "./Entities/MJProcessRun/mjprocessrun.form.component";
 import { MJProjectFormComponent } from "./Entities/MJProject/mjproject.form.component";
+import { MJPublicEndpointFormComponent } from "./Entities/MJPublicEndpoint/mjpublicendpoint.form.component";
 import { MJPublicLinkFormComponent } from "./Entities/MJPublicLink/mjpubliclink.form.component";
 import { MJQueryCategoryFormComponent } from "./Entities/MJQueryCategory/mjquerycategory.form.component";
 import { MJQueryDependencyFormComponent } from "./Entities/MJQueryDependency/mjquerydependency.form.component";
@@ -480,6 +488,12 @@ import { MJSignatureRequestFormComponent } from "./Entities/MJSignatureRequest/m
 import { MJSignatureRequestLogFormComponent } from "./Entities/MJSignatureRequestLog/mjsignaturerequestlog.form.component";
 import { MJSignatureRequestRecipientFormComponent } from "./Entities/MJSignatureRequestRecipient/mjsignaturerequestrecipient.form.component";
 import { MJSkillFormComponent } from "./Entities/MJSkill/mjskill.form.component";
+import { MJSplitTestAssignmentFormComponent } from "./Entities/MJSplitTestAssignment/mjsplittestassignment.form.component";
+import { MJSplitTestFormComponent } from "./Entities/MJSplitTest/mjsplittest.form.component";
+import { MJSplitTestGoalFormComponent } from "./Entities/MJSplitTestGoal/mjsplittestgoal.form.component";
+import { MJSplitTestGroupFormComponent } from "./Entities/MJSplitTestGroup/mjsplittestgroup.form.component";
+import { MJSplitTestSnapshotFormComponent } from "./Entities/MJSplitTestSnapshot/mjsplittestsnapshot.form.component";
+import { MJSplitTestVariantFormComponent } from "./Entities/MJSplitTestVariant/mjsplittestvariant.form.component";
 import { MJStateProvinceFormComponent } from "./Entities/MJStateProvince/mjstateprovince.form.component";
 import { MJTagAuditLogFormComponent } from "./Entities/MJTagAuditLog/mjtagauditlog.form.component";
 import { MJTagCoOccurrenceFormComponent } from "./Entities/MJTagCoOccurrence/mjtagcooccurrence.form.component";
@@ -540,6 +554,7 @@ import { MJVersionLabelItemFormComponent } from "./Entities/MJVersionLabelItem/m
 import { MJVersionLabelRestoreFormComponent } from "./Entities/MJVersionLabelRestore/mjversionlabelrestore.form.component";
 import { MJVideoArchetypeFormComponent } from "./Entities/MJVideoArchetype/mjvideoarchetype.form.component";
 import { MJViewTypeFormComponent } from "./Entities/MJViewType/mjviewtype.form.component";
+import { MJVisitorFormComponent } from "./Entities/MJVisitor/mjvisitor.form.component";
 import { MJWebSearchProviderFormComponent } from "./Entities/MJWebSearchProvider/mjwebsearchprovider.form.component";
 import { MJWorkActivityFormComponent } from "./Entities/MJWorkActivity/mjworkactivity.form.component";
 import { MJWorkQueueDeduplicationFormComponent } from "./Entities/MJWorkQueueDeduplication/mjworkqueuededuplication.form.component";
@@ -549,6 +564,7 @@ import { MJWorkQueueSubscriptionFormComponent } from "./Entities/MJWorkQueueSubs
 import { MJWorkQueueTopicFormComponent } from "./Entities/MJWorkQueueTopic/mjworkqueuetopic.form.component";
 import { MJWorkQueueTransportFormComponent } from "./Entities/MJWorkQueueTransport/mjworkqueuetransport.form.component";
 import { MJWorkSurfaceTypeFormComponent } from "./Entities/MJWorkSurfaceType/mjworksurfacetype.form.component";
+import { MJWorkflowEnrollmentFormComponent } from "./Entities/MJWorkflowEnrollment/mjworkflowenrollment.form.component";
 import { MJWorkspaceFormComponent } from "./Entities/MJWorkspace/mjworkspace.form.component";
 import { MJWorkspaceItemFormComponent } from "./Entities/MJWorkspaceItem/mjworkspaceitem.form.component";
 import { MJvwLatestFeatureValuesFormComponent } from "./Entities/MJvwLatestFeatureValues/mjvwlatestfeaturevalues.form.component";
@@ -561,6 +577,7 @@ declarations: [
     MJAIConfigurationParamFormComponent,
     MJAIPromptModelFormComponent,
     MJActionContextFormComponent,
+    MJBrandKitVersionFormComponent,
     MJCommunicationEndpointPrincipalFormComponent,
     MJEncryptionKeySourceFormComponent,
     MJEntityActionFormComponent,
@@ -601,7 +618,8 @@ declarations: [
     MJMaterializedResultFormComponent,
     MJMeetingParticipantFormComponent,
     MJNotetakerSessionParticipantFormComponent,
-    MJUserConnectedAccountBindingFormComponent
+    MJUserConnectedAccountBindingFormComponent,
+    MJVisitorFormComponent
 ],
 imports: [
     CommonModule,
@@ -624,6 +642,7 @@ declarations: [
     MJAIAgentTypeFormComponent,
     MJAgentDecisionLogFormComponent,
     MJAuditLogTypeFormComponent,
+    MJCommunicationSuppressionListFormComponent,
     MJComponentFormComponent,
     MJContentTypeAttributeFormComponent,
     MJConversationArtifactVersionFormComponent,
@@ -699,6 +718,7 @@ declarations: [
     MJCommunicationSenderFormComponent,
     MJCredentialTypeFormComponent,
     MJDiagnosticSessionFormComponent,
+    MJEngagementEventFormComponent,
     MJEntityRelationshipFormComponent,
     MJExperimentSessionFormComponent,
     MJMCPServerConnectionToolFormComponent,
@@ -925,6 +945,7 @@ declarations: [
     MJListCategoryFormComponent,
     MJQueryFormComponent,
     MJRecordCloneLogFormComponent,
+    MJSplitTestSnapshotFormComponent,
     MJTestRunOutputFormComponent,
     MJTestRunOutputTypeFormComponent
 ],
@@ -1028,6 +1049,7 @@ declarations: [
     MJMCPServerConnectionFormComponent,
     MJMLScoringRunFormComponent,
     MJNotetakerNoteFormComponent,
+    MJPageDomainFormComponent,
     MJQueryEntityFormComponent,
     MJRemoteOperationCategoryFormComponent,
     MJSchemaInfoFormComponent,
@@ -1094,6 +1116,7 @@ declarations: [
     MJContentTypeFormComponent,
     MJGraphEdgeTypeFormComponent,
     MJIntegrationObjectFormComponent,
+    MJPageVersionFormComponent,
     MJSearchScopeExternalIndexFormComponent,
     MJSearchScopeProviderFormComponent,
     MJSkillFormComponent,
@@ -1195,6 +1218,7 @@ declarations: [
     MJListFormComponent,
     MJMLBuildApprovalClaimFormComponent,
     MJMeetingProviderFormComponent,
+    MJPublicEndpointFormComponent,
     MJTagScopeFormComponent,
     MJUserNotificationFormComponent,
     MJVersionInstallationFormComponent,
@@ -1223,6 +1247,7 @@ declarations: [
     MJAIModalityFormComponent,
     MJAISkillSearchScopeFormComponent,
     MJArtifactGuestShareLinkFormComponent,
+    MJBrandFormComponent,
     MJCommunicationActivityFormComponent,
     MJCommunicationSubscriptionFormComponent,
     MJCompanyIntegrationRunDetailFormComponent,
@@ -1388,9 +1413,11 @@ declarations: [
     MJNotetakerTemplateFormComponent,
     MJRecordChangeFormComponent,
     MJRecordLinkFormComponent,
+    MJSplitTestVariantFormComponent,
     MJTestRubricFormComponent,
     MJTestRunFormComponent,
     MJUserRoutineFormComponent,
+    MJWorkflowEnrollmentFormComponent,
     MJWorkspaceFormComponent
 ],
 imports: [
@@ -1451,6 +1478,7 @@ declarations: [
     MJEntityRecordDocumentFormComponent,
     MJEntityUniqueKeyFormComponent,
     MJOpenAppFormComponent,
+    MJPageFormComponent,
     MJProcessRunDetailFormComponent,
     MJQueryPermissionFormComponent,
     MJRecordMergeLogFormComponent,
@@ -1528,6 +1556,7 @@ declarations: [
     MJRubricCategoryFormComponent,
     MJSearchProviderFormComponent,
     MJSignatureAccountFormComponent,
+    MJSplitTestAssignmentFormComponent,
     MJTaskTypeFormComponent,
     MJUserConnectedAccountTypeFormComponent
 ],
@@ -1589,6 +1618,8 @@ declarations: [
     MJRecommendationFormComponent,
     MJRecordGeoCodeFormComponent,
     MJScheduledJobRunFormComponent,
+    MJSplitTestGoalFormComponent,
+    MJSplitTestGroupFormComponent,
     MJTemplateParamFormComponent,
     MJUserFavoriteFormComponent
 ],
@@ -1619,6 +1650,7 @@ declarations: [
     MJQuerySQLFormComponent,
     MJRecommendationRunFormComponent,
     MJResourceLinkFormComponent,
+    MJSplitTestFormComponent,
     MJTagFormComponent,
     MJWorkSurfaceTypeFormComponent
 ],

@@ -1,6 +1,6 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ElementRef, ViewChild, NgZone, ViewContainerRef, ComponentRef, reflectComponentType } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { Subject } from 'rxjs';
+import { Subject, Subscription } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
@@ -2765,26 +2765,30 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // with `?.`. Only navigation (record open / related-record / create) bubbles to the outer app;
     // config and dataRequest are generic plug-in↔container coordination.
     const inst = ref.instance;
-    inst.recordSelected?.pipe(takeUntil(this.destroy$)).subscribe((r: unknown) => this.onDynamicRecordSelected(r));
-    inst.recordOpened?.pipe(takeUntil(this.destroy$)).subscribe((r: unknown) => this.onDynamicRecordOpened(r));
-    inst.configChanged
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((cfg: unknown) => this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>));
-    inst.openRelatedRecordRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((nav: ViewRelatedRecordNavigation) => this.OpenRelatedRecordRequested.emit(nav));
-    inst.DrilldownToGridRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((req: ViewDrilldownFilterRequest) => this.DrilldownToGridRequested.emit(req));
-    inst.createRecordRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe(() => this.CreateRecordRequested.emit());
-    inst.dataRequest
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe((req: ViewDataRequest) => this.onDynamicDataRequest(req));
-    inst.configureRequested
-      ?.pipe(takeUntil(this.destroy$))
-      .subscribe(() => this.ConfigureRequested.emit());
+    // Hidden renderers stay mounted. Once a renderer is destroyed, neither
+    // its records nor its outputs should live on until the viewer closes.
+    const outputs = new Subscription();
+    const viewTypeId = option.viewTypeId;
+    ref.onDestroy(() => {
+      outputs.unsubscribe();
+      // Angular can remove the host independently of a context switch.
+      if (this.dynamicRendererCache.Get(viewTypeId)?.ref === ref) {
+        this.dynamicRendererCache.Delete(viewTypeId);
+      }
+      if (this.dynamicRendererRef === ref) {
+        this.dynamicRendererRef = null;
+        this.dynamicInputNames = new Set<string>();
+      }
+    });
+    outputs.add(inst.recordSelected?.subscribe(r => this.onDynamicRecordSelected(r)));
+    outputs.add(inst.recordOpened?.subscribe(r => this.onDynamicRecordOpened(r)));
+    outputs.add(inst.configChanged?.subscribe(cfg =>
+      this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>)));
+    outputs.add(inst.openRelatedRecordRequested?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    outputs.add(inst.DrilldownToGridRequested?.subscribe(req => this.DrilldownToGridRequested.emit(req)));
+    outputs.add(inst.createRecordRequested?.subscribe(() => this.CreateRecordRequested.emit()));
+    outputs.add(inst.dataRequest?.subscribe(req => this.onDynamicDataRequest(req)));
+    outputs.add(inst.configureRequested?.subscribe(() => this.ConfigureRequested.emit()));
 
     const created = { ref, inputs };
     this.dynamicRendererCache.Set(option.viewTypeId, created);

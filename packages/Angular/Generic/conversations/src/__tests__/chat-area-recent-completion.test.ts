@@ -193,3 +193,146 @@ describe('OnMessageSent applies a completion that landed first (MJ#4885)', () =>
     expect(message.Load).not.toHaveBeenCalled();
   });
 });
+
+describe('Window reads for a single completion', () => {
+  function makeChat() {
+    const component = createComponent(undefined);
+    const reply = hostRow();
+    const delegated = { ...hostRow(), ID: 'delegated' };
+    const placeholder = { ...hostRow(), ID: 'local' };
+    const details = [reply, delegated];
+    const snapshot = { ConversationID: CONV, Details: details, LoadFailed: false };
+    const refresh = vi.fn(async () => undefined);
+    const validate = vi.fn(async (id: string) => Boolean(id));
+    const peripherals = vi.fn(async () => {
+      Object.assign(component, { lastLoadedConversationId: CONV });
+    });
+    Object.defineProperty(component, 'ProviderToUse', {
+      value: { GetEntityObject: async () => ({ Load: validate, ConversationID: CONV }) },
+    });
+    Reflect.deleteProperty(component, 'reloadArtifactsForMessage');
+    Reflect.deleteProperty(component, 'reloadMessagesForActiveConversation');
+    Object.assign(component, {
+      messages: [reply, placeholder],
+      conversationLoadToken: 2,
+      viewReloadToken: 4,
+      windowStore: { ApplyLocalDetail: vi.fn(), RefreshLatest: refresh, GetSnapshot: () => snapshot },
+      loadPeripheralData: peripherals,
+      loadHandoffStepsForRunIds: vi.fn(async () => undefined),
+      ReconcileNow: vi.fn(async () => undefined),
+    });
+    const complete = () => component['handleMessageCompletion'](component.messages[0], 'run-1', CONV);
+    return { component, snapshot, validate, refresh, peripherals, complete };
+  }
+
+  it('uses the artifact window, merges new delegates and keeps local replies', async () => {
+    const { component, refresh, validate, peripherals, complete } = makeChat();
+    await complete();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(validate).toHaveBeenCalledWith('reply-1');
+    expect(peripherals).toHaveBeenCalledTimes(1);
+    expect(component.messages.map(row => row.ID)).toEqual(['reply-1', 'delegated', 'local']);
+    expect(component.InProgressMessageIds).toEqual(['delegated', 'local']);
+    expect(component['windowStore'].ApplyLocalDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed window read before merging messages', async () => {
+    const { snapshot, refresh, component, complete, peripherals } = makeChat();
+    refresh.mockImplementation(async () => {
+      snapshot.LoadFailed = refresh.mock.calls.length === 1;
+      return undefined;
+    });
+    await complete();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(component.messages.map(row => row.ID)).toContain('delegated');
+    expect(peripherals).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a successfully loaded detail without requesting the same row again', async () => {
+    const { validate, snapshot, complete, refresh, peripherals } = makeChat();
+    snapshot.Details[0].Load.mockResolvedValueOnce(true);
+    await complete();
+    expect(validate).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(peripherals).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the completed reply when the retry also fails and the store has an older copy', async () => {
+    const { component, refresh, snapshot, complete, peripherals } = makeChat();
+    snapshot.Details[0] = hostRow();
+    snapshot.LoadFailed = true;
+    await complete();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(peripherals).not.toHaveBeenCalled();
+    expect(component.messages[0].Status).toBe('Complete');
+    expect(component.messages.map(row => row.ID)).not.toContain('delegated');
+  });
+
+  it('does not publish an old attachment response over a new fork', async () => {
+    const { component, complete } = makeChat();
+    Reflect.deleteProperty(component, 'loadPeripheralData');
+    const attachments = new Map();
+    const load = vi.fn(async () => {
+      Object.assign(component, { viewReloadToken: 5, AttachmentsByDetailId: attachments });
+      return new Map([['from-previous-view', []]]);
+    });
+    const detail = component.messages[0];
+    const store = component['windowStore'];
+    Object.assign(store, { GetSnapshot: () => ({
+      ConversationID: CONV, LoadFailed: false, Details: [detail],
+      AgentRunsByDetailId: new Map(), ArtifactsByDetailId: new Map(), RatingsByDetailId: new Map(),
+    }) });
+    Object.assign(component, {
+      ArtifactsByDetailId: new Map(), SystemArtifactsByDetailId: new Map(), RatingsByDetailId: new Map(),
+      handoffStepsByRunId: new Map(), AttachmentsByDetailId: new Map(),
+      attachmentService: { loadAttachmentsForMessages: load },
+      fetchRealtimeSessionMeta: vi.fn(async () => null),
+    });
+    await complete();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(attachments.size).toBe(0);
+    expect(component['windowStore'].ApplyLocalDetail).not.toHaveBeenCalled();
+  });
+
+  it('discovers an unloaded continuation and refreshes artifacts for all replies once', async () => {
+    const { component, refresh, validate, peripherals } = makeChat();
+    await component['refreshUnloadedCompletion']('delegated', CONV);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(validate).toHaveBeenCalledExactlyOnceWith('delegated');
+    expect(peripherals).toHaveBeenCalledTimes(1);
+    expect(component['followTranscript']).toHaveBeenCalledWith('new', expect.objectContaining({ ID: 'delegated' }));
+  });
+
+  it('can recover an unloaded completion from a preceding AI message after a failed tail read', async () => {
+    const { snapshot, refresh, component, validate, peripherals } = makeChat();
+    refresh.mockImplementation(async () => {
+      snapshot.LoadFailed = refresh.mock.calls.length === 2;
+      return undefined;
+    });
+    await component['refreshUnloadedCompletion']('delegated', CONV);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(validate.mock.calls).toEqual([['delegated'], ['reply-1']]);
+    expect(peripherals).toHaveBeenCalledTimes(1);
+  });
+
+  it('still reconciles if the completed row is outside the refreshed window', async () => {
+    const { component, refresh, validate } = makeChat();
+    await component['refreshUnloadedCompletion']('other', CONV);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(validate).not.toHaveBeenCalled();
+    expect(component['ReconcileNow']).toHaveBeenCalledWith('completion-for-unloaded-message');
+  });
+
+  it.each(['viewReloadToken', 'conversationLoadToken'])('does not reuse a window after a change to %s', async key => {
+    const { component, refresh, complete } = makeChat();
+    refresh.mockImplementationOnce(async () => {
+      Object.assign(component, { [key]: 5 });
+      return undefined;
+    });
+    await complete();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(component['windowStore'].ApplyLocalDetail).not.toHaveBeenCalled();
+    expect(component['decideAndApplyArtifactPanel']).not.toHaveBeenCalled();
+    expect(component['handledCompletionIds']?.size).toBe(0);
+  });
+});

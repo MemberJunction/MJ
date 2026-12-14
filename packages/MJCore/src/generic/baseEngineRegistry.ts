@@ -152,7 +152,8 @@ export class BaseEngineRegistry extends BaseSingleton<BaseEngineRegistry> {
         const g = GetGlobalObjectStore();
         if (g) {
             g.__MJ_ENGINE_REGISTRY__ = {
-                GetEntityLoadTracking: () => this.GetEntityLoadTrackingMap()
+                GetEntityLoadTracking: () => this.GetEntityLoadTrackingMap(),
+                GetEnginesLoadingEntity: (entityName: string) => this.GetEnginesLoadingEntity(entityName)
             };
         }
     }
