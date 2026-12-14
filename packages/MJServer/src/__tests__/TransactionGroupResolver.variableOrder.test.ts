@@ -5,6 +5,7 @@
  * to see, during its own Save(), that a variable will set it. Backport of MJ #5997.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { EntityInfo } from '@memberjunction/core';
 import type { AppContext } from '../types.js';
 
 vi.mock('type-graphql', () => {
@@ -41,10 +42,26 @@ const group: FakeGroup = {
 /** Number of variables the group held when each item's Save() ran. */
 const variablesSeenAtSave: number[] = [];
 
+/** A new conversation (item 0) and a new message (item 1) whose ConversationID takes its key. */
+const CONVERSATIONS = new EntityInfo({
+    ID: 'entity-conversations', Name: 'MJ: Conversations',
+    Fields: [{ ID: 'c-id', EntityID: 'entity-conversations', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', IsPrimaryKey: true }],
+});
+const DETAILS = new EntityInfo({
+    ID: 'entity-details', Name: 'MJ: Conversation Details',
+    Fields: [
+        { ID: 'd-id', EntityID: 'entity-details', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', IsPrimaryKey: true },
+        { ID: 'd-conv', EntityID: 'entity-details', Name: 'ConversationID', Sequence: 2, Type: 'uniqueidentifier', RelatedEntityID: 'entity-conversations', RelatedEntityFieldName: 'ID' },
+    ],
+});
+const entityInfos = [CONVERSATIONS, DETAILS];
+let nextEntity = 0;
+
 vi.mock('../util.js', () => ({
     GetReadWriteProvider: () => ({
         CreateTransactionGroup: async () => group,
         GetEntityObject: async () => ({
+            EntityInfo: entityInfos[nextEntity++],
             PrimaryKeys: [{ Name: 'ID' }],
             InnerLoad: async () => true,
             SetMany: () => undefined,
@@ -65,12 +82,12 @@ describe('TransactionGroupResolver.ExecuteTransactionGroup — variable registra
         await resolver.ExecuteTransactionGroup(
             {
                 Items: [
-                    { EntityName: 'MJ: Conversations', EntityObjectJSON: '{"ID":"a"}', OperationType: 'Update' },
-                    { EntityName: 'MJ: Conversations', EntityObjectJSON: '{"ID":"b"}', OperationType: 'Update' },
+                    { EntityName: 'MJ: Conversations', EntityObjectJSON: '{}', OperationType: 'Create' },
+                    { EntityName: 'MJ: Conversation Details', EntityObjectJSON: '{}', OperationType: 'Create' },
                 ],
                 Variables: [
-                    { Name: 'v', ItemIndex: 0, FieldName: 'ExternalID', Type: 'Define' },
-                    { Name: 'v', ItemIndex: 1, FieldName: 'ExternalID', Type: 'Use' },
+                    { Name: 'v', ItemIndex: 0, FieldName: 'ID', Type: 'Define' },
+                    { Name: 'v', ItemIndex: 1, FieldName: 'ConversationID', Type: 'Use' },
                 ],
             } as never,
             { providers: [], userPayload: { userRecord: { ID: 'user-1' } } } as unknown as AppContext,
