@@ -56,7 +56,7 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 
 ### Dynamic Brand Hydration (`service-worker.ts`)
 
-`ExtensionServiceWorkerRuntime` imports `brand-config.js` (`HydrateFromBrandConfig()`) and reads `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and `chrome.runtime.getManifest().version`, ensuring zero hardcoded brand slugs or version constants. External session handoffs normalize and persist `RunPrivacyMode` (`'EphemeralPayload'` by default) in `mj_ext_handoff_session` (`chrome.storage.local`), which the Side Panel consumes on bootstrap and live `chrome.storage.onChanged` updates and clears on `OnSignOut()`.
+`ExtensionServiceWorkerRuntime` imports `brand-config.js` (`HydrateFromBrandConfig()`) and reads `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and `chrome.runtime.getManifest().version`, ensuring zero hardcoded brand slugs or version constants. External session handoffs and `MJ_EXT_HOST_SYNC` updates are persisted exclusively by the service worker into `mj_ext_handoff_session` (`chrome.storage.local`) with `RunPrivacyMode` normalized (`'EphemeralPayload'` by default); the worker owns the persistence acknowledgment and notifies open Side Panels via `MJ_EXT_HANDOFF_COMMITTED` and `chrome.storage.onChanged` only after storage commits. The Side Panel clears both `mj_ext_auth_session` and `mj_ext_handoff_session` on `OnSignOut()`.
 
 ### Enterprise MDM, Permission Ladder & Pre-Act Supervisor (`sidepanel-bootstrap.ts`)
 
