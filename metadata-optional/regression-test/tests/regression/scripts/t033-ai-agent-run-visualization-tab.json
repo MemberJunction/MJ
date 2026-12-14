@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8cfa5546",
-  "RecordedAt": "2026-11-22T20:48:22.935Z",
+  "RecordedAt": "2026-12-13T22:06:41.466Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to navigate to 'MJ: AI Agent Runs'. The context mentions direct URL navigation: http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Agent%20Runs",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "The browser is on the Home page. I need to reach the MJ: AI Agent Runs grid. The fastest deterministic route is the URL fallback given in the instructions.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
         "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs"
@@ -23,14 +23,14 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs"
       }
     },
     {
-      "Instruction": "We are now on the AI Agent Runs grid. I need to click a row whose Status is 'Completed' to open its preview / full record.",
+      "Instruction": "The AI Agent Runs grid is loaded with 1 Completed row (index 64). I will click it to open its preview/record.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs",
       "Action": {
         "Method": "click",
@@ -38,13 +38,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "A1575099-1576-45E9-A6FD-88102FB7E510\n\u2014\nCompleted\nFeb 6, 2026\nFeb 6, 2026\n$0.00\n$0.00\n\u2014\n\u2014\n\u2014",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "A1575099-1576-45E9-A6FD-88102FB7E510\n—\nCompleted\nDec 13, 2026\nDec 13, 2026\n$420.00\n$0.00\n—\n—",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 50,
-            "YMin": 406,
-            "XMax": 1810,
-            "YMax": 446
+            "XMin": 288,
+            "YMin": 320,
+            "XMax": 2048,
+            "YMax": 360
           }
         }
       },
@@ -55,35 +55,35 @@
       }
     },
     {
-      "Instruction": "The preview panel for the selected Completed row is open on the right. I will click 'Open Full Record' (element [68]) to view the full AI Agent Run record.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs",
+      "Instruction": "The Completed row is selected and the record inspector drawer is open on the right. I will click 'Open full record' (index 73) to open the full AI Agent Run detail view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Open full record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/mj-rich-record-inspector-drawer[1]/div[1]/header[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 993,
-            "YMin": 664,
-            "XMax": 1352,
-            "YMax": 704
+            "XMin": 1210,
+            "YMin": 219,
+            "XMax": 1236,
+            "YMax": 245
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agent Runs&record=ID|{uuid}"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The AI Agent Run full record is open. I need to click the 'Visualization' tab (Interactive element [18]).",
+      "Instruction": "The AI Agent Run detail view is now open, showing the Memory Manager run with the COMPLETED badge and the Timeline, Visualization, Analytics, Details tabs. I will click the 'Visualization' tab (index ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agent%20Runs/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -95,9 +95,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-run-form[1]/div[1]/div[1]/div[2]/button[2]",
           "BoundingBox": {
             "XMin": 122,
-            "YMin": 341,
+            "YMin": 331,
             "XMax": 273,
-            "YMax": 384
+            "YMax": 374
           }
         }
       },

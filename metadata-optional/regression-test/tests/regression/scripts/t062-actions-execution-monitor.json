@@ -1,0 +1,161 @@
+{
+  "TestId": "FC6EB0ED-88ED-4493-A8EA-D1476B5011D1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "048bcf35",
+  "RecordedAt": "2026-12-13T22:48:39.426Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on Actions Overview. I need to open the 'Monitor' nav item (Execution Monitor) by clicking element [5].",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Monitor",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 504,
+            "YMin": 13,
+            "XMax": 617,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "The Execution Monitor is open. It shows metric cards: Total Executions 10, Success Rate 89%, Failed Executions 1, Avg Duration 5s, Today 10, Currently Running 0. A 7-Day Execution Trends section is vi",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "The Execution Monitor shows all metric cards (Total Executions 10, Success Rate 89%, Failed Executions 1, Avg Duration 5s, Today 10, Currently Running 0) and the 7-Day Execution Trends chart. The rece",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "The recent-executions list is now visible below the 7-Day Execution Trends chart (\"Recent Executions\", 10 executions). Monitor-metrics was already checkpointed. Next, start monitor-filter-drill: type ",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor",
+      "Action": {
+        "Method": "type",
+        "Text": "Steward",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor"
+      }
+    },
+    {
+      "Instruction": "Typing 'Steward' narrowed Recent Executions to 4 executions ('Steward Feature Pipeline Version'). Next, type 'zzzznoexec' into the 'Search executions...' box (index 12) to verify the 'No executions fo",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor?q=Steward",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzznoexec",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor?q=Steward"
+      }
+    },
+    {
+      "Instruction": "Typing 'zzzznoexec' into 'Search executions...' rendered 'No executions found' (0 executions). Now I will clear the search box (index 12) so the execution list returns, and mark checkpoint 'monitor-fi",
+      "UrlBefore": "http://localhost:4200/app/actions/Monitor?q=zzzznoexec",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search executions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-execution-monitoring[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 159,
+            "XMax": 1129,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Monitor?q=zzzznoexec"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/Monitor",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "monitor-filter-drill",
+    "monitor-metrics"
+  ]
+}

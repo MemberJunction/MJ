@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2bb4ee5d",
-  "RecordedAt": "2026-12-02T00:44:48.201Z",
+  "RecordedAt": "2026-12-13T22:12:01.111Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page. I will click the application switcher dropdown next to the logo to select the 'Dashboards' application.",
+      "Instruction": "I am on the Home page. I will click the application switcher dropdown next to the logo to open the list of applications and select 'Dashboards'.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -39,7 +39,7 @@
       }
     },
     {
-      "Instruction": "The application switcher is open. I will click 'Dashboards' (index 4) to switch to the Dashboards application.",
+      "Instruction": "The application switcher is open. I will click on 'Dashboards' (index 12) to open the Dashboards application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -48,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Dashboards",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[8]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 265
+            "XMin": 502,
+            "YMin": 379,
+            "XMax": 778,
+            "YMax": 458
           }
         }
       },
@@ -68,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We are on the Dashboards Library page and can see 'CU Toolbar Test'. I will click 'Open CU Toolbar Test' (index 24) to open it in view mode.",
+      "Instruction": "The Dashboards Library page has loaded and 'CU Toolbar Test' is visible. I will click 'Open CU Toolbar Test' (index 24) to open it in view mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
@@ -96,7 +96,7 @@
       }
     },
     {
-      "Instruction": "We are on 'CU Toolbar Test' in view mode. I will click the 'Share dashboard' icon (index 13) to open the Share dialog for checkpoint 1 (dashboard-share-dialog).",
+      "Instruction": "The 'CU Toolbar Test' dashboard is open in view mode. I will click the 'Share dashboard' button (index 13) to open the Share dialog for checkpoint 1 (dashboard-share-dialog).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -121,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The Share \"CU Toolbar Test\" dialog is open with all expected elements (search box, People with access showing Owner, Not shared with anyone yet, Cancel and Save buttons). This satisfies the dashboard-",
+      "Instruction": "The Share \"CU Toolbar Test\" dialog is open with the 'Add people by name or email...' search box, 'PEOPLE WITH ACCESS' section showing Owner (crown icon) and 'Not shared with anyone yet', plus Cancel a",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -149,7 +149,7 @@
       ]
     },
     {
-      "Instruction": "The Share dialog is closed and we are back in view mode. I will click 'Edit' (index 14) to enter edit mode for the dashboard-add-part checkpoint.",
+      "Instruction": "The Share dialog is closed and we are back in view mode on 'CU Toolbar Test'. Next, I will click 'Edit' (index 14) to enter edit mode for checkpoint 2 (dashboard-add-part).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -174,7 +174,7 @@
       }
     },
     {
-      "Instruction": "We are now in edit mode (Editing badge visible, header shows Add part, Properties, Save, Cancel). I will click 'Add part' (index 13) to open the 'Add a part' dialog.",
+      "Instruction": "We are in edit mode on 'CU Toolbar Test' (Editing badge visible, header shows Add part, Properties, Save, Cancel). I will click 'Add part' (index 13) to open the 'Add a part' dialog.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -199,7 +199,7 @@
       }
     },
     {
-      "Instruction": "The 'Add a part' dialog is open with the 'Part type' tiles (View, Query, Artifact, Web page, Component), satisfying the dashboard-add-part checkpoint. I will click 'Cancel' (index 33) to close the dia",
+      "Instruction": "The Part Gallery (Add a part) dialog is open in edit mode, showing selectable part tiles (Entity View, Saved Query, AI Artifact, Web Page, etc.). Checkpoint 2 (dashboard-add-part) is reached. I will c",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -207,14 +207,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/mj-dashboard-part-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[2]",
-          "Scope": "dialog:Add a part",
+          "Name": "Close Part Gallery",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/div[2]/section[1]/div[1]/div[1]/button[1]",
+          "Scope": "dialog:Part Gallery",
           "BoundingBox": {
-            "XMin": 498,
-            "YMin": 624,
-            "XMax": 590,
-            "YMax": 668
+            "XMin": 1017,
+            "YMin": 82,
+            "XMax": 1049,
+            "YMax": 114
           }
         }
       },
@@ -228,7 +228,7 @@
       ]
     },
     {
-      "Instruction": "The 'Add a part' dialog is closed. I will click 'Cancel' (index 16) in the dashboard header to leave edit mode and return to view mode.",
+      "Instruction": "The Part Gallery dialog is closed and we are back in edit mode. I will click 'Cancel' (index 16) in the dashboard header to leave edit mode and return to view mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -253,7 +253,7 @@
       }
     },
     {
-      "Instruction": "We are back in view mode on 'CU Toolbar Test'. I will click the '+ Add to' dropdown (index 12) to open the menu for the dashboard-pin-to-home checkpoint.",
+      "Instruction": "We are back in view mode on 'CU Toolbar Test'. Next, I will click the '+ Add to' dropdown (index 12) to open the menu for checkpoint 3 (dashboard-pin-to-home).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -278,7 +278,7 @@
       }
     },
     {
-      "Instruction": "The '+ Add to' menu is open, showing 'HOME', 'Pin card' ('A thumbnail card in Pinned'), and 'Share with people or roles...'. I will click 'Pin card' (index 13) to pin the dashboard to Home.",
+      "Instruction": "The '+ Add to' menu is open, showing 'HOME', 'Pin card' ('A thumbnail card in Pinned'), and 'Share with people or roles…'. I will click 'Pin card' (index 13) to pin the dashboard to Home.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -304,7 +304,7 @@
       }
     },
     {
-      "Instruction": "I clicked 'Pin card' in the previous step and the menu closed. Now I will reopen the '+ Add to' dropdown (index 12) to confirm that the 'Pin card' item shows a green '✓ Added' badge.",
+      "Instruction": "I clicked 'Pin card' in the previous step and the dropdown closed. Now I will open the '+ Add to' dropdown (index 12) again to confirm that 'Pin card' shows a green '✓ Added' badge.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",

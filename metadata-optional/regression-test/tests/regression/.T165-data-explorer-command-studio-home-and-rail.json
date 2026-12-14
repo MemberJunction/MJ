@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t165-data-explorer-command-studio-home-and-persistent-rail.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,data-explorer,command-studio,navigation-rail",

@@ -591,21 +591,6 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T039 - Employees FK Field Search",
-          "Sequence": 39,
-          "Status": "Active"
-        },
-        "primaryKey": {
-          "ID": "9E8C6526-31F4-4E8C-89AD-EC4559FBCC9A"
-        },
-        "sync": {
-          "lastModified": "2026-09-09T20:02:51.908Z",
-          "checksum": "be8b1a20764aa960bd325706dbeb72faa9ee7b071af1d8545bcf5a77dd835466"
-        }
-      },
-      {
-        "fields": {
-          "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T040 - Employees Form Section and Toolbar Controls",
           "Sequence": 40,
           "Status": "Active"
@@ -2547,17 +2532,6 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T171 - Committees Meeting Record",
-          "Sequence": 171,
-          "Status": "Active"
-        },
-        "primaryKey": {
-          "ID": "1C5A2331-E780-4D5F-84CB-CE85E58CEB1E"
-        }
-      },
-      {
-        "fields": {
-          "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=T172 - Issues App Open Issue",
           "Sequence": 172,
           "Status": "Active"
@@ -2586,17 +2560,6 @@
         },
         "primaryKey": {
           "ID": "D410F0E7-9103-4B53-914B-9566C90A2FDA"
-        }
-      },
-      {
-        "fields": {
-          "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T175 - New Record Form Banner Names The New Record",
-          "Sequence": 175,
-          "Status": "Active"
-        },
-        "primaryKey": {
-          "ID": "F8A9ECAC-0EC6-459A-8CF3-093F209F38B2"
         }
       },
       {

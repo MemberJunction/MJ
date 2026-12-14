@@ -1,6 +1,7 @@
 {
   "conversations": [
     "cu-t092@regression.test",
+    "cu-t093@regression.test",
     "cu-t094@regression.test",
     "cu-t096@regression.test",
     "cu-t097@regression.test",
@@ -10,6 +11,10 @@
   "lists": [
     "cu-t109@regression.test",
     "cu-t112@regression.test"
+  ],
+  "agentRuns": [
+    "cu-t032@regression.test",
+    "cu-t033@regression.test"
   ],
   "dashboards": [
     { "user": "cu-t048@regression.test", "name": "CU List Test A" },

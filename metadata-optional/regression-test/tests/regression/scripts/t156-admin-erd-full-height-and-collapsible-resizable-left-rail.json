@@ -1,0 +1,198 @@
+{
+  "TestId": "D02C6257-B7AA-4EEF-95FE-3A982C847BE0",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "cf0f389a",
+  "RecordedAt": "2026-12-13T22:17:55.045Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The current page is Admin > Identity & Access. I need to open the Data & Schema section via the top bar tab.",
+      "UrlBefore": "http://localhost:4200/app/admin",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Data & Schema",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 432,
+            "YMin": 13,
+            "XMax": 597,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema"
+      }
+    },
+    {
+      "Instruction": "The Data & Schema ERD view is open. The Entity Filters panel and ERD canvas appear to extend to the bottom of the viewport (the canvas and filter panel run to y=720 without a visible empty void). Next",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Collapse navigation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 11,
+            "YMin": 179,
+            "XMax": 49,
+            "YMax": 207
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+      }
+    },
+    {
+      "Instruction": "The left rail collapsed to a slim icon-only strip and the ERD canvas expanded horizontally. Now I will click 'Expand navigation' (index 11) to restore the full left rail.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Expand navigation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-data-schema[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 11,
+            "YMin": 179,
+            "XMax": 49,
+            "YMax": 207
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+      }
+    },
+    {
+      "Instruction": "The left rail is expanded and the collapse toggle has focus. Press Tab four times to move focus to the vertical resize separator.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Tab"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Continue tabbing through the left rail navigation items to the resize separator.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Tab"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Continue tabbing through the left rail navigation items to the resize separator.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Tab"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Focus the vertical resize separator on the right edge of the left rail.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Tab"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Press End on the focused resize separator to widen the left rail to its maximum width (420px).",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "keypress",
+        "Key": "End"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Wait 2.5 seconds for UserInfoEngine debounced preference persistence to save the resized rail width.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 2500
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Reload the page to verify that the widened left rail width persisted across the reload.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd"
+      }
+    },
+    {
+      "Instruction": "Wait for the reloaded Admin Data & Schema ERD page and persisted rail width to finish rendering.",
+      "UrlBefore": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Action": {
+        "Method": "wait",
+        "DurationMs": 5000
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/admin/Data%20&%20Schema?section=erd",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

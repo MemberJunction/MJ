@@ -2,8 +2,8 @@
   "TestId": "72C775CA-7C8B-411B-90C9-D1A812939D4D",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "e5c5d5bf",
-  "RecordedAt": "2026-11-23T00:42:10.274Z",
+  "GoalHash": "2197dac6",
+  "RecordedAt": "2026-12-13T21:41:07.114Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,77 +14,46 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking on Data Explorer application card to switch to Data Explorer.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "The Queries page currently shows '0 of 0 queries' and 'No queries available'. Let's click the Refresh button to see if queries load.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "Name": "Refresh",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-refresh-button[1]/button[1]",
           "BoundingBox": {
-            "XMin": 364,
-            "YMin": 579,
-            "XMax": 634,
-            "YMax": 665
+            "XMin": 1021,
+            "YMin": 101,
+            "XMax": 1121,
+            "YMax": 134
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "I need to navigate to Queries in Data Explorer. The top bar shows a 'Queries' tab (index 4). I will click on it.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Queries",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 384,
-            "YMin": 13,
-            "XMax": 490,
-            "YMax": 46
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
       }
     },
     {
-      "Instruction": "Search for 'Entities with Field Counts' query in the 'Search queries...' sidebar input field.",
+      "Instruction": "Queries have loaded. I will type 'Active Users' into the 'Search queries...' sidebar box (index 20) to find the 'Active Users' query.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "type",
-        "Text": "Entities with Field Counts",
-        "PressEnter": true,
+        "Text": "Active Users",
+        "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Search queries...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 23,
-            "YMin": 125,
-            "XMax": 306,
-            "YMax": 157
+            "XMin": 45,
+            "YMin": 235,
+            "XMax": 298,
+            "YMax": 267
           }
         }
       },
@@ -95,31 +64,7 @@
       }
     },
     {
-      "Instruction": "The search for 'Entities with Field Counts' returned 'No queries found'. I'll clear the search box (or click the clear button x) and browse the folders (like MJ or Admin) to find an approved query wit",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 274,
-            "YMin": 127,
-            "XMax": 302,
-            "YMax": 155
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
-      }
-    },
-    {
-      "Instruction": "I need to pick an Approved query without parameters. 'Server Installed Version History' under Admin (index 24) or 'Common: Directory Dashboard Summary' under Common (index 27) look like good candidate",
+      "Instruction": "The 'Active Users' query is now visible in the filtered sidebar list (index 28). I will click it to open and view/run the query.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
       "Action": {
         "Method": "click",
@@ -127,13 +72,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "Server Installed Version History",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[4]/div[1]/div[2]/div[2]/div[1]",
+          "Name": "Active Users\nReturns all active users with basic profile info. Designed as a reusable building block for composed querie",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[4]/div[1]/div[1]/div[3]/div[2]/div[1]",
           "BoundingBox": {
-            "XMin": 40,
-            "YMin": 435,
+            "XMin": 64,
+            "YMin": 394,
             "XMax": 315,
-            "YMax": 475
+            "YMax": 442
           }
         }
       },
@@ -147,7 +92,7 @@
       }
     },
     {
-      "Instruction": "The query 'Server Installed Version History' (an Approved query with no parameters) has executed and displayed results in the grid. Now I need to interact with the grid results (click a column header ",
+      "Instruction": "The 'Active Users' query is selected and displaying 100 of 182 rows in the results grid. I will click the 'NAME' column header (index 60) to sort the results and verify the grid responds.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Queries?queryId={uuid}",
       "Action": {
         "Method": "click",
@@ -155,13 +100,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "presentation",
-          "Name": "INSTALLED_RANK",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/mj-query-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[2]/div[2]/div[1]/div[1]",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/mj-query-viewer[1]/div[1]/div[2]/mj-query-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[3]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 393,
-            "YMin": 222,
-            "XMax": 516,
-            "YMax": 262
+            "XMin": 728,
+            "YMin": 342,
+            "XMax": 935,
+            "YMax": 382
           }
         }
       },

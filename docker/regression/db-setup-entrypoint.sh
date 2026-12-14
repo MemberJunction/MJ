@@ -210,14 +210,14 @@ grant_api_app_schemas
 echo "  ✓ Open Apps database step complete"
 echo ""
 
-# Step 4: Sync application metadata (baseline migration only seeds 2 of ~20 apps)
-echo "Step 4: Syncing application metadata..."
+# Step 4: Sync application and view-type metadata (baseline migration omits newer apps and view types)
+echo "Step 4: Syncing application and view-type metadata..."
 DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
     CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
-    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
-    echo "  WARNING: Application metadata sync failed — apps may be limited"
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications,view-types" 2>&1 || {
+    echo "  WARNING: Application/view-type metadata sync failed — apps or view types may be limited"
 }
-echo "  ✓ Application metadata sync complete"
+echo "  ✓ Application and view-type metadata sync complete"
 echo ""
 
 # Step 5: Sync prompts metadata

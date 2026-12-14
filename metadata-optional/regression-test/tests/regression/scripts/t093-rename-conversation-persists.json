@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4fae730c",
-  "RecordedAt": "2026-11-23T06:13:12.931Z",
+  "RecordedAt": "2026-12-13T22:14:11.202Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,35 +14,35 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Chat application. In 'My applications', there is a 'Chat' card (element index 14), or I can click the top-left application switcher or the Chat icon on the right/card. Clicking the ",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click 'Open Chat' on the Home page to open the Chat application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Chat",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "Name": "Open Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/div[2]/mj-dashboard-viewer[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-component-part[1]/div[1]/mj-home-quick-access-widget[1]/div[1]/section[1]/div[1]/mj-card[1]",
           "BoundingBox": {
-            "XMin": 82,
-            "YMin": 579,
-            "XMax": 352,
-            "YMax": 665
+            "XMin": 32,
+            "YMin": 362,
+            "XMax": 266,
+            "YMax": 467
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The Chat app is open. The left sidebar conversation list is currently collapsed or hidden (only the toggle icon on top-left is visible, or sidebar isn't shown). Let's click the sidebar toggle icon (to",
+      "Instruction": "The Chat workspace is loaded, but the left sidebar is collapsed. I will click 'Show conversations' (index 19) to open the sidebar.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -54,9 +54,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 20,
-            "YMin": 73,
+            "YMin": 72,
             "XMax": 52,
-            "YMax": 105
+            "YMax": 104
           }
         }
       },
@@ -67,20 +67,19 @@
       }
     },
     {
-      "Instruction": "The sidebar is now open. Under 'Folders' and 'Ungrouped', no existing conversations are listed (Ungrouped is empty, Folders contains no conversations). The prompt states: 'If no conversations exist, f",
+      "Instruction": "The left sidebar is now open showing the conversation list. I will hover over 'Scratch conversation (safe to delete)' (index 32) to reveal its '...' more options menu.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "hover",
         "Target": {
           "Role": "div",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/mj-conversation-empty-state[1]/div[1]/div[1]/div[3]/mj-message-input[1]/div[1]/mj-ai-composer[1]/mj-message-input-box[1]/div[1]/div[1]/mj-mention-editor[1]/div[1]/div[1]",
+          "Name": "Scratch conversation (safe to delete)\nSeeded regression fixture — T094's delete target. Expendable by design.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[4]",
           "BoundingBox": {
-            "XMin": 349,
-            "YMin": 507,
-            "XMax": 1135,
-            "YMax": 564
+            "XMin": 0,
+            "YMin": 464,
+            "XMax": 299,
+            "YMax": 509
           }
         }
       },
@@ -91,32 +90,8 @@
       }
     },
     {
-      "Instruction": "The sidebar is now open. Under 'Folders' and 'Ungrouped', no existing conversations are listed (Ungrouped is empty, Folders contains no conversations). The prompt states: 'If no conversations exist, f",
+      "Instruction": "Hovering over 'Scratch conversation (safe to delete)' revealed the 'More options' (...) button at index 17. I will click it to open the options menu.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
-      "Action": {
-        "Method": "type",
-        "Text": "Hello test conversation"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The sidebar is now open. Under 'Folders' and 'Ungrouped', no existing conversations are listed (Ungrouped is empty, Folders contains no conversations). The prompt states: 'If no conversations exist, f",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Enter"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The message was sent and created a conversation named 'New Conversation' visible under 'Ungrouped' in the left sidebar, with a '...' button (element index 15). Now I need to click the '...' options me",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -124,24 +99,24 @@
         "Target": {
           "Role": "button",
           "Name": "More options",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[3]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[4]/div[3]/button[1]",
           "BoundingBox": {
             "XMin": 266,
-            "YMin": 350,
+            "YMin": 473,
             "XMax": 294,
-            "YMax": 378
+            "YMax": 501
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The dropdown menu for 'New Conversation' is open. I need to click the 'Rename' option (Index 20).",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Instruction": "The options menu for 'Scratch conversation (safe to delete)' is open. I will click 'Rename' (index 21).",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -152,24 +127,24 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[2]/button[4]",
           "BoundingBox": {
             "XMin": 267,
-            "YMin": 493,
+            "YMin": 616,
             "XMax": 455,
-            "YMax": 529
+            "YMax": 652
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The 'Edit Conversation' dialog is open with the conversation name selected. I will type a new distinctive name 'Renamed Conversation 123' into the focused field (index 36) and click 'Save' (index 38).",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Instruction": "The Edit Conversation modal is open with the Conversation Name field at index 28 and the Save button at index 30. I will enter a new distinctive name 'Renamed Test Conversation' and click Save.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "type",
-        "Text": "Renamed Conversation 123",
+        "Text": "Renamed Test Conversation",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -177,21 +152,21 @@
           "Selector": "xpath=/html/body[1]/mj-dialog-container-internal[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 410,
-            "YMin": 311,
+            "YMin": 312,
             "XMax": 870,
-            "YMax": 350
+            "YMax": 351
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "The 'Edit Conversation' dialog is open with the conversation name selected. I will type a new distinctive name 'Renamed Conversation 123' into the focused field (index 36) and click 'Save' (index 38).",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Instruction": "The Edit Conversation modal is open with the Conversation Name field at index 28 and the Save button at index 30. I will enter a new distinctive name 'Renamed Test Conversation' and click Save.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -202,9 +177,9 @@
           "Selector": "xpath=/html/body[1]/mj-dialog-container-internal[1]/div[1]/div[1]/div[3]/button[1]",
           "BoundingBox": {
             "XMin": 410,
-            "YMin": 475,
-            "XMax": 477,
-            "YMax": 519
+            "YMin": 476,
+            "XMax": 479,
+            "YMax": 520
           }
         }
       },
@@ -217,7 +192,7 @@
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations",
       "Description": "final URL of the passing run"
     }
   ]

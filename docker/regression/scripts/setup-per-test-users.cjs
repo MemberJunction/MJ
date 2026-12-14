@@ -162,6 +162,50 @@ async function copyDashboard(pool, { user, name, copyOf }) {
     return result.recordset[0];
 }
 
+/** Seeds one completed AI Agent Run with two steps owned by `email` so RLS-protected agent-run views show data. */
+async function seedAgentRun(pool, email) {
+    const result = await pool.request()
+        .input('email', sql.NVarChar, email)
+        .query(`
+            DECLARE @userId uniqueidentifier = (SELECT ID FROM __mj.[User] WHERE Email = @email);
+            IF @userId IS NULL BEGIN SELECT 0 AS created; RETURN; END;
+            IF EXISTS (SELECT 1 FROM __mj.AIAgentRun WHERE UserID = @userId AND Status = 'Completed')
+            BEGIN SELECT 0 AS created; RETURN; END;
+
+            DECLARE @agentId uniqueidentifier = COALESCE(
+                (SELECT TOP 1 ID FROM __mj.AIAgent WHERE Name = 'Memory Manager'),
+                (SELECT TOP 1 ID FROM __mj.AIAgent WHERE Status = 'Active' ORDER BY Name)
+            );
+            IF @agentId IS NULL BEGIN SELECT 0 AS created; RETURN; END;
+
+            DECLARE @runId uniqueidentifier = NEWID();
+            DECLARE @start datetimeoffset(7) = DATEADD(minute, -5, SYSDATETIMEOFFSET());
+            DECLARE @mid datetimeoffset(7) = DATEADD(minute, -4, SYSDATETIMEOFFSET());
+            DECLARE @end datetimeoffset(7) = DATEADD(minute, -3, SYSDATETIMEOFFSET());
+
+            INSERT __mj.AIAgentRun (
+                ID, AgentID, Status, StartedAt, CompletedAt, Success, UserID,
+                Result, FinalStep, TotalTokensUsed, TotalPromptTokensUsed,
+                TotalCompletionTokensUsed, TotalCost, TotalPromptIterations
+            ) VALUES (
+                @runId, @agentId, 'Completed', @start, @end, 1, @userId,
+                'Regression fixture agent run completed successfully.', 'Success',
+                420, 300, 120, 0.001200, 1
+            );
+
+            INSERT __mj.AIAgentRunStep (
+                ID, AgentRunID, StepNumber, StepType, StepName, Status,
+                StartedAt, CompletedAt, Success, InputData, OutputData
+            ) VALUES
+                (NEWID(), @runId, 1, 'Prompt', 'Analyze Request', 'Completed',
+                 @start, @mid, 1, '{"query":"summarize"}', '{"intent":"summary"}'),
+                (NEWID(), @runId, 2, 'Actions', 'Generate Response', 'Completed',
+                 @mid, @end, 1, '{"intent":"summary"}', '{"status":"ok"}');
+
+            SELECT 1 AS created;`);
+    return result.recordset[0].created;
+}
+
 (async () => {
     const emails = readTestUserEmails();
     if (emails.length === 0) {
@@ -180,6 +224,7 @@ async function copyDashboard(pool, { user, name, copyOf }) {
     const unknown = [
         ...(fixtures.conversations ?? []),
         ...(fixtures.lists ?? []),
+        ...(fixtures.agentRuns ?? []),
         ...(fixtures.dashboards ?? []).map((d) => d.user),
     ].filter((email) => !known.has(email));
     if (unknown.length > 0) {
@@ -194,6 +239,9 @@ async function copyDashboard(pool, { user, name, copyOf }) {
     const pool = await connect();
     for (const email of fixtures.lists ?? []) {
         console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
+    }
+    for (const email of fixtures.agentRuns ?? []) {
+        console.log(`  Agent run for ${email}: ${(await seedAgentRun(pool, email)) ? 'created' : 'exists'}`);
     }
     const installedApps = await installedOpenApps(pool);
     for (const dashboard of fixtures.dashboards ?? []) {
