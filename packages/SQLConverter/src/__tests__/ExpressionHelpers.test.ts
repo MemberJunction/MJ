@@ -1139,4 +1139,34 @@ describe('CastBooleanInsertValues — schema quoting tolerance (issue #7618)', (
     const out = CastBooleanInsertValues(sql, coreCols);
     expect(out).toContain('TRUE, TRUE, FALSE, FALSE');
   });
+
+  it('skips apostrophes inside block comments in VALUES tuples without corrupting following statements', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, 1, 0);',
+      'SELECT 1;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, TRUE, FALSE);',
+      'SELECT 1;',
+    ].join('\n'));
+  });
+
+  it('skips apostrophes inside line comments in VALUES tuples and comments containing parens between tuples', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      '1, 0), /* second row\'s (note) */',
+      "('b', 0, 1);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      'TRUE, FALSE), /* second row\'s (note) */',
+      "('b', FALSE, TRUE);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n'));
+  });
 });
