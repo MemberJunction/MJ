@@ -17,12 +17,19 @@
  *
  * ## Allowed exceptions
  * Mark a call with `// prompt-run-writer-ok: <reason>` on the call line or the line directly
- * above it when it deliberately uses the user it is given. Two cases qualify: a load that SHOWS a
- * run to a user (it must run as that user, so the read filter applies), and code inside a prompt
- * run's own entity class that reuses the identity the run was built with.
+ * above it when it deliberately uses the user it is given. Three cases qualify: a load that SHOWS a
+ * run to a user (it must run as that user, so the read filter applies), a load of a run by an ID the
+ * caller supplied (it must run as the caller, so permissions and RLS refuse a run the caller does not
+ * own), and code inside a prompt run's own entity class that reuses the identity the run was built with.
  *
  * Not scanned: `Angular/` (browser code has no system user, so the helper would return the
- * context user anyway) and `TestingFramework/` (fixtures and rigs that run as an administrator).
+ * context user anyway), the integration-test packages under `TestingFramework/` (fixtures and rigs
+ * that run as an administrator), and comments (a doc comment may quote the bare call as a
+ * counterexample). The shipped `TestingFramework` packages (Engine, EngineBase, CLI) are scanned.
+ *
+ * Coverage limit: the scan matches the literal entity name inside a `GetEntityObject` call. A name
+ * held in a constant, or an `entity_object` RunView whose rows are then saved, is not caught; none
+ * exists in server code today, so review such code by hand.
  */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
@@ -33,7 +40,11 @@ const PACKAGES_ROOT = path.resolve(__dirname, '..', '..', '..'); // packages/
 /** The one file allowed to call GetEntityObject('MJ: AI Prompt Runs') for writing. */
 const WRITER_HELPER_PATH = 'AI/CorePlus/src/prompt-run-log-writer.ts';
 
-const SKIPPED_PATH_PREFIXES: readonly string[] = ['Angular/', 'TestingFramework/'];
+const SKIPPED_PATH_PREFIXES: readonly string[] = [
+    'Angular/',
+    'TestingFramework/integration-test-suite/',
+    'TestingFramework/testing-integration/',
+];
 
 const SKIPPED_DIR_NAMES = new Set(['node_modules', 'dist', 'generated', '__tests__', '__mocks__']);
 
@@ -73,6 +84,15 @@ function walkTsFiles(dir: string, out: string[]): void {
     }
 }
 
+/**
+ * Replaces `/* … *\/` block comments and comment-only `//` lines with spaces, keeping every newline,
+ * so a match's line number still points at the original source.
+ */
+function blankOutComments(content: string): string {
+    const blank = (text: string): string => text.replace(/[^\r\n]/g, ' ');
+    return content.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/^[ \t]*\/\/.*$/gm, blank);
+}
+
 /** Finds the bare `GetEntityObject('MJ: AI Prompt Runs', …)` calls in one file's source text. */
 export function FindPromptRunWriterViolations(relPath: string, content: string): Violation[] {
     if (relPath === WRITER_HELPER_PATH || SKIPPED_PATH_PREFIXES.some((p) => relPath.startsWith(p))) {
@@ -80,7 +100,7 @@ export function FindPromptRunWriterViolations(relPath: string, content: string):
     }
     const lines = content.split(/\r?\n/);
     const violations: Violation[] = [];
-    for (const match of content.matchAll(PROMPT_RUN_GET_ENTITY_OBJECT_PATTERN)) {
+    for (const match of blankOutComments(content).matchAll(PROMPT_RUN_GET_ENTITY_OBJECT_PATTERN)) {
         const lineIndex = content.slice(0, match.index).split(/\r?\n/).length - 1;
         const line = lines[lineIndex] ?? '';
         const prevLine = lineIndex > 0 ? lines[lineIndex - 1] : '';
@@ -140,7 +160,26 @@ describe('AI Prompt Run writer compliance (MJ#7634)', () => {
         const bare = "const a = await md.GetEntityObject('MJ: AI Prompt Runs', u);";
         expect(FindPromptRunWriterViolations(WRITER_HELPER_PATH, bare)).toEqual([]);
         expect(FindPromptRunWriterViolations('Angular/Generic/x/src/y.ts', bare)).toEqual([]);
-        expect(FindPromptRunWriterViolations('TestingFramework/rigs/y.ts', bare)).toEqual([]);
+        expect(FindPromptRunWriterViolations('TestingFramework/integration-test-suite/src/y.ts', bare)).toEqual([]);
+        expect(FindPromptRunWriterViolations('TestingFramework/testing-integration/src/y.ts', bare)).toEqual([]);
+    });
+
+    it('scans the shipped TestingFramework packages', () => {
+        const bare = "const a = await md.GetEntityObject('MJ: AI Prompt Runs', u);";
+        expect(FindPromptRunWriterViolations('TestingFramework/Engine/src/y.ts', bare)).toHaveLength(1);
+        expect(FindPromptRunWriterViolations('TestingFramework/EngineBase/src/y.ts', bare)).toHaveLength(1);
+        expect(FindPromptRunWriterViolations('TestingFramework/CLI/src/y.ts', bare)).toHaveLength(1);
+    });
+
+    it('ignores the bare call quoted in a comment, and keeps line numbers after a block comment', () => {
+        const sample = [
+            '/**',
+            " * Never write `GetEntityObject('MJ: AI Prompt Runs', contextUser)` here.",
+            ' */',
+            "// e.g. md.GetEntityObject('MJ: AI Prompt Runs', u)",
+            "const a = await md.GetEntityObject('MJ: AI Prompt Runs', u);",
+        ].join('\n');
+        expect(FindPromptRunWriterViolations('AI/Agents/src/x.ts', sample).map((v) => v.line)).toEqual([5]);
     });
 
     it('does not flag other entities', () => {

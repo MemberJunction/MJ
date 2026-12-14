@@ -2589,7 +2589,10 @@ export class RealtimeClientSessionService {
             return;
         }
         try {
-            const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+            // Only the creator writes as the system user. This load takes a caller-supplied ID of a run already linked to the
+            // caller's agent run (so the caller's read filter admits it), and it keeps the caller's identity.
+            // prompt-run-writer-ok: entity permissions and RLS must refuse a prompt run the caller does not own (IT68 SA5).
+            const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             const run = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', contextUser);
             if (!(await promptRun.Load(promptRunID)) || !(await run.Load(coAgentRunID))) {
                 return;
@@ -2786,7 +2789,10 @@ export class RealtimeClientSessionService {
         // Serialize the finalize against any in-flight message/usage writes so it can't race them — and so a
         // late usage flush queued behind it sees the run already Completed.
         await this.serializePromptRunWrite(promptRunID, async () => {
-            const run = await GetPromptRunLogEntityObject(provider, contextUser);
+            // Only the creator writes as the system user. This load takes a caller-supplied ID of a run already linked to the
+            // caller's agent run (so the caller's read filter admits it), and it keeps the caller's identity.
+            // prompt-run-writer-ok: entity permissions and RLS must refuse a prompt run the caller does not own (IT68 SA5).
+            const run = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
             if (!(await run.Load(promptRunID)) || run.Status !== 'Running') {
                 return false;
             }
@@ -2835,7 +2841,10 @@ export class RealtimeClientSessionService {
         // the Messages we write here (and vice-versa). See promptRunWriteChains.
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
-                const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+                // Only the creator writes as the system user. This load takes a caller-supplied ID of a run already linked to the
+                // caller's agent run (so the caller's read filter admits it), and it keeps the caller's identity.
+                // prompt-run-writer-ok: entity permissions and RLS must refuse a prompt run the caller does not own (IT68 SA5).
+                const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AppendPromptRunMessage: co-agent prompt run ${promptRunID} not found — transcript turn dropped.`);
                     return false;
@@ -2888,7 +2897,10 @@ export class RealtimeClientSessionService {
     ): Promise<boolean> {
         return this.serializePromptRunWrite(promptRunID, async () => {
             try {
-                const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+                // Only the creator writes as the system user. This load takes a caller-supplied ID of a run already linked to the
+                // caller's agent run (so the caller's read filter admits it), and it keeps the caller's identity.
+                // prompt-run-writer-ok: entity permissions and RLS must refuse a prompt run the caller does not own (IT68 SA5).
+                const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', contextUser);
                 if (!(await promptRun.Load(promptRunID))) {
                     LogError(`AccumulatePromptRunUsage: co-agent prompt run ${promptRunID} not found — usage delta dropped.`);
                     return false;

@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { BaseLLM } from '@memberjunction/ai';
-import { MJGlobal } from '@memberjunction/global';
+import { ClassFactory, MJGlobal } from '@memberjunction/global';
 
 /**
  * Makes the class factory hand out `llm` whenever the runner asks for an LLM driver, and resolve
@@ -12,7 +12,9 @@ import { MJGlobal } from '@memberjunction/global';
  */
 export function StubLLMCreation(llm: object): void {
     const factory = MJGlobal.Instance.ClassFactory;
-    const realCreateInstance = factory.CreateInstance.bind(factory);
+    // Bind the class's own method, not the instance property: after an earlier stub that property is
+    // the spy itself, and delegating to it would recurse forever on the first non-LLM class.
+    const realCreateInstance = ClassFactory.prototype.CreateInstance.bind(factory);
     vi.spyOn(factory, 'CreateInstance').mockImplementation((baseClass, key, ...args) =>
         baseClass === BaseLLM ? (llm as never) : realCreateInstance(baseClass, key, ...args)
     );
