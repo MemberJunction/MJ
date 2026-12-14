@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { firstValueFrom } from 'rxjs';
 import { filter, take } from 'rxjs/operators';
-import { IMetadataProvider, IRunQueryProvider, RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { IMetadataProvider, IRunQueryProvider, IRunViewProvider, RunQueryParams, RunQueryResult, RunViewResult } from '@memberjunction/core';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { AIInstrumentationService, AnalyticsLoadError } from '../AI/services/ai-instrumentation.service';
 
@@ -31,6 +31,11 @@ function refusedResult(params: RunQueryParams): RunQueryResult {
 /** The fake provider implements RunQuery, but CreateFakeProvider is typed as IMetadataProvider only. */
 function isRunQueryProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunQueryProvider {
   return 'RunQuery' in provider && typeof provider.RunQuery === 'function';
+}
+
+/** The fake provider implements RunViews too, under the same IMetadataProvider typing. */
+function isRunViewProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunViewProvider {
+  return 'RunViews' in provider && typeof provider.RunViews === 'function';
 }
 
 /** A service over a fake provider whose RunQuery refuses the named queries. */
@@ -98,6 +103,45 @@ describe('AIInstrumentationService load errors (#7624)', () => {
 
     // The initial empty list, then one emission for the failure.
     expect(emissions).toHaveLength(2);
+    sub.unsubscribe();
+  });
+});
+
+describe('AIInstrumentationService load errors, review findings (#7624)', () => {
+  it('reports a usage query whose request throws, instead of rejecting past the error banner', async () => {
+    const { service } = serviceRefusing(new Set());
+    const provider = service.Provider;
+    if (!provider || !isRunQueryProvider(provider)) throw new Error('the test service has no RunQuery provider');
+    vi.spyOn(provider, 'RunQuery').mockRejectedValue(new Error('HTTP 500'));
+
+    const rows = await service.GetUsageDaily(new Date('2026-12-01'), new Date('2026-12-08'));
+
+    expect(rows).toEqual([]);
+    expect(await currentErrors(service)).toEqual([{ Source: 'AIUsageDaily', Message: 'HTTP 500' }]);
+  });
+
+  it('keeps a failed execution drill-down out of the dashboard error banner', async () => {
+    const { service } = serviceRefusing(new Set());
+    const provider = service.Provider;
+    if (!provider || !isRunViewProvider(provider)) throw new Error('the test service has no RunViews provider');
+    const failed: RunViewResult = { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: 'refused' };
+    vi.spyOn(provider, 'RunViews').mockResolvedValue([failed, failed]);
+
+    expect(await service.GetExecutionDetails('A0000000-0000-0000-0000-000000000001', 'prompt')).toBeNull();
+    expect(await currentErrors(service)).toEqual([]);
+  });
+
+  it('forgets a section query\'s error when the user moves to another section, and keeps the dashboard-wide one', async () => {
+    const { service } = serviceRefusing(new Set(['AIUsageDaily', 'AIUsageHourly']));
+    const failed = firstValueFrom(service.LoadErrors$.pipe(filter(e => e.length > 0)));
+    const sub = service.Kpis$.subscribe();
+    await failed;
+    await service.GetUsageDaily(new Date('2026-12-01'), new Date('2026-12-08'));
+    expect((await currentErrors(service)).map(e => e.Source).sort()).toEqual(['AIUsageDaily', 'AIUsageHourly']);
+
+    service.ClearSectionLoadErrors();
+
+    expect(await currentErrors(service)).toEqual([{ Source: 'AIUsageHourly', Message: refusal('AIUsageHourly') }]);
     sub.unsubscribe();
   });
 });

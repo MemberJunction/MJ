@@ -807,6 +807,8 @@ export class AIAnalyticsResourceComponent extends BaseResourceComponent implemen
         if (key.startsWith('divider') || key === this.ActiveSection) {
             return;
         }
+        // The new section makes its own reads; an error from the section left behind must not linger.
+        this.instrumentation.ClearSectionLoadErrors();
         this.ActiveSection = key;
         this.saveUserSettings();
         this.syncQueryParams();

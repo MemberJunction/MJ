@@ -196,6 +196,8 @@ export class AIInstrumentationService {
   readonly IsLoading$ = this._isLoading$.asObservable();
 
   private readonly loadErrors = new Map<string, string>();
+  /** Sources in {@link loadErrors} that one analytics section read, not the dashboard-wide load. */
+  private readonly sectionErrorSources = new Set<string>();
   private readonly _loadErrors$ = new BehaviorSubject<readonly AnalyticsLoadError[]>([]);
 
   /**
@@ -429,11 +431,48 @@ export class AIInstrumentationService {
   }
 
   /**
+   * The rows of an execution drill-down read. A drill-down is opened from a single run (on the AI
+   * monitor as well as here), so a failure throws to {@link GetExecutionDetails}, which logs it and
+   * returns null, instead of landing in the dashboard's {@link LoadErrors$} banner, where nothing
+   * would clear it.
+   */
+  private detailRows<T>(result: RunViewResult<unknown> | undefined, what: string): T[] {
+    if (!result) {
+      throw new Error(`AI analytics: no result returned for ${what}`);
+    }
+    if (!result.Success) {
+      throw new Error(`AI analytics: ${what} failed to load. ${result.ErrorMessage ?? ''}`.trim());
+    }
+    return (Array.isArray(result.Results) ? result.Results : []) as T[];
+  }
+
+  /**
+   * Forgets the errors of the reads one analytics section made (the usage queries), keeping the
+   * dashboard-wide load's. Call it when the user moves to another section: that section makes its
+   * own reads, so an error from the one left behind would otherwise stay on screen indefinitely.
+   */
+  ClearSectionLoadErrors(): void {
+    let changed = false;
+    for (const source of this.sectionErrorSources) {
+      changed = this.loadErrors.delete(source) || changed;
+    }
+    this.sectionErrorSources.clear();
+    if (changed) {
+      this.emitLoadErrors();
+    }
+  }
+
+  /**
    * Records how a read ended: an error message adds or updates its entry in {@link LoadErrors$}, null
    * clears it. Emits only when the set of failures changes, so a page that re-reads every refresh does
    * not re-render for nothing.
    */
-  private recordReadOutcome(source: string, errorMessage: string | null | undefined): void {
+  private recordReadOutcome(source: string, errorMessage: string | null | undefined, sectionRead = false): void {
+    if (sectionRead && errorMessage !== null) {
+      this.sectionErrorSources.add(source);
+    } else {
+      this.sectionErrorSources.delete(source);
+    }
     if (errorMessage === null) {
       if (!this.loadErrors.delete(source)) {
         return;
@@ -445,6 +484,10 @@ export class AIInstrumentationService {
       }
       this.loadErrors.set(source, message);
     }
+    this.emitLoadErrors();
+  }
+
+  private emitLoadErrors(): void {
     this._loadErrors$.next([...this.loadErrors].map(([Source, Message]) => ({ Source, Message })));
   }
 
@@ -509,10 +552,10 @@ export class AIInstrumentationService {
       }] : [])
     ]);
 
-    const run = this.resultRows<PromptRunRecord>(result, 'prompt run detail')[0];
+    const run = this.detailRows<PromptRunRecord>(result, 'prompt run detail')[0];
     if (!run) throw new Error('Prompt run not found');
 
-    const childrenList = loadChildren ? this.resultRows<PromptRunRecord>(childrenResult, 'prompt run children') : [];
+    const childrenList = loadChildren ? this.detailRows<PromptRunRecord>(childrenResult, 'prompt run children') : [];
     const children = await Promise.all(
       childrenList
         .filter(child => this.claimDetailNode(child.ID, budget))
@@ -567,10 +610,10 @@ export class AIInstrumentationService {
       }] : [])
     ]);
 
-    const run = this.resultRows<AgentRunRecord>(result, 'agent run detail')[0];
+    const run = this.detailRows<AgentRunRecord>(result, 'agent run detail')[0];
     if (!run) throw new Error('Agent run not found');
 
-    const childrenList = loadChildren ? this.resultRows<AgentRunRecord>(childrenResult, 'agent run children') : [];
+    const childrenList = loadChildren ? this.detailRows<AgentRunRecord>(childrenResult, 'agent run children') : [];
     const children = await Promise.all(
       childrenList
         .filter(child => this.claimDetailNode(child.ID, budget))
@@ -600,25 +643,34 @@ export class AIInstrumentationService {
   }
 
   /**
-   * Runs one of the AI usage aggregate queries, logging a failure rather than letting it read as an
-   * empty (zero-usage) period.
+   * Runs one of the AI usage aggregate queries for an analytics section, recording a failure (a
+   * refusal, or a request that throws) in {@link LoadErrors$} rather than letting it read as an empty
+   * (zero-usage) period.
    */
   private async runUsageQuery<T>(queryName: string, start: Date, end: Date): Promise<T[]> {
     const rq = new RunQuery(this.RunQueryToUse);
-    const res = await rq.RunQuery({
-      QueryName: queryName,
-      CategoryPath: '/MJ/AI/',
-      Parameters: {
-        start: start.toISOString(),
-        end: end.toISOString()
-      }
-    });
-    if (!res.Success) {
-      console.error(`AI analytics: ${queryName} failed to load. ${res.ErrorMessage}`);
-      this.recordReadOutcome(queryName, res.ErrorMessage);
+    let res: Awaited<ReturnType<RunQuery['RunQuery']>>;
+    try {
+      res = await rq.RunQuery({
+        QueryName: queryName,
+        CategoryPath: '/MJ/AI/',
+        Parameters: {
+          start: start.toISOString(),
+          end: end.toISOString()
+        }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`AI analytics: ${queryName} request failed for ${start.toISOString()}..${end.toISOString()}.`, error);
+      this.recordReadOutcome(queryName, message, true);
       return [];
     }
-    this.recordReadOutcome(queryName, null);
+    if (!res.Success) {
+      console.error(`AI analytics: ${queryName} failed to load. ${res.ErrorMessage}`);
+      this.recordReadOutcome(queryName, res.ErrorMessage, true);
+      return [];
+    }
+    this.recordReadOutcome(queryName, null, true);
     return (Array.isArray(res.Results) ? res.Results : []) as T[];
   }
 
