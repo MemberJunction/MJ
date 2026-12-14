@@ -7749,6 +7749,18 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this.recordMetadataLoadFailure(new Error(`GetAllMetadata() - the ${ProviderBase._mjMetadataDatasetName} dataset returned no entities; keeping the metadata already loaded`));
             }
             else if (d && d.Success) {
+                // Empty child groups are valid. A missing child table on a
+                // partial peer response must not replace the last good graph.
+                const applicationsItem = d.Results.find(item => item.Code === 'Applications');
+                if (applicationsItem?.Results?.length) {
+                    for (const code of ['ApplicationEntities', 'ApplicationSettings']) {
+                        const child = d.Results.find(item => item.Code === code);
+                        if (!Array.isArray(child?.Results) || child.Success === false) {
+                            this.recordMetadataLoadFailure(new Error(`GetAllMetadata() - missing or failed ${code} item`));
+                            return;
+                        }
+                    }
+                }
                 // Record which entities this metadata is built from, so a write to any of them
                 // schedules a debounced refresh of this provider's metadata (see
                 // registerMetadataDatasetMembership — membership is the dataset definition, not a list).

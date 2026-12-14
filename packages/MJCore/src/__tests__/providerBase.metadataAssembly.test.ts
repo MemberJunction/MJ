@@ -84,6 +84,20 @@ describe('fresh metadata assembly', () => {
         }
     });
 
+    it.each(['ApplicationEntities', 'ApplicationSettings'])('does not cache an incomplete application graph missing %s', async code => {
+        const provider = new FreshProvider();
+        provider.setMockMetadata(fixture());
+        const read = provider.GetDatasetByName.bind(provider);
+        vi.spyOn(provider, 'GetDatasetByName').mockImplementation(async name => {
+            const response = await read(name);
+            return { ...response, Results: response.Results.filter(row => row.Code !== code) };
+        });
+        const write = vi.spyOn(provider, 'CacheDataset');
+        expect(await provider.Load()).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+        expect(provider.LastMetadataLoadError?.message).toContain(code);
+    });
+
     it('preserves link and setting order, ownership and empty groups across case variants', async () => {
         const provider = new FreshProvider();
         const data = fixture();
