@@ -11,6 +11,7 @@
 "@memberjunction/ng-clustering": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-entity-viewer": patch
+"@memberjunction/ng-explorer-core": patch
 "@memberjunction/ng-graph-view": patch
 "@memberjunction/ng-kanban": patch
 "@memberjunction/ng-map-view": patch
@@ -113,3 +114,5 @@ Look up graph edge endpoints once per drawing pass, with a direct path for singl
 Allow repeated date and number conversions on frozen Redis rows even when the cache check encoded the raw rows first. Keep the existing encoding when a converted copy would exceed the shared budget.
 
 Release each dynamic renderer’s output subscriptions when Explorer discards it on a context change. Keep subscriptions active while a cached renderer is hidden.
+
+Use the bound provider’s entity index when loading saved views. Read the ordered notification list once per Angular check to update the counts, filters and groups together.
