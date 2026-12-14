@@ -219,6 +219,14 @@ const mcpServerInfoSchema = z.object({
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
   auth: mcpServerAuthSettingsSchema.optional(),
+  /**
+   * The oldest (seconds) this server's cached users and roles may be when a request is
+   * authenticated. Every request is authenticated, so this bounds how long a user deactivated or a
+   * role reassigned in MJAPI can keep working here. When the cache is older, it is reloaded from
+   * the database first. The check runs on demand, so an idle server sends no queries. Defaults to
+   * 60. Set to `0` to turn the check off.
+   */
+  userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({
