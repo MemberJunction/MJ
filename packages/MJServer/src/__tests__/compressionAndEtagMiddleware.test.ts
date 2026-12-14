@@ -27,7 +27,7 @@ vi.mock('node:zlib', async importOriginal => {
         },
         gzipSync(body: Buffer, opts: zlib.ZlibOptions) {
             codec.SyncLevels.push(Number(opts.level));
-            return real.gzipSync(body, opts);
+            return codec.SyncOutputs.shift() ?? real.gzipSync(body, opts);
         },
         brotliCompress(body: Buffer, opts: zlib.BrotliOptions, cb: (error: Error | null, bytes?: Buffer) => void) {
             codec.Starts++;
@@ -196,6 +196,20 @@ describe('Response compression over HTTP', () => {
         expect(retained!.buffer.byteLength).toBe(encoded.length);
         if (offset) result.fill(0);
         expect((await request('/small')).body).toBe(body);
+    });
+
+    it('keeps the original allocation for ordinary GETs even at the native GraphQL size', async () => {
+        await listen({ maxConcurrent: 0 });
+        const body = JSON.stringify({ data: large.slice(0, 2048) });
+        // Feed the codec a valid gzip member padded with an optional comment.
+        const raw = zlib.gzipSync(Buffer.from(body), {});
+        const comment = Buffer.alloc(65536, 65);
+        const encoded = Buffer.concat([raw.subarray(0, 10), comment, Buffer.from([0]), raw.subarray(10)]);
+        encoded[3] |= 16;
+        codec.SyncOutputs.push(encoded);
+        const first = await request('/small', 'gzip');
+        expect(first.body).toBe(body);
+        expect(cache.Get(`${first.etag}:gzip`) === encoded).toBe(true);
     });
 
     it('forwards an oversized codec result without copying or admitting it', async () => {

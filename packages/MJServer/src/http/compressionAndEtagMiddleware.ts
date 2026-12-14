@@ -1,3 +1,4 @@
+import { ServerResponse } from 'node:http';
 import { AsyncResource } from 'node:async_hooks';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -29,13 +30,20 @@ const ETAG_DIGEST_CHAR_LENGTH = 22;
 
 export type NegotiatedEncoding = 'br' | 'gzip' | 'identity';
 
+// Restrict the native path to the size class exercised by the wide-response
+// replay (68–161 kB). Leave small replies and large transfers on Buffer sends.
+const MIN_NATIVE_BYTES = 64 * 1024;
+const MAX_NATIVE_BYTES = 256 * 1024;
+const codecInsert = Symbol('middleware-owned compressed output');
+const codecRead = Symbol('read for HTTP');
 interface PrecompressedCacheEntry {
-    readonly Buffer: Buffer;
-    readonly Bytes: number;
+    Body: Buffer | string;
+    Private: boolean;
+    Bytes: number;
 }
 
 /**
- * Bounded LRU cache storing pre-compressed Brotli/gzip `Buffer`s keyed by `${etag}:${encoding}`.
+ * Bounded LRU cache storing pre-compressed Brotli/gzip payloads keyed by `${etag}:${encoding}`.
  * Repeated dataset/metadata responses with identical content hashes serve the cached compressed
  * bytes directly with zero compression CPU.
  */
@@ -43,7 +51,7 @@ export class PrecompressedResponseCache {
     private readonly _entries = new Map<string, PrecompressedCacheEntry>();
     private _totalBytes = 0;
 
-    public Get(key: string): Buffer | undefined {
+    private lookup(key: string): PrecompressedCacheEntry | undefined {
         const hit = this._entries.get(key);
         if (!hit) {
             return undefined;
@@ -51,10 +59,49 @@ export class PrecompressedResponseCache {
         // Promote to MRU position
         this._entries.delete(key);
         this._entries.set(key, hit);
-        return hit.Buffer;
+        return hit;
+    }
+
+    public Get(key: string): Buffer | undefined {
+        const hit = this.lookup(key);
+        if (!hit) return;
+        // A caller may keep, mutate and retrieve this exact buffer. Once
+        // exposed, never convert or serve a stale secondary representation.
+        hit.Private = false;
+        if (typeof hit.Body === 'string') {
+            hit.Body = Buffer.from(hit.Body, 'latin1');
+            this._totalBytes -= hit.Bytes - hit.Body.length;
+            hit.Bytes = hit.Body.length;
+        }
+        return hit.Body;
+    }
+
+    /** Replace a private allocation in place on a wide native hit. Budget
+     * two bytes per code unit. Never evict another entry to make it fit. */
+    public [codecRead](key: string, mode: 'native' | 'wrapped' | 'ordinary'): Buffer | string | undefined {
+        const hit = this.lookup(key);
+        if (!hit) return;
+        if (mode === 'native' && hit.Private && typeof hit.Body !== 'string' &&
+            this._totalBytes + hit.Bytes <= MAX_PRECOMPRESSED_CACHE_BYTES) {
+            hit.Body = hit.Body.toString('latin1');
+            this._totalBytes += hit.Bytes;
+            hit.Bytes *= 2;
+        }
+        if (typeof hit.Body === 'string') return mode === 'native' ? hit.Body : Buffer.from(hit.Body, 'latin1');
+        return hit.Private || mode !== 'ordinary' ? Buffer.from(hit.Body) : hit.Body;
+    }
+
+    public [codecInsert](key: string, compressed: Buffer): void {
+        // The original will also be sent to the first caller. A wrapper
+        // downstream of the cache can retain or modify those bytes.
+        this.store(key, Buffer.from(compressed), true);
     }
 
     public Set(key: string, compressed: Buffer): void {
+        this.store(key, compressed, false);
+    }
+
+    private store(key: string, compressed: Buffer, owned: boolean): void {
         const bytes = compressed.byteLength;
         if (bytes > MAX_PRECOMPRESSED_ENTRY_BYTES) {
             return;
@@ -75,7 +122,7 @@ export class PrecompressedResponseCache {
                 this._totalBytes -= oldest.Bytes;
             }
         }
-        this._entries.set(key, { Buffer: compressed, Bytes: bytes });
+        this._entries.set(key, { Body: compressed, Bytes: bytes, Private: owned });
         this._totalBytes += bytes;
     }
 
@@ -93,13 +140,31 @@ export class PrecompressedResponseCache {
     }
 }
 
+const { Get: nativeCacheGet, Set: nativeCacheSet } = PrecompressedResponseCache.prototype;
+
+function defaultCache(cache: PrecompressedResponseCache): boolean {
+    return cache.Get === nativeCacheGet && cache.Set === nativeCacheSet;
+}
+
+function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'ordinary'): Buffer | undefined;
+function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'native' | 'wrapped'): Buffer | string | undefined;
+function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'native' | 'wrapped' | 'ordinary') {
+    if (defaultCache(cache)) return cache[codecRead](key, mode);
+    const hit = cache.Get(key);
+    return hit && mode !== 'ordinary' ? Buffer.from(hit) : hit;
+}
+
 /**
  * A small zlib result can be a slice of an entire output chunk. Keep only the bytes
  * we charge to the LRU. Buffer.from can retain a shared slab for small copies.
  * Only middleware-owned results are compacted, so public Set still stores its input.
  */
-function cacheCodecOutput(cache: PrecompressedResponseCache, key: string, compressed: Buffer): void {
+function cacheCodecOutput(cache: PrecompressedResponseCache, key: string, compressed: Buffer, nativeGraphQL: boolean): void {
     if (compressed.byteLength > MAX_PRECOMPRESSED_ENTRY_BYTES) return;
+    if (compressed.length >= MIN_NATIVE_BYTES && compressed.length <= MAX_NATIVE_BYTES && nativeGraphQL && defaultCache(cache)) {
+        cache[codecInsert](key, compressed);
+        return;
+    }
     if (compressed.buffer.byteLength === compressed.byteLength) {
         cache.Set(key, compressed);
         return;
@@ -242,6 +307,8 @@ type ResponseEnd = express.Response['end'];
 type FindReplyIdentity = (text: string) => object | undefined;
 const graphQLSend = new WeakMap<ResponseEnd, (find: FindReplyIdentity) => void>();
 const { send: nativeSend, set: nativeSet, get: nativeGet } = express.response;
+const { end: nativeEnd, write: nativeWrite } = ServerResponse.prototype;
+const nativeGraphQLResponses = new WeakSet<express.Response>();
 const validators = new WeakMap<object, { Digest: string; Tag: string }>();
 let defaultWeakTag: ((body: string) => string) | undefined;
 
@@ -268,7 +335,7 @@ function acceptsNativeSend(res: express.Response): boolean {
  * current negotiated codec from the regular LRU, including after eviction. */
 function enableNativeSend(
     res: express.Response, cache: PrecompressedResponseCache, find: FindReplyIdentity,
-    untouched: () => boolean, record?: (ms: number) => void,
+    untouched: () => boolean, nativeHTTP: boolean, record?: (ms: number) => void,
 ): void {
     if (res.send !== nativeSend) return;
     const end = res.end;
@@ -294,14 +361,29 @@ function enableNativeSend(
             tags = { Digest: digestBody(body), Tag: defaultWeakTag(body) };
             validators.set(identity, tags);
         }
-        const compressed = cache.Get(`${tags.Digest}:${encoding}`);
-        if (!compressed) return nativeSend.call(res, body);
-        // Downstream writes must never gain ownership of the LRU's buffer.
-        const copy = Buffer.from(compressed);
+        const key = `${tags.Digest}:${encoding}`;
+        const direct = nativeHTTP;
+        const copy = readForSend(cache, key, direct ? 'native' : 'wrapped');
+        if (!copy) return nativeSend.call(res, body);
         record?.(performance.now() - started);
         res.setHeader('ETag', tags.Tag);
         appendVaryAcceptEncoding(res);
         res.setHeader('Content-Encoding', encoding);
+        if (typeof copy === 'string') {
+            // One code unit per compressed octet. Passing this through send()
+            // would re-encode as UTF-8 and change the response.
+            res.set('Content-Length', String(copy.length));
+            // Express consults the request after setting these headers.
+            // A host may override freshness even for a POST.
+            if (req.fresh) {
+                res.status(304);
+                res.removeHeader('Content-Type');
+                res.removeHeader('Content-Length');
+                res.removeHeader('Transfer-Encoding');
+                return res.end();
+            }
+            return res.end(copy, 'binary');
+        }
         return nativeSend.call(res, copy);
     };
     res.send = send;
@@ -432,7 +514,8 @@ class ResponseCompressionQueue {
 
     private deliver(job: CompressionJob, error: Error | null, bytes?: Buffer): void {
         if (!error && bytes && job.CacheKey && job.Receivers.some(r => !r.Response.destroyed)) {
-            cacheCodecOutput(this.cache, job.CacheKey, bytes);
+            cacheCodecOutput(this.cache, job.CacheKey, bytes,
+                job.Receivers.some(r => nativeGraphQLResponses.has(r.Response)));
         }
         for (const receiver of job.Receivers) receiver.Complete(error, bytes);
     }
@@ -506,6 +589,7 @@ export function CreateCompressionAndEtagMiddleware(
             return;
         }
 
+        const nativeHTTP = res.end === nativeEnd && res.write === nativeWrite;
         const originalWrite = res.write.bind(res);
         const originalEnd = res.end.bind(res);
         const chunks: Buffer[] = [];
@@ -651,7 +735,7 @@ export function CreateCompressionAndEtagMiddleware(
                         appendVaryAcceptEncoding(res);
                         return originalEnd(compressed, callback);
                     };
-                    const cached = key ? cache.Get(key) : undefined;
+                    const cached = key ? readForSend(cache, key, 'ordinary') : undefined;
                     if (cached) return finish(cached);
                     const mode = queue.Submit(body, negotiated, key, res, finish);
                     if (mode === 'deferred' || mode === 'stream') {
@@ -669,7 +753,7 @@ export function CreateCompressionAndEtagMiddleware(
                     const compressed = negotiated === 'br'
                         ? brotliCompressSync(body, brotliOptions(body.length, fast ? OVERFLOW_LEVEL : BROTLI_DYNAMIC_QUALITY))
                         : gzipSync(body, { level: fast ? OVERFLOW_LEVEL : GZIP_DEFAULT_LEVEL });
-                    if (key) cacheCodecOutput(cache, key, compressed);
+                    if (key) cacheCodecOutput(cache, key, compressed, nativeGraphQLResponses.has(res));
                     return finish(compressed);
                 }
             }
@@ -680,10 +764,15 @@ export function CreateCompressionAndEtagMiddleware(
             return originalEnd(body, callback);
         }) as typeof res.end;
 
-        if (req.method === 'POST' && cache.Size > 0) {
+        if (req.method === 'POST' && (nativeHTTP || cache.Size > 0)) {
             const write = res.write;
-            graphQLSend.set(res.end, find => enableNativeSend(res, cache, find,
-                () => !pendingEnd && !passthrough && !chunks.length && res.write === write, recordCompressionMs));
+            graphQLSend.set(res.end, find => {
+                if (nativeHTTP && res.send === nativeSend) nativeGraphQLResponses.add(res);
+                if (cache.Size > 0) {
+                    enableNativeSend(res, cache, find, () => !pendingEnd && !passthrough &&
+                        !chunks.length && res.write === write, nativeHTTP, recordCompressionMs);
+                }
+            });
         }
         next();
     };

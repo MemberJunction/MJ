@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { request, type IncomingMessage, type Server } from 'node:http';
 import { buffer } from 'node:stream/consumers';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
@@ -24,6 +25,11 @@ describe('GraphQL response compression on repeated native Express sends', () => 
     let lastSent: Buffer | undefined;
     let marker = 'A';
     const payload = 'Grüße 🌍'.repeat(1000);
+    // Stable high-entropy input keeps both codecs above the native send threshold.
+    const largeRows = [{ ID: 51, Name: Array.from({ length: 3000 }, (_, i) =>
+        createHash('sha256').update(String(i)).digest('base64')).join('') }];
+    LocalCacheManager.FreezeSharedCachePayload({ results: largeRows });
+    let wideResponse = false;
     const rows = [{ ID: 42, Name: 'A' + payload }];
     LocalCacheManager.FreezeSharedCachePayload({ results: rows });
     const info = new EntityInfo({ Name: 'Test', EntityFields: [{ Name: 'ID', Type: 'int', IsPrimaryKey: true }] });
@@ -54,7 +60,7 @@ describe('GraphQL response compression on repeated native Express sends', () => 
             type Differential { Columns:[String!] RowsJSON:String deletedRecordIDs:[String!] }
             type View { PrimaryKeyColumnIndices: [Int!], EntityID: ID, UserViewRunID: ID, RowCount: Int, TotalRowCount: Int, ErrorMessage: String, Success:Boolean!, Columns:[String!]!, RowsJSON:String!, ExecutionTime: Int! }`,
         stringifyResult: StringifyGraphQLResult,
-        resolvers: { Query: { RunViewsWithCacheCheck: () => checked(), RunDynamicView: view, RunViews: () => [view()], content: () => { calls++; return marker + payload; } } },
+        resolvers: { Query: { RunViewsWithCacheCheck: () => checked(wideResponse ? largeRows : rows), RunDynamicView: view, RunViews: () => [view()], content: () => { calls++; return marker + payload; } } },
     });
 
     beforeEach(async () => {
@@ -62,6 +68,7 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         cache.Clear();
         compression.mockClear();
         calls = sequence = 0;
+        wideResponse = false;
         lastSent = undefined;
         marker = 'A';
         app.set('etag', 'weak');
@@ -81,7 +88,8 @@ describe('GraphQL response compression on repeated native Express sends', () => 
     beforeAll(async () => {
         await api.start();
         app.use(express.json());
-        app.use((_req, res, next) => {
+        app.use((req, res, next) => {
+            if (req.get('x-native-end')) return next();
             const end = res.end.bind(res);
             res.end = ((...args: Parameters<typeof res.end>) => {
                 lastSent = Buffer.isBuffer(args[0]) ? args[0] : undefined;
@@ -93,6 +101,7 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         app.use((req, res, next) => {
             res.setHeader('Vary', 'Origin');
             res.setHeader('X-MJ-Cache-Seq', String(++sequence));
+            if (req.get('x-custom-fresh')) Object.defineProperty(req, 'fresh', { get: () => true });
             if (req.get('x-preset')) res.setHeader('ETag', 'W/"host"');
             if (req.get('x-observer')) {
                 const end = res.end.bind(res);
@@ -124,7 +133,7 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         req.end(JSON.stringify({ query: document }));
         const [res] = await response;
         const bytes = await buffer(res);
-        const coding = res.headers['content-encoding'];
+        const coding = res.statusCode === 304 ? undefined : res.headers['content-encoding'];
         const raw = coding === 'br' ? brotliDecompressSync(bytes) : coding === 'gzip' ? gunzipSync(bytes) : bytes;
         return { status: res.statusCode, headers: res.headers, raw, bytes };
     }
@@ -433,6 +442,51 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         expect(changed.headers.etag).not.toBe(original.headers.etag);
         expect(JSON.parse(changed.raw.toString()).data.RunDynamicView.RowsJSON).toBe(JSON.stringify([[42, 'B' + payload]]));
         expect(calls).toBe(7);
+    });
+
+    it.each(['br', 'gzip'])('sends identical %s octets without a fresh binary buffer only on native HTTP', async encoding => {
+        wideResponse = true;
+        const options = { 'x-query': checkDocument, 'x-native-end': '1' };
+        const cold = await query(encoding, { ...options, 'x-control': '1' });
+        expect(cold.bytes.length).toBeGreaterThan(64 * 1024);
+        expect(cold.bytes.length).toBeLessThan(256 * 1024);
+        cache.Clear(); // Only the native GraphQL route can seed a private entry.
+        for (let i = 0; i < 4; i++) await query(encoding, options);
+        const key = `${ComputeWeakETag(cold.raw)}:${encoding}`;
+        const copies = vi.spyOn(Buffer, 'from');
+        try {
+            const hit = await query(encoding, options);
+            expect(hit.status).toBe(200);
+            expect(hit.bytes.equals(cold.bytes)).toBe(true);
+            expect(hit.raw.equals(cold.raw)).toBe(true);
+            for (const header of ['content-type', 'content-length', 'content-encoding', 'etag', 'vary']) {
+                expect(hit.headers[header]).toBe(cold.headers[header]);
+            }
+            expect(hit.headers['x-mj-cache-seq']).toBe('6');
+            expect(copies.mock.calls.some(([value]) =>
+                Buffer.isBuffer(value) && value.length === cold.bytes.length && value.equals(cold.bytes))).toBe(false);
+            const fresh = await query(encoding, { ...options, 'x-custom-fresh': '1' });
+            expect(fresh.status).toBe(304);
+            expect(fresh.bytes.length).toBe(0);
+            const observed = await query(encoding, { ...options, 'x-observer': '1' });
+            expect(observed.headers['x-observer']).toBe('seen');
+            expect(observed.bytes.equals(cold.bytes)).toBe(true);
+            // A public Get must now yield a stable, mutable buffer and stop
+            // the private optimization. It must never return the binary text.
+            const retained = cache.Get(key);
+            expect(retained?.equals(cold.bytes)).toBe(true);
+            expect(cache.Get(key)).toBe(retained);
+            const wrapped = await query(encoding, { 'x-query': checkDocument });
+            expect(wrapped.bytes.equals(cold.bytes)).toBe(true);
+            expect(copies.mock.calls.some(([value]) => value === retained)).toBe(true);
+            expect(lastSent).toBeDefined();
+            expect(lastSent).not.toBe(retained);
+            lastSent!.fill(0);
+            expect((await query(encoding, options)).bytes.equals(cold.bytes)).toBe(true);
+        } finally {
+            copies.mockRestore();
+        }
+
     });
 
     it('defers conditions, custom validators, transformed handlers and uncompressed replies', async () => {
