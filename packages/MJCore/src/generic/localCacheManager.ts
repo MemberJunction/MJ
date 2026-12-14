@@ -1289,7 +1289,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const entityName = this.extractEntityFromFingerprint(fingerprint);
         if (!entityName) return null;
 
-        const current = this.computeSchemaSignature(undefined, entityName);
+        const current = this.computeSchemaSignature(undefined, entityName, data.schemaHash);
         if (!current || current.Hash === data.schemaHash) return null;
 
         return {
@@ -3305,13 +3305,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns A hex string hash
      */
     private simpleHash(str: string): string {
-        let hash = 5381;
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) + hash) + char; // hash * 33 + char
+        return (this.appendHash(5381, str) >>> 0).toString(16);
+    }
+
+    /** Same low 32 bits as the original djb2 shift/add. Feed UTF-16 code units
+     * so the fingerprint stays identical across old and new cache readers. */
+    private appendHash(hash: number, text: string): number {
+        for (let i = 0; i < text.length; i++) {
+            hash = Math.imul(hash, 33) + text.charCodeAt(i);
         }
-        // Convert to hex and ensure positive
-        return (hash >>> 0).toString(16);
+        return hash;
     }
 
     /**
@@ -3323,28 +3326,38 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns The schema hash string, or undefined if the entity can't be resolved
      */
     public ComputeSchemaHash(provider: IMetadataProvider | undefined, entityName: string): string | undefined {
-        return this.computeSchemaSignature(provider, entityName)?.Hash;
+        return this.computeSchemaSignature(provider, entityName, false)?.Hash;
     }
 
     /**
      * The entity's schema hash (see {@link ComputeSchemaHash}) together with its schema stamp: the
      * newest `__mj_UpdatedAt` across the entity row and its field rows, as an ISO string, or
-     * undefined when the metadata carries no timestamps.
+     * undefined when the metadata carries no timestamps. Writers always need
+     * the stamp. Pass false for hash-only, or the stored hash on a read so
+     * only a mismatch needs the cross-process timestamp comparison.
      */
-    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string): SchemaSignature | undefined {
+    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string, stampUnlessMatching?: string | false): SchemaSignature | undefined {
         try {
             const md = provider ?? new Metadata();
             const entity = md.EntityByName(entityName);
-            if (!entity || !entity.Fields || entity.Fields.length === 0) return undefined;
-            // Use natural sequence order (EntityInfo.Fields is sorted by Sequence).
-            // This detects field additions, removals, AND reorderings.
-            const fieldNames = entity.Fields.map(f => f.Name).join('|');
+            const fields = entity?.Fields;
+            if (!fields?.length) return undefined;
+            // Feed the exact ordered join('|') without allocating a name array
+            // or concatenated string. Re-read the names even on warm hits.
+            let value = 5381; // djb2 seed
+            for (let i = 0; i < fields.length; i++) {
+                if (i) value = this.appendHash(value, '|');
+                value = this.appendHash(value, String(fields[i].Name ?? ''));
+            }
+            const hash = (value >>> 0).toString(16);
+            if (stampUnlessMatching === false || stampUnlessMatching === hash) return { Hash: hash };
+
             let newest = LocalCacheManager.timestampMs(entity.__mj_UpdatedAt);
-            for (const field of entity.Fields) {
+            for (const field of fields) {
                 newest = Math.max(newest, LocalCacheManager.timestampMs(field.__mj_UpdatedAt));
             }
             return {
-                Hash: this.simpleHash(fieldNames),
+                Hash: hash,
                 Stamp: newest > 0 ? new Date(newest).toISOString() : undefined,
             };
         } catch {
