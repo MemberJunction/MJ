@@ -122,7 +122,7 @@ export interface GridViewConfig {
  *        OWN export dialog with format/sampling via `ExportService`). This wrapper does NOT host an
  *        export dialog — doing so produced two stacked dialogs.
  *      - **Add to List** → hosts `<mj-list-management-dialog>` ({@link ListManagementModule}). On
- *        `(AddToListRequested)` the wrapper builds a {@link ListManagementDialogConfig} from the
+ *        `(ListDialogRequested)` the wrapper builds a {@link ListManagementDialogConfig} from the
  *        entity + selected records and opens the dialog.
  *      - **Delete** → hosts the Generic `<mj-ev-confirm-dialog>` (from {@link EntityViewerModule}).
  *        On `(DeleteButtonClick)` the wrapper confirms, deletes via the MJ entity layer, then
@@ -427,6 +427,7 @@ export interface GridViewConfig {
       [Provider]="Provider"
       [Data]="records"
       [ExportDataProvider]="exportDataProvider"
+      [ListDataProvider]="ListDataProvider"
       [Params]="effectiveParams"
       [SavedViewID]="SavedViewID"
       [FilterText]="filterText ?? ''"
@@ -465,7 +466,7 @@ export interface GridViewConfig {
       (NewButtonClick)="onNewButtonClick()"
       (RefreshButtonClick)="onRefreshButtonClick()"
       (DeleteButtonClick)="onDeleteButtonClick($event)"
-      (AddToListRequested)="onAddToListRequested($event)"
+      (ListDialogRequested)="OpenListDialog($event.Entity, $event.Records, $event.Projected)"
       (ForeignKeyClick)="onForeignKeyClick($event)"
       (PageChange)="onPageChange($event)"
       (ManageColumnsRequested)="configureRequested.emit()"
@@ -914,6 +915,9 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
    * so exports cover every matching row rather than just the loaded page (bug C1).
    */
   @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
+
+  /** Optional viewer callback for the built-in list dialog. Existing export providers return full rows. */
+  @Input() ListDataProvider: ((project: boolean) => Promise<ViewingRecord[]>) | null = null;
 
   /** @deprecated Use {@link ExportDataProvider}. */
   @Input() set exportDataProvider(value: (() => Promise<Record<string, unknown>[]>) | null) {
@@ -2068,19 +2072,26 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
    * `data-explorer-dashboard`'s `onAddToListRequested()`.
    */
   OnAddToListRequested(event: { entityInfo: EntityInfo; records: Record<string, unknown>[]; recordIds: string[] }): void {
-    const entity = event.entityInfo ?? this.entity;
-    if (!entity || !event.records || event.records.length === 0) {
-      return;
-    }
+    this.OpenListDialog(event.entityInfo ?? this.entity, event.records, false);
+  }
 
-    const recordDisplayNames = event.records.map((record) => this.getRecordDisplayName(record, entity));
-    const recordIds = this.buildRawRecordIds(event.records, entity);
-    if (recordIds.length === 0) {
-      return;
-    }
+  /** Keeps compact identifiers paired with their labels in source order. */
+  public OpenListDialog(entity: EntityInfo | null, records: ViewingRecord[], projected: boolean): void {
+    if (!entity || !records?.length) return;
 
-    const recordCount = event.records.length;
-    const dialogTitle = recordCount === 1 ? `Manage Lists for "${recordDisplayNames[0]}"` : `Add ${recordCount} Records to List`;
+    const recordIds = this.buildRawRecordIds(records, entity);
+    if (recordIds.length === 0) return;
+
+    const name = entity.NameField;
+    const label = name && !name.IsBinaryFieldType && entity.IsFieldReadableByUser(name.Name, this.ProviderToUse?.CurrentUser)
+      ? name.Name : null;
+    // The built-in dialog only renders a name for single selections.
+    const recordDisplayNames = projected && records.length > 1 ? undefined : records.map((record, index) => {
+      if (label && record[label] != null) return String(record[label]);
+      return projected ? recordIds[index] : BuildPkString(record, entity) || 'Unknown';
+    });
+    const recordCount = records.length;
+    const dialogTitle = recordCount === 1 ? `Manage Lists for "${recordDisplayNames?.[0]}"` : `Add ${recordCount} Records to List`;
 
     this.listManagementConfig = {
       mode: 'manage',
@@ -2124,20 +2135,6 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** @deprecated Use {@link OnListManagementCancel}. */
   onListManagementCancel(): void {
     return this.OnListManagementCancel();
-  }
-
-  /**
-   * Resolve a human-friendly display name for a record using the entity's NameField, falling back to
-   * the composite-key string. Mirrors the legacy host's display-name resolution.
-   */
-  private getRecordDisplayName(record: Record<string, unknown>, entity: EntityInfo): string {
-    if (entity.NameField) {
-      const nameValue = record[entity.NameField.Name];
-      if (nameValue != null) {
-        return String(nameValue);
-      }
-    }
-    return BuildPkString(record, entity) || 'Unknown';
   }
 
   /**

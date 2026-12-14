@@ -307,6 +307,7 @@ async function runKeysetPagedSimpleView<T extends { readonly ID: string }>(
                 OrderBy: 'ID ASC',
                 AfterKey: lastKey,
                 MaxRows: params.PageSize,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
             },
             contextUser,

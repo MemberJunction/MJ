@@ -135,6 +135,14 @@
           <div class="loading-state">
             <mj-loading text="Loading lists..." size="medium"></mj-loading>
           </div>
+        } @else if (LoadFailed) {
+          <mj-empty-state
+            Icon="fa-solid fa-triangle-exclamation"
+            Title="Could not load list membership"
+            Message="Try again to see which lists already contain these records."
+            ActionText="Try again"
+            ActionIcon="fa-solid fa-rotate-right"
+            (Action)="RetryLoad()" />
         } @else if (filteredLists.length === 0) {
           @if (searchText) {
             <mj-empty-state
