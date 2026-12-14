@@ -4,7 +4,9 @@
 
 **Draft findings, 14 December 2026** · [Offline results dashboard](MJ-performance-results.html) · [Implementation evidence and scripts](MJAPI-implementation-evidence.zip) · [Shared tabs](client.md) · [Telemetry](telemetry.md)
 
-The largest measured gain is on **concurrent cold reads of the same large key**. A single Node process serving sixteen simultaneous requests now asks Redis for that key once. One cold reader costs about the same. On already-warm clients, avoiding duplicate row copies reduced CPU in both Node and Chrome.
+**Single-worker throughput and replica efficiency moved in different directions.** Repeated, identical wide queries used 68% less CPU and reached 2,685 replies/s under controlled conditions. The full Explorer selection stayed flat. At saturation, eight workers delivered 8,832–9,563 identical direct replies/s, around 35% of their summed solo rates. Start with the [response comparison](#compiled-response-comparison--b65e137f68) and [horizontal study](#matching-eight-faster-workers-to-supplied-demand) before using these figures to plan capacity.
+
+**Cold reads of the same large key** also improved. A single Node process serving sixteen simultaneous requests now asks Redis for that key once. One cold reader costs about the same. On already-warm clients, avoiding duplicate row copies reduced CPU in both Node and Chrome.
 
 These experiments answer different questions. Neither their percentages nor their time savings add together. Socket bytes, V8 serialization size, JS heap, process CPU, and end-to-end HTTP time are different measures. Each row reports the scope in which it was measured.
 
@@ -12,6 +14,9 @@ These experiments answer different questions. Neither their percentages nor thei
 
 | Change | Complexity | Benefit for the stated workload | Measured effect and boundary |
 | --- | --- | --- | --- |
+| Reuse matching GraphQL envelopes and compressed bytes | High | High on repeated direct views | 42.6 → 5.5 ms p95 in a single-worker comparison. Full Explorer selection was flat in this order. |
+| Scan the ordered schema without building a string | Medium | Medium | 4.38 → 0.92 µs per matching 81-field read with native dates. |
+| Prepare selected grid rows for copying | Low | Medium | 14.1 → 0.91 ms CPU for 5,000 rows, excluding clipboard I/O. |
 | Join overlapping cold reads on one worker | Medium | High | 16 concurrent requests, one Redis read. Median traffic down 93.7%. Different workers still each consult Redis. |
 | Reuse columnar bodies on warm peers | Medium | High | 4,573 hits in 4,581 cache-check calls on four workers. Two four-worker pairs improved by 37% and 81% on an earlier experimental build. |
 | Reuse normalized rows for ordinary columnar reads | High | High | 7.54 → 0.075 ms warm CPU in a synthetic 1,000 × 81 mapping and encoding step. Cold admission is more expensive. |
@@ -330,6 +335,8 @@ IT233 TPG4 still fails on the populated isolated database. With the same one-row
 The exact inner join appears in two diagnostic probes. A separate analogue of active-agent polling read four pages when no run qualified, even for the full view. For one completed run the full view took 2,225 reads, a five-column projection four and the same projection with the detail label ten. Completed runs are excluded from the live poll. These are SQL shape probes under the test principal, excluding actual UI and API costs. Preserve full entities for callers that expose them. Compare uncapped multisets, ordering with ties, hidden and absent details, nullable or distinct conversation links and real plans before considering any rewrite. The files in `sql27` contain only aggregates and plan operator summaries. A populated failure remains visible even if a smaller CI fixture passes.
 
 
+In an earlier smaller-fixture pass at `59ae36cbc6`, the same probe took 482 reads and 4.5 ms. Repeating on that private database with the pivot build produced 533 reads at 4.5 ms, failing the 500-read limit. The 533 included 174 principal, 156 grant, 164 conversation, 35 detail and four run reads. This is a measured failure, even at low latency. Keep the I/O limit and investigate the access plan on fixed fresh and populated fixtures.
+
 ## Verification and rollout
 
 1. Extract the [kit](MJAPI-implementation-evidence.zip). Run `shasum -a 256 -c SHA256SUMS.txt` and `node validate.cjs` there. See the included README for fresh experiments. The earlier [baseline kit](MJAPI-scaling-efficiency-evidence.zip) has a separate verifier.
@@ -432,3 +439,148 @@ In `59ae36cbc6` a protected, budgeted subset records its exact array in a weak s
 For normalization the benchmark includes columnar encoding, JSON, UTF-8 and SHA-256. The separate mapping test uses a one-byte memo budget to force every encode. These costs occur at different stages. Do not sum them or extrapolate to HTTP throughput.
 
 The mapper moves renamed fields to the end of a record. Run it once on source positions, check for lost columns, then validate every row's ordered enumerable keys before reading any cell. Read each value once in its original order and emit it at its mapped position. Keep object spread and per-record mapping on collisions, differing shapes, sparse slots, symbols, custom arrays and unrenamed rows. The raw cache-check representation remains separate. Tests exercise getters, aliases in both orders, late differences, malformed input and partial metadata.
+
+## Where wide-response CPU went after row reuse
+
+After the server stopped rebuilding cached rows, it still encoded their enclosing JSON and allocated UTF-8 buffers. In the diagnostic run, a long-lived MJAPI process used more CPU for the same request as large replies continued to arrive. The main JavaScript thread alone could not account for the increase. This led to a controlled test of serialization, Express validators and allocation pressure.
+
+**What did not ship.** Quoting just the inner JSON with `JSON.rawJSON` left most of the cost. Passing a shared response buffer to Express was fast in a closed experiment but would give a writer access to bytes held for later responses. Recycling the browser decoder's outer array was inconsistent over 459 pairs in three Chrome launches. The archive keeps those experiments separate from the normal code paths.
+
+### Boundaries for response reuse
+
+1. **Finish the read.** Keep the ordinary permission checks, requested fields, projection, resolvers, plugins and mapping. A hint points weakly at an existing mapped row entry. A later unrelated request can make this a miss. The hint identifies a candidate to compare, never a request to answer.
+2. **Match what Apollo will send.** Admit only a successful single view or the standard one-element `RunViews` list. Compare the entire row string and every other serialized field in order. Reject custom prototypes, getters, proxies, unusual lists, nested objects, errors and extensions. Any timing, selection or row change takes the ordinary path. Keep Apollo’s newline and caller-supplied serializer override.
+3. **Limit retention.** Hold at most one direct and one batch shape per mapped result, charged against the existing columnar allowance. Reserve two bytes per code unit for the signature and text, plus 768 bytes per entry for fixed overhead and validators. This is accounting, not a bound on process RSS. Displace these optional copies before mapped rows or projections. An identity expires with its source or admission. No timer or separate strong index owns the rows.
+4. **Check the final send.** Match all of the final text before reusing its validator. Restrict early compressed delivery to eligible GraphQL POSTs with the native Express send, normal weak validator, expected JSON type and untouched output. Check current encoding at send time. Look up compressed bytes by body digest and codec in the existing cache, then copy the compressed bytes for that writer. Conditional requests, custom code, ranges, presets and identity encoding retain ordinary delivery.
+5. **Test failure modes.** Exercise bytes and validators with real Apollo and Express, both codecs, late changes to negotiation, interleaved reads, eviction, edited dates, custom headers, arrays with getters, and two query forms on identical rows. Revert the MJServer response change as a unit if any wire or ownership check fails. Do not enlarge the cache to force admission.
+
+### Why the two request forms matter
+
+The normal client can send one `RunView` as a one-item `RunViews` operation. The first candidate kept only the first shape, so whichever caller arrived first won every later collision. Alternating the two shapes on a synthetic 1,000 × 81 result gave these medians over six samples covering both priming orders.
+
+| Allowance | Earlier → selected admissions | Serializer CPU, µs per operation | Additional retained heap, bytes |
+| --- | ---: | ---: | ---: |
+| 8 MiB | 1 → 2 | 338.6 → 4.5 | 1,046,156 → 2,091,936 |
+| 4 MiB | 1 → 1 | 333.8 → 337.4 | 1,046,156 → 1,046,156 |
+| 1 MiB | 0 → 0 | 693.9 → 664.6 | No measurable copy |
+
+The extra 1 MiB at the largest allowance is a real tradeoff. The two smaller controls showed no material speed benefit. These are serializer measurements with fixed row strings. They exclude Express, compression, I/O and browser rendering. Every initial response was compared with ordinary JSON. A later change to execution time could not reuse an identity.
+
+### Compiled response comparison · `b65e137f68`
+
+The combined path cut CPU per repeated wide reply by **68%** and p95 by **87%** with an explicit list of 81 fields. The result for the full Explorer document was flat. Keep those outcomes separate when estimating capacity. A shorter document or a microbenchmark can overstate the effect for an interactive client.
+
+One process ran all three variants. The negative control disabled the hint and early send. The middle arm retained text and left compression to the usual middleware. The combined arm ran the compiled candidate with counters. Eight loopback callers held the usual compressed result in a reference buffer and checked every static response against it. The Explorer driver instead decoded and validated every response, including a finite execution time, comparing everything else exactly. It consumed about 0.92 client cores in both arms.
+
+| Operation | Windows per arm | Replies/s | API CPU, ms/reply | Main thread, ms/reply | p95, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Explicit 1,000 × 81, text only | 4 | 330 → 463 | 3.06 → 5.27 | 3.02 → 2.15 | 42.64 → 29.35 |
+| Explicit 1,000 × 81, combined | 4 | 330 → 2,685 | 3.06 → 0.99 | 3.02 → 0.37 | 42.64 → 5.52 |
+| All fields, 1,000 × 81 | 2 | 331 → 2,761 | 3.05 → 0.97 | 3.02 → 0.36 | 42.73 → 6.15 |
+| Small page, 100 × 2 | 2 | 4,418 → 4,669 | 0.263 → 0.232 | 0.225 → 0.213 | 3.19 → 3.12 |
+| Explorer, 1,000 × 81 | 2 | 318 → 317 | 3.173 → 3.174 | 3.14 → 3.14 | 39.95 → 40.66 |
+| Current user control | 2 | 12,283 → 12,151 | 0.101 → 0.103 | 0.080 → 0.081 | 1.06 → 1.07 |
+
+All 535,920 replies passed in the 32 six-second windows, including four initial conditioning runs excluded from the medians. Process CPU includes background work. The middle arm used **72% more** CPU even though it served more requests. This is why time spent in the JavaScript thread alone would have led to the wrong choice. The Explorer windows had no measured early hits between the first and last sample. The short direct queries had thousands. The current-user control fell 1.1% in this short run. Neither of the small changes establishes a reliable effect.
+
+On the independent 1,000 × 81 retention fixture the wide text occupied about 1.06 MB after collection. An 8 MiB allowance admitted it, while 1 and 2 MiB declined it. All 12 release checks passed. The incremental heap use of a retained string is separate from the total resident working set of a busy Node process. Each worker has its own memory budget. Redis does not share the rendered HTTP text across workers.
+
+### Smaller costs on every request
+
+These are **component CPU** comparisons on compiled packages, with alternate order and no database or HTTP timing. Keep them out of the HTTP percentages above.
+
+| Change | Complexity | Impact | Median before → after | Checks |
+| --- | --- | --- | ---: | --- |
+| Optional pool search · `7a8f34e6f6` | Low | Low | 1,426 → 4 ns absent, 12.55 → 10.26 ns present | 17/17 pairs each. The strict public call still throws when fallback is disabled. |
+| Ordered schema hash · `f9ee87c606` | Medium | Medium | 4.38 → 0.92 µs for 81 date objects, 10.34 → 0.81 µs for date strings | 13/13 matching reads for each representation. 250 fields with strings took 31.79 → 2.48 µs. |
+| Provider setup · `0afea78663` | Low | Low | 2.44 → 1.26 µs for 14 entities, 4.54 → 3.07 µs with 10 overrides | 13/13 pairs in both cases, including two copies and cloning the maps. |
+
+1. Use the optional search only on the request path where a separate read-only pool is optional. Keep the strict and fallback APIs for callers that explicitly request them. A wrapper hint needed 15.7 ns for an absent pool and added more state, so it was dropped.
+2. Traverse the current ordered names including the original separator and UTF-16 code units. Preserve the low 32 bits of the old hash. Build the modification stamp on writes and mismatches so old workers retain their original timestamp comparisons. Test order changes, Unicode, date strings, equal hashes and mixed-version reads. Revert the hashing commit independently if any fingerprint differs.
+3. Compare exactly the same sorted, encoded settings during provider setup. Feed the original bytes and separator to the full validation digest. Preserve independent sets and maps. Dropping one copy was faster but changed the validation marker, so it was rejected. Check identical settings, overrides and changed configuration in the validation tests.
+
+## Matching eight faster workers to supplied demand
+
+**Latest scaling study · `0afea78663`.** Across 88 windows, **1,396,345 replies matched and none failed**. Each of the eight API processes ran alone and in groups against the same Redis 7 and SQL Server, with eight clients per worker. The second pass reversed the entire order. The table compares saturation on one host. The earlier and later studies ran at different times. Use the controlled one-worker comparison above to attribute the improvement.
+
+| At eight workers | Earlier replies/s | New replies/s | New p95 | Share of summed solo rates |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 × 81 explicit | 1,343–1,490 | **8,832–9,563** | 11.9–12.8 ms | 34.5–35.1% |
+| 1,000 × 81 implicit | 1,380–1,712 | **9,708–9,822** | 11.5–11.6 ms | 31.4–33.4% |
+| 100 × 2 page | 9,875–9,894 | **11,126–11,228** | 10.1–10.2 ms | 32.0–32.5% |
+| Live metadata status | 1,480–1,509 | **1,626–1,645** | 53.0–53.2 ms | 29.1–29.6% |
+
+**Why efficiency fell while throughput rose.** Single-worker wide reads sped up more than concurrent reads. In the explicit case, eight instances together used 86–94% of their summed solo CPU cores and spent 2.45–2.71× as much CPU per reply. Live metadata pushed host use to 96%, and doubling from four to eight workers gained 6–13%. The load driver checks every compressed reply after decoding the first. A one-user, one-machine study cannot size a production deployment with thousands of distinct users.
+
+For each pass, divide the group's measured CPU cores by the sum of the same workers’ isolated CPU cores. Divide that ratio by the increase in CPU time per response, computed from aggregate CPU divided by aggregate rate. The result is the reported efficiency. This accounting separates the effect of receiving less CPU from the effect of consuming more CPU per request. It cannot on its own distinguish scheduler placement, memory bandwidth, cache pressure, clock changes or garbage collection.
+
+* **Wide traffic.** Explicit reads returned 1.23–1.33 GB/s of compressed bodies over loopback. Each reply contained the same 139,480 bytes as before. At these rates a network carrying the entire stream would need at least 9.86–10.67 Gbit/s before overhead. There is no reduction in bytes per successful wide reply.
+* **Small pages.** The same worker count moved only about 15 MB/s. It still took 2.75–2.92 times the solo CPU per reply. Response byte volume cannot explain all the loss.
+* **Status.** These requests read live SQL state. API processes together received 49–56% of their summed solo CPU and consumed 1.67–1.92 times the CPU per reply. Measure the database separately before adding more API capacity.
+
+### Scaling with an arrival clock
+
+A test that sends the next request only after a reply slows down automatically when the server stalls. To measure a steady stream, we set a schedule before the window started. Each API had eight client slots and its own load process. We charged backlog to the request that waited. A request had to arrive within 100 ms of schedule and before the end of the window to count as on time. This is a test threshold, not an application service guarantee.
+
+The first 36 five-second windows used one, four and eight workers. Rates per worker were 20% or 50% of the mean of 16 solo observations. Across the two orders, 758,420 requests were scheduled, 643,030 completed during the window, 569 were still in flight at cutoff and 114,821 could not be sent in time. Each completed reply matched. A low error count alone would hide the backlog.
+
+| Workload and per-worker load | Average replies/s with 1 worker | 4 workers | 8 workers | 8 vs 1 | On time at 8, both passes | p95 from schedule at 8, completed only |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wide · 661/s | 661 | 2,644 | 5,287 | 8.00× | 99.98%, 99.99% | 2.31, 2.23 ms |
+| Wide · 1,652/s | 1,652 | 6,595 | 9,336 | 5.65× | 6.22%, 5.89% | 1.91, 1.90 s |
+| Page · 867/s | 867 | 3,468 | 6,935 | 8.00× | 99.99%, 99.99% | 2.09, 2.13 ms |
+| Page · 2,167/s | 2,167 | 8,207 | 11,301 | 5.21× | 4.19%, 3.38% | 2.09, 2.14 s |
+| Status · 139/s | 139 | 555 | 1,109 | 7.99× | 99.75%, 99.75% | 18.20, 23.70 ms |
+| Status · 348/s | 348 | 1,386 | 1,647 | 4.74× | 2.35%, 2.25% | 2.00, 1.90 s |
+
+**How to read 8×.** With enough spare resources, throughput kept up with the eightfold rise in demand. This demonstrates a load level the group served promptly. It does **not** establish eightfold maximum capacity. The saturation study above answers the separate peak-rate question. Measure a mixed workload on separate application hosts with a remote generator, multiple identities, working-set churn and a production-like SQL tier before setting a replica count.
+
+### Memory during saturation
+
+Each worker recorded its resident set, JS heap, external memory and array buffers roughly every 500 ms. The eight-worker slices contain 505 earlier and 511 current observations. The final explicit-fields window averaged **2,485 → 2,378 MiB RSS per process** and the median buffer sample fell **53 → 35 MiB**. Yet median JS heap rose **835 → 904 MiB**. The earlier first pass averaged 1,460 MiB RSS, compared with 1,625 MiB on the candidate. The current first all-fields window also averaged 2,244 MiB, up from 1,594 MiB.
+
+The highest single sampled RSS was 3,022 MiB before and 2,680 MiB in this study. These values describe separate runs with different amounts of completed work and different collection histories. They cannot establish a general memory saving or the true peak. RSS includes shared pages, and array buffers are included in external memory. Do not add the columns or treat multiplying peak RSS by the number of replicas as a physical memory measurement. Before changing container limits, replay equal traffic for longer, measure container working set and observe whether it stabilizes after collection.
+
+### Where the queue starts to grow
+
+I added 24 five-second windows between the original two demand levels, holding the eight-worker topology and driver limits constant. Across all 60 windows, **1,625,220** requests were scheduled. We verified **1,451,547** completions in the windows. Another **1,573** finished after cutoff and **172,100** never left the generator. The percentage below counts the last two groups against the deadline. It uses the worse of two visits and includes time waiting for a client slot.
+
+| Operation | Highest tested offered rate with ≥99% within 100 ms on both visits | Worse visit | p95 on the two visits | Next level · worse visit |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 × 81 named fields | **7,928/s** | 99.975% | 3.76 / 3.92 ms | 9,248/s · 81.71% |
+| 100 × 2 page | **8,672/s** | 99.963% | 4.14 / 3.69 ms | 10,400/s · 98.60% |
+| Live status | **1,392/s** | 99.052% | 33.93 / 35.50 ms | 1,672/s · 42.32% |
+
+These are three separate workloads, with any one of them driving the system. Do not add them. The true transition can lie between these levels or shift between runs. Status had very little margin. At about 8,670 pages/s, four workers produced p95 of 604 and 341 ms. Eight brought it to about 4 ms. At 6,608 wide reads/s the four-worker p95 varied from 9.66 to 240 ms. Eight measured 2.53 ms on both passes. At 1,392 status checks/s, adding workers changed p95 only from 41 and 36 ms to 34 and 35 ms. Use those distinctions when picking a capacity test.
+
+### What the machine itself costs
+
+* On the same machine, separate plain Node HTTP processes returned fixed-size copies over loopback. For 139,480-byte bodies the solo and eight-process rates were 27,720 and 68,488/s, or **30.9%** of linear. For 1,351 bytes the rates were 82,886 and 168,191/s, or **25.4%**. The control has no MJAPI, database, auth, Redis or compression. It has a different absolute rate and cannot apportion time between drivers, scheduling, memory, TCP and server. It demonstrates that substantial sublinear scaling is possible here without MJ-specific shared work.
+* On the same instrumented MJAPI worker, main-thread CPU per direct wide response rose from 0.260–0.305 ms to 0.762–0.773 ms as peers joined. Other threads rose from 0.024–0.027 to 0.032–0.034 ms. Pages rose from about 0.21 to 0.64 ms on the main thread. A larger SQL pool cannot address this CPU increase. Next, place a fixed driver on a separate host, give each application process equal dedicated CPU and memory, and keep payload, response checks, Redis and SQL constant. Measure the driver, hosts and network at the same time.
+* Timing individual setup calls on a separate pass showed two configuration copies around 4 µs each on direct requests. Building the set of 134 protected base table names took 17–18 µs per request. These are candidates for a focused microbenchmark. Preserve mutation isolation, provider overrides, validation markers and all permission checks. The sampling profile alone is too coarse to project the end-to-end benefit.
+
+### Why Explorer missed after the direct query
+
+The 8 MiB allowance held the mapped result and one direct reply at an estimated 6,616,062 bytes. Explorer's single-batch reply asked for 1,774,242 more. The combined estimate was **8,390,304 bytes**, only **1,696 bytes over** the configured budget. This is an admission estimate, separate from process RSS. Switching to Explorer after warming the direct request declined all 1,675 attempted admissions in the diagnostic window. Server CPU was 3.50 ms per reply. With Explorer first on the same allowance it was 0.469–0.492 ms and the direct request instead cost 3.054 ms. Order alone determines the winner in this fixture. Throughput changed much less, about 312 to 365/s, with one busy validating client.
+
+To reproduce, run `scale33/verify-more.cjs` in the evidence archive. Try a change of owner within the current budget before allocating any more memory. Compare sustained reversals, alternating shapes, short bursts and skewed demand. Require byte parity on every hit and fallback, independent encodings, no cross-query reuse and unchanged admission limits.
+
+## Pivot views in Chrome · `fb7f883e0c`
+
+These are method timings in a fresh offline browser, with three launches and 13 paired rounds per launch. We compared the prior source at `0afea78663` with the compiled methods. For aggregation, the intermediate option restricts sets to distinct counts. The final option also avoids reading a field for count. Totals, map entries, subtotals, blank handling, percentages and repeated metric labels must remain consistent.
+
+| Work · 10,000 records or cells | Prior | Intermediate | Selected | Faster rounds |
+| --- | ---: | ---: | ---: | ---: |
+| 100 × 100 mixed measures and subtotals | 15.2 ms | 8.4 ms | **8.5 ms** | 39/39 |
+| 20 × 10 with 50 rows per cell · mixed | 9.9 ms | 4.4 ms | **4.2 ms** | 39/39 |
+| Sum only · 100 × 100 | 6.1 ms | 3.2 ms | **3.2 ms** | 39/39 |
+| Row count only · 100 × 100 | 4.4 ms | 3.4 ms | **3.1 ms** | 36/39 |
+| Distinct count only · 100 × 100 | 4.2 ms | 3.1 ms | **3.2 ms** | 39/39 |
+| Active tab · 1,000 × 10 with two metrics | 18.8 ms | 5.4 ms | **1.0 ms** | 39/39 |
+| Closed tab · same dimensions | 0.050 ms | 0.0175 ms | **0.0175 ms** | 39/39 |
+
+Selection used to find the row once per metric, making 10,010,000 row comparisons in the active fixture. The template already knows the row and column. The intermediate check uses those once per cell. Omitting display-label lookups when comparing IDs saves the rest. Opening the tab still computes its label. Angular's rendered tests check both metrics, fallback when the requested tab is missing, and canonical IDs.
+
+For a 61-field entity, the monthly predicate went from 10,000 field-type lookups to one per filter call. It took **7.4 → 0.60 ms** for dates and **7.05 → 0.40 ms** for timestamps. An earlier condition that admitted 10% of rows changed **1.95 → 0.40 ms**. Rejecting every row before the date changed **1.20 → 0.30 ms**, with no field-type lookups. All four improved in 39/39 pairs, with matching record IDs. The plain non-date case was small and inconsistent at 0.35 → 0.30 ms, 24/39. Date resolution remains lazy within each call, preserving short-circuit behavior and avoiding stale state when a provider or bucket changes.
+
+The archive contains `pivot40/verify.cjs`, independent source pilots and all six compiled browser runs. These loops exclude Angular change detection, DOM layout and paint. They don't predict the complete time until a view is interactive on a phone.
