@@ -4296,7 +4296,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         }
     });
 
-    it('retries lightweight conversation hydration after an empty parent lookup and caches zero-detail existing conversations', async () => {
+    it('retries lightweight conversation hydration after empty, missing, null, malformed, or mismatched parent rows and caches zero-detail existing conversations', async () => {
         const injector = Injector.create({
             providers: [
                 { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
@@ -4305,15 +4305,28 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             ],
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
-        let parentFound = false;
+        type ParentRowCandidate =
+            | undefined
+            | { ID?: unknown; Name?: string }
+            | Record<string, unknown>;
+        const scriptedParents: ParentRowCandidate[] = [
+            undefined, // empty results
+            { Name: 'Missing ID Row' }, // missing ID
+            { ID: null, Name: 'Null ID Row' }, // null ID
+            { ID: '   ', Name: 'Blank ID Row' }, // whitespace ID
+            { ID: 12345, Name: 'Numeric ID Row' }, // malformed non-string ID
+            { ID: 'conv-other-id', Name: 'Mismatched ID Row' }, // mismatched ID
+            { ID: 'conv-empty-parent', Name: 'Existing Empty Conv' }, // valid matching ID
+        ];
         let queryCount = 0;
 
         vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
             const urlStr = typeof input === 'string' ? input : input.toString();
             const bodyStr = typeof init?.body === 'string' ? init.body : '';
             if (urlStr.includes('/graphql') && bodyStr.includes('RunViewsQuery')) {
+                const candidate = scriptedParents[Math.min(queryCount, scriptedParents.length - 1)];
                 queryCount += 1;
-                if (!parentFound) {
+                if (!candidate) {
                     return new Response(
                         JSON.stringify({
                             data: {
@@ -4333,9 +4346,13 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                                 {
                                     Success: true,
                                     TotalRowCount: 1,
-                                    Results: [{ ID: 'conv-empty-parent', Name: 'Existing Empty Conv' }],
+                                    Results: [candidate],
                                 },
-                                { Success: true, TotalRowCount: 0, Results: [] },
+                                {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [{ ID: 'm-detail', Role: 'AI', Message: 'Should not publish on invalid parent' }],
+                                },
                             ],
                         },
                     }),
@@ -4350,26 +4367,29 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             panel.IsProviderReady = false;
             panel.ConnectedServerUrl = 'https://api.example.com/graphql';
 
-            // 1. Empty parent lookup must NOT mark conversation loaded
-            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
-            await vi.waitFor(() => {
-                expect(queryCount).toBe(1);
-                expect(panel['inFlightConversationLoad']).toBeNull();
-            });
-            expect(panel.ActiveConversationName).toBeNull();
-            expect(panel.SyncedLightweightMessages).toEqual([]);
+            // 1-6: Empty, missing, null, blank, malformed, and mismatched parent rows must NOT publish or mark loaded
+            for (let attempt = 1; attempt <= 6; attempt++) {
+                await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+                await vi.waitFor(() => {
+                    expect(queryCount).toBe(attempt);
+                    expect(panel['inFlightConversationLoad']).toBeNull();
+                });
+                expect(panel.ActiveConversationName).toBeNull();
+                expect(panel.SyncedLightweightMessages).toEqual([]);
+                expect(panel['loadedConversationKey']).toBeNull();
+            }
 
-            // 2. Subsequent same-ID notification retries and succeeds even with zero detail rows
-            parentFound = true;
+            // 7. Subsequent same-ID notification with matching parent ID retries and publishes
             await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
             await vi.waitFor(() => expect(panel.ActiveConversationName).toBe('Existing Empty Conv'));
-            expect(queryCount).toBe(2);
-            expect(panel.SyncedLightweightMessages).toEqual([]);
+            expect(queryCount).toBe(7);
+            expect(panel.SyncedLightweightMessages).toHaveLength(1);
+            expect(panel['loadedConversationKey']).not.toBeNull();
 
-            // 3. Third same-ID notification deduplicates now that parent row exists
+            // 8. Final same-ID notification deduplicates now that matching parent row is loaded
             await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
             await Promise.resolve();
-            expect(queryCount).toBe(2);
+            expect(queryCount).toBe(7);
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();
@@ -4938,6 +4958,86 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(observedConversationIds).toEqual(['conv-winner-C']);
             expect(panel.ActiveConversationId).toBe('conv-winner-C');
             expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('skips malformed and wrong-type OAuth catalog entries during discovery and getter evaluation while retaining valid providers', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            OAuthProviders: [],
+        };
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        null,
+                        42,
+                        { name: 123, driverClass: 'okta', clientId: 'bad-name', domain: 'bad.okta.com' },
+                        { name: 'BadDriverType', driverClass: { kind: 'okta' }, clientId: 'bad-driver', domain: 'bad.okta.com' },
+                        { name: 'BadClientIdType', driverClass: 'okta', clientId: 999, domain: 'bad.okta.com' },
+                        { name: 'BadScopesType', driverClass: 'okta', clientId: 'bad-scopes', domain: 'bad.okta.com', scopes: 'openid' },
+                        { name: 'BadScopeElem', driverClass: 'okta', clientId: 'bad-scope-el', domain: 'bad.okta.com', scopes: ['openid', 123] },
+                        { name: 'BadEndpointType', driverClass: 'custom-oidc', clientId: 'bad-ep', clientConfiguration: { authorizationEndpoint: 123, tokenEndpoint: 'https://idp.example.com/token' } },
+                        { name: 'BadMsalAuthority', driverClass: 'msal', clientId: 'bad-msal', clientConfiguration: { authority: 'javascript:alert(1)' } },
+                        {
+                            name: 'Valid Okta',
+                            displayName: '  Acme Okta SSO  ',
+                            driverClass: 'okta',
+                            clientId: '  valid-okta-1  ',
+                            domain: '  acme.okta.com  ',
+                            scopes: [' openid ', 'profile'],
+                        },
+                        {
+                            name: 'Valid Entra',
+                            displayName: 'Microsoft Entra',
+                            driverClass: 'msal',
+                            clientId: 'valid-msal-1',
+                        },
+                    ],
+                }),
+            }))
+        );
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.AdditionalDiscoveredProviders.map((d) => d.Name)).toEqual([
+                'Valid Okta',
+                'Valid Entra',
+            ]);
+            expect(panel.AdditionalDiscoveredProviders[0]).toMatchObject({
+                DisplayName: 'Acme Okta SSO',
+                ClientId: 'valid-okta-1',
+                Domain: 'acme.okta.com',
+                Scopes: ['openid', 'profile'],
+            });
+
+            // Also verify direct malformed entries in DiscoveredProviders do not crash AdditionalDiscoveredProviders
+            const tamperedEntry: Record<string, string | number | number[]> = {
+                Name: 'Tampered',
+                Type: 'okta',
+                ClientId: 12345,
+                Scopes: [42],
+            };
+            Reflect.set(panel, 'DiscoveredProviders', [...panel.DiscoveredProviders, tamperedEntry]);
+            expect(panel.AdditionalDiscoveredProviders.map((d) => d.Name)).toEqual([
+                'Valid Okta',
+                'Valid Entra',
+            ]);
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();

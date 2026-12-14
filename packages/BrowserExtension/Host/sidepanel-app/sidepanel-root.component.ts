@@ -24,9 +24,6 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
-  type PublicAuthProviderCatalog,
-  type PublicAuthProviderClientConfig,
-  type PublicAuthProviderInfo,
   UserInfo,
 } from '@memberjunction/core';
 import {
@@ -2085,8 +2082,259 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return raw;
   }
 
-  private normalizeOAuthProviderKind(rawType: string | undefined): ExtensionOAuthProviderKind {
-    const lowerType = (rawType || '').trim().toLowerCase();
+  private isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private readValidatedOptionalString(value: unknown): { Valid: boolean; Value?: string } {
+    if (value === undefined || value === null) {
+      return { Valid: true, Value: undefined };
+    }
+    if (typeof value !== 'string') {
+      return { Valid: false };
+    }
+    const trimmed = value.trim();
+    return { Valid: true, Value: trimmed || undefined };
+  }
+
+  private readValidatedConfigString(
+    cfg: Record<string, unknown> | undefined,
+    ...keys: string[]
+  ): { Valid: boolean; Value?: string } {
+    if (!cfg) {
+      return { Valid: true, Value: undefined };
+    }
+    let firstValidValue: string | undefined;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(cfg, key)) {
+        continue;
+      }
+      const res = this.readValidatedOptionalString(cfg[key]);
+      if (!res.Valid) {
+        return { Valid: false };
+      }
+      if (firstValidValue === undefined && res.Value !== undefined) {
+        firstValidValue = res.Value;
+      }
+    }
+    return { Valid: true, Value: firstValidValue };
+  }
+
+  private validateOAuthScopes(rawScopes: unknown): { Valid: boolean; Value?: string[] } {
+    if (rawScopes === undefined || rawScopes === null) {
+      return { Valid: true, Value: undefined };
+    }
+    if (!Array.isArray(rawScopes)) {
+      return { Valid: false };
+    }
+    const cleaned: string[] = [];
+    for (const entry of rawScopes) {
+      if (typeof entry !== 'string') {
+        return { Valid: false };
+      }
+      const trimmed = entry.trim();
+      if (!trimmed) {
+        return { Valid: false };
+      }
+      cleaned.push(trimmed);
+    }
+    return { Valid: true, Value: cleaned };
+  }
+
+  private isValidOAuthRedirectUrl(rawUrl: string): boolean {
+    if (this.isValidHttpUrl(rawUrl)) {
+      return true;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === 'chrome-extension:';
+    } catch {
+      return false;
+    }
+  }
+
+  private validateProviderEndpointFields(candidate: {
+    Type: ExtensionOAuthProviderKind;
+    Name?: string;
+    DisplayName?: string;
+    ClientId: string;
+    Authority?: string;
+    Domain?: string;
+    Issuer?: string;
+    AuthorizationEndpoint?: string;
+    TokenEndpoint?: string;
+    RedirectUri?: string;
+  }): boolean {
+    if (candidate.RedirectUri !== undefined && !this.isValidOAuthRedirectUrl(candidate.RedirectUri)) {
+      return false;
+    }
+    if (candidate.AuthorizationEndpoint !== undefined && !this.isValidHttpUrl(candidate.AuthorizationEndpoint)) {
+      return false;
+    }
+    if (candidate.TokenEndpoint !== undefined && !this.isValidHttpUrl(candidate.TokenEndpoint)) {
+      return false;
+    }
+    if (candidate.Authority !== undefined && !this.normalizeOAuthBaseUrl(candidate.Authority)) {
+      return false;
+    }
+    if (candidate.Domain !== undefined && !this.normalizeOAuthBaseUrl(candidate.Domain)) {
+      return false;
+    }
+    if (candidate.Issuer !== undefined && !this.normalizeOAuthBaseUrl(candidate.Issuer.replace(/\/v2\.0\/?$/, ''))) {
+      return false;
+    }
+    return true;
+  }
+
+  private sanitizeCatalogEntry(rawEntry: unknown): DiscoveredAuthProviderCatalogEntry | null {
+    if (!this.isPlainRecord(rawEntry)) {
+      return null;
+    }
+    const typeRes = this.readValidatedOptionalString(rawEntry['Type']);
+    const nameRes = this.readValidatedOptionalString(rawEntry['Name']);
+    const displayNameRes = this.readValidatedOptionalString(rawEntry['DisplayName']);
+    const clientIdRes = this.readValidatedOptionalString(rawEntry['ClientId']);
+    const domainRes = this.readValidatedOptionalString(rawEntry['Domain']);
+    const issuerRes = this.readValidatedOptionalString(rawEntry['Issuer']);
+    const authorityRes = this.readValidatedOptionalString(rawEntry['Authority']);
+    const authEpRes = this.readValidatedOptionalString(rawEntry['AuthorizationEndpoint']);
+    const tokenEpRes = this.readValidatedOptionalString(rawEntry['TokenEndpoint']);
+    const redirectRes = this.readValidatedOptionalString(rawEntry['RedirectUri']);
+    const scopesRes = this.validateOAuthScopes(rawEntry['Scopes']);
+    if (
+      !typeRes.Valid ||
+      !typeRes.Value ||
+      !nameRes.Valid ||
+      !nameRes.Value ||
+      !displayNameRes.Valid ||
+      !clientIdRes.Valid ||
+      !clientIdRes.Value ||
+      !domainRes.Valid ||
+      !issuerRes.Valid ||
+      !authorityRes.Valid ||
+      !authEpRes.Valid ||
+      !tokenEpRes.Valid ||
+      !redirectRes.Valid ||
+      !scopesRes.Valid
+    ) {
+      return null;
+    }
+    const kind = this.normalizeOAuthProviderKind(typeRes.Value);
+    const normalized: DiscoveredAuthProviderCatalogEntry = {
+      Name: nameRes.Value,
+      DisplayName: displayNameRes.Value || nameRes.Value,
+      Type: kind,
+      ClientId: clientIdRes.Value,
+      Domain: domainRes.Value,
+      Issuer: issuerRes.Value,
+      Authority: authorityRes.Value,
+      AuthorizationEndpoint: authEpRes.Value,
+      TokenEndpoint: tokenEpRes.Value,
+      RedirectUri: redirectRes.Value,
+      Scopes: scopesRes.Value,
+    };
+    if (!this.validateProviderEndpointFields(normalized)) {
+      return null;
+    }
+    const resolved = this.resolveOAuthProviderEndpoints(kind, normalized, null);
+    if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+      return null;
+    }
+    return normalized;
+  }
+
+  private sanitizeDiscoveredCatalogItem(rawItem: unknown): DiscoveredAuthProviderCatalogEntry | null {
+    if (!this.isPlainRecord(rawItem)) {
+      return null;
+    }
+    const nameRes = this.readValidatedOptionalString(rawItem['name']);
+    const driverClassRes = this.readValidatedOptionalString(rawItem['driverClass']);
+    const displayNameRes = this.readValidatedOptionalString(rawItem['displayName']);
+    const topClientIdRes = this.readValidatedOptionalString(rawItem['clientId']);
+    const topDomainRes = this.readValidatedOptionalString(rawItem['domain']);
+    const topIssuerRes = this.readValidatedOptionalString(rawItem['issuer']);
+    const topScopesRes = this.validateOAuthScopes(rawItem['scopes']);
+    const rawCfg = rawItem['clientConfiguration'];
+    if (rawCfg !== undefined && rawCfg !== null && !this.isPlainRecord(rawCfg)) {
+      return null;
+    }
+    const cfg = this.isPlainRecord(rawCfg) ? rawCfg : undefined;
+    const cfgClientIdRes = this.readValidatedConfigString(cfg, 'clientId', 'clientID');
+    const cfgDomainRes = this.readValidatedConfigString(cfg, 'domain', 'tenantDomain');
+    const cfgIssuerRes = this.readValidatedConfigString(cfg, 'issuer', 'issuerUrl');
+    const cfgRedirectRes = this.readValidatedConfigString(cfg, 'redirectUri', 'redirectURI');
+    const cfgTokenEpRes = this.readValidatedConfigString(cfg, 'tokenEndpoint', 'tokenUrl');
+    const cfgAuthEpRes = this.readValidatedConfigString(
+      cfg,
+      'authorizationEndpoint',
+      'authorizeUrl',
+      'authorizationUrl'
+    );
+    const cfgAuthorityRes = this.readValidatedConfigString(cfg, 'authority');
+    const cfgScopesRes = this.validateOAuthScopes(cfg ? cfg['scopes'] : undefined);
+    if (
+      !nameRes.Valid ||
+      !nameRes.Value ||
+      !driverClassRes.Valid ||
+      !driverClassRes.Value ||
+      !displayNameRes.Valid ||
+      !topClientIdRes.Valid ||
+      !topDomainRes.Valid ||
+      !topIssuerRes.Valid ||
+      !topScopesRes.Valid ||
+      !cfgClientIdRes.Valid ||
+      !cfgDomainRes.Valid ||
+      !cfgIssuerRes.Valid ||
+      !cfgRedirectRes.Valid ||
+      !cfgTokenEpRes.Valid ||
+      !cfgAuthEpRes.Valid ||
+      !cfgAuthorityRes.Valid ||
+      !cfgScopesRes.Valid
+    ) {
+      return null;
+    }
+
+    const clientId = topClientIdRes.Value || cfgClientIdRes.Value || '';
+    if (!clientId) {
+      return null;
+    }
+    const domain = topDomainRes.Value || cfgDomainRes.Value;
+    const issuer = topIssuerRes.Value || cfgIssuerRes.Value;
+    const kind = this.mapDriverClassToProviderKind(driverClassRes.Value, {
+      ClientId: clientId,
+      Issuer: issuer,
+      Domain: domain,
+      Authority: cfgAuthorityRes.Value,
+      AuthorizationEndpoint: cfgAuthEpRes.Value,
+    });
+    if (!kind) {
+      return null;
+    }
+    const candidate: DiscoveredAuthProviderCatalogEntry = {
+      Name: nameRes.Value,
+      DisplayName: displayNameRes.Value || nameRes.Value,
+      Type: kind,
+      ClientId: clientId,
+      Domain: domain,
+      Issuer: issuer,
+      Scopes: topScopesRes.Value ?? cfgScopesRes.Value,
+      RedirectUri: cfgRedirectRes.Value,
+      TokenEndpoint: cfgTokenEpRes.Value,
+      AuthorizationEndpoint: cfgAuthEpRes.Value,
+      Authority: cfgAuthorityRes.Value,
+    };
+    if (!this.validateProviderEndpointFields(candidate)) {
+      return null;
+    }
+    const resolved = this.resolveOAuthProviderEndpoints(kind, candidate, null);
+    if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private normalizeOAuthProviderKind(rawType: unknown): ExtensionOAuthProviderKind {
+    const lowerType = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
     if (
       lowerType === 'msal' ||
       lowerType === 'auth0' ||
@@ -2102,25 +2350,48 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public get EffectiveOAuthProviders(): ExtensionOAuthProviderConfig[] {
     const validProviders: ExtensionOAuthProviderConfig[] = [];
     for (const p of this.BrandProfile.OAuthProviders ?? []) {
-      if (!p) {
+      if (!this.isPlainRecord(p)) {
         continue;
       }
-      const clientId = typeof p.ClientId === 'string' ? p.ClientId.trim() : '';
-      if (!clientId) {
+      const clientIdRes = this.readValidatedOptionalString(p['ClientId']);
+      const displayNameRes = this.readValidatedOptionalString(p['DisplayName']);
+      const authorityRes = this.readValidatedOptionalString(p['Authority']);
+      const domainRes = this.readValidatedOptionalString(p['Domain']);
+      const issuerRes = this.readValidatedOptionalString(p['Issuer']);
+      const authEpRes = this.readValidatedOptionalString(p['AuthorizationEndpoint']);
+      const tokenEpRes = this.readValidatedOptionalString(p['TokenEndpoint']);
+      const redirectRes = this.readValidatedOptionalString(p['RedirectUri']);
+      const scopesRes = this.validateOAuthScopes(p['Scopes']);
+      if (
+        !clientIdRes.Valid ||
+        !clientIdRes.Value ||
+        !displayNameRes.Valid ||
+        !authorityRes.Valid ||
+        !domainRes.Valid ||
+        !issuerRes.Valid ||
+        !authEpRes.Valid ||
+        !tokenEpRes.Valid ||
+        !redirectRes.Valid ||
+        !scopesRes.Valid
+      ) {
         continue;
       }
+      const kind = this.normalizeOAuthProviderKind(p['Type']);
       const normalized: ExtensionOAuthProviderConfig = {
-        ...p,
-        ClientId: clientId,
-        DisplayName: p.DisplayName?.trim() || undefined,
-        Authority: p.Authority?.trim() || undefined,
-        Domain: p.Domain?.trim() || undefined,
-        Issuer: p.Issuer?.trim() || undefined,
-        AuthorizationEndpoint: p.AuthorizationEndpoint?.trim() || undefined,
-        TokenEndpoint: p.TokenEndpoint?.trim() || undefined,
-        RedirectUri: p.RedirectUri?.trim() || undefined,
-        Scopes: p.Scopes?.map((s) => s.trim()).filter((s) => s.length > 0),
+        Type: kind,
+        ClientId: clientIdRes.Value,
+        DisplayName: displayNameRes.Value,
+        Authority: authorityRes.Value,
+        Domain: domainRes.Value,
+        Issuer: issuerRes.Value,
+        AuthorizationEndpoint: authEpRes.Value,
+        TokenEndpoint: tokenEpRes.Value,
+        RedirectUri: redirectRes.Value,
+        Scopes: scopesRes.Value,
       };
+      if (!this.validateProviderEndpointFields({ ...normalized, Name: normalized.DisplayName })) {
+        continue;
+      }
       const resolved = this.resolveOAuthProviderEndpoints(normalized.Type, null, normalized);
       if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
         continue;
@@ -2134,15 +2405,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const configuredKeys = new Set(
       this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId}`)
     );
-    return this.DiscoveredProviders.filter((d) => {
-      const clientId = d?.ClientId?.trim() || '';
-      if (!d?.Type || !clientId || configuredKeys.has(`${d.Type}:${clientId}`)) {
-        return false;
+    const results: DiscoveredAuthProviderCatalogEntry[] = [];
+    for (const raw of this.DiscoveredProviders ?? []) {
+      const sanitized = this.sanitizeCatalogEntry(raw);
+      if (!sanitized || configuredKeys.has(`${sanitized.Type}:${sanitized.ClientId}`)) {
+        continue;
       }
-      const kind = this.normalizeOAuthProviderKind(d.Type);
-      const resolved = this.resolveOAuthProviderEndpoints(kind, d, null);
-      return !resolved.ErrorMessage && Boolean(resolved.AuthorizationEndpoint) && Boolean(resolved.TokenEndpoint);
-    });
+      results.push(sanitized);
+    }
+    return results;
   }
 
   public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
@@ -2607,27 +2878,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private readClientConfigString(
-    cfg: PublicAuthProviderClientConfig | undefined,
-    ...keys: string[]
-  ): string | undefined {
-    if (!cfg) {
-      return undefined;
-    }
-    for (const key of keys) {
-      const val = cfg[key];
-      if (typeof val === 'string' && val.trim().length > 0) {
-        return val.trim();
-      }
-    }
-    return undefined;
-  }
-
   private mapDriverClassToProviderKind(
     driverClass: string,
-    item: PublicAuthProviderInfo
+    item: {
+      ClientId?: string;
+      Issuer?: string;
+      Domain?: string;
+      Authority?: string;
+      AuthorizationEndpoint?: string;
+    }
   ): ExtensionOAuthProviderKind | null {
-    const lower = (driverClass || '').trim().toLowerCase();
+    const lower = (typeof driverClass === 'string' ? driverClass : '').trim().toLowerCase();
     if (!lower) {
       return null;
     }
@@ -2649,12 +2910,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (lower === 'local' || lower === 'magic-link' || lower === 'host-identity') {
       return null;
     }
-    const cfg = item.clientConfiguration;
     if (
-      item.clientId ||
-      item.issuer ||
-      item.domain ||
-      this.readClientConfigString(cfg, 'authorizeUrl', 'authorizationEndpoint', 'authorizationUrl', 'authority', 'domain')
+      item.ClientId ||
+      item.Issuer ||
+      item.Domain ||
+      item.Authority ||
+      item.AuthorizationEndpoint
     ) {
       return 'custom-oidc';
     }
@@ -2702,47 +2963,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           return;
         }
         if (resp.ok) {
-          const body = (await resp.json()) as Partial<PublicAuthProviderCatalog>;
+          const body: unknown = await resp.json();
           if (isDiscoveryStale()) {
             return;
           }
-          const rawList = Array.isArray(body?.providers) ? body.providers : [];
+          const rawList =
+            this.isPlainRecord(body) && Array.isArray(body['providers']) ? body['providers'] : [];
           const list: DiscoveredAuthProviderCatalogEntry[] = [];
           for (const item of rawList) {
-            if (!item?.name || !item?.driverClass) {
-              continue;
+            const validated = this.sanitizeDiscoveredCatalogItem(item);
+            if (validated) {
+              list.push(validated);
             }
-            const kind = this.mapDriverClassToProviderKind(item.driverClass, item);
-            if (!kind) {
-              continue;
-            }
-            const cfg = item.clientConfiguration;
-            const clientId = (
-              item.clientId ||
-              this.readClientConfigString(cfg, 'clientId', 'clientID') ||
-              ''
-            ).trim();
-            if (!clientId) {
-              continue;
-            }
-            list.push({
-              Name: item.name,
-              DisplayName: item.displayName || item.name,
-              Type: kind,
-              ClientId: clientId,
-              Domain: item.domain || this.readClientConfigString(cfg, 'domain', 'tenantDomain'),
-              Issuer: item.issuer || this.readClientConfigString(cfg, 'issuer', 'issuerUrl'),
-              Scopes: Array.isArray(item.scopes) ? item.scopes : undefined,
-              RedirectUri: this.readClientConfigString(cfg, 'redirectUri', 'redirectURI'),
-              TokenEndpoint: this.readClientConfigString(cfg, 'tokenEndpoint', 'tokenUrl'),
-              AuthorizationEndpoint: this.readClientConfigString(
-                cfg,
-                'authorizationEndpoint',
-                'authorizeUrl',
-                'authorizationUrl'
-              ),
-              Authority: this.readClientConfigString(cfg, 'authority'),
-            });
           }
           if (list.length > 0) {
             this.DiscoveredProviders = list;
@@ -6214,11 +6446,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (!convRow) {
         return;
       }
-      const convRowId = convRow['ID'] ? String(convRow['ID']) : null;
-      if (convRowId !== null && !UUIDsEqual(convRowId, conversationId)) {
+      const rawConvRowId = convRow['ID'];
+      const convRowId = typeof rawConvRowId === 'string' ? rawConvRowId.trim() : '';
+      if (!convRowId || !UUIDsEqual(convRowId, conversationId)) {
         return;
       }
-      this.ActiveConversationName = convRow['Name'] ? String(convRow['Name']) : null;
+      this.ActiveConversationName = typeof convRow['Name'] === 'string' ? convRow['Name'] : null;
       const details = res[1].Results ?? [];
       this.SyncedLightweightMessages = details.map((d, idx) => ({
         ID: String(d['ID'] ?? `msg-${idx}`),
