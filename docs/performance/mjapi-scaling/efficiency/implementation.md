@@ -669,3 +669,63 @@ Each row uses 10,000 synthetic points unless marked. These are medians across th
 Without a projection, the map must associate every occurrence of a record with each group containing that same object. A temporary reverse lookup replaces repeated membership scans. It uses linear scratch space. Required output can still grow quadratically when many groups share the same record references. Preserve input order, reference identity and the original summation order.
 
 The `cluster46` and `heat48` comparisons checked 373 inputs with 211,468 points and 388 inputs with 159,608 point visits, respectively. The comparators check exact centers, group order, object identity and point order where returned. Both passed. The JavaScript package passed syntax checking and the consuming map component passed its build, type tests and 27 tests. Review thresholds with the pilot files in the kit.
+
+## Repeated refreshes under the existing memory limit · `77258f00cb`
+
+**Where it helps.** An unchanged screen can still request a full refresh. A checked request with no client baseline returned one `stale` result and the full rows. On a repeated columnar read MJAPI could already reuse the tuples, yet it kept rebuilding the outer JSON, allocating UTF-8 bytes and computing validators. The ordinary compression cache could still hit. It also missed when a caller asked for the same narrow subset again. Fixing these two cases reduced CPU and tail latency considerably. A changing filter, a first read and a fresh status check are different workloads.
+
+| Repeated refresh, 1,000 rows | Workers | Responses/s before → after | API CPU ms/response | p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 81 fields | 1 | 300 → **3,014** | 6.65 → 0.95 | 46.24 → 5.73 |
+| 81 fields | 4 | 1,021 → **5,935** | 7.08 → 1.45 | 54.93 → 9.88 |
+| 6 fields | 1 | 840 → **3,749** | 1.21 → 0.60 | 15.85 → 4.15 |
+| 6 fields | 4 | 2,843 → **7,427** | 1.51 → 0.94 | 18.79 → 7.59 |
+| 36 fields | 1 | 347 → **3,607** | 2.97 → 0.67 | 40.50 → 4.21 |
+| 36 fields | 4 | 1,195 → **6,955** | 3.43 → 1.07 | 46.75 → 7.99 |
+
+Each number is a median across four five-second windows per arm, eight active callers per worker. The wide study switched the hint for raw checks only. The subset study left that improvement enabled on both sides and switched only the repeated-projection hint. Compare within rows. Shared local SQL Server, Redis and drivers ran on the same host as MJAPI. Other builds and pilots sometimes ran during the studies. No inference about WAN, simultaneous human users or separate machines follows from these short runs.
+
+### Why the four-worker gain is still under 2×
+
+The faster single worker raises the target. Wide reads improved 10.0× on one worker and 5.8× on four. Four times the new single-worker result is 12,056/s. We reached **49.2%** of that. The six- and 36-field workloads reached 49.5% and 48.2%. Capacity and scaling efficiency both matter.
+
+| New path | Main-thread ms/response, 1 → 4 | Aggregate server cores, 1 → 4 | Driver cores, 1 → 4 | Four-worker throughput / one |
+| --- | ---: | ---: | ---: | ---: |
+| 81 fields | 0.329 → 0.657 | 2.89 → 8.60 | 0.25 → 0.90 | 1.97× |
+| 6 fields | 0.263 → 0.525 | 2.26 → 7.01 | 0.18 → 0.80 | 1.98× |
+| 36 fields | 0.274 → 0.558 | 2.40 → 7.41 | 0.23 → 0.90 | 1.93× |
+
+The main thread spends about twice the CPU per completed reply with peers. On each primary workload the median ratio of busiest to least busy worker by completions was under 1.06. Every sampled primary send on the new path used the cached compressed buffer. In all 2,251 pool samples for the two studies the pending count was zero. Periodic samples can miss brief waits. Wide reads still recorded 95 major collections over four solo windows and 196 across the corresponding four-worker windows. Collection counts alone cannot explain the difference.
+
+Mixed requests expose another issue. In four windows alternating direct and checked reads on four workers, one worker reused both envelopes every time. The other three each reused about half. On direct-first peers the admission estimate reached 6,613,048 B with just one envelope. The first worker fit both at 7,017,880 B. Redis conversions and two different column orders are the next things to isolate. Keep allocation and CPU measurements separate from increasing the allowance.
+
+### How to inspect the change
+
+1. In `columnarMemo.ts` follow the weak hint from a validated raw or mapped hit into `viewResponseSignature.ts`. The final resolver output must match the allowed signature, row text and current headers. Unexpected shapes, errors, custom accessors, aggregates and differential payloads use the ordinary path.
+2. In `providerBase.ts` follow the exact repeat of a frozen field subset into `FrozenViewProjection.NoteRepeatedProjection`. This is evidence of demand only. Keep descriptor checks and date validation in the encoder. Do not trust an arbitrary frozen array.
+3. In `columnarMemo.ts` inspect the projected state. It may borrow spare bytes only. With two competing 36-field subsets at 1 MiB, each primer order reached about 50% tuple reuse, zero full response hits and zero rotations. One set of tuples stayed resident. The wide 2 MiB control was flat at 312 → 308/s. The already optimized wide control in the subset study slowed from 3,159 to 3,057/s in two windows per arm.
+4. Run `node refresh54/verify.cjs` in the extracted archive. It rechecks the saved counts, digests, per-worker totals and controls. All 561,722 wide-study and 1,009,267 subset-study replies matched.
+
+### Earlier admission claim checked over HTTP
+
+The previous name-list saving of 6,028 B matters only near the budget boundary. With a cleared memo both versions fit. Mixed throughput fell 834 → 805/s and 819 → 746/s across the two primer orders. With 3,095,808 B charged synthetically to reproduce the observed **1,696 B** shortfall, the new two-format total came to **8,384,276 B**. Explorer after a direct request fell from 3.27 to 0.53 ms of server CPU and rose from 307 to 360/s. Its driver decoded and validated every reply. Direct after Explorer fell from 2.99 to 0.31 ms and rose from 336 to 3,805/s. A larger 8,192 B deficit still missed. The two studies covered 317,595 and 165,465 responses, all matched. A synthetic budget reservation tests admission, not actual retained heap.
+
+## Metadata from MJAPI to the client · `be313f2f0f`
+
+**The full provider call fell from 376.8 to 279.6 ms.** The Node GraphQL client made four calls per arm for each of three shapes, including response transfer and decoding. For 8,864 field definitions alone the median fell from 241.1 to 139.2 ms. For 574 entity and application rows it fell from 26.6 to 20.4 ms. The 17,727-row full catalog took 96.2 → 69.9 ms of client thread CPU. All 24 complete results matched by digest within each shape. Six further reads against the earlier server matched with schema fallback. These are local provider calls, excluding UI construction, persistent storage and paint.
+
+| Separate HTTP study | Raw response bytes | Compressed bytes | Warm transfer ms | Client parse and reconstruction ms |
+| --- | ---: | ---: | ---: | ---: |
+| Field catalog · Brotli | 22,937,163 → 8,118,252 | 967,488 → 833,887 | 141.6 → 57.7 | 42.5 → 35.5 |
+| Field catalog · gzip | 22,937,163 → 8,118,252 | 1,331,673 → 1,061,544 | 178.9 → 57.4 | 41.3 → 35.2 |
+| Full catalog · Brotli | 34,993,827 → 16,620,467 | 1,825,753 → 1,634,521 | 218.1 → 137.5 | 62.4 → 56.8 |
+| Entities and applications · Brotli | 1,536,220 → 555,698 | 100,655 → 99,669 | 8.9 → 7.2 | 2.7 → 2.1 |
+
+For 120 responses the transfer clock stopped at the HTTP response end. Parse timing started after decompression and included the GraphQL wrapper, the dataset JSON and rebuilding ordinary records. The runner delivered the parsed wrapper to the compact provider decoder. A separate 24-call run above exercised the actual client transport. Do not add medians across these experiments. Each HTTP block began with a cleared compression cache. Warm values use calls three through five, four blocks per arm for each field codec and two per arm for the other shapes. The first call in a block can already have a warm dataset or shape proof. This is not a cold process launch.
+
+1. Check `DatasetResolver.ts` first. The argument is optional. Field protection runs before the compact path. A dense item needs a standard successful envelope, a trusted frozen result, ordered own values on every row, supported scalars and no custom JSON behavior. Other items keep the old representation, including inside a mixed response.
+2. In the server's `datasetColumnar.ts` the weak set remembers only that a frozen array qualified. Current values, including mutable Date timestamps, are read on each serialization. A stricter prototype rejected dates with SQL driver precision metadata and lost the entire gain. The final guard allows precision metadata and declines overridden Date behavior.
+3. In `graphQLDataProvider.ts` trace the two catalog reads and the exact older-schema fallback. Snapshot filters and codes, recheck scope on retries and late responses, and propagate a canceled delta out of the cache wrapper. In the client decoder verify distinct ordinary row objects, valid widths, unique names and literal sentinel values.
+4. Keep the earlier compression-capture prototype out of this change. It reduced warm field transfer from 145 to 119 ms with Brotli and 183 to 120 ms with gzip, while retaining extra bytes and leaving the original representation intact. The smaller payload won on both codecs. The smaller field response fits the existing 8 MiB precompression input limit. The full catalog still exceeds it, so its improvement came without compressed replay. No new compression setting is required.
+
+A follow-up in `45c2fb3a57` pins item codes and filter values before the cache wrapper reads storage. A controlled edit while the read was pending previously changed the requested filter from A to B. The new test edits it again during the server call, then verifies the original result is present under A only. All 4,791 Core tests passed.
