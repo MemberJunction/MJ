@@ -5890,20 +5890,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 continue;
             }
 
-            // Reuse the fingerprint PreRunViews already computed for this index —
-            // recomputing means rebuilding the RLS where-clause + fingerprint string
-            // per item. Compute lazily only for indexes PreRunViews skipped (cache
-            // was disabled for them but auto-cache/OnDataChanged may still need it).
-            const fingerprint = preResult.fingerprintMap?.get(i)
-                ?? this.ComputeRunViewCacheFingerprint(params[i], contextUser);
-            // CRITICAL: must reflect the SAME widening predicate PreRunViews used to decide
-            // whether to widen Fields. Writing a non-widened (narrow or keyset-paged)
-            // result here poisons the Fields-agnostic superset slot.
-            const itemEntity = this.resolveEntityForRunViewParams(params[i]);
+            // Only write widened rows into a Fields-agnostic slot. Match PreRunViews even
+            // for providers that return no population map.
             const shouldPopulateBatchSlot = preResult.populateCacheSet
                 ? preResult.populateCacheSet.has(i)
                 : this.shouldWidenAndPopulateCache(params[i]);
-            if (shouldPopulateBatchSlot && results[i].Success && LocalCacheManager.Instance.IsInitialized) {
+            const writeSlot = shouldPopulateBatchSlot && results[i].Success && LocalCacheManager.Instance.IsInitialized;
+            const autoCache = !writeSlot && this.shouldAutoCache(params[i], results[i], contextUser);
+            if (!writeSlot && !autoCache && !params[i].OnDataChanged) {
+                continue;
+            }
+
+            // The fingerprint includes the row filter. Reuse it when available and only
+            // construct a missing key if a writer or a change subscriber needs it.
+            const fingerprint = preResult.fingerprintMap?.get(i)
+                ?? this.ComputeRunViewCacheFingerprint(params[i], contextUser);
+            if (writeSlot || autoCache) {
+                const itemEntity = this.resolveEntityForRunViewParams(params[i]);
                 const maxUpdatedAt = this.extractMaxUpdatedAt(results[i].Results);
                 cachePromises.push(LocalCacheManager.Instance.SetRunViewResult(
                     fingerprint,
@@ -5914,18 +5917,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     results[i].TotalRowCount,
                     this
                 ));
-            } else if (this.shouldAutoCache(params[i], results[i], contextUser)) {
-                const maxUpdatedAt = this.extractMaxUpdatedAt(results[i].Results);
-                cachePromises.push(LocalCacheManager.Instance.SetRunViewResult(
-                    fingerprint,
-                    params[i],
-                    this.PrepareRowsForCacheStorage(results[i].Results, itemEntity),
-                    maxUpdatedAt,
-                    results[i].AggregateResults,
-                    results[i].TotalRowCount,
-                    this
-                ));
-                LogStatusEx({ message: `    📦 [Auto-Cache] RunViews "${params[i].EntityName || params[i].ViewName || 'unknown'}" — ${results[i].Results.length} rows auto-cached (small + unfiltered)`, verboseOnly: true });
+                if (autoCache) {
+                    LogStatusEx({ message: `    📦 [Auto-Cache] RunViews "${params[i].EntityName || params[i].ViewName || 'unknown'}" — ${results[i].Results.length} rows auto-cached (small + unfiltered)`, verboseOnly: true });
+                }
             }
 
             // Register OnDataChanged callback if provided
