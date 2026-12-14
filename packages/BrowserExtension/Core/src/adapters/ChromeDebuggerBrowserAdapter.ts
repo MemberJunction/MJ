@@ -167,6 +167,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 return this.cancelledResult('Navigate');
             }
             await this.debuggerTransport.SendCommand(tabId, 'Page.enable');
+            if (this.isGuardBlocked(tabId, executionGuard)) {
+                return this.cancelledResult('Navigate');
+            }
             await this.debuggerTransport.SendCommand(tabId, 'Page.navigate', { url });
             return {
                 Success: true,
@@ -321,6 +324,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             return this.cancelledResult('ClickElement');
         }
         return this.withDebuggerSession(tabId, async () => {
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('ClickElement');
+            }
             const coords = await this.resolveTargetCoordinates(tabId, request);
             if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
@@ -344,6 +350,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 y: coords.Y,
                 button: 'none',
             });
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('ClickElement');
+            }
 
             await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
                 type: 'mousePressed',
@@ -352,7 +361,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 button,
                 clickCount,
             });
+            const cancelledDuringPress = this.isGuardBlocked(tabId, request.ExecutionGuard);
 
+            // Preserve mouse-up cleanup whenever mousePressed has already been dispatched
             await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
                 type: 'mouseReleased',
                 x: coords.X,
@@ -360,6 +371,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 button,
                 clickCount,
             });
+            if (cancelledDuringPress) {
+                return this.cancelledResult('ClickElement');
+            }
 
             return {
                 Success: true,
@@ -390,6 +404,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             return this.cancelledResult('FillInput');
         }
         return this.withDebuggerSession(tabId, async () => {
+            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('FillInput');
+            }
             const coords = await this.resolveTargetCoordinates(tabId, {
                 Index: request.Index,
                 Selector: request.Selector,
@@ -417,6 +434,8 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 button: 'left',
                 clickCount: 1,
             });
+            const cancelledDuringFocusPress = this.isGuardBlocked(tabId, request.ExecutionGuard);
+            // Preserve mouse-up cleanup whenever mousePressed has already been dispatched
             await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
                 type: 'mouseReleased',
                 x: coords.X,
@@ -424,6 +443,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 button: 'left',
                 clickCount: 1,
             });
+            if (cancelledDuringFocusPress || this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('FillInput');
+            }
 
             // Clear existing value if requested (default true)
             if (request.ClearFirst !== false) {
@@ -436,6 +458,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                         }
                     })()`,
                 });
+                if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                    return this.cancelledResult('FillInput');
+                }
             }
 
             // Insert text using CDP Input.insertText
@@ -444,6 +469,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             });
 
             if (request.PressEnter) {
+                if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                    return this.cancelledResult('FillInput');
+                }
                 await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchKeyEvent', {
                     type: 'keyDown',
                     key: 'Enter',
@@ -451,6 +479,8 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                     windowsVirtualKeyCode: 13,
                     nativeVirtualKeyCode: 13,
                 });
+                const cancelledDuringKeyDown = this.isGuardBlocked(tabId, request.ExecutionGuard);
+                // Preserve key-up cleanup whenever keyDown has already been dispatched
                 await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchKeyEvent', {
                     type: 'keyUp',
                     key: 'Enter',
@@ -458,6 +488,9 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                     windowsVirtualKeyCode: 13,
                     nativeVirtualKeyCode: 13,
                 });
+                if (cancelledDuringKeyDown) {
+                    return this.cancelledResult('FillInput');
+                }
             }
 
             return {
