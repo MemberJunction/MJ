@@ -1037,26 +1037,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** Compare the canonical records directly during provider setup. The full
+     * validation digest still consumes exactly this JSON plus its separator. */
     private rlsRolloutConfigSignature(cfg: RLSEnforcementRolloutConfig): string {
-        const hash = createHash('sha256');
-        this.feedRolloutConfigSignature(hash, cfg);
-        return hash.digest('hex');
-    }
-
-    private feedRolloutConfigSignature(hash: Hash, cfg: RLSEnforcementRolloutConfig): void {
         const overrides = Object.entries(cfg.EntityOverrides ?? {}).sort(([a], [b]) => a.localeCompare(b));
-        GenericDatabaseProvider.updateSha256Record(hash, [
-            this.PlatformKey,
-            cfg.Mode,
-            cfg.AllowBootstrapEntities ?? false,
-            overrides,
-        ]);
+        return JSON.stringify([this.PlatformKey, cfg.Mode, cfg.AllowBootstrapEntities ?? false, overrides]);
     }
 
     private computeRLSValidationSignature(): string {
         const hash = createHash('sha256');
         GenericDatabaseProvider.updateSha256Record(hash, ['rls-validation']);
-        this.feedRolloutConfigSignature(hash, this.RLSEnforcementRolloutConfig);
+        hash.update(this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig)).update('\u0000');
         const filterRecords = (this.RowLevelSecurityFilters ?? []).map(f =>
             JSON.stringify([
                 f.ID ? NormalizeUUID(f.ID) : '',
