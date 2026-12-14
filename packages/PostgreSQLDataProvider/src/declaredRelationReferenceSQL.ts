@@ -10,6 +10,8 @@ import { EscapeSQLString } from '@memberjunction/global';
  * security_barrier = true)`. Without `security_invoker` the view reads its base views as its owner,
  * so a `BYPASSRLS` owner skips native row-level security beneath it; a view created or replaced
  * without the options is therefore left unread, and the gate refuses it over a protected entity.
+ * PostgreSQL stores an option as written (`on`, `1`, `yes`, `true`), so each value is read with
+ * the `boolean` cast, which accepts the same spellings PostgreSQL accepted when it stored them.
  * PostgreSQL records no dependencies for a
  * function with a string body, so a table function stays unread, and a materialized view holds rows
  * copied at refresh time without the reader's row-level security, so it stays unread too. The
@@ -31,7 +33,10 @@ export function BuildPostgreSQLDeclaredRelationReferencesSQL(relations: readonly
     return `
 SELECT d.rel_schema AS "RelSchema", d.rel_object AS "RelObject",
        CASE WHEN c.oid IS NOT NULL
-                 AND COALESCE(c.reloptions, ARRAY[]::text[]) @> ARRAY['security_invoker=true', 'security_barrier=true']::text[]
+                 AND EXISTS (SELECT 1 FROM unnest(c.reloptions) AS o(opt)
+                             WHERE lower(split_part(o.opt, '=', 1)) = 'security_invoker' AND split_part(o.opt, '=', 2)::boolean)
+                 AND EXISTS (SELECT 1 FROM unnest(c.reloptions) AS o(opt)
+                             WHERE lower(split_part(o.opt, '=', 1)) = 'security_barrier' AND split_part(o.opt, '=', 2)::boolean)
             THEN 1 ELSE 0 END AS "Readable",
        NULL::text AS "RefServer", NULL::text AS "RefDatabase",
        ref.ref_schema AS "RefSchema", ref.ref_object AS "RefObject"

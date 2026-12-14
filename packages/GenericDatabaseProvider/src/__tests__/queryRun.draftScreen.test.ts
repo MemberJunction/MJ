@@ -845,6 +845,36 @@ describe('Approved saved queries over declared non-entity relations (#7624)', ()
     it('keeps refusing a draft over a declared relation for a user who cannot approve', async () => {
         expect((await run(provider, 'SELECT HourBucket FROM [__mj].[vwAIUsageFacts]', uiUser, 'Pending')).ErrorMessage).toBe(UNAVAILABLE);
     });
+    it('refuses a declared relation to a user without Read on an entity it reads, as a direct base-view read is refused (#7624 review)', async () => {
+        // MJ: AI Prompt Runs grants Read to the Developer role only.
+        const developerOnly = new EntityInfo({
+            ID: PROMPT_RUNS_ID, Name: 'MJ: AI Prompt Runs', SchemaName: '__mj', BaseTable: 'AIPromptRun', BaseView: 'vwAIPromptRuns',
+            Permissions: [{ EntityID: PROMPT_RUNS_ID, RoleID: DEV_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            Fields: [{ ID: `${PROMPT_RUNS_ID}-f`, EntityID: PROMPT_RUNS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+        });
+        provider.SeedEntities([...provider.Entities.filter((e) => e.Name !== 'MJ: AI Prompt Runs'), developerOnly]);
+        const facts = 'SELECT UserID, SUM(OwnCost) AS Cost FROM [__mj].[vwAIUsageFacts] GROUP BY UserID';
+
+        expect((await run(provider, 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIPromptRuns]', uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+        expect((await run(provider, facts, uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+
+        // The same with the three tables under row-level security and the catalog proof present.
+        vi.spyOn(provider, 'GetProtectedRLSBaseTables').mockReturnValue(
+            new Set(['aipromptrun', '__mj.aipromptrun', 'aiagentrunstep', '__mj.aiagentrunstep', 'aiagentrun', '__mj.aiagentrun']));
+        provider.CatalogReferences.set('__mj.vwaiusagefacts', [
+            { SchemaName: '__mj', ObjectName: 'vwAIPromptRuns' },
+            { SchemaName: '__mj', ObjectName: 'vwAIAgentRunSteps' },
+            { SchemaName: '__mj', ObjectName: 'vwAIAgentRuns' },
+        ]);
+        await provider.RefreshDeclaredQueryRelationReferences();
+        expect((await run(provider, facts, uiUser, 'Approved')).ErrorMessage).toBe(UNAVAILABLE);
+        expect(provider.Executed).toEqual([]);
+
+        const developerRun = await run(provider, facts, developer, 'Approved');
+        expect(developerRun.ErrorMessage || null).toBeNull();
+        expect(developerRun.Success).toBe(true);
+    });
+
     it('refuses a declared relation reading an entity whose base table row-level security protects', () => {
         const sql = 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts]';
         const dialect = ClientClauseScreen.DialectFor(provider);

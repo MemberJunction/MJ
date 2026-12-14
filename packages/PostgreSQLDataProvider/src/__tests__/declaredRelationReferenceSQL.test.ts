@@ -18,7 +18,10 @@ describe('BuildPostgreSQLDeclaredRelationReferencesSQL', () => {
 
     it('marks a view readable only when it runs with the caller\'s rights behind a security barrier (#7624 review)', () => {
         const sql = BuildPostgreSQLDeclaredRelationReferencesSQL([{ SchemaName: '__mj', ObjectName: 'v', ReadsEntities: ['X'] }]);
-        expect(sql).toContain("COALESCE(c.reloptions, ARRAY[]::text[]) @> ARRAY['security_invoker=true', 'security_barrier=true']::text[]");
+        // PostgreSQL stores a view option as written (on, 1, yes, true), so each value is read with its own boolean cast.
+        expect(sql).toContain("lower(split_part(o.opt, '=', 1)) = 'security_invoker' AND split_part(o.opt, '=', 2)::boolean");
+        expect(sql).toContain("lower(split_part(o.opt, '=', 1)) = 'security_barrier' AND split_part(o.opt, '=', 2)::boolean");
+        expect(sql).not.toContain("'security_invoker=true'");
     });
 
     it('refuses an empty relation list', () => {
