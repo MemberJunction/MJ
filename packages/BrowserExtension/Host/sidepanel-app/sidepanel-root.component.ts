@@ -22,7 +22,13 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, UserInfo } from '@memberjunction/core';
+import {
+  CompositeKey,
+  type PublicAuthProviderCatalog,
+  type PublicAuthProviderClientConfig,
+  type PublicAuthProviderInfo,
+  UserInfo,
+} from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
   ConversationEngine,
@@ -440,7 +446,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                 [attr.data-discovered-provider]="entry.Type"
                 (click)="OnLaunchCatalogProvider(entry)"
               >
-                🔐 Sign In with {{ entry.Name || entry.Type.toUpperCase() }}
+                🔐 Sign In with {{ entry.DisplayName || entry.Name || entry.Type.toUpperCase() }}
               </button>
             }
           </div>
@@ -1968,6 +1974,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
   private activeScanSeq = 0;
+  private authDiscoverySeq = 0;
+  private lastAppliedDiscoveryKey = '';
 
   public get AgentTabLabel(): string {
     return this.BrandProfile.AgentTabLabel || 'Agent';
@@ -2153,7 +2161,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     const input = event.target as HTMLInputElement | null;
     if (input) {
-      this.ConnectedServerUrl = input.value.trim();
+      const nextUrl = input.value.trim();
+      if (nextUrl !== this.ConnectedServerUrl) {
+        this.ConnectedServerUrl = nextUrl;
+        this.authDiscoverySeq += 1;
+        this.lastAppliedDiscoveryKey = this.getEffectiveServerDiscoveryKey();
+        this.DiscoveredProviders = [];
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -2322,6 +2337,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.SelectedPlaybook = null;
     this.AuthDrawerOpen = true;
     this.activeScanSeq += 1;
+    this.authDiscoverySeq += 1;
+    this.DiscoveredProviders = [];
     this.PageSnapshot = null;
     this.PageDossier = null;
     this.MatchedEntityId = null;
@@ -2374,7 +2391,80 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private getEffectiveServerDiscoveryKey(): string {
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    return JSON.stringify({
+      effective: serverPolicy.EffectiveServerUrl || this.ConnectedServerUrl.trim(),
+      connected: this.ConnectedServerUrl.trim(),
+      locked: this.ManagedPolicy?.LockedServerUrl?.trim() || '',
+      allowed: this.ManagedPolicy?.AllowedServerUrls ?? [],
+    });
+  }
+
+  private readClientConfigString(
+    cfg: PublicAuthProviderClientConfig | undefined,
+    ...keys: string[]
+  ): string | undefined {
+    if (!cfg) {
+      return undefined;
+    }
+    for (const key of keys) {
+      const val = cfg[key];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        return val.trim();
+      }
+    }
+    return undefined;
+  }
+
+  private mapDriverClassToProviderKind(
+    driverClass: string,
+    item: PublicAuthProviderInfo
+  ): ExtensionOAuthProviderKind | null {
+    const lower = (driverClass || '').trim().toLowerCase();
+    if (!lower) {
+      return null;
+    }
+    if (lower === 'msal' || lower.includes('msal') || lower.includes('azure') || lower.includes('entra')) {
+      return 'msal';
+    }
+    if (lower === 'auth0' || lower.includes('auth0')) {
+      return 'auth0';
+    }
+    if (lower === 'okta' || lower.includes('okta')) {
+      return 'okta';
+    }
+    if (lower === 'cognito' || lower.includes('cognito')) {
+      return 'cognito';
+    }
+    if (lower === 'custom-oidc' || lower === 'oidc') {
+      return 'custom-oidc';
+    }
+    if (lower === 'local' || lower === 'magic-link' || lower === 'host-identity') {
+      return null;
+    }
+    const cfg = item.clientConfiguration;
+    if (
+      item.clientId ||
+      item.issuer ||
+      this.readClientConfigString(cfg, 'authorizeUrl', 'authorizationEndpoint', 'authority')
+    ) {
+      return 'custom-oidc';
+    }
+    return null;
+  }
+
   public async OnDiscoverAuthProviders(): Promise<void> {
+    const discoverySeq = ++this.authDiscoverySeq;
+    const discoveryKey = this.getEffectiveServerDiscoveryKey();
+    this.lastAppliedDiscoveryKey = discoveryKey;
+    const isDiscoveryStale = (): boolean =>
+      discoverySeq !== this.authDiscoverySeq || discoveryKey !== this.getEffectiveServerDiscoveryKey();
+
     const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
       this.ConnectedServerUrl,
       this.BrandProfile.DefaultServerUrl,
@@ -2406,37 +2496,43 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     for (const base of bases) {
       try {
         const resp = await fetch(`${base}/auth/providers`);
+        if (isDiscoveryStale()) {
+          return;
+        }
         if (resp.ok) {
-          interface RawAuthCatalogItem {
-            name?: string;
-            type?: string;
-            clientId?: string;
-            domain?: string;
-            issuer?: string;
-            scopes?: string[];
-            redirectUri?: string;
-            tokenEndpoint?: string;
-            authorizeUrl?: string;
-            clientConfiguration?: { authority?: string };
+          const body = (await resp.json()) as Partial<PublicAuthProviderCatalog>;
+          if (isDiscoveryStale()) {
+            return;
           }
-          const body = (await resp.json()) as { providers?: RawAuthCatalogItem[] };
-          const rawList = Array.isArray(body.providers) ? body.providers : [];
-          const list: DiscoveredAuthProviderCatalogEntry[] = rawList
-            .filter((item): item is RawAuthCatalogItem & { name: string; type: string } =>
-              Boolean(item?.name && item?.type)
-            )
-            .map((item) => ({
+          const rawList = Array.isArray(body?.providers) ? body.providers : [];
+          const list: DiscoveredAuthProviderCatalogEntry[] = [];
+          for (const item of rawList) {
+            if (!item?.name || !item?.driverClass) {
+              continue;
+            }
+            const kind = this.mapDriverClassToProviderKind(item.driverClass, item);
+            if (!kind) {
+              continue;
+            }
+            const cfg = item.clientConfiguration;
+            list.push({
               Name: item.name,
-              Type: item.type,
-              ClientId: item.clientId,
-              Domain: item.domain,
-              Issuer: item.issuer,
-              Scopes: item.scopes,
-              RedirectUri: item.redirectUri,
-              TokenEndpoint: item.tokenEndpoint,
-              AuthorizationEndpoint: item.authorizeUrl,
-              Authority: item.clientConfiguration?.authority,
-            }));
+              DisplayName: item.displayName || item.name,
+              Type: kind,
+              ClientId: item.clientId || this.readClientConfigString(cfg, 'clientId', 'clientID'),
+              Domain: item.domain || this.readClientConfigString(cfg, 'domain'),
+              Issuer: item.issuer || this.readClientConfigString(cfg, 'issuer'),
+              Scopes: Array.isArray(item.scopes) ? item.scopes : undefined,
+              RedirectUri: this.readClientConfigString(cfg, 'redirectUri', 'redirectURI'),
+              TokenEndpoint: this.readClientConfigString(cfg, 'tokenEndpoint'),
+              AuthorizationEndpoint: this.readClientConfigString(
+                cfg,
+                'authorizationEndpoint',
+                'authorizeUrl'
+              ),
+              Authority: this.readClientConfigString(cfg, 'authority'),
+            });
+          }
           if (list.length > 0) {
             this.DiscoveredProviders = list;
             this.showToast(`Discovered ${list.length} auth provider(s) from ${base}/auth/providers.`);
@@ -2448,20 +2544,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         // Try next candidate server base
       }
     }
+    if (isDiscoveryStale()) {
+      return;
+    }
+    this.DiscoveredProviders = [];
     this.showToast(
       this.EffectiveOAuthProviders.length > 0
         ? `Could not reach /auth/providers — use configured brand providers or ${this.PortalDisplayName}.`
         : `Could not reach /auth/providers — check Server URL or sign in via ${this.PortalDisplayName}.`
     );
+    this.cdr.markForCheck();
   }
 
   public OnLaunchOAuthProvider(provider: ExtensionOAuthProviderConfig): void {
     const entry: DiscoveredAuthProviderCatalogEntry = {
       Name: provider.DisplayName || provider.Type,
+      DisplayName: provider.DisplayName,
       Type: provider.Type,
       ClientId: provider.ClientId,
       Authority: provider.Authority,
       Domain: provider.Domain,
+      Issuer: provider.Issuer,
       Scopes: provider.Scopes,
       RedirectUri: provider.RedirectUri,
       TokenEndpoint: provider.TokenEndpoint,
@@ -2509,7 +2612,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     catalogEntry: DiscoveredAuthProviderCatalogEntry | null
   ): Promise<void> {
     const brandProvider =
-      this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ?? null;
+      (catalogEntry?.ClientId
+        ? this.EffectiveOAuthProviders.find(
+            (p) => p.Type === providerType && p.ClientId === catalogEntry.ClientId
+          )
+        : undefined) ??
+      this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ??
+      null;
     const clientId = (catalogEntry?.ClientId || brandProvider?.ClientId || '').trim();
     if (!clientId) {
       this.showToast(
@@ -2552,7 +2661,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
 
     if (providerType === 'auth0') {
-      const rawDomain = (catalogEntry?.Domain || catalogEntry?.Issuer || brandProvider?.Domain || '').trim();
+      const rawDomain = (
+        catalogEntry?.Domain ||
+        catalogEntry?.Issuer ||
+        brandProvider?.Domain ||
+        brandProvider?.Issuer ||
+        ''
+      ).trim();
       const cleanDomain = rawDomain.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
       if (!cleanDomain) {
         this.showToast('Auth0 domain not configured in BrandProfile.OAuthProviders or /auth/providers.');
@@ -2564,10 +2679,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         brandProvider?.AuthorizationEndpoint ||
         `https://${cleanDomain}/authorize`;
     } else if (providerType === 'msal') {
+      const stripV2 = (iss?: string): string => (iss ? iss.replace(/\/v2\.0\/?$/, '') : '');
       const rawAuthority = (
         catalogEntry?.Authority ||
-        (catalogEntry?.Issuer ? catalogEntry.Issuer.replace(/\/v2\.0\/?$/, '') : '') ||
+        stripV2(catalogEntry?.Issuer) ||
         brandProvider?.Authority ||
+        stripV2(brandProvider?.Issuer) ||
         'https://login.microsoftonline.com/common'
       ).replace(/\/+$/, '');
       tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `${rawAuthority}/oauth2/v2.0/token`;
@@ -2582,6 +2699,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         catalogEntry?.Authority ||
         catalogEntry?.Issuer ||
         brandProvider?.Authority ||
+        brandProvider?.Issuer ||
         brandProvider?.Domain ||
         ''
       ).replace(/\/+$/, '');
@@ -3201,6 +3319,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (resolution.EffectiveServerUrl) {
       this.ConnectedServerUrl = resolution.EffectiveServerUrl;
     }
+
+    const nextDiscoveryKey = this.getEffectiveServerDiscoveryKey();
+    if (this.lastAppliedDiscoveryKey && this.lastAppliedDiscoveryKey !== nextDiscoveryKey) {
+      this.authDiscoverySeq += 1;
+      this.DiscoveredProviders = [];
+    }
+    this.lastAppliedDiscoveryKey = nextDiscoveryKey;
 
     this.browserChannel.SetManagedPolicy(this.ManagedPolicy);
     this.browserChannel.ApplyExposure({

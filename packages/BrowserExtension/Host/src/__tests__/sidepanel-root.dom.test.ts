@@ -513,4 +513,171 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             panel.ngOnDestroy();
         }
     });
+
+    it('ignores stale out-of-order OAuth discovery responses and clears catalog on server change or failed rediscovery (ADV-7)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        let resolveServerA!: (val: { ok: boolean; json: () => Promise<unknown> }) => void;
+        let resolveServerB!: (val: { ok: boolean; json: () => Promise<unknown> }) => void;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((url: string) => {
+                if (url.startsWith('https://server-a.example.com')) {
+                    return new Promise((resolve) => {
+                        resolveServerA = resolve;
+                    });
+                }
+                if (url.startsWith('https://server-b.example.com')) {
+                    return new Promise((resolve) => {
+                        resolveServerB = resolve;
+                    });
+                }
+                return Promise.resolve({ ok: false, json: async () => ({}) });
+            })
+        );
+
+        try {
+            panel.ConnectedServerUrl = 'https://server-a.example.com/graphql';
+            const reqA = panel.OnDiscoverAuthProviders();
+
+            // Switch server to B via input and trigger discovery B
+            const input = document.createElement('input');
+            input.value = 'https://server-b.example.com/graphql';
+            let inputEvent!: Event;
+            input.addEventListener('input', (ev) => {
+                inputEvent = ev;
+            });
+            input.dispatchEvent(new Event('input'));
+            panel.OnServerUrlInput(inputEvent);
+            const reqB = panel.OnDiscoverAuthProviders();
+
+            // Server B resolves first, then stale Server A resolves later
+            resolveServerB({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        {
+                            name: 'Server B Okta',
+                            driverClass: 'okta',
+                            displayName: 'Okta B',
+                            sequence: 1,
+                            isDefault: true,
+                            clientId: 'okta-b',
+                            issuer: 'https://b.okta.com',
+                        },
+                    ],
+                }),
+            });
+            await reqB;
+            expect(panel.DiscoveredProviders).toHaveLength(1);
+            expect(panel.DiscoveredProviders[0].Name).toBe('Server B Okta');
+
+            resolveServerA({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        {
+                            name: 'Server A MSAL',
+                            driverClass: 'msal',
+                            displayName: 'MSAL A',
+                            sequence: 1,
+                            isDefault: true,
+                            clientId: 'msal-a',
+                        },
+                    ],
+                }),
+            });
+            await reqA;
+
+            // Catalog must still hold Server B's providers, never overwritten by stale Server A
+            expect(panel.ConnectedServerUrl).toBe('https://server-b.example.com/graphql');
+            expect(panel.DiscoveredProviders).toHaveLength(1);
+            expect(panel.DiscoveredProviders[0].Name).toBe('Server B Okta');
+
+            // Failed rediscovery after MDM lock to Server C clears stale Server B entries
+            panel.ManagedPolicy = { LockedServerUrl: 'https://server-c.example.com/graphql' };
+            Reflect.apply(Reflect.get(panel, 'applyMdmPolicyPrecedence') as () => void, panel, []);
+            expect(panel.DiscoveredProviders).toEqual([]);
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.DiscoveredProviders).toEqual([]);
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('preserves Issuer on configured BrandProfile.OAuthProviders through schema validation and OAuth launch (ADV-8)', async () => {
+        const { ValidateBrandProfileSchema } = await import('@memberjunction/browser-extension-core');
+        const validated = ValidateBrandProfileSchema({
+            ...WHITE_LABEL_PROFILE,
+            UseChromeIdentityRedirect: false,
+            OAuthProviders: [
+                {
+                    Type: 'auth0',
+                    DisplayName: 'Issuer Auth0',
+                    ClientId: 'auth0-cid-1',
+                    Issuer: 'https://issuer-tenant.us.auth0.com/',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+                {
+                    Type: 'msal',
+                    DisplayName: 'Issuer MSAL',
+                    ClientId: 'msal-cid-1',
+                    Issuer: 'https://login.microsoftonline.com/tenant-xyz/v2.0',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+                {
+                    Type: 'custom-oidc',
+                    DisplayName: 'Issuer OIDC',
+                    ClientId: 'oidc-cid-1',
+                    Issuer: 'https://sso.acme.example.com',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+            ],
+        });
+
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = validated;
+
+        const openedUrls: string[] = [];
+        vi.stubGlobal('chrome', {
+            windows: {
+                create: vi.fn(async (opts: { url: string }) => {
+                    openedUrls.push(opts.url);
+                    return { id: 10 };
+                }),
+            },
+        });
+
+        try {
+            panel.OnLaunchOAuthProvider(validated.OAuthProviders![0]);
+            await vi.waitFor(() => expect(openedUrls.length).toBe(1));
+            expect(openedUrls[0]).toContain('https://issuer-tenant.us.auth0.com/authorize');
+
+            panel.OnLaunchOAuthProvider(validated.OAuthProviders![1]);
+            await vi.waitFor(() => expect(openedUrls.length).toBe(2));
+            expect(openedUrls[1]).toContain('https://login.microsoftonline.com/tenant-xyz/oauth2/v2.0/authorize');
+
+            panel.OnLaunchOAuthProvider(validated.OAuthProviders![2]);
+            await vi.waitFor(() => expect(openedUrls.length).toBe(3));
+            expect(openedUrls[2]).toContain('https://sso.acme.example.com/oauth2/v1/authorize');
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
 });

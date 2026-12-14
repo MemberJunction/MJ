@@ -644,13 +644,41 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
         }
     }, 60000);
 
-    it('E2E 3 (Side Panel OAuth2 PKCE Discovery & Popup): discovers /auth/providers from MJAPI and launches S256 PKCE OAuth popup windows without hardcoded dev tenants', async () => {
+    it('E2E 3 (Side Panel OAuth2 PKCE Discovery, Native Identity & Non-Identity Fallback): discovers real MJAPI PublicAuthProviderCatalog /auth/providers, executes chrome.identity flow, and verifies popup fallback', async () => {
         expect(context).not.toBeNull();
         const sidePanelPage = await context!.newPage();
 
-        const authStubServer = http.createServer((_req, rsp) => {
+        const authStubServer = http.createServer((req, rsp) => {
+            const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+            if (reqUrl.pathname === '/authorize') {
+                const redirectUri = reqUrl.searchParams.get('redirect_uri') || '';
+                const state = reqUrl.searchParams.get('state') || '';
+                if (redirectUri.includes('chromiumapp.org')) {
+                    rsp.writeHead(302, {
+                        Location: `${redirectUri}?code=identity-pkce-code&state=${encodeURIComponent(state)}`,
+                    });
+                    rsp.end();
+                    return;
+                }
+                rsp.writeHead(200, { 'Content-Type': 'text/html' });
+                rsp.end('<!doctype html><html><head><title>OAuth Authorize</title></head><body>OAuth PKCE Authorize Stub</body></html>');
+                return;
+            }
+            if (reqUrl.pathname === '/oauth/token') {
+                const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+                const payload = Buffer.from(
+                    JSON.stringify({
+                        name: 'Identity Flow User',
+                        email: 'identity.user@example.com',
+                        exp: Math.floor(Date.now() / 1000) + 3600,
+                    })
+                ).toString('base64url');
+                rsp.writeHead(200, { 'Content-Type': 'application/json' });
+                rsp.end(JSON.stringify({ id_token: `${header}.${payload}.sig` }));
+                return;
+            }
             rsp.writeHead(200, { 'Content-Type': 'text/html' });
-            rsp.end('<!doctype html><html><head><title>OAuth Authorize</title></head><body>OAuth PKCE Authorize Stub</body></html>');
+            rsp.end('<!doctype html><html><head><title>OAuth Stub</title></head><body>OK</body></html>');
         });
         await new Promise<void>((resolve) => authStubServer.listen(0, '127.0.0.1', resolve));
         const authAddr = authStubServer.address();
@@ -659,33 +687,51 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
         }
         const localAuthBase = `http://127.0.0.1:${authAddr.port}`;
 
+        const catalogBody = {
+            providers: [
+                {
+                    name: 'Corporate Entra ID',
+                    driverClass: 'msal',
+                    displayName: 'Microsoft Entra ID',
+                    sequence: 1,
+                    isDefault: true,
+                    clientId: 'test-msal-client-id',
+                    clientConfiguration: {
+                        authority: 'https://login.microsoftonline.com/common',
+                    },
+                    scopes: ['openid', 'profile', 'email'],
+                },
+                {
+                    name: 'Enterprise Auth0',
+                    driverClass: 'auth0',
+                    displayName: 'Enterprise OIDC',
+                    sequence: 2,
+                    isDefault: false,
+                    clientId: 'test-auth0-client-id',
+                    domain: 'auth.example.com',
+                    clientConfiguration: {
+                        authorizeUrl: `${localAuthBase}/authorize`,
+                        tokenEndpoint: `${localAuthBase}/oauth/token`,
+                    },
+                    scopes: ['openid', 'profile', 'email'],
+                },
+            ],
+        };
+
+        let fallbackOutDir = '';
+        let fallbackContext: BrowserContext | null = null;
         try {
+            // Part A: Loaded metadata-derived extension (UseChromeIdentityRedirect: true) has 'identity' permission and native redirect URI
+            const manifest = JSON.parse(
+                fs.readFileSync(path.join(unpackedCopilotDir, 'manifest.json'), 'utf8')
+            ) as { permissions: string[] };
+            expect(manifest.permissions).toContain('identity');
+
             await sidePanelPage.route('**/auth/providers', async (route) => {
                 await route.fulfill({
                     status: 200,
                     contentType: 'application/json',
-                    body: JSON.stringify({
-                        providers: [
-                            {
-                                name: 'Microsoft Entra ID',
-                                type: 'msal',
-                                clientId: 'test-msal-client-id',
-                                clientConfiguration: {
-                                    authority: 'https://login.microsoftonline.com/common',
-                                },
-                                scopes: ['openid', 'profile', 'email'],
-                            },
-                            {
-                                name: 'Enterprise OIDC',
-                                type: 'auth0',
-                                clientId: 'test-auth0-client-id',
-                                domain: 'auth.example.com',
-                                authorizeUrl: `${localAuthBase}/authorize`,
-                                tokenEndpoint: `${localAuthBase}/oauth/token`,
-                                scopes: ['openid', 'profile', 'email'],
-                            },
-                        ],
-                    }),
+                    body: JSON.stringify(catalogBody),
                 });
             });
 
@@ -695,44 +741,120 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
                 timeout: 15000,
             });
 
+            const nativeIdentityInfo = await sidePanelPage.evaluate(() => {
+                type ChromeIdentityShape = {
+                    identity?: {
+                        getRedirectURL?: (p?: string) => string;
+                        launchWebAuthFlow?: (opts: { url: string; interactive?: boolean }) => Promise<string | undefined>;
+                    };
+                };
+                const c = (window as Window & { chrome?: ChromeIdentityShape }).chrome;
+                return {
+                    hasGetRedirectUrl: typeof c?.identity?.getRedirectURL === 'function',
+                    hasLaunchWebAuthFlow: typeof c?.identity?.launchWebAuthFlow === 'function',
+                    redirectUrl: c?.identity?.getRedirectURL?.('oauth-callback') ?? '',
+                };
+            });
+            expect(nativeIdentityInfo.hasGetRedirectUrl).toBe(true);
+            expect(nativeIdentityInfo.hasLaunchWebAuthFlow).toBe(true);
+            expect(nativeIdentityInfo.redirectUrl).toBe(`https://${extensionId}.chromiumapp.org/oauth-callback`);
+
             // Auth drawer starts open when signed out; expand options & discover /auth/providers
             await sidePanelPage.click('#mj-auth-advanced-details > summary');
             await sidePanelPage.click('#mj-btn-discover-catalog');
             await sidePanelPage.waitForSelector('[data-discovered-provider="msal"]', { timeout: 10000 });
             await sidePanelPage.waitForSelector('[data-discovered-provider="auth0"]', { timeout: 10000 });
+            const auth0BtnText = await sidePanelPage.textContent('[data-discovered-provider="auth0"]');
+            expect(auth0BtnText).toContain('Enterprise OIDC');
 
-            // 1. Click discovered MSAL provider and verify PKCE popup opens
-            const msalPopupPromise = context!.waitForEvent('page', { timeout: 15000 });
-            await sidePanelPage.click('[data-discovered-provider="msal"]');
-            const msalPopup = await msalPopupPromise;
-            await msalPopup.waitForLoadState('domcontentloaded', { timeout: 15000 });
-
-            const msalOAuthUrl = await sidePanelPage.getAttribute(
-                '#mj-extension-sidepanel-root',
-                'data-last-oauth-url'
-            );
-            expect(msalOAuthUrl).toContain('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
-            expect(msalOAuthUrl).toContain('client_id=test-msal-client-id');
-            expect(msalOAuthUrl).toContain('code_challenge_method=S256');
-            expect(msalPopup.url()).toContain('login.microsoftonline.com');
-            await msalPopup.close();
-
-            // 2. Click discovered Auth0/OIDC provider and verify PKCE popup opens
-            const auth0PopupPromise = context!.waitForEvent('page', { timeout: 15000 });
+            // Launch Auth0 via native chrome.identity.launchWebAuthFlow against local stub -> completes PKCE sign-in
             await sidePanelPage.click('[data-discovered-provider="auth0"]');
-            const auth0Popup = await auth0PopupPromise;
-            await auth0Popup.waitForLoadState('domcontentloaded', { timeout: 15000 });
-
+            await sidePanelPage.waitForSelector('#mj-signed-in-user-label', { timeout: 15000 });
             const auth0OAuthUrl = await sidePanelPage.getAttribute(
                 '#mj-extension-sidepanel-root',
                 'data-last-oauth-url'
             );
             expect(auth0OAuthUrl).toContain(`${localAuthBase}/authorize`);
             expect(auth0OAuthUrl).toContain('client_id=test-auth0-client-id');
+            expect(auth0OAuthUrl).toContain(
+                `redirect_uri=${encodeURIComponent(`https://${extensionId}.chromiumapp.org/oauth-callback`)}`
+            );
             expect(auth0OAuthUrl).toContain('code_challenge_method=S256');
-            expect(auth0Popup.url()).toContain(`${localAuthBase}/authorize`);
-            await auth0Popup.close();
+
+            // Part B: Configured non-identity fallback (UseChromeIdentityRedirect: false) omits 'identity' and uses popup window
+            fallbackOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-non-identity-e2e-'));
+            const builder = new ExtensionBrandBuilder();
+            const copilotProfile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const nonIdentityBuilt = builder.BuildBrandedExtension({
+                BrandSource: {
+                    ...copilotProfile,
+                    BrandSlug: 'mj-copilot-popup',
+                    UseChromeIdentityRedirect: false,
+                    OAuthProviders: [
+                        {
+                            Type: 'msal',
+                            DisplayName: 'Microsoft Entra ID',
+                            ClientId: 'test-msal-client-id',
+                            Authority: 'https://login.microsoftonline.com/common',
+                            RedirectUri: `${localAuthBase}/oauth-callback`,
+                            Scopes: ['openid', 'profile', 'email'],
+                        },
+                    ],
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: fallbackOutDir,
+                CreateZipArchive: false,
+            });
+            expect(nonIdentityBuilt.Manifest.permissions).not.toContain('identity');
+
+            fallbackContext = await chromium.launchPersistentContext('', {
+                channel: 'chromium',
+                headless: true,
+                viewport: { width: 1280, height: 800 },
+                args: [
+                    '--headless=new',
+                    `--disable-extensions-except=${nonIdentityBuilt.UnpackedDir}`,
+                    `--load-extension=${nonIdentityBuilt.UnpackedDir}`,
+                ],
+            });
+            let fbSw = fallbackContext.serviceWorkers()[0];
+            if (!fbSw) {
+                fbSw = await fallbackContext.waitForEvent('serviceworker', { timeout: 15000 });
+            }
+            const fbExtId = new URL(fbSw.url()).host;
+            const fbPage = await fallbackContext.newPage();
+            await fbPage.route('**/auth/providers', async (route) => {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify(catalogBody),
+                });
+            });
+            await fbPage.goto(`chrome-extension://${fbExtId}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+            await fbPage.waitForSelector('#mj-extension-sidepanel-root[data-ready="true"]', { timeout: 15000 });
+            await fbPage.click('#mj-auth-advanced-details > summary');
+            await fbPage.click('#mj-btn-discover-catalog');
+            await fbPage.waitForSelector('[data-discovered-provider="auth0"]', { timeout: 10000 });
+
+            const popupPromise = fallbackContext.waitForEvent('page', { timeout: 15000 });
+            await fbPage.click('[data-discovered-provider="auth0"]');
+            const popup = await popupPromise;
+            await popup.waitForLoadState('domcontentloaded', { timeout: 15000 });
+            const fbOAuthUrl = await fbPage.getAttribute('#mj-extension-sidepanel-root', 'data-last-oauth-url');
+            expect(fbOAuthUrl).toContain(`${localAuthBase}/authorize`);
+            expect(fbOAuthUrl).toContain(`redirect_uri=${encodeURIComponent(`${localAuthBase}/oauth-callback`)}`);
+            await popup.close();
+            await fbPage.close();
         } finally {
+            if (fallbackContext) {
+                await fallbackContext.close();
+            }
+            if (fallbackOutDir && fs.existsSync(fallbackOutDir)) {
+                fs.rmSync(fallbackOutDir, { recursive: true, force: true });
+            }
             authStubServer.close();
             await sidePanelPage.close();
         }
