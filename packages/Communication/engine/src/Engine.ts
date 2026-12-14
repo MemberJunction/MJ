@@ -22,6 +22,11 @@ import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
 import { CommunicationDispatchConfig, CommunicationSendService } from "./CommunicationSendService";
 import {
+    SendToAudience as SendToAudienceImpl,
+    type SendAudienceParams,
+    type SendToAudienceResult,
+} from "./SendToAudience";
+import {
     BulkImportConsent,
     InitiateDoubleOptIn,
     RecordPublicConsent,
@@ -241,6 +246,24 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
         }
         return this._sendService.ResolveSenderTemplateContext(senderID, contextUser ?? this.ContextUser);
+    }
+
+    /**
+     * Resolves an audience source (minus any `ExcludeSources` holdouts), injects optional
+     * `PerRecipientCorrelation`, and either returns a `PreviewOnly` dry-run estimate or dispatches
+     * messages via `Send()` (when `Envelope` is supplied) or `SendMessages()`.
+     */
+    public async SendToAudience(
+        params: Omit<SendAudienceParams, 'ContextUser'> & { ContextUser?: UserInfo },
+    ): Promise<SendToAudienceResult> {
+        const user = params.ContextUser ?? this.ContextUser;
+        if (!user) {
+            throw new Error('ContextUser is required for SendToAudience');
+        }
+        return SendToAudienceImpl({
+            ...params,
+            ContextUser: user,
+        });
     }
 
     /**

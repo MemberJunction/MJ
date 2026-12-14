@@ -11,4 +11,5 @@ export * from './InboundCommsIngressGuard';
 export * from './InboundCommsProcessor';
 export * from './compliance';
 export * from './ConsentService';
+export * from './SuppressionListService';
 export * from './LocalJsonCommunicationProvider';

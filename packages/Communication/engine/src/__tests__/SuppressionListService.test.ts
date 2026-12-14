@@ -1,0 +1,255 @@
+/**
+ * Unit tests for SuppressionListService.SyncList non-destructive delta sync (REQ-2.2.3).
+ */
+import { beforeEach, describe, expect, it } from 'vitest';
+import { UUIDsEqual } from '@memberjunction/global';
+import { FakeCommsDb } from './helpers/FakeCommsDb';
+import {
+  ENTITY,
+  IDS,
+  InstallCommsEngine,
+  SeedEndpoint,
+  SeedSender,
+  type InstalledEngine,
+} from './helpers/CommsDispatchHarness';
+import { SuppressionListService } from '../SuppressionListService';
+
+const SUPP_LIST_A_ID = 'aaaa1111-1111-4111-8111-111111111111';
+const SUPP_LIST_B_ID = 'bbbb2222-2222-4222-8222-222222222222';
+const SOURCE_LIST_A_ID = 'cccc3333-3333-4333-8333-333333333333';
+const SOURCE_LIST_B_ID = 'dddd4444-4444-4444-8444-444444444444';
+
+describe('SuppressionListService.SyncList', () => {
+  let db: FakeCommsDb;
+  let users: InstalledEngine;
+
+  beforeEach(() => {
+    db = new FakeCommsDb();
+    users = InstallCommsEngine(db);
+    SeedSender(db);
+
+    db.Seed('MJ: Lists', {
+      ID: SOURCE_LIST_A_ID,
+      Name: 'Do Not Solicit List A',
+      EntityID: IDS.ContactsEntity,
+    });
+    db.Seed('MJ: Lists', {
+      ID: SOURCE_LIST_B_ID,
+      Name: 'Competitor Exclusion List B',
+      EntityID: IDS.ContactsEntity,
+    });
+    db.Seed('MJ: Communication Suppression Lists', {
+      ID: SUPP_LIST_A_ID,
+      Name: 'Managed DNS List A',
+      ListID: SOURCE_LIST_A_ID,
+      Reason: 'Admin Block',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      AutoSync: true,
+      LastSyncedAt: null,
+      Status: 'Active',
+    });
+    db.Seed('MJ: Communication Suppression Lists', {
+      ID: SUPP_LIST_B_ID,
+      Name: 'Managed Competitor List B',
+      ListID: SOURCE_LIST_B_ID,
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      AutoSync: true,
+      LastSyncedAt: null,
+      Status: 'Active',
+    });
+  });
+
+  it('syncs active MJ: Lists members into MJ: Communication Suppressions tagged with CommunicationSuppressionListID', async () => {
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-1', Status: 'Active' });
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-2', Status: 'Complete' });
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-disabled', Status: 'Disabled' });
+
+    const syncTime = new Date('2026-12-10T12:00:00Z');
+    const result = await SuppressionListService.Instance.SyncList(SUPP_LIST_A_ID, users.CallerUser, {
+      Now: syncTime,
+    });
+
+    expect(result.Success).toBe(true);
+    expect(result.AddedCount).toBe(2);
+    expect(result.RevokedCount).toBe(0);
+    expect(result.UnchangedCount).toBe(0);
+    expect(result.TotalMemberCount).toBe(2);
+
+    const suppressions = db.Rows(ENTITY.Suppressions);
+    expect(suppressions).toHaveLength(2);
+    for (const row of suppressions) {
+      expect(UUIDsEqual(String(row.CommunicationSuppressionListID), SUPP_LIST_A_ID)).toBe(true);
+      expect(UUIDsEqual(String(row.EntityID), IDS.ContactsEntity)).toBe(true);
+      expect(UUIDsEqual(String(row.CommunicationSenderID), IDS.Sender)).toBe(true);
+      expect(UUIDsEqual(String(row.BaseMessageTypeID), IDS.ChannelEmail)).toBe(true);
+      expect(row.Reason).toBe('Admin Block');
+      expect(row.Status).toBe('Active');
+    }
+    expect(suppressions.map((r) => r.RecordID).sort()).toEqual(['contact-1', 'contact-2']);
+
+    const listRows = db.Rows('MJ: Communication Suppression Lists');
+    const listA = listRows.find((r) => UUIDsEqual(String(r.ID), SUPP_LIST_A_ID));
+    expect((listA?.LastSyncedAt as Date).toISOString()).toBe(syncTime.toISOString());
+
+    const audits = db.Rows('MJ: Communication Consent Audit Logs');
+    expect(audits).toHaveLength(2);
+    expect(audits.every((a) => a.Action === 'Created')).toBe(true);
+  });
+
+  it('revokes ONLY rows owned by that list ID and NEVER modifies manual Admin Block, User Unsubscribe, Hard Bounce, or other-list rows', async () => {
+    const endpoint = SeedEndpoint(db, 'protected@example.test');
+
+    // Seed pre-existing non-list suppressions for the SAME contacts
+    const manualAdminBlock = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'contact-removed',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-01T00:00:00Z'),
+      CommunicationSuppressionListID: null,
+    });
+    const userUnsubscribe = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: endpoint.ID,
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'contact-removed',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      Reason: 'User Unsubscribe',
+      Source: 'Preference Center',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-02T00:00:00Z'),
+      CommunicationSuppressionListID: null,
+    });
+    const hardBounce = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: endpoint.ID,
+      EntityID: null,
+      RecordID: null,
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      Reason: 'Hard Bounce',
+      Source: 'Provider Webhook',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-03T00:00:00Z'),
+      CommunicationSuppressionListID: null,
+    });
+    const otherListOwned = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'contact-removed',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-04T00:00:00Z'),
+      CommunicationSuppressionListID: SUPP_LIST_B_ID,
+    });
+
+    // Seed rows owned by List A: contact-kept (still in list) and contact-removed (dropped from list)
+    const ownedKept = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'contact-kept',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-05T00:00:00Z'),
+      CommunicationSuppressionListID: SUPP_LIST_A_ID,
+    });
+    const ownedRemoved = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'contact-removed',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: IDS.ChannelEmail,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-05T00:00:00Z'),
+      CommunicationSuppressionListID: SUPP_LIST_A_ID,
+    });
+
+    // Source list A now contains contact-kept and contact-new (contact-removed was removed)
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-kept', Status: 'Active' });
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-new', Status: 'Active' });
+
+    const syncTime = new Date('2026-12-12T10:00:00Z');
+    const result = await SuppressionListService.SyncList(SUPP_LIST_A_ID, users.CallerUser, {
+      Now: syncTime,
+    });
+
+    expect(result.Success).toBe(true);
+    expect(result.AddedCount).toBe(1);
+    expect(result.RevokedCount).toBe(1);
+    expect(result.UnchangedCount).toBe(1);
+
+    const rowsById = new Map(db.Rows(ENTITY.Suppressions).map((r) => [String(r.ID).toLowerCase(), r]));
+
+    // ONLY ownedRemoved is revoked
+    const revokedRow = rowsById.get(String(ownedRemoved.ID).toLowerCase());
+    expect(revokedRow?.Status).toBe('Revoked');
+    expect((revokedRow?.RevokedAt as Date).toISOString()).toBe(syncTime.toISOString());
+
+    // ownedKept stays Active
+    expect(rowsById.get(String(ownedKept.ID).toLowerCase())?.Status).toBe('Active');
+
+    // Protected non-owned rows remain completely untouched & Active!
+    expect(rowsById.get(String(manualAdminBlock.ID).toLowerCase())?.Status).toBe('Active');
+    expect(rowsById.get(String(manualAdminBlock.ID).toLowerCase())?.RevokedAt ?? null).toBeNull();
+    expect(rowsById.get(String(userUnsubscribe.ID).toLowerCase())?.Status).toBe('Active');
+    expect(rowsById.get(String(userUnsubscribe.ID).toLowerCase())?.RevokedAt ?? null).toBeNull();
+    expect(rowsById.get(String(hardBounce.ID).toLowerCase())?.Status).toBe('Active');
+    expect(rowsById.get(String(hardBounce.ID).toLowerCase())?.RevokedAt ?? null).toBeNull();
+    expect(rowsById.get(String(otherListOwned.ID).toLowerCase())?.Status).toBe('Active');
+    expect(rowsById.get(String(otherListOwned.ID).toLowerCase())?.RevokedAt ?? null).toBeNull();
+
+    // Newly added row is tagged with SUPP_LIST_A_ID
+    const addedRow = db.Rows(ENTITY.Suppressions).find((r) => r.RecordID === 'contact-new');
+    expect(addedRow?.Status).toBe('Active');
+    expect(UUIDsEqual(String(addedRow?.CommunicationSuppressionListID), SUPP_LIST_A_ID)).toBe(true);
+
+    // Audit log recorded 1 Created + 1 Revoked
+    const audits = db.Rows('MJ: Communication Consent Audit Logs');
+    expect(audits.map((a) => a.Action).sort()).toEqual(['Created', 'Revoked']);
+  });
+
+  it('skips Paused or Disabled suppression lists unless Force is true', async () => {
+    const pausedId = 'eeee5555-5555-4555-8555-555555555555';
+    db.Seed('MJ: Communication Suppression Lists', {
+      ID: pausedId,
+      Name: 'Paused Suppression List',
+      ListID: SOURCE_LIST_A_ID,
+      Reason: 'Admin Block',
+      AutoSync: false,
+      Status: 'Paused',
+    });
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-p1', Status: 'Active' });
+
+    const skipped = await SuppressionListService.Instance.SyncList(pausedId, users.CallerUser);
+    expect(skipped.Success).toBe(true);
+    expect(skipped.Skipped).toBe(true);
+    expect(db.Rows(ENTITY.Suppressions)).toHaveLength(0);
+
+    const forced = await SuppressionListService.Instance.SyncList(pausedId, users.CallerUser, { Force: true });
+    expect(forced.Success).toBe(true);
+    expect(forced.AddedCount).toBe(1);
+    expect(db.Rows(ENTITY.Suppressions)).toHaveLength(1);
+  });
+});

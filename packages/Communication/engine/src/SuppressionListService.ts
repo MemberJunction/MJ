@@ -1,0 +1,481 @@
+import {
+  type IMetadataProvider,
+  LogError,
+  Metadata,
+  RunView,
+  type UserInfo,
+} from '@memberjunction/core';
+import type {
+  MJCommunicationConsentAuditLogEntity,
+  MJCommunicationSuppressionEntity,
+  MJCommunicationSuppressionListEntity,
+  MJListDetailEntity,
+  MJListEntity,
+} from '@memberjunction/core-entities';
+import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+
+const INACTIVE_LIST_DETAIL_STATUSES: ReadonlySet<string> = new Set([
+  'Disabled',
+  'Rejected',
+  'Error',
+]);
+
+/** Options for {@link SuppressionListService.SyncList}. */
+export interface SyncSuppressionListOptions {
+  /** Optional multi-provider metadata scope. */
+  Provider?: IMetadataProvider;
+  /** Optional suppression policy ID required by DB constraints when syncing a `Reason = 'Policy'` list. */
+  SuppressionPolicyID?: string | null;
+  /** Sync even if the suppression list `Status` is `'Paused'`. Disabled lists are still refused unless forced. */
+  Force?: boolean;
+  /** Clock override for deterministic testing. */
+  Now?: Date;
+}
+
+/** Result returned by {@link SuppressionListService.SyncList}. */
+export interface SyncSuppressionListResult {
+  Success: boolean;
+  SuppressionListID: string;
+  ListID?: string;
+  Skipped?: boolean;
+  SkipReason?: string;
+  AddedCount: number;
+  RevokedCount: number;
+  UnchangedCount: number;
+  TotalMemberCount: number;
+  SyncedAt?: Date;
+  Errors: string[];
+}
+
+/**
+ * Synchronizes `MJ: Lists` members into `MJ: Communication Suppressions` rows strictly scoped
+ * by `CommunicationSuppressionListID`.
+ *
+ * Non-destructive ownership invariant:
+ * - Every suppression row created by a sync carries `CommunicationSuppressionListID = list.ID`.
+ * - When a member leaves the source `MJ: Lists`, ONLY active suppression rows whose
+ *   `CommunicationSuppressionListID` matches that exact suppression list ID are revoked.
+ * - Rows with `CommunicationSuppressionListID IS NULL` (manual `Admin Block`, `User Unsubscribe`,
+ *   `Hard Bounce`, `Spam Complaint`, `Invalid Address`, policy blocks) and rows owned by any other
+ *   suppression list are NEVER modified or revoked.
+ */
+export class SuppressionListService extends BaseSingleton<SuppressionListService> {
+  protected constructor() {
+    super();
+  }
+
+  public static get Instance(): SuppressionListService {
+    return super.getInstance<SuppressionListService>();
+  }
+
+  /** Convenience static entry point delegating to {@link SuppressionListService.Instance}. */
+  public static SyncList(
+    suppressionListID: string,
+    contextUser: UserInfo,
+    options?: SyncSuppressionListOptions,
+  ): Promise<SyncSuppressionListResult> {
+    return SuppressionListService.Instance.SyncList(suppressionListID, contextUser, options);
+  }
+
+  /**
+   * Performs a non-destructive delta sync from the `MJ: Lists` referenced by
+   * `MJ: Communication Suppression Lists` (`suppressionListID`) into `MJ: Communication Suppressions`.
+   */
+  public async SyncList(
+    suppressionListID: string,
+    contextUser: UserInfo,
+    options: SyncSuppressionListOptions = {},
+  ): Promise<SyncSuppressionListResult> {
+    const md = resolveProvider(options.Provider);
+    const rv = RunView.FromMetadataProvider(md);
+    const now = options.Now ?? new Date();
+    const errors: string[] = [];
+
+    const listConfig = await this.loadSuppressionList(rv, suppressionListID, contextUser);
+    if (!listConfig) {
+      return {
+        Success: false,
+        SuppressionListID: suppressionListID,
+        AddedCount: 0,
+        RevokedCount: 0,
+        UnchangedCount: 0,
+        TotalMemberCount: 0,
+        Errors: [`Communication suppression list '${suppressionListID}' was not found`],
+      };
+    }
+
+    if (listConfig.Status !== 'Active' && !options.Force) {
+      return {
+        Success: true,
+        SuppressionListID: listConfig.ID,
+        ListID: listConfig.ListID,
+        Skipped: true,
+        SkipReason: `Suppression list '${listConfig.Name}' has Status '${listConfig.Status}'`,
+        AddedCount: 0,
+        RevokedCount: 0,
+        UnchangedCount: 0,
+        TotalMemberCount: 0,
+        Errors: [],
+      };
+    }
+
+    const sourceList = await this.loadSourceList(rv, listConfig.ListID, contextUser);
+    if (!sourceList) {
+      return {
+        Success: false,
+        SuppressionListID: listConfig.ID,
+        ListID: listConfig.ListID,
+        AddedCount: 0,
+        RevokedCount: 0,
+        UnchangedCount: 0,
+        TotalMemberCount: 0,
+        Errors: [`Source MJ: Lists record '${listConfig.ListID}' was not found`],
+      };
+    }
+
+    const activeMemberIds = await this.loadActiveListMemberIds(rv, sourceList.ID, contextUser);
+    const ownedActiveRows = await this.loadOwnedActiveSuppressions(rv, listConfig.ID, contextUser);
+
+    const ownedByRecordKey = new Map<string, MJCommunicationSuppressionEntity[]>();
+    for (const row of ownedActiveRows) {
+      if (!row.RecordID) continue;
+      const key = row.RecordID.toLowerCase();
+      const bucket = ownedByRecordKey.get(key) ?? [];
+      bucket.push(row);
+      ownedByRecordKey.set(key, bucket);
+    }
+
+    let addedCount = 0;
+    let unchangedCount = 0;
+    for (const memberId of activeMemberIds) {
+      if (ownedByRecordKey.has(memberId.toLowerCase())) {
+        unchangedCount++;
+        continue;
+      }
+      const created = await this.createOwnedSuppression(
+        md,
+        listConfig,
+        sourceList.EntityID,
+        memberId,
+        now,
+        options.SuppressionPolicyID ?? null,
+        contextUser,
+      );
+      if (created.Success) {
+        addedCount++;
+      } else if (created.ErrorMessage) {
+        errors.push(created.ErrorMessage);
+      }
+    }
+
+    const activeMemberKeySet = new Set(Array.from(activeMemberIds).map((id) => id.toLowerCase()));
+    let revokedCount = 0;
+    for (const row of ownedActiveRows) {
+      // Defense-in-depth ownership check: never revoke a row not explicitly owned by this list ID.
+      if (
+        row.CommunicationSuppressionListID === null ||
+        !UUIDsEqual(row.CommunicationSuppressionListID, listConfig.ID)
+      ) {
+        continue;
+      }
+      if (row.RecordID && activeMemberKeySet.has(row.RecordID.toLowerCase())) {
+        continue;
+      }
+      const revoked = await this.revokeOwnedSuppression(md, row, listConfig, now, contextUser);
+      if (revoked.Success) {
+        revokedCount++;
+      } else if (revoked.ErrorMessage) {
+        errors.push(revoked.ErrorMessage);
+      }
+    }
+
+    listConfig.LastSyncedAt = now;
+    if (!(await listConfig.Save())) {
+      const msg = listConfig.LatestResult?.CompleteMessage ?? 'Failed to update LastSyncedAt';
+      LogError(`SuppressionListService.SyncList: ${msg}`);
+      errors.push(msg);
+    }
+
+    return {
+      Success: errors.length === 0,
+      SuppressionListID: listConfig.ID,
+      ListID: listConfig.ListID,
+      AddedCount: addedCount,
+      RevokedCount: revokedCount,
+      UnchangedCount: unchangedCount,
+      TotalMemberCount: activeMemberIds.size,
+      SyncedAt: now,
+      Errors: errors,
+    };
+  }
+
+  /** Syncs every `Status = 'Active'` and `AutoSync = 1` managed suppression list. */
+  public async SyncAllActiveLists(
+    contextUser: UserInfo,
+    options: SyncSuppressionListOptions = {},
+  ): Promise<SyncSuppressionListResult[]> {
+    const md = resolveProvider(options.Provider);
+    const rv = RunView.FromMetadataProvider(md);
+    const res = await rv.RunView<MJCommunicationSuppressionListEntity>(
+      {
+        EntityName: 'MJ: Communication Suppression Lists',
+        ExtraFilter: `Status='Active' AND AutoSync=1`,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed loading active suppression lists: ${res.ErrorMessage ?? 'RunView failed'}`);
+    }
+    const results: SyncSuppressionListResult[] = [];
+    for (const list of res.Results) {
+      results.push(await this.SyncList(list.ID, contextUser, options));
+    }
+    return results;
+  }
+
+  private async loadSuppressionList(
+    rv: RunView,
+    suppressionListID: string,
+    contextUser: UserInfo,
+  ): Promise<MJCommunicationSuppressionListEntity | null> {
+    const res = await rv.RunView<MJCommunicationSuppressionListEntity>(
+      {
+        EntityName: 'MJ: Communication Suppression Lists',
+        ExtraFilter: `ID='${EscapeSQLString(suppressionListID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed loading suppression list '${suppressionListID}': ${res.ErrorMessage ?? 'RunView failed'}`);
+    }
+    return res.Results.length > 0 ? res.Results[0] : null;
+  }
+
+  private async loadSourceList(
+    rv: RunView,
+    listID: string,
+    contextUser: UserInfo,
+  ): Promise<MJListEntity | null> {
+    const res = await rv.RunView<MJListEntity>(
+      {
+        EntityName: 'MJ: Lists',
+        ExtraFilter: `ID='${EscapeSQLString(listID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed loading source list '${listID}': ${res.ErrorMessage ?? 'RunView failed'}`);
+    }
+    return res.Results.length > 0 ? res.Results[0] : null;
+  }
+
+  private async loadActiveListMemberIds(
+    rv: RunView,
+    listID: string,
+    contextUser: UserInfo,
+  ): Promise<Set<string>> {
+    const res = await rv.RunView<Pick<MJListDetailEntity, 'RecordID' | 'Status'>>(
+      {
+        EntityName: 'MJ: List Details',
+        ExtraFilter: `ListID='${EscapeSQLString(listID)}'`,
+        Fields: ['RecordID', 'Status'],
+        ResultType: 'simple',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed loading list details for list '${listID}': ${res.ErrorMessage ?? 'RunView failed'}`);
+    }
+    const members = new Set<string>();
+    for (const row of res.Results) {
+      if (row.Status && INACTIVE_LIST_DETAIL_STATUSES.has(row.Status)) {
+        continue;
+      }
+      const id = row.RecordID?.trim();
+      if (id) {
+        members.add(id);
+      }
+    }
+    return members;
+  }
+
+  private async loadOwnedActiveSuppressions(
+    rv: RunView,
+    suppressionListID: string,
+    contextUser: UserInfo,
+  ): Promise<MJCommunicationSuppressionEntity[]> {
+    const res = await rv.RunView<MJCommunicationSuppressionEntity>(
+      {
+        EntityName: 'MJ: Communication Suppressions',
+        ExtraFilter: `CommunicationSuppressionListID='${EscapeSQLString(suppressionListID)}' AND Status='Active'`,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (!res.Success) {
+      throw new Error(`Failed loading owned suppressions for list '${suppressionListID}': ${res.ErrorMessage ?? 'RunView failed'}`);
+    }
+    // Enforce ownership in memory too so non-owned rows (NULL or other list IDs) can never be touched.
+    return res.Results.filter(
+      (row) =>
+        row.Status === 'Active' &&
+        row.CommunicationSuppressionListID !== null &&
+        UUIDsEqual(row.CommunicationSuppressionListID, suppressionListID),
+    );
+  }
+
+  private async createOwnedSuppression(
+    md: IMetadataProvider,
+    listConfig: MJCommunicationSuppressionListEntity,
+    entityID: string,
+    recordID: string,
+    now: Date,
+    policyID: string | null,
+    contextUser: UserInfo,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    const usePolicyReason = listConfig.Reason === 'Policy' && Boolean(policyID);
+    const reason: MJCommunicationSuppressionEntity['Reason'] = usePolicyReason ? 'Policy' : 'Admin Block';
+    const source: MJCommunicationSuppressionEntity['Source'] = listConfig.Reason === 'Policy' ? 'Policy' : 'Admin';
+
+    const supp = await md.GetEntityObject<MJCommunicationSuppressionEntity>(
+      'MJ: Communication Suppressions',
+      contextUser,
+    );
+    supp.CommunicationSuppressionListID = listConfig.ID;
+    supp.CommunicationEndpointID = null;
+    supp.EntityID = entityID;
+    supp.RecordID = recordID;
+    supp.CommunicationSenderID = listConfig.CommunicationSenderID;
+    supp.CommunicationPreferenceID = listConfig.CommunicationPreferenceID;
+    supp.BaseMessageTypeID = listConfig.BaseMessageTypeID;
+    supp.Reason = reason;
+    supp.Source = source;
+    supp.Status = 'Active';
+    supp.EffectiveAt = now;
+    supp.ExpiresAt = null;
+    supp.RevokedAt = null;
+    supp.RevokedByUserID = null;
+    supp.CommunicationSuppressionPolicyID = usePolicyReason ? policyID : null;
+    supp.CreatedByUserID = contextUser.ID ?? null;
+    supp.Notes = `Synced from suppression list '${listConfig.Name}'`;
+
+    if (!(await supp.Save())) {
+      const msg = `Failed creating suppression for record '${recordID}': ${supp.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+      LogError(`SuppressionListService: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+
+    await this.appendSuppressionAudit(
+      md,
+      {
+        SuppressionID: supp.ID,
+        Action: 'Created',
+        PreviousValue: null,
+        NewValue: JSON.stringify({
+          Status: supp.Status,
+          Reason: supp.Reason,
+          CommunicationSuppressionListID: listConfig.ID,
+          EntityID: entityID,
+          RecordID: recordID,
+        }),
+        Source: source,
+        ChangedByUserID: contextUser.ID ?? null,
+        ChangedAt: now,
+      },
+      contextUser,
+    );
+    return { Success: true };
+  }
+
+  private async revokeOwnedSuppression(
+    md: IMetadataProvider,
+    row: MJCommunicationSuppressionEntity,
+    listConfig: MJCommunicationSuppressionListEntity,
+    now: Date,
+    contextUser: UserInfo,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    const prevValue = JSON.stringify({
+      Status: row.Status,
+      Reason: row.Reason,
+      CommunicationSuppressionListID: row.CommunicationSuppressionListID,
+      RevokedAt: row.RevokedAt,
+    });
+    const source: MJCommunicationConsentAuditLogEntity['Source'] =
+      listConfig.Reason === 'Policy' ? 'Policy' : 'Admin';
+
+    row.Status = 'Revoked';
+    row.RevokedAt = now;
+    row.RevokedByUserID = contextUser.ID ?? null;
+
+    if (!(await row.Save())) {
+      const msg = `Failed revoking suppression '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+      LogError(`SuppressionListService: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+
+    await this.appendSuppressionAudit(
+      md,
+      {
+        SuppressionID: row.ID,
+        Action: 'Revoked',
+        PreviousValue: prevValue,
+        NewValue: JSON.stringify({
+          Status: 'Revoked',
+          RevokedAt: now.toISOString(),
+          CommunicationSuppressionListID: listConfig.ID,
+        }),
+        Source: source,
+        ChangedByUserID: contextUser.ID ?? null,
+        ChangedAt: now,
+      },
+      contextUser,
+    );
+    return { Success: true };
+  }
+
+  private async appendSuppressionAudit(
+    md: IMetadataProvider,
+    input: {
+      SuppressionID: string;
+      Action: MJCommunicationConsentAuditLogEntity['Action'];
+      PreviousValue: string | null;
+      NewValue: string;
+      Source: MJCommunicationConsentAuditLogEntity['Source'];
+      ChangedByUserID: string | null;
+      ChangedAt: Date;
+    },
+    contextUser: UserInfo,
+  ): Promise<void> {
+    const audit = await md.GetEntityObject<MJCommunicationConsentAuditLogEntity>(
+      'MJ: Communication Consent Audit Logs',
+      contextUser,
+    );
+    audit.CommunicationSuppressionID = input.SuppressionID;
+    audit.CommunicationPrincipalPreferenceID = null;
+    audit.Action = input.Action;
+    audit.PreviousValue = input.PreviousValue;
+    audit.NewValue = input.NewValue;
+    audit.Source = input.Source;
+    audit.ChangedByUserID = input.ChangedByUserID;
+    audit.ChangedAt = input.ChangedAt;
+    if (!(await audit.Save())) {
+      throw new Error(
+        `Failed saving suppression audit log: ${audit.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
+  }
+}
+
+function resolveProvider(provider?: IMetadataProvider): IMetadataProvider {
+  const md = provider ?? CommunicationEngineBase.Instance.ProviderToUse ?? Metadata.Provider;
+  if (!md) {
+    throw new Error('Metadata provider is not initialized');
+  }
+  return md;
+}
