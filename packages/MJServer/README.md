@@ -860,7 +860,7 @@ each verifies its own capability.
 
 | Route | Capability | Behavior |
 |-------|------------|----------|
-| `POST /comms/webhooks/sendgrid[/:credentialId]` | SendGrid ECDSA signature over the raw body, 10-minute replay window | Publishes the batch to `comms.activity`; `202`, or `401` / `400` / `503` |
+| `POST /comms/webhooks/:provider[/:credentialId]` | Pluggable provider webhook router (`CommsWebhookRouter` mounted under `ApiRoute('/comms/webhooks')`). Built-in `sendgrid` adapter verifies ECDSA signature over raw body + 10-minute replay window; additional adapters register via `CommsWebhookRouterOptions.Providers` or `BaseCommunicationProvider.ParseNotification()` | Publishes normalized events to `comms.activity`; `202`, or `401` / `400` / `404` / `503` |
 | `GET /comms/open/:token.gif?sig=` | HMAC-SHA256 of `token:open` under `MJ_COMMS_HMAC_SECRET`; without a valid `sig`, the tracking token of an existing log | Records `Opened` through the in-memory buffer; always returns a 1x1 GIF |
 | `GET /comms/click/:token?u=&sig=` | HMAC-SHA256 of `token:u` under `MJ_COMMS_HMAC_SECRET` | Records `Clicked` through the in-memory buffer; `302` to `u`, or `400` when the signature fails |
 | `POST /comms/unsubscribe[/:token]` | Unsubscribe token of an existing log | RFC 8058 one-click target; publishes `Unsubscribed` |
@@ -917,7 +917,9 @@ app.use(ApiRoute('/comms'), CreateCommsWebhookHandler({
 ```
 
 `CommsWebhookHandlerOptions` also lets a host replace how the webhook key is resolved, how activity is
-published, how tokens are verified and how preference data is loaded and saved; each has TSDoc.
+published, how tokens are verified and how preference data is loaded and saved; each has TSDoc. To mount
+only the pluggable provider webhook router independently (always under `ApiRoute('/comms/webhooks')`), use
+`MountCommsWebhookRouter(app, options)` or `CommsWebhookRouter.Mount(app, options)`.
 
 ### Work-queue handlers
 

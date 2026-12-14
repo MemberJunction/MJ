@@ -272,9 +272,10 @@ the data flow, entities and worked examples for every extension point, is in the
 
 | File | Exports |
 |------|---------|
-| `src/DispatchTypes.ts` | The dispatch & compliance DTOs. Every export and field has TSDoc; read it there rather than here. |
+| `src/BaseCommunicationConsentBridge.ts` | Generic `BaseCommunicationConsentBridge` abstract base class, `ExternalConsentEvalContext`, `ExternalConsentDecision`, `ExternalConsentState`, `ConsentChangeEvent`, and `ConsentBridgeDecisionAudit` for ClassFactory-discovered external consent bridges. |
+| `src/DispatchTypes.ts` | The dispatch & compliance DTOs, including `StructuredAgentPayload`, `MessagePayload.AgentPayload`, `RecipientSendTarget.CorrelationData`, `ComplianceEvalContext.OwnerPrincipal` / `OwnerPrincipalPreference`, and `ComplianceAuditSnapshot.ExternalBridgeDecisions`. Every export and field has TSDoc; read it there rather than here. |
 | `src/DispatchDrivers.ts` | The driver base classes and `PrincipalMessageContext`. |
-| `src/BaseProvider.ts` | `Message.CorrelationLogID`, `Message.DisableProviderTracking`, `MessageResult.ProviderMessageID`; `NormalizedNotification.Kind = 'activity'` with `ActivityEvents`; `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` on `BaseCommunicationProvider` and the matching `ProviderOperation` values. |
+| `src/BaseProvider.ts` | `Message.CorrelationLogID`, `Message.CorrelationData`, `Message.DisableProviderTracking`, `MessageRecipient.CorrelationData`, `MessageResult.ProviderMessageID`; `NormalizedNotification.Kind = 'activity'` with `ActivityEvents`; `CreateDomainAuthentication` / `VerifyDomainAuthentication` / `DeleteDomainAuthentication` on `BaseCommunicationProvider` and the matching `ProviderOperation` values. |
 | `src/BaseEngine.ts` | `CommunicationEngineBase` now also caches `Principals`, `SenderTypes`, `Jurisdictions`, `JurisdictionMembers`, `ComplianceRegimes`, `ComplianceRuleTypes`, `ComplianceRegimeRules`, `ComplianceRegimeJurisdictions` and `SuppressionPolicies`. |
 
 ### DTOs by purpose
@@ -304,6 +305,42 @@ Each is registered with `@RegisterClass(<base>, '<DriverClass>')` and named in a
 | `BaseCommunicationPrincipal` | `MJ: Communication Principals`.`DriverClass` | `ResolveEndpoints`, `ResolveJurisdiction`, `ResolveAttributes`; optional `PreProcess`, `PostProcess`, `OnActivity` |
 | `BaseCommunicationSender` | `MJ: Communication Sender Types`.`DriverClass` | Optional `ResolveTemplateContext` |
 | `BaseCommunicationSuppressionPolicy` | `MJ: Communication Suppression Policies`.`DriverClass` | `Evaluate(events, parameters, contextUser)` |
+| `BaseCommunicationConsentBridge` | Discovered dynamically via `MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseCommunicationConsentBridge)` | `BridgeKey`, `AppliesToEntity(entityID)`, `EvaluateExternalConsent(ctx)`, `OnConsentChanged(event)` |
+
+### External Consent Bridges (`BaseCommunicationConsentBridge`)
+
+Applications and external connectors can integrate external consent systems without coupling MJ Core to any domain-specific schema by subclassing `BaseCommunicationConsentBridge` and registering the class with `@RegisterClass(BaseCommunicationConsentBridge, '<BridgeKey>')`:
+
+```typescript
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    BaseCommunicationConsentBridge,
+    ConsentChangeEvent,
+    ExternalConsentDecision,
+    ExternalConsentEvalContext,
+} from '@memberjunction/communication-types';
+
+@RegisterClass(BaseCommunicationConsentBridge, 'my-crm-consent-bridge')
+export class MyCrmConsentBridge extends BaseCommunicationConsentBridge {
+    public get BridgeKey(): string {
+        return 'my-crm-consent-bridge';
+    }
+
+    public AppliesToEntity(entityID: string): boolean {
+        return UUIDsEqual(entityID, MY_CONTACTS_ENTITY_ID);
+    }
+
+    public async EvaluateExternalConsent(ctx: ExternalConsentEvalContext): Promise<ExternalConsentDecision> {
+        return { State: 'Unknown' };
+    }
+
+    public async OnConsentChanged(event: ConsentChangeEvent): Promise<void> {
+        // Propagate MJ consent updates to the external store
+    }
+}
+```
+
+When an external system writes a consent update into MemberJunction through `SyncExternalConsent`, it stamps `OriginBridgeKey` with its own `BridgeKey`. The engine skips echoing the resulting `OnConsentChanged` event back to the originating bridge while still notifying peer bridges, preventing feedback loops.
 
 A minimal rule driver:
 
