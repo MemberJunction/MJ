@@ -39,7 +39,7 @@
     "@memberjunction/ai-diagrams": "6.3.0-edge.4",
     "@memberjunction/markdown-core": "6.3.0-edge.4",
     "dompurify": "^3.3.0",
-    "katex": "^0.16.28",
+    "katex": "^0.18.2",
     "mermaid": "^11.12.2",
     "prismjs": "^1.30.0",
     "tslib": "^2.8.1"
