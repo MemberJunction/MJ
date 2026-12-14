@@ -112,10 +112,10 @@ export const ExtensionBrandProfileSchema = z.object({
             .string()
             .regex(HexColorRegex, 'tertiary seed must be a valid hex color (#RRGGBB)')
             .optional(),
-        neutralChroma: z.number().min(0).max(1).optional(),
-        vibrancy: z.number().min(0.5).max(2).optional(),
-        radius: z.number().min(0).max(24).optional(),
-        depth: z.number().min(0).max(3).optional(),
+        neutralChroma: z.number().finite().min(0).max(1).optional(),
+        vibrancy: z.number().finite().min(0.5).max(2).optional(),
+        radius: z.number().finite().min(0).max(24).optional(),
+        depth: z.number().finite().min(0).max(3).optional(),
         fontFamily: z.string().optional(),
         fontFamilyMono: z.string().optional(),
     }),

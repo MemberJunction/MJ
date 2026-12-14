@@ -390,14 +390,22 @@ function validateSupportedBrowsers(raw: unknown): BrowserTarget[] | undefined {
 function assertOptionalNumberField(
     record: Record<string, unknown>,
     key: string,
-    contextPrefix = 'BrandProfile'
+    contextPrefix = 'BrandProfile',
+    min?: number,
+    max?: number
 ): number | undefined {
     const val = record[key];
     if (val === undefined) {
         return undefined;
     }
-    if (typeof val !== 'number' || Number.isNaN(val)) {
-        throw new Error(`${contextPrefix}.${key} must be a number.`);
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        throw new Error(`${contextPrefix}.${key} must be a finite number.`);
+    }
+    if (min !== undefined && val < min) {
+        throw new Error(`${contextPrefix}.${key} must be >= ${min}.`);
+    }
+    if (max !== undefined && val > max) {
+        throw new Error(`${contextPrefix}.${key} must be <= ${max}.`);
     }
     return val;
 }
@@ -414,10 +422,10 @@ function validateThemeSeeds(rawSeeds: unknown): ExtensionBrandProfile['ThemeSeed
     if (tertiary !== undefined && !HEX_COLOR_PATTERN.test(tertiary)) {
         throw new Error('BrandProfile.ThemeSeeds.tertiary must be a valid hex color (#RRGGBB).');
     }
-    const neutralChroma = assertOptionalNumberField(rawSeeds, 'neutralChroma', 'BrandProfile.ThemeSeeds');
-    const vibrancy = assertOptionalNumberField(rawSeeds, 'vibrancy', 'BrandProfile.ThemeSeeds');
-    const radius = assertOptionalNumberField(rawSeeds, 'radius', 'BrandProfile.ThemeSeeds');
-    const depth = assertOptionalNumberField(rawSeeds, 'depth', 'BrandProfile.ThemeSeeds');
+    const neutralChroma = assertOptionalNumberField(rawSeeds, 'neutralChroma', 'BrandProfile.ThemeSeeds', 0, 1);
+    const vibrancy = assertOptionalNumberField(rawSeeds, 'vibrancy', 'BrandProfile.ThemeSeeds', 0.5, 2);
+    const radius = assertOptionalNumberField(rawSeeds, 'radius', 'BrandProfile.ThemeSeeds', 0, 24);
+    const depth = assertOptionalNumberField(rawSeeds, 'depth', 'BrandProfile.ThemeSeeds', 0, 3);
     const fontFamily = assertOptionalStringField(rawSeeds, 'fontFamily', 'BrandProfile.ThemeSeeds', undefined, true);
     const fontFamilyMono = assertOptionalStringField(rawSeeds, 'fontFamilyMono', 'BrandProfile.ThemeSeeds', undefined, true);
     return {
