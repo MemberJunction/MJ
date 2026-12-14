@@ -255,6 +255,26 @@ All values are milliseconds, medians of nine measured windows per arm. Each of t
 
 A separate build with Committees `d91ca92331` got past the original Part 3 failure. Part 5 then failed on duplicate UI data. The next seed also disagrees with the installed Developer role's administration permission. No permissions or seeds were changed. The incomplete snapshot is excluded from performance results. See `downstream/pre-c4/results.md` in the kit for the exact pins, checks and stopping point.
 
+### Applying one transaction on every warm peer
+
+**Medium complexity. High impact on batched changes.** Each subscriber used to rescan all cached rows for every change. A transaction editing 100 records in a 10,000-row slot can require a million row comparisons per warm peer. That cost grows with replica count even when the writer's Redis traffic is unchanged. Query field synchronization and transaction-group saves can produce these batches. We do not know how common they are in production.
+
+| Edits in one event | Single field, ms CPU before → after | Composite, ms CPU before → after |
+| ---: | ---: | ---: |
+| 1 | 1.158 → 1.160 | 0.630 → 0.652 |
+| 2 | 1.895 → 0.548 | 0.948 → 0.565 |
+| 10 | 8.139 → 0.576 | 3.256 → 0.583 |
+| 100 | **79.721 → 0.679** | **30.448 → 0.744** |
+
+Nine pairs per row, including parse, merge, freeze and accounting on one warm peer. The complete 648-window fixture also includes smaller slots and mixed writes and deletes. It excludes network delivery, the writer, SQL and the cost of a cold refill. At 100 edits, the previous and current L1 byte estimates matched. Median heap growth on the composite input went from 125,040 to 154,544 bytes, far below the initial map prototype's roughly 2 MB. These samples bracket one event. Peak and retained memory require separate measurement.
+
+**How to verify the change in `0a8c5b40d9`**
+
+1. Inspect `mergePeerDelta` in TwoTierCacheStorageProvider. A single mutation keeps the scalar search. A batch indexes only changed identities and compacts a shallow copy of the old array once. New and reinserted keys append in first-write order. Repeated writes keep the last value.
+2. The last four ASCII characters of the last key part can rule out a match cheaply. They never establish identity. A possible hit uses every normalized field. Non-ASCII suffixes use full comparison. A touched duplicate, invalid composite separator or count mismatch evicts the slot. Very small batches with common suffixes can still cost more than the old scan.
+3. Replay `delta21/parity.cjs`. Of 16,000 deliberately adversarial cases, 2,579 returned a value and 13,421 evicted. All matched the original algorithm including row identity, order and byte estimates. The eviction fraction is by construction.
+4. Run RedisProvider tests against disposable Redis 7. The new single and composite fixtures send a writer's event through actual Pub/Sub with a substituted origin ID. A warm peer and a fresh Redis hash read must agree after mixed edits, without a refill. The composite fixture repeats a sequence in different organizations.
+
 ## Verification and rollout
 
 1. Extract the [kit](MJAPI-implementation-evidence.zip). Run `shasum -a 256 -c SHA256SUMS.txt` and `node validate.cjs` there. See the included README for fresh experiments. The earlier [baseline kit](MJAPI-scaling-efficiency-evidence.zip) has a separate verifier.

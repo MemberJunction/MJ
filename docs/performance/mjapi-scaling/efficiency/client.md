@@ -81,6 +81,35 @@ Every row won nine of nine alternating pairs. These are elapsed medians for a de
 5. Track one read promise per physical key. Recheck the promise identity before admitting or detaching a slot. A late read can finish for its original caller without replacing a newer write. Copy a sharing provider's result once per key, even for keys that initially alias one object.
 6. Repeat both `browser18` scripts in the kit against `183da6c40c`, then exercise older and newer tabs and quota limits in a staging browser profile. Revert the kernel and provider changes together if snapshots diverge.
 
+## Checked refreshes and request bytes
+
+**Medium complexity. High impact on dense shared responses.** A separate transport handles batches that ask whether client values are current. Previously, it expanded every stale columnar result before sending it to the shared worker. In `c1a78b99e6` the owner decodes once, keeps its own validated result for the call and sends the compact tuples. A warm tab or waiter expands its own isolated copy. The versioned `rvcc2` key separates older clients. Sparse, heavily escaped and mixed-width text keep the existing size guard. Differential updates, current values and errors keep their original shape.
+
+| Chrome 159 fixture | Cold, ms before → after | Warm, ms before → after |
+| --- | ---: | ---: |
+| 1 port, mixed 1,000 × 36 | 1.5 → 1.0 | 4.8 → 0.9 |
+| 10 ports, mixed 1,000 × 36 | **23.8 → 9.4** | **22.7 → 9.1** |
+| 10 ports, numeric 1,000 × 36 | 20.6 → 6.0 | 19.9 → 6.2 |
+
+All nine pairs improved in each cell. One cold caller already has its decoded result, which helps explain the more expensive warm trip before the change. The separate Node loopback CPU comparison for ten simultaneous cold mixed readers was 33.55 → 14.41 ms. One V8-serialized message was 627,569 → 349,757 bytes. This measures a scripted GraphQL source, a real worker and one renderer with ten ports. No HTTP, paint, process isolation across windows or mobile-device timing is included.
+
+**Low complexity. Medium impact on short requests.** Static batch documents are prepared once. The checked query also stops requesting unused entity IDs and primary key indices on both tuple levels. The ordinary query still requests these fields. The actual GraphQL requester sent the following UTF-8 POST body sizes to a loopback HTTP receiver.
+
+| Views | Ordinary | With aggregates | Checked |
+| ---: | ---: | ---: | ---: |
+| 1 | 749 → 474 | 1,042 → 604 | **1,705 → 774** |
+| 5 | 1,545 → 1,270 | 2,066 → 1,628 | **3,169 → 2,238** |
+| 52 | 10,940 → 10,665 | 14,140 → 13,702 | **20,413 → 19,482** |
+
+Identical operation names, variables and parsed selections apart from the two deliberate omissions. With one checked view, removing only redundant whitespace yielded 840 bytes. A GraphQL minifier could reach 756 bytes with both omissions. The selected static form avoids adding a runtime parser for the final 18 bytes. Headers and responses are excluded.
+
+### What a reviewer should repeat
+
+1. Run the two `cc22` probes in the [kit](MJAPI-implementation-evidence.zip). Confirm one fetch per fresh key and no backend request for a worker hit, with current, sparse and escape-heavy controls. The old and new arms use identical inputs and differ at the point of publication.
+2. With two tabs, modify the owner's nested results and aggregates. Waiters, duplicates and later readers must be unchanged. Change the field-permission key and verify the new caller cannot use the original slot.
+3. Exercise explicit local opt-outs and excluded data sources. Three scripted cases returned old values before the fix. No corresponding request may acquire a worker slot. This affects the tab cache only. Existing server bypass flags retain their own meaning.
+4. Return mixed current, differential and stale rows out of order. Reassemble by server subset index before restoring caller positions. Reject missing, duplicate and out-of-range indices before publishing. A parse error must fail waiters as well as the owner, and the next request must retry. The legacy tuple parser still accepts some parseable but malformed structures.
+
 ## Earlier pilot results
 
 | Synthetic rows × columns | CPU ms/read before | CPU ms/read after | V8 bytes before | V8 bytes after |
