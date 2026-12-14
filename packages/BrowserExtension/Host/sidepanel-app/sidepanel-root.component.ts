@@ -2086,11 +2086,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public get AdditionalDiscoveredProviders(): DiscoveredAuthProviderCatalogEntry[] {
     const configuredKeys = new Set(
-      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId}`)
+      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId.trim()}`)
     );
-    return this.DiscoveredProviders.filter(
-      (d) => Boolean(d?.Type) && !configuredKeys.has(`${d.Type}:${d.ClientId ?? ''}`)
-    );
+    return this.DiscoveredProviders.filter((d) => {
+      const clientId = d?.ClientId?.trim() || '';
+      return Boolean(d?.Type && clientId) && !configuredKeys.has(`${d.Type}:${clientId}`);
+    });
   }
 
   public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
@@ -2653,11 +2654,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               continue;
             }
             const cfg = item.clientConfiguration;
+            const clientId = (
+              item.clientId ||
+              this.readClientConfigString(cfg, 'clientId', 'clientID') ||
+              ''
+            ).trim();
+            if (!clientId) {
+              continue;
+            }
             list.push({
               Name: item.name,
               DisplayName: item.displayName || item.name,
               Type: kind,
-              ClientId: item.clientId || this.readClientConfigString(cfg, 'clientId', 'clientID'),
+              ClientId: clientId,
               Domain: item.domain || this.readClientConfigString(cfg, 'domain', 'tenantDomain'),
               Issuer: item.issuer || this.readClientConfigString(cfg, 'issuer', 'issuerUrl'),
               Scopes: Array.isArray(item.scopes) ? item.scopes : undefined,
@@ -2696,20 +2705,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public OnLaunchOAuthProvider(provider: ExtensionOAuthProviderConfig): void {
-    const entry: DiscoveredAuthProviderCatalogEntry = {
-      Name: provider.DisplayName || provider.Type,
-      DisplayName: provider.DisplayName,
-      Type: provider.Type,
-      ClientId: provider.ClientId,
-      Authority: provider.Authority,
-      Domain: provider.Domain,
-      Issuer: provider.Issuer,
-      Scopes: provider.Scopes,
-      RedirectUri: provider.RedirectUri,
-      TokenEndpoint: provider.TokenEndpoint,
-      AuthorizationEndpoint: provider.AuthorizationEndpoint,
-    };
-    void this.OnLaunchOAuthPopup(provider.Type, entry);
+    void this.launchOAuthFlow(provider.Type, null, provider);
   }
 
   public OnLaunchCatalogProvider(entry: DiscoveredAuthProviderCatalogEntry): void {
@@ -2910,13 +2906,37 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     providerType: ExtensionOAuthProviderKind,
     catalogEntry: DiscoveredAuthProviderCatalogEntry | null
   ): Promise<void> {
-    const catalogClientId = catalogEntry?.ClientId?.trim() || '';
-    const brandProvider = catalogClientId
-      ? (this.EffectiveOAuthProviders.find(
-          (p) => p.Type === providerType && p.ClientId === catalogClientId
-        ) ?? null)
-      : (this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ?? null);
-    const clientId = (catalogClientId || brandProvider?.ClientId || '').trim();
+    if (catalogEntry !== null) {
+      const catalogClientId = catalogEntry.ClientId?.trim() || '';
+      if (!catalogClientId) {
+        this.showToast(
+          `Discovered OAuth provider "${catalogEntry.DisplayName || catalogEntry.Name || providerType}" is missing a ClientId.`
+        );
+        return;
+      }
+      const exactMatch =
+        this.EffectiveOAuthProviders.find(
+          (p) => p.Type === providerType && p.ClientId.trim() === catalogClientId
+        ) ?? null;
+      await this.launchOAuthFlow(providerType, catalogEntry, exactMatch);
+      return;
+    }
+
+    const configuredFallback =
+      this.EffectiveOAuthProviders.find(
+        (p) => p.Type === providerType && Boolean(p.ClientId?.trim())
+      ) ?? null;
+    await this.launchOAuthFlow(providerType, null, configuredFallback);
+  }
+
+  private async launchOAuthFlow(
+    providerType: ExtensionOAuthProviderKind,
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): Promise<void> {
+    const clientId = (
+      catalogEntry ? catalogEntry.ClientId?.trim() : brandProvider?.ClientId?.trim()
+    ) || '';
     if (!clientId) {
       this.showToast(
         `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
