@@ -1,7 +1,7 @@
 # MemberJunction Wave 4 Full-System Performance Architecture & Execution Plan
 
 > **Predecessor Waves**:
-> - **Wave 1 & Wave 2**: [PR #5728](https://github.com/MemberJunction/MJ/pull/5728), [PR #5729](https://github.com/MemberJunction/MJ/pull/5729), [PR #5809](https://github.com/MemberJunction/MJ/pull/5809) ([`plans/wave-1-and-2-unified-optimization-report.md`](./wave-1-and-2-unified-optimization-report.md))
+> - **Wave 1 & Wave 2**: [PR #5728](https://github.com/MemberJunction/MJ/pull/5728), [PR #5729](https://github.com/MemberJunction/MJ/pull/5729), [PR #5809](https://github.com/MemberJunction/MJ/pull/5809) ([`wave-1-and-2-unified-optimization-report.md`](./wave-1-and-2-unified-optimization-report.md))
 > - **Wave 3 Foundation**: `#6186` (row-delta pub/sub & narrow projections), `#6271` (IS-A batch hydration), `#6291` / `#6356` (`BaseEngine` PK index), `#6316` (scoped metadata refresh & retry), `#6343` (`Simple` mode), `#6358` (changed-row cache deep-freeze), `#6457` (Round 21 memory-leak audit), `#6474` (delta `spUpdate` & `CompositeFilter`), `#6508` (stored `CodeName` / `FieldCodeName`)
 > - **Consolidated Issues Addressed Across Wave 4**: [#3815](https://github.com/MemberJunction/MJ/issues/3815), [#5510](https://github.com/MemberJunction/MJ/issues/5510), [#5713](https://github.com/MemberJunction/MJ/issues/5713), [#6217](https://github.com/MemberJunction/MJ/issues/6217)
 

@@ -1,3 +1,4 @@
+import { TestBed } from '@angular/core/testing';
 import { describe, it, expect } from 'vitest';
 import { renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
@@ -22,6 +23,17 @@ import { MjGanttChartComponent } from './gantt-chart.component';
  * regardless of whether `dhtmlx-gantt` resolves in the jsdom environment.
  */
 describe('MjGanttChartComponent (DOM)', () => {
+  it('leaves a destroyed view untouched when the chart library finishes loading', async () => {
+    const fixture = TestBed.createComponent(MjGanttChartComponent);
+    const chart = fixture.componentInstance;
+    const loading = chart.ngAfterViewInit();
+    fixture.destroy();
+
+    await loading;
+
+    expect(chart.Loading).toBe(true);
+  });
+
   it('renders the loading placeholder while the chart library loads', () => {
     const fixture = renderComponentFixture(MjGanttChartComponent);
 

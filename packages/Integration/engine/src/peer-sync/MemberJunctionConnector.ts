@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import {
     CompositeKey,
+    DatabaseProviderBase,
     IMetadataProvider,
     IRunViewProvider,
     Metadata,
@@ -13,6 +14,8 @@ import type {
     MJCompanyIntegrationSyncWatermarkEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RecordMapBatch, type ExistingRecordMap } from '../RecordMapBatch.js';
+import { QuoteTextLiteral } from '../prefetchFilter.js';
 import {
     BaseIntegrationConnector,
     type ConnectionTestResult,
@@ -46,6 +49,7 @@ import type {
     IPeerSyncSchemaEvolutionRunner,
     IPeerSyncTransport,
     IPeerSyncVectorIndexer,
+    PeerApplyRecordResult,
     PeerChangeCursor,
     PeerDatabaseEngine,
     PeerDeferredFKUpdate,
@@ -54,6 +58,18 @@ import type {
     PeerSyncConfiguration,
     SchemaReconciliationPlan,
 } from './types.js';
+
+interface OutboundMapping {
+    localID: string;
+    remoteID: string;
+}
+
+interface OutboundMapContext {
+    rv: RunView;
+    md: IMetadataProvider;
+    entityMap: ICompanyIntegrationEntityMap;
+    contextUser: UserInfo;
+}
 
 /**
  * Dependency injection overrides for `MemberJunctionConnector` (used in multi-instance
@@ -688,9 +704,10 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
             throw new Error(`Entity '${entityMap.Entity}' not found in local metadata.`);
         }
         AssertSyncUserSeesEveryChange(localEntity, contextUser);
+        const rv = this.deps.RunViewProvider ? new RunView(this.deps.RunViewProvider) : RunView.FromMetadataProvider(md);
         let cursor = fullSync
             ? null
-            : await this.loadCompositeWatermark(entityMap.ID, 'Push', contextUser);
+            : await this.loadCompositeWatermark(entityMap.ID, 'Push', contextUser, rv);
 
         let processed = 0;
         let created = 0;
@@ -699,7 +716,6 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
         let errored = 0;
         let skipped = 0;
 
-        const rv = new RunView(this.deps.RunViewProvider ?? null);
         const batchSize = Math.max(1, peerConfig.BatchSize || 500);
         let hasMore = true;
         let pageGuard = 0;
@@ -714,6 +730,7 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                 ExtraFilter: whereClause,
                 OrderBy: 'ChangedAt ASC, ID ASC',
                 MaxRows: batchSize + 1,
+                SkipTotalRowCount: true, // the extra row alone tells us whether another page exists
                 ResultType: 'simple',
                 BypassCache: true,
             }, contextUser);
@@ -757,22 +774,7 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                 errored += applyRes.ErrorCount + applyRes.ConflictCount;
                 skipped += applyRes.SkippedCount + applyRes.QuarantinedCount;
 
-                // Record remote DestinationRecordID mappings in our local CompanyIntegrationRecordMap
-                for (const r of applyRes.Results) {
-                    if (
-                        r.DestinationRecordID &&
-                        (r.Status === 'Created' || r.Status === 'Updated')
-                    ) {
-                        await this.upsertOutboundRecordMap(
-                            entityMap.CompanyIntegrationID,
-                            entityMap.EntityID,
-                            r.SourceRecordID,
-                            r.DestinationRecordID,
-                            contextUser,
-                            md
-                        );
-                    }
-                }
+                await this.saveOutboundMappings(applyRes.Results, { rv, md, entityMap, contextUser });
 
                 if (applyRes.ErrorCount === 0) {
                     cursor = nextCursor;
@@ -782,7 +784,8 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                         cursor,
                         coalesced.length,
                         contextUser,
-                        md
+                        md,
+                        rv
                     );
                 }
             } else {
@@ -793,7 +796,8 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                     cursor,
                     0,
                     contextUser,
-                    md
+                    md,
+                    rv
                 );
             }
         }
@@ -842,18 +846,22 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
     private async loadCompositeWatermark(
         entityMapID: string,
         direction: 'Pull' | 'Push',
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        rv = new RunView(this.deps.RunViewProvider ?? null)
     ): Promise<PeerChangeCursor | null> {
-        const rv = new RunView(this.deps.RunViewProvider ?? null);
         const res = await rv.RunView<{ WatermarkValue: string | null }>({
             EntityName: 'MJ: Company Integration Sync Watermarks',
             ExtraFilter: `EntityMapID='${entityMapID}' AND Direction='${direction}'`,
             Fields: ['WatermarkValue'],
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         }, contextUser);
 
+        if (!res.Success && direction === 'Push') {
+            throw new Error(`Could not read peer push watermark: ${res.ErrorMessage}`);
+        }
         if (!res.Success || res.Results.length === 0) {
             return null;
         }
@@ -866,25 +874,31 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
         cursor: PeerChangeCursor,
         recordsSyncedDelta: number,
         contextUser: UserInfo,
-        md: IMetadataProvider
+        md: IMetadataProvider,
+        rv = new RunView(this.deps.RunViewProvider ?? null)
     ): Promise<void> {
-        const rv = new RunView(this.deps.RunViewProvider ?? null);
         const existing = await rv.RunView<{ ID: string; RecordsSynced: number }>({
             EntityName: 'MJ: Company Integration Sync Watermarks',
             ExtraFilter: `EntityMapID='${entityMapID}' AND Direction='${direction}'`,
             Fields: ['ID', 'RecordsSynced'],
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         }, contextUser);
 
+        if (!existing.Success && direction === 'Push') {
+            throw new Error(`Could not read peer push watermark: ${existing.ErrorMessage}`);
+        }
         const wm = await md.GetEntityObject<MJCompanyIntegrationSyncWatermarkEntity>(
             'MJ: Company Integration Sync Watermarks',
             contextUser
         );
 
         if (existing.Success && existing.Results.length > 0) {
-            await wm.InnerLoad(CompositeKey.FromID(existing.Results[0].ID));
+            if (!await wm.InnerLoad(CompositeKey.FromID(existing.Results[0].ID)) && direction === 'Push') {
+                throw new Error(`Could not load peer push watermark: ${wm.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
             wm.WatermarkType = 'Cursor';
             wm.WatermarkValue = JSON.stringify(cursor);
             wm.LastSyncAt = new Date();
@@ -898,53 +912,112 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
             wm.LastSyncAt = new Date();
             wm.RecordsSynced = recordsSyncedDelta;
         }
-        await wm.Save();
+        if (!await wm.Save() && direction === 'Push') {
+            throw new Error(`Could not save peer push watermark: ${wm.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
     }
 
-    private async upsertOutboundRecordMap(
-        companyIntegrationID: string,
-        entityID: string,
-        localRecordID: string,
-        remoteRecordID: string,
-        contextUser: UserInfo,
-        md: IMetadataProvider
-    ): Promise<void> {
-        const rv = new RunView(this.deps.RunViewProvider ?? null);
-        const escapedRemote = EscapeSQLString(remoteRecordID);
-        const existing = await rv.RunView<{ ID: string; EntityRecordID: string }>({
+    /** Only the reads are batched. Finish each write in peer response order before moving the cursor. */
+    private async saveOutboundMappings(results: PeerApplyRecordResult[], context: OutboundMapContext): Promise<void> {
+        const mappings: OutboundMapping[] = [];
+        for (const result of results) {
+            if (result.DestinationRecordID && (result.Status === 'Created' || result.Status === 'Updated')) {
+                mappings.push({ localID: result.SourceRecordID, remoteID: result.DestinationRecordID });
+            }
+        }
+        for (let start = 0; start < mappings.length; start += RecordMapBatch.ChunkSize) {
+            const chunk = mappings.slice(start, start + RecordMapBatch.ChunkSize);
+            const existing = await this.readOutboundChunk(chunk, context);
+            for (const mapping of chunk) {
+                // An absent entry means the database must resolve the key against earlier writes.
+                const match = existing.get(mapping.remoteID);
+                const row = match === undefined ? await this.readOutboundMapping(mapping.remoteID, context) : match;
+                if (!row || !UUIDsEqual(row.EntityRecordID, mapping.localID)) {
+                    await this.writeOutboundMapping(mapping, row?.ID, context);
+                }
+            }
+        }
+    }
+
+    /** Exact text identifies a row. A null entry is a confirmed miss. Never infer database collation from casing. */
+    private async readOutboundChunk(
+        chunk: OutboundMapping[], context: OutboundMapContext
+    ): Promise<Map<string, ExistingRecordMap | null>> {
+        const { rv, md, entityMap, contextUser } = context;
+        if (!(md instanceof DatabaseProviderBase)) return new Map();
+        const keys = chunk.map(m => m.remoteID);
+        const result = await RecordMapBatch.ReadChunk(
+            rv, md.Dialect, entityMap.CompanyIntegrationID, entityMap.EntityID, keys, contextUser
+        );
+        if (!result.Success) throw new Error(`Could not read peer record maps: ${result.ErrorMessage}`);
+
+        const matches = new Map<string, ExistingRecordMap | null>();
+        const seen = new Set<string>();
+        const repeated = new Set<string>();
+        for (const key of keys) {
+            // Folding is only a reason to re-read, never evidence that two opaque keys are equal.
+            const folded = key.trimEnd().toLowerCase();
+            if (seen.has(folded)) repeated.add(folded);
+            seen.add(folded);
+            matches.set(key, null);
+        }
+        for (const row of result.Results) {
+            // A different spelling or multiple matches cannot be assigned reliably by an IN query.
+            if (matches.get(row.ExternalSystemRecordID) !== null) return new Map();
+            matches.set(row.ExternalSystemRecordID, row);
+        }
+        // A database can also equate accents, widths or ignorable characters. When an apparent
+        // miss could alias a different text key, repeat the original ordered reads before inserting.
+        if (matches.size > 1 && result.Results.length < matches.size && keys.some(key => /[^\x20-\x7E]/u.test(key))) {
+            return new Map();
+        }
+        for (const key of keys) {
+            if (repeated.has(key.trimEnd().toLowerCase())) matches.delete(key);
+        }
+        return matches;
+    }
+
+    private async readOutboundMapping(remoteID: string, context: OutboundMapContext): Promise<Pick<ExistingRecordMap, 'ID' | 'EntityRecordID'> | null> {
+        const { rv, md, entityMap, contextUser } = context;
+        const literal = md instanceof DatabaseProviderBase
+            ? QuoteTextLiteral(remoteID, md.Dialect)
+            : `'${EscapeSQLString(remoteID)}'`;
+        const existing = await rv.RunView<Pick<ExistingRecordMap, 'ID' | 'EntityRecordID'>>({
             EntityName: 'MJ: Company Integration Record Maps',
             ExtraFilter:
-                `CompanyIntegrationID='${companyIntegrationID}' ` +
-                `AND EntityID='${entityID}' ` +
-                `AND ExternalSystemRecordID='${escapedRemote}'`,
+                `CompanyIntegrationID='${EscapeSQLString(entityMap.CompanyIntegrationID)}' ` +
+                `AND EntityID='${EscapeSQLString(entityMap.EntityID)}' ` +
+                `AND ExternalSystemRecordID=${literal}`,
             Fields: ['ID', 'EntityRecordID'],
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
         }, contextUser);
+        if (!existing.Success) throw new Error(`Could not read peer record map: ${existing.ErrorMessage}`);
+        return existing.Results[0] ?? null;
+    }
 
-        if (
-            existing.Success &&
-            existing.Results.length > 0 &&
-            UUIDsEqual(existing.Results[0].EntityRecordID, localRecordID)
-        ) {
-            return;
-        }
-
+    private async writeOutboundMapping(mapping: OutboundMapping, existingID: string | undefined, context: OutboundMapContext): Promise<void> {
+        const { md, contextUser, entityMap } = context;
         const recordMap = await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
             'MJ: Company Integration Record Maps',
             contextUser
         );
-        if (existing.Success && existing.Results.length > 0) {
-            await recordMap.InnerLoad(CompositeKey.FromID(existing.Results[0].ID));
+        if (existingID) {
+            if (!await recordMap.InnerLoad(CompositeKey.FromID(existingID))) {
+                throw new Error(`Could not load peer record map: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
         } else {
             recordMap.NewRecord();
-            recordMap.CompanyIntegrationID = companyIntegrationID;
-            recordMap.EntityID = entityID;
-            recordMap.ExternalSystemRecordID = remoteRecordID;
+            recordMap.CompanyIntegrationID = entityMap.CompanyIntegrationID;
+            recordMap.EntityID = entityMap.EntityID;
+            recordMap.ExternalSystemRecordID = mapping.remoteID;
         }
-        recordMap.EntityRecordID = localRecordID;
-        await recordMap.Save();
+        recordMap.EntityRecordID = mapping.localID;
+        if (!await recordMap.Save()) {
+            throw new Error(`Could not save peer record map: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
     }
 
     private parseCursorWatermark(raw: string | null): PeerChangeCursor | null {
