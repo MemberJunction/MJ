@@ -52,6 +52,7 @@ interface FakeField {
     Name: string;
     Dirty: boolean;
     OldValue: FieldValue;
+    Value: FieldValue;
 }
 
 vi.mock('../generated/entity_subclasses', () => {
@@ -76,6 +77,7 @@ vi.mock('../generated/entity_subclasses', () => {
         ResourceType = 'Projects';
         IsSaved = false;
         ContextCurrentUser: FakeUser | null = null;
+        TransactionGroup: object | null = null;
         ProviderToUse = fakeProvider;
         ResultHistory: Array<{ Success: boolean; Message: string }> = [];
         private stored: Partial<Record<FieldName, FieldValue>> = {};
@@ -93,7 +95,7 @@ vi.mock('../generated/entity_subclasses', () => {
         GetFieldByName(name: string): FakeField {
             const key = name as FieldName;
             const old = key in this.stored ? (this.stored[key] ?? null) : this[key];
-            return { Name: name, Dirty: old !== this[key], OldValue: old };
+            return { Name: name, Dirty: old !== this[key], OldValue: old, Value: this[key] };
         }
         get ActiveUser(): FakeUser | null {
             return this.ContextCurrentUser;
@@ -106,6 +108,9 @@ vi.mock('../generated/entity_subclasses', () => {
         }
         CheckPermissions(): boolean {
             return true;
+        }
+        Validate(): { Success: boolean; Errors: Array<{ Source: string }> } {
+            return { Success: true, Errors: [] };
         }
         async Save(): Promise<boolean> {
             return mocks.superSave();
@@ -236,5 +241,73 @@ describe('MJResourcePermissionEntityExtended update and delete authorization', (
 
         expect(saved).toBe(false);
         expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+});
+
+/** A new grant to UUID_GRANTEE created by `caller`, enlisted in a transaction group. */
+function newGrantInGroup(caller: UserInfo): TestEntity {
+    const entity = new MJResourcePermissionEntityExtended(new EntityInfo()) as TestEntity;
+    entity.Type = 'User';
+    entity.UserID = UUID_GRANTEE;
+    entity.Status = 'Approved';
+    entity.PermissionLevel = 'View';
+    entity.SharedByUserID = caller.ID;
+    entity.ContextCurrentUser = caller;
+    (entity as unknown as { TransactionGroup: object | null }).TransactionGroup = {};
+    return entity;
+}
+
+describe('MJResourcePermissionEntityExtended transaction variables', () => {
+    const resourceOwner = makeUser(UUID_OWNER, 'User');
+    const ownerTypeUser = makeUser(UUID_OWNER, 'Owner');
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.superSave.mockResolvedValue(true);
+        mocks.createShareNotification.mockResolvedValue(undefined);
+    });
+
+    it('opts into re-validation after transaction-variable substitution', () => {
+        expect(storedGrant(UUID_GRANTEE, 'Approved', regularCaller).EnforceSyncValidateOnTransactionVariable).toBe(true);
+    });
+
+    it('refuses grant fields or ID set by a transaction variable after a save by a caller who is not an Owner-type user', async () => {
+        const entity = newGrantInGroup(resourceOwner);
+        await expect(entity.Save()).resolves.toBe(true);
+
+        entity.UserID = UUID_CALLER;
+        entity.PermissionLevel = 'Owner';
+        entity.ID = '90000000-0000-4000-8000-000000000002';
+        const result = entity.Validate();
+
+        expect(result.Success).toBe(false);
+        expect(result.Errors.map((e) => e.Source).sort()).toEqual(['ID', 'PermissionLevel', 'UserID']);
+    });
+
+    it('accepts a grant saved in a transaction group when no transaction variable changes it', async () => {
+        const entity = newGrantInGroup(resourceOwner);
+        await expect(entity.Save()).resolves.toBe(true);
+
+        expect(entity.Validate().Success).toBe(true);
+    });
+
+    it('lets an Owner-type user set grant fields from a transaction variable', async () => {
+        const entity = newGrantInGroup(ownerTypeUser);
+        await expect(entity.Save()).resolves.toBe(true);
+
+        entity.UserID = UUID_CALLER;
+        entity.ResourceRecordID = '30000000-0000-4000-8000-000000000002';
+
+        expect(entity.Validate().Success).toBe(true);
+    });
+
+    it('records nothing to re-check for a save outside a transaction group', async () => {
+        const entity = newGrantInGroup(resourceOwner);
+        (entity as unknown as { TransactionGroup: object | null }).TransactionGroup = null;
+        await expect(entity.Save()).resolves.toBe(true);
+
+        entity.UserID = UUID_CALLER;
+
+        expect(entity.Validate().Success).toBe(true);
     });
 });
