@@ -32,6 +32,7 @@
  */
 
 import { BaseSingleton, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
+import type { BaseEngineRegistry } from './baseEngineRegistry.js';
 import { Metadata } from './metadata.js';
 import { GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from './logging.js';
 
@@ -532,11 +533,11 @@ export interface TelemetryInsight {
  */
 export interface TelemetryAnalyzerContext {
     /** Recent events (last N or time window) */
-    recentEvents: TelemetryEvent[];
+    recentEvents: TelemetryEvent[];  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
     /** Aggregated patterns */
-    patterns: Map<string, TelemetryPattern>;
+    patterns: Map<string, TelemetryPattern>;  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
     /** Access to engine registry for cross-referencing */
-    getEngineLoadedEntities(): Map<string, string[]>;
+    getEngineLoadedEntities(): Map<string, string[]>;  // case-violation-ok-legacy-back-compat: existing plugins construct the public analyzer context as an object literal
 }
 
 /**
@@ -677,6 +678,35 @@ export function isNetworkParams(params: TelemetryParamsUnion): params is Telemet
 // BUILT-IN ANALYZERS
 // ============================================================================
 
+// The analyzer contract counts the last 1,000 completions before filtering exemptions.
+const ANALYZER_WINDOW_SIZE = 1000;
+
+// Only manager-owned analyzers use these shortcuts. Calls through GetAnalyzers() and
+// custom analyzers continue to work against a plain TelemetryAnalyzerContext.
+class BuiltInAnalyzerContext implements TelemetryAnalyzerContext {
+    private events?: TelemetryEvent[];
+
+    constructor(
+        public readonly patterns: TelemetryAnalyzerContext['patterns'],
+        public readonly getEngineLoadedEntities: TelemetryAnalyzerContext['getEngineLoadedEntities'],
+        private readonly snapshot: () => TelemetryEvent[],
+        public readonly HasThreeVariations: (entityName: string) => boolean,
+        public readonly IsSuppressed: (analyzer: string, title: string, entityName?: string) => boolean,
+    ) {}
+
+    public get recentEvents(): TelemetryEvent[] {
+        return this.events ??= this.snapshot();
+    }
+
+    /** Older registry bridges expose only the full tracking map. Both lookups use exact names. */
+    public GetEnginesLoadingEntity(entityName: string): string[] | undefined {
+        const registry: Partial<Pick<BaseEngineRegistry, 'GetEnginesLoadingEntity'>> | undefined =
+            GetGlobalObjectStore()?.__MJ_ENGINE_REGISTRY__;
+        if (!registry) return undefined;
+        return registry.GetEnginesLoadingEntity?.(entityName) ?? this.getEngineLoadedEntities().get(entityName);
+    }
+}
+
 /**
  * Detects when RunView is called for an entity already loaded by an engine.
  * Suggests using the engine's cached data instead.
@@ -702,8 +732,12 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
-        const loadedEntities = context.getEngineLoadedEntities();
-        const engines = loadedEntities.get(entityName);
+        const title = 'Entity Already in Engine';
+        if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
+
+        const engines = context instanceof BuiltInAnalyzerContext
+            ? context.GetEnginesLoadingEntity(entityName)
+            : context.getEngineLoadedEntities().get(entityName);
 
         if (engines && engines.length > 0) {
             return {
@@ -711,7 +745,7 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Entity Already in Engine',
+                title,
                 entityName,
                 message: `RunView for "${entityName}" called, but this entity is already loaded by: ${engines.join(', ')}`,
                 suggestion: `Consider using ${engines[0]} cached data instead of a separate RunView call`,
@@ -740,6 +774,11 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
+        const title = 'Multiple Queries for Same Entity';
+        if (context instanceof BuiltInAnalyzerContext) {
+            if (context.IsSuppressed(this.name, title, entityName) || !context.HasThreeVariations(entityName)) return null;
+        }
+
         // Count distinct RunViews for same entity in recent events
         const entityEvents = context.recentEvents.filter(e => {
             if (e.category !== 'RunView') return false;
@@ -756,7 +795,7 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Multiple Queries for Same Entity',
+                title,
                 entityName,
                 message: `Entity "${entityName}" queried ${entityEvents.length} times with ${uniqueFingerprints.size} different filter combinations`,
                 suggestion: `Consider creating a dedicated engine to load and cache ${entityName} data centrally`,
@@ -803,6 +842,9 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
         // Guard 1: an already-batched RunViews call is not a candidate to be batched.
         if (!IsSingleRunViewParams(event.params)) return null;
 
+        const title = 'Sequential Queries Could Be Parallelized';
+        if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title)) return null;
+
         // Guard 2 (best-effort): when this event carries a stack trace, attribute it to a caller and
         // require neighbors to match. Absent stack traces (standard level), callSite is null and the
         // per-neighbor match is skipped — Guard 1's single-only filter still applies.
@@ -834,7 +876,7 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Sequential Queries Could Be Parallelized',
+                title,
                 message: `${allEvents.length} RunView calls executed sequentially: ${entities.join(', ')}`,
                 suggestion: `Use RunViews (batch) to execute these queries in parallel for better performance`,
                 relatedEventIds: allEvents.map(e => e.id),
@@ -867,18 +909,24 @@ class DuplicateRunViewAnalyzer implements TelemetryAnalyzer {
             const params = event.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
 
             // Handle both single RunView (EntityName) and batch RunViews (Entities array)
-            const entityName = IsSingleRunViewParams(params)
-                ? params.EntityName || 'Unknown'
-                : IsBatchRunViewParams(params)
-                    ? params.Entities.filter(Boolean).join(', ')
-                    : 'Unknown';
+            let entityName = 'Unknown';
+            if (IsSingleRunViewParams(params)) {
+                entityName = params.EntityName || 'Unknown';
+            } else if (IsBatchRunViewParams(params)) {
+                entityName = params.Entities.length === 1
+                    ? params.Entities[0] || ''
+                    : params.Entities.filter(Boolean).join(', ');
+            }
+
+            const title = 'Duplicate RunView Detected';
+            if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
 
             return {
                 id: `duplicate-${event.fingerprint}-${Date.now()}`,
                 severity: 'warning',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Duplicate RunView Detected',
+                title,
                 entityName,
                 message: `Identical RunView (${entityName}, same filter/orderBy) called ${pattern.count} times`,
                 suggestion: `Cache the result or use an engine to avoid redundant database queries`,
@@ -985,10 +1033,17 @@ const DEEP_TRIM_INTERVAL_MS = 60000;
 export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     private _settings: TelemetrySettings;
     private _events: TelemetryEvent[] = [];
+    private analyzerDepth = 0;
     private _patterns: Map<string, TelemetryPattern> = new Map();
     private _activeEvents: Map<string, TelemetryEvent> = new Map();
 
     // Analyzer infrastructure
+    private readonly builtInAnalyzers: TelemetryAnalyzer[] = [
+        new EngineOverlapAnalyzer(),
+        new SameEntityMultipleCallsAnalyzer(),
+        new ParallelizationOpportunityAnalyzer(),
+        new DuplicateRunViewAnalyzer(),
+    ];
     private _analyzers: TelemetryAnalyzer[] = [];
     private _insights: TelemetryInsight[] = [];
     private _insightDedupeWindow: Map<string, number> = new Map();
@@ -1070,7 +1125,9 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     protected constructor() {
         super();
         this._settings = this.loadSettings();
-        this.registerBuiltInAnalyzers();
+        for (const analyzer of this.builtInAnalyzers) {
+            this.RegisterAnalyzer(analyzer);
+        }
     }
 
     // ========== CONFIGURATION ==========
@@ -1570,13 +1627,6 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
     // ========== ANALYZER SYSTEM ==========
 
-    private registerBuiltInAnalyzers(): void {
-        this.RegisterAnalyzer(new EngineOverlapAnalyzer());
-        this.RegisterAnalyzer(new SameEntityMultipleCallsAnalyzer());
-        this.RegisterAnalyzer(new ParallelizationOpportunityAnalyzer());
-        this.RegisterAnalyzer(new DuplicateRunViewAnalyzer());
-    }
-
     /**
      * Register a custom analyzer
      */
@@ -1659,8 +1709,15 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             return;
         }
 
-        const context = this.buildAnalyzerContext();
+        this.analyzerDepth++;
+        try {
+            this.dispatchAnalyzers(event, this.buildAnalyzerContext());
+        } finally {
+            this.analyzerDepth--;
+        }
+    }
 
+    private dispatchAnalyzers(event: TelemetryEvent, context: TelemetryAnalyzerContext): void {
         for (const analyzer of this._analyzers) {
             try {
                 const insight = analyzer.analyze(event, context);
@@ -1679,19 +1736,47 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     }
 
     private buildAnalyzerContext(): TelemetryAnalyzerContext {
-        return {
-            // Exclude exempt events so they don't inflate per-entity / sequential counts for OTHER queries.
-            recentEvents: this._events.slice(-1000).filter(e => !this.isEventExempt(e)),
-            patterns: this._patterns,
-            getEngineLoadedEntities: () => {
-                // Integration with BaseEngineRegistry
-                const g = GetGlobalObjectStore();
-                if (g && g.__MJ_ENGINE_REGISTRY__) {
-                    return g.__MJ_ENGINE_REGISTRY__.GetEntityLoadTracking?.() || new Map();
-                }
-                return new Map();
-            }
-        };
+        // Fix both boundaries before dispatch, even if a nested notification appends another event.
+        const history = this._events;
+        const end = history.length;
+        const start = Math.max(0, end - ANALYZER_WINDOW_SIZE);
+        const snapshot = () => history.slice(start, end).filter(e => !this.isEventExempt(e));
+
+        // A plugin can keep the context beyond this call or modify its snapshot. Preserve the
+        // original eager, shared array in that case and never hand it a reference to the full log.
+        if (this._analyzers.some(analyzer => !this.builtInAnalyzers.includes(analyzer))) {
+            return { recentEvents: snapshot(), patterns: this._patterns, getEngineLoadedEntities: this.getEngineLoadedEntities };
+        }
+
+        return new BuiltInAnalyzerContext(
+            this._patterns, this.getEngineLoadedEntities, snapshot,
+            entity => this.hasThreeVariations(history, start, end, entity),
+            (name, title, entity) => this.recentlyEmitted(this.dedupeKey(name, title, entity), Date.now()),
+        );
+    }
+
+    /**
+     * Reject the common repeated read without allocating a history snapshot, event lists or a Set.
+     * Once three fingerprints exist the analyzer still computes exact counts and IDs in log order.
+     * Read live events because callers can retain and mutate params, including their exemption.
+     */
+    private hasThreeVariations(history: TelemetryEvent[], start: number, end: number, entityName: string): boolean {
+        let first: string | undefined;
+        let second: string | undefined;
+        for (let i = end - 1; i >= start; i--) {
+            const event = history[i];
+            if (event.category !== 'RunView' || event.fingerprint === first || event.fingerprint === second) continue;
+            if (!IsSingleRunViewParams(event.params) || event.params.EntityName !== entityName || this.isEventExempt(event)) continue;
+            if (first === undefined) first = event.fingerprint;
+            else if (second === undefined) second = event.fingerprint;
+            else return true;
+        }
+        return false;
+    }
+
+    private getEngineLoadedEntities(): Map<string, string[]> {
+        const g = GetGlobalObjectStore();
+        return g?.__MJ_ENGINE_REGISTRY__?.GetEntityLoadTracking?.() || new Map();
     }
 
     /**
@@ -1759,6 +1844,15 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         }
     }
 
+    private dedupeKey(analyzer: string, title: string, entityName?: string): string {
+        return `${analyzer}:${entityName || ''}:${title}`;
+    }
+
+    private recentlyEmitted(key: string, now: number): boolean {
+        const lastEmit = this._insightDedupeWindow.get(key);
+        return !!lastEmit && now - lastEmit < this._settings.analyzers.dedupeWindowMs;
+    }
+
     private shouldEmitInsight(insight: TelemetryInsight): boolean {
         // Suppress "create/use a dedicated engine" suggestions for entities that have opted out of
         // caching — the AllowCaching=false flag already declares them unsuitable for engine caching.
@@ -1766,16 +1860,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             return false;
         }
 
-        // Dedupe similar insights within a time window
-        const dedupeKey = `${insight.analyzerName}:${insight.entityName || ''}:${insight.title}`;
-        const lastEmit = this._insightDedupeWindow.get(dedupeKey);
         const now = Date.now();
+        const key = this.dedupeKey(insight.analyzerName, insight.title, insight.entityName);
+        if (this.recentlyEmitted(key, now)) return false;
 
-        if (lastEmit && now - lastEmit < this._settings.analyzers.dedupeWindowMs) {
-            return false;
-        }
-
-        this._insightDedupeWindow.set(dedupeKey, now);
+        this._insightDedupeWindow.set(key, now);
         return true;
     }
 
@@ -2073,7 +2162,13 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         // Trim by count
         if (maxEvents && this._events.length > maxEvents) {
-            this._events = this._events.slice(-maxEvents);
+            // In steady state we retire just one event. A nested completion must
+            // leave the outer analyzer's lazy snapshot and its indices intact.
+            if (this.analyzerDepth === 0 && this._events.length === maxEvents + 1) {
+                this._events.shift();
+            } else {
+                this._events = this._events.slice(-maxEvents);
+            }
         }
 
         // Three collections derived from `_events` need bounding on the same schedule: `_insights`

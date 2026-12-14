@@ -40,7 +40,7 @@ overrides:
 
 patchedDependencies:
   type-graphql@2.0.0-beta.3:
-    hash: 4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67
+    hash: a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e
     path: patches/type-graphql@2.0.0-beta.3.patch
 
 importers:
@@ -8871,6 +8871,12 @@ importers:
       '@angular/compiler-cli':
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.4
+        version: link:../test-utils
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/Angular/Generic/hierarchy-tree:
     dependencies:
@@ -14691,7 +14697,7 @@ importers:
         version: 7.8.2
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       typedi:
         specifier: ^0.10.0
         version: 0.10.0
@@ -17306,7 +17312,7 @@ importers:
         version: 5.2.1
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       ws:
         specifier: ^8.23.0
         version: 8.23.2
@@ -18262,6 +18268,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../../MJGlobal
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.4
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.4
         version: link:../../SQLDialect
@@ -53440,7 +53449,7 @@ snapshots:
 
   type-fest@4.41.0: {}
 
-  type-graphql@2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
+  type-graphql@2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
     dependencies:
       '@types/node': 24.10.11
       '@types/semver': 7.7.1

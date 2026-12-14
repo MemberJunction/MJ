@@ -3860,32 +3860,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         if (message && conversationId) {
           await this.handleMessageCompletion(message, event.agentRunId, conversationId);
         } else if (conversationId) {
-          // A completion for an unloaded ConversationDetailID may be a server-created workflow
-          // continuation reply (from TaskGraphContinuationDeliverer) in the active conversation,
-          // or a scrolled-out message. Reload the active window first so new continuation messages
-          // and their artifacts appear immediately in real time without leaving the chat.
-          const artifactBaseline = this.snapshotArtifactPanelBaseline();
-          await this.reloadMessagesForActiveConversation();
-          const newlyLoaded = event.conversationDetailId
-            ? this.messages.find(m => UUIDsEqual(m.ID, event.conversationDetailId))
-            : undefined;
-          if (newlyLoaded) {
-            await this.reloadArtifactsForMessage(newlyLoaded.ID, conversationId);
-            // Also refresh artifacts on any preceding AI messages that may have received task-step artifacts
-            const aiMessages = this.messages.filter(m => m.Role === 'AI');
-            for (const aiMsg of aiMessages.slice(-3)) {
-              if (!UUIDsEqual(aiMsg.ID, newlyLoaded.ID)) {
-                await this.reloadArtifactsForMessage(aiMsg.ID, conversationId);
-              }
-            }
-            this.resetComponentState(conversationId);
-            await this.decideAndApplyArtifactPanel(artifactBaseline, conversationId);
-            this.messages = [...this.messages];
-            this.followTranscript('new', newlyLoaded);
-            this.cdr.detectChanges();
-          } else {
-            await this.ReconcileNow('completion-for-unloaded-message');
-          }
+          await this.refreshUnloadedCompletion(event.conversationDetailId, conversationId);
         }
       });
 
@@ -3948,6 +3923,42 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         }
         this.hadActiveAgents = hasActiveAgents;
       });
+  }
+
+  /** A continuation may have arrived before its row did. Discover the row first,
+   * then reload the window's artifacts once, including those of earlier task steps. */
+  private async refreshUnloadedCompletion(detailId: string, conversationId: string): Promise<void> {
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
+    const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(conversationId, loadToken);
+    const artifactBaseline = this.snapshotArtifactPanelBaseline();
+    await this.reloadMessagesForActiveConversation();
+    if (!isCurrent()) return;
+    const newlyLoaded = detailId ? this.messages.find(m => UUIDsEqual(m.ID, detailId)) : undefined;
+    if (!newlyLoaded) {
+      await this.ReconcileNow('completion-for-unloaded-message');
+      return;
+    }
+
+    const refreshed = await this.reloadArtifactsForMessage(newlyLoaded.ID, conversationId, loadToken);
+    if (!isCurrent()) return;
+    if (!refreshed) {
+      // Preserve the previous recovery path when the detail has disappeared or
+      // the window failed. Each successful attempt processes every loaded detail.
+      const recent = this.messages.filter(m => m.Role === 'AI').slice(-3);
+      for (const message of recent) {
+        if (UUIDsEqual(message.ID, newlyLoaded.ID)) continue;
+        const recovered = await this.reloadArtifactsForMessage(message.ID, conversationId, loadToken);
+        if (!isCurrent()) return;
+        if (recovered) break;
+      }
+    }
+    this.resetComponentState(conversationId);
+    await this.decideAndApplyArtifactPanel(artifactBaseline, conversationId);
+    if (!isCurrent()) return;
+    this.messages = [...this.messages];
+    this.followTranscript('new', newlyLoaded);
+    this.cdr.detectChanges();
   }
 
   /**
@@ -4477,8 +4488,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
           const recentCompletion = this.streamingService.GetRecentCompletion(message.ID);
           if (recentCompletion) {
             LogStatusEx({message: `📥 Found missed completion for message ${message.ID}, handling...`, verboseOnly: true});
+            const viewToken = this.viewReloadToken;
             await this.handleMessageCompletion(message, recentCompletion.agentRunId, conversationId, loadToken);
-            if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+            if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
               return;
             }
             this.streamingService.ClearRecentCompletion(message.ID);
@@ -4773,8 +4785,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   private async loadPeripheralData(
     conversationId: string,
     snapshot: ConversationDetailWindowSnapshot,
-    loadToken?: number
+    loadToken = this.conversationLoadToken
   ): Promise<void> {
+    const viewToken = this.viewReloadToken;
     if (!this.isCurrentConversationContext(conversationId, loadToken)) {
       return;
     }
@@ -4826,7 +4839,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.fetchRealtimeSessionMeta(cacheEntry.Details, conversationId, loadToken),
         this.loadHandoffStepsForRunIds(runIds, conversationId, loadToken),
       ]);
-      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) {
         return;
       }
       if (attachmentsMap) {
@@ -4858,6 +4871,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.messages = [...this.messages];
       this.cdr.detectChanges();
     } catch (error) {
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) return;
       console.error('Failed to process peripheral data:', error);
       this.lastLoadedConversationId = null;
       this.artifactMapConversationId = null;
@@ -4867,16 +4881,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   private async loadHandoffStepsForRunIds(
     runIds: readonly string[],
     conversationId?: string | null,
-    loadToken?: number,
+    loadToken = this.conversationLoadToken,
   ): Promise<void> {
     if (runIds.length > 0) {
+      const viewToken = this.viewReloadToken;
       const steps = await LoadHandoffStepsForRuns(
         this.ProviderToUse,
         runIds,
       );
       if (
-        conversationId != null &&
-        !this.isCurrentConversationContext(conversationId, loadToken)
+        viewToken !== this.viewReloadToken ||
+        (conversationId != null && !this.isCurrentConversationContext(conversationId, loadToken))
       ) {
         return;
       }
@@ -5122,10 +5137,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
       const recentCompletion = this.streamingService.GetRecentCompletion(message.ID);
       if (recentCompletion) {
-        await this.handleMessageCompletion(message, recentCompletion.agentRunId, message.ConversationID);
-        if (this.isActiveConversation(message.ConversationID)) {
-          this.streamingService.ClearRecentCompletion(message.ID);
-        }
+        const viewToken = this.viewReloadToken;
+        const loadToken = this.conversationLoadToken;
+        await this.handleMessageCompletion(message, recentCompletion.agentRunId, message.ConversationID, loadToken);
+        if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(message.ConversationID, loadToken)) return;
+        this.streamingService.ClearRecentCompletion(message.ID);
       }
     } else if (this.isSettled(message)) {
       // The final frame of a reply can arrive as a plain send; it leaves the in-flight list here.
@@ -5375,7 +5391,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * The engine cache is kept warm by entity event handlers that auto-sync on save/delete.
    * Called when agent completion is detected to discover newly delegated agent messages.
    */
-  private async reloadMessagesForActiveConversation(): Promise<void> {
+  private async reloadMessagesForActiveConversation(completion?: 'refreshed' | 'retry'): Promise<void> {
     const conversationId = this.ConversationId;
     if (!conversationId) {
       return;
@@ -5385,12 +5401,27 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Refresh the newest window page rather than reading the engine's full-history cache,
       // which the windowed path never populates — reading it here returned undefined and
       // silently skipped everything below, so delegated-agent messages never appeared.
-      await this.windowStore.RefreshLatest(this.CurrentUser);
-      if (!this.isActiveConversation(conversationId)) {
+      const loadToken = this.conversationLoadToken;
+      const viewToken = this.viewReloadToken;
+      if (completion !== 'refreshed') {
+        await this.windowStore.RefreshLatest(this.CurrentUser);
+      }
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) {
         return;
       }
 
-      const engineDetails = this.windowStore.GetSnapshot().Details;
+      // Take the current snapshot even when the same completion just refreshed it.
+      // Local messages and handoffs can arrive while attachment reads are pending.
+      let snapshot = this.windowStore.GetSnapshot();
+      if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, conversationId)) return;
+      if (completion === 'retry') {
+        this.lastLoadedConversationId = null;
+        await this.loadPeripheralData(conversationId, snapshot, loadToken);
+        if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) return;
+        snapshot = this.windowStore.GetSnapshot();
+        if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, conversationId)) return;
+      }
+      const engineDetails = snapshot.Details;
       if (engineDetails.length === 0) {
         return;
       }
@@ -7057,8 +7088,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     message: MJConversationDetailEntity,
     _agentRunId: string,
     expectedConversationId: string | null | undefined = message.ConversationID,
-    loadToken?: number
+    loadToken = this.conversationLoadToken
   ): Promise<void> {
+    const viewToken = this.viewReloadToken;
     const completionId = message.ID ? NormalizeUUID(message.ID) : '';
     const existingAgentRun = this.AgentRunsByDetailId.get(message.ID);
     const isNewContinuationRun = Boolean(
@@ -7075,7 +7107,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
     let finished = false;
     try {
-      const isCurrent = () => this.isCurrentConversationContext(expectedConversationId, loadToken);
+      const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(expectedConversationId, loadToken);
 
       LogStatusEx({message: `🎉 Handling completion for message ${message.ID}`, verboseOnly: true});
 
@@ -7083,8 +7115,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // from a new VERSION of one already on screen (#529).
       const artifactBaseline = this.snapshotArtifactPanelBaseline();
 
-      // Reload message from database to get final content and status
-      await message.Load(message.ID);
+      // The freshly loaded row also proves conversation membership for the artifact pass.
+      const requestedId = message.ID;
+      const loaded = await message.Load(requestedId);
       if (!isCurrent()) {
         return;
       }
@@ -7123,14 +7156,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
 
       // Reload artifacts for this completed message
-      await this.reloadArtifactsForMessage(message.ID, expectedConversationId, loadToken);
+      const validated = loaded && UUIDsEqual(message.ID, requestedId) && UUIDsEqual(message.ConversationID, expectedConversationId);
+      const refreshed = await this.reloadArtifactsForMessage(validated ? message : requestedId, expectedConversationId, loadToken);
       if (!isCurrent()) {
         return;
       }
 
-      // Reload messages to pick up newly delegated agent messages
-      // When Sage delegates to Marketing Agent, a new message is created
-      await this.reloadMessagesForActiveConversation();
+      // Merge delegated messages from the same refresh. A failed read still gets a retry.
+      await this.reloadMessagesForActiveConversation(refreshed ? 'refreshed' : 'retry');
       if (!isCurrent()) {
         return;
       }
@@ -7154,6 +7187,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // #529: a delegated build discovered here must surface even with the panel already open on
       // another artifact, so this is NOT gated on `!this.showArtifactPanel`.
       await this.decideAndApplyArtifactPanel(artifactBaseline, expectedConversationId);
+      if (!isCurrent()) return;
 
       // Remove task from ActiveTasksService (clears spinner in conversation list)
       const task = this.activeTasks.getByConversationDetailId(message.ID);
@@ -7324,36 +7358,41 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Called after an artifact is created to update the UI immediately.
    * Invalidates and refreshes the conversation cache.
    */
-  private async reloadArtifactsForMessage(conversationDetailId: string, expectedConversationId?: string | null, loadToken?: number): Promise<void> {
+  private async reloadArtifactsForMessage(source: string | MJConversationDetailEntity, expectedConversationId?: string | null, loadToken = this.conversationLoadToken): Promise<boolean> {
+    const viewToken = this.viewReloadToken;
+    const conversationDetailId = typeof source === 'string' ? source : source.ID;
     LogStatusEx({message: `🔄 Reloading artifacts for message ${conversationDetailId}`, verboseOnly: true});
     try {
-      const md = this.ProviderToUse;
-
-      // Get the ConversationID for this detail
-      const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', this.CurrentUser);
-      if (!(await detail.Load(conversationDetailId))) {
+      const detail = typeof source === 'string'
+        ? await this.ProviderToUse.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', this.CurrentUser)
+        : source;
+      if (typeof source === 'string' && !(await detail.Load(conversationDetailId))) {
         console.error('Failed to load conversation detail');
-        return;
+        return false;
       }
       const detailConversationId = detail.ConversationID;
       const targetConversationId = expectedConversationId ?? detailConversationId;
-      const isCurrent = () => this.isCurrentConversationContext(targetConversationId, loadToken);
+      const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(targetConversationId, loadToken);
       if (!UUIDsEqual(detailConversationId, targetConversationId) || !isCurrent()) {
-        return;
+        return false;
       }
 
       // Refresh the newest window page — picks up artifacts written by the just-finished run
       // without re-querying the whole conversation.
       await this.windowStore.RefreshLatest(this.CurrentUser);
       if (!isCurrent()) {
-        return;
+        return false;
       }
 
       // Reprocess peripheral data from the refreshed window
+      const snapshot = this.windowStore.GetSnapshot();
+      if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, detailConversationId)) return false;
       this.lastLoadedConversationId = null;
-      await this.loadPeripheralData(detailConversationId, this.windowStore.GetSnapshot(), loadToken);
+      await this.loadPeripheralData(detailConversationId, snapshot, loadToken);
+      return isCurrent() && UUIDsEqual(this.lastLoadedConversationId, detailConversationId);
     } catch (error) {
       console.error('Failed to reload artifacts for message:', error);
+      return false;
     }
   }
 

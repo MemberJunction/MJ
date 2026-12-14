@@ -486,22 +486,28 @@ export class BrowserIndexedDBStorageProvider extends BrowserStorageProviderBase 
         return `[${cat}]:${key}`;
     }
 
+    /** @internal The kernel must invalidate the same physical range as ClearCategory. */
+    public GetStorageAddress(category?: string): { Store: string; Prefix: string } {
+        return { Store: this.getStoreName(category), Prefix: this.getStoreKey('', category) };
+    }
+
     public override async SetItem<T>(key: string, value: T, category?: string): Promise<void> {
+        await this.TrySetItem(key, value, category);
+    }
+
+    /** The worker may only reuse a snapshot after commit. Keep ordinary SetItem best effort. */
+    public async TrySetItem<T>(key: string, value: T, category?: string): Promise<boolean> {
         try {
             const db = await this.dbPromise;
             const storeName = this.getStoreName(category);
             const storeKey = this.getStoreKey(key, category);
-
             const tx = db.transaction(storeName, 'readwrite');
-            // Native structured clone — IDB stores the object directly. No JSON.stringify.
-            await tx.objectStore(storeName).put(value as unknown, storeKey);
-            await tx.done;
+            // Observe both the structured-clone request and the transaction, including a later abort.
+            await Promise.all([tx.objectStore(storeName).put(value, storeKey), tx.done]);
+            return true;
         } catch (e) {
-            // DataCloneError surfaces here for un-cloneable values (functions, DOM refs,
-            // class instances with un-cloneable internal slots, circular refs of certain
-            // shapes). Log loudly — silently falling back to the in-memory base would
-            // hide a real bug in the caller's data.
             logStorageError({ error: e, message: (e as Error)?.message });
+            return false;
         }
     }
 

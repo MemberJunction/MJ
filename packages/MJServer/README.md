@@ -787,11 +787,13 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
-#### Reusing columnar view results
+#### Reusing protected view results
 
 For repeated columnar responses, MJAPI can reuse the JSON tuple string when the **same frozen result array** reaches the serializer again. Field protection runs first on every read. The second read checks eligibility and the third can reuse the encoding. A different projection, refreshed array or new mapping will miss. The server always recomputes primary key positions and returns a fresh column list. It checks timestamps on each hit because JavaScript dates can change even when frozen. Binary, sparse, accessor-backed and nested values take the ordinary encoding path.
 
-Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. This allowance is in addition to the row and compression caches. A weak key lets the entry expire with its rows. On reaching the budget the server discards the memo and starts over. The allowance covers estimated strings, column and date bookkeeping, so measure actual process memory separately.
+Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. The allowance covers raw and mapped columnar bodies, converted dates and numbers, and the legacy `Data` strings described below. A weak key releases the entry with its source array. New admissions can rotate the memo. An encoded body that would evict its own normalized source is skipped. This is a payload estimate. Measure actual process memory separately, including the underlying data and compression caches.
+
+For ordinary row responses, eligible views reuse only mapped JSON strings. Each call rebuilds the wrappers, current entity ID and primary keys. The original mapping path remains in use for custom result hooks, ambiguous key mappings and unsafe cells. When Redis supplies ISO timestamps, normalization can require one additional admission read.
 
 #### Tuning large response compression
 
@@ -1323,6 +1325,14 @@ connectionPool: {
 - Production: `max: 50, min: 5`
 - High load: `max: 100, min: 10`
 
+### SQL Server read-only checkout validation
+
+`databaseSettings.connectionPool.readOnlyValidation` accepts `'query'` (default) or `'socket'`. The option applies only to the dedicated SQL Server pool created when both read-only credentials are configured. The read-write pool, CodeGen and PostgreSQL are unaffected. Without a dedicated pool the setting has no effect.
+
+By default, the driver executes a validation query on checkout. With `'socket'` the driver checks the local connection state and socket instead. This removes a round trip on each checkout. An idle connection can look healthy locally after the remote endpoint or a proxy has dropped it. The first real read may then time out or fail. Use the default for deployments that require an end-to-end probe.
+
+To evaluate the option, start with one read replica of MJAPI against the same SQL endpoint as a control. Compare successful reads per second, pool acquisition time, query errors, timeout counts and p95 after a long idle interval. Include a connection interruption in a test environment. Revert to `'query'` or omit the setting and restart the instance if first reads after idle regress.
+
 ### The Read-Only Login
 
 Ad-hoc SQL (`ExecuteAdhocQuery`), `TestQuerySQL` and query specs run caller-supplied SQL as the read-only login (`dbReadOnlyUsername` / `dbReadOnlyPassword`). Without one, ad-hoc SQL is refused. Grant that login **`SELECT` on the entity base views and nothing else**:
@@ -1340,6 +1350,7 @@ PostgreSQL reads the same `databaseSettings` as SQL Server, with the same defaul
 |---|---|---|
 | `requestTimeout` (30,000) | Driver request timeout: a client-side timer over the whole request | `statement_timeout` on every pooled connection |
 | `connectionPool.max` / `min` (50 / 5) | Pool size | Pool size. The read-only pool is capped at 10 and keeps no idle minimum |
+| `connectionPool.readOnlyValidation` (query) | Dedicated read-only checkout probe, optionally `socket` | Ignored |
 | `connectionPool.idleTimeoutMillis` (30,000) | Idle connection eviction | Idle connection eviction |
 | `connectionPool.acquireTimeoutMillis` (30,000) | Wait for a pooled connection | `connectionTimeoutMillis` (see below) |
 | `connectionTimeout` (45,000) | Time to open a connection | Not used |
@@ -1350,7 +1361,7 @@ Where the two platforms cannot match:
 - **One connection timeout.** The `pg` pool has a single `connectionTimeoutMillis` covering both waiting for a free slot and opening a connection. It is fed from `acquireTimeoutMillis`; `connectionTimeout` is not used.
 - **The request timeout measures something different.** SQL Server's `requestTimeout` is a client-side timer over the whole request, including reading rows. PostgreSQL's `statement_timeout` is execution time on the server, per statement. A query that executes quickly but returns rows slowly is cut off on SQL Server and not on PostgreSQL.
 - **Idle transactions.** PostgreSQL also gets `idle_in_transaction_session_timeout`, set to twice `requestTimeout`, so a connection left inside an open transaction is closed. SQL Server has no counterpart, so there is no setting for it.
-- **Connection count.** MJAPI opens two PostgreSQL pools at up to `connectionPool.max` each (a raw compatibility pool and the provider pool), plus the read-only pool (up to 10) and, when `CODEGEN_DB_USERNAME` is set, a CodeGen pool of 10. With the default of 50, that can exceed PostgreSQL's default `max_connections` of 100. Size `max` with this in mind. SQL Server opens one pool.
+- **Connection count.** MJAPI opens two PostgreSQL pools at up to `connectionPool.max` each (a raw compatibility pool and the provider pool), plus the read-only pool (up to 10) and, when `CODEGEN_DB_USERNAME` is set, a CodeGen pool of 10. With the default of 50, that can exceed PostgreSQL's default `max_connections` of 100. Size `max` with this in mind. SQL Server opens a primary pool and can also open dedicated read-only and CodeGen pools when those logins are configured.
 - **Encryption.** SQL Server uses `encrypt` with `DB_TRUST_SERVER_CERTIFICATE`. On PostgreSQL, connections the data provider opens itself use SSL when `NODE_ENV` is `production`; the pools MJAPI opens directly (the compatibility, read-only and CodeGen pools) do not set SSL.
 
 ### Metadata Caching
