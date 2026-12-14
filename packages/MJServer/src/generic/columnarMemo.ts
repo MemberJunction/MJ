@@ -96,6 +96,8 @@ export class ColumnarMemo {
         const state = this.lookup(entries, rows);
         if (typeof state === 'object') return state.Json;
 
+        // fls-guard: projectDatasetRowsForCaller and ProtectEncryptedFields have
+        // already applied the receiving caller's policy. Only that exact array is eligible.
         const json = JSON.stringify(rows);
         if (state === 'seen') {
             const snapshot = this.reserveSnapshot(rows, 256 + 2 * json.length, false);
