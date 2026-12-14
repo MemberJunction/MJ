@@ -80,7 +80,8 @@ import {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
-import { requireSystemUserDirective, publicDirective, ApplyBuiltInDirectivesTransformer } from './directives/index.js';
+import { requireSystemUserDirective, publicDirective } from './directives/index.js';
+import { ApplyDirectivesToOwnedSchema } from './directives/builtIn.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
 import { ApplyRootVariablesLoggingMiddleware, variablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
 import { auditResolversForUndecoratedArgs } from './logging/bootAudit.js';
@@ -1643,7 +1644,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   const tTransform = performance.now();
   schema = ApplyRootVariablesLoggingMiddleware(schema);
-  schema = ApplyBuiltInDirectivesTransformer(schema);
+  schema = ApplyDirectivesToOwnedSchema(schema);
 
   // Apply middleware-contributed schema transformers (after built-in directive transformers)
   for (const transformer of mwSchemaTransformers) {

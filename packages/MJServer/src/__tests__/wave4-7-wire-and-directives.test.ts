@@ -1,10 +1,14 @@
 import 'reflect-metadata';
-import { describe, it, expect } from 'vitest';
+
+// Use the same GraphQL module as graphql-tools, as Node does when running MJAPI.
+vi.mock('graphql', () => vi.importActual('graphql/index.js'));
+import { describe, it, expect, vi } from 'vitest';
 import {
   GraphQLFieldResolver,
   GraphQLResolveInfo,
 } from 'graphql';
 import { makeExecutableSchema } from '@graphql-tools/schema';
+import { ApplyDirectivesToOwnedSchema } from '../directives/builtIn.js';
 import { AuthorizationError } from 'type-graphql';
 import { EntityInfo, EntityFieldInfo, DatasetItemResultType, ProjectRowsToFields, UserInfo } from '@memberjunction/core';
 import sql from 'mssql';
@@ -179,7 +183,10 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
   });
 
   describe('ApplyBuiltInDirectivesTransformer', () => {
-    it('applies both @RequireSystemUser and @Public directive rules in a single schema pass', () => {
+    it.each([
+      { name: 'public copy', transform: ApplyBuiltInDirectivesTransformer },
+      { name: 'owned schema', transform: ApplyDirectivesToOwnedSchema },
+    ])('applies both directive rules with $name', ({ transform }) => {
       const typeDefs = `
         directive @RequireSystemUser on FIELD_DEFINITION
         directive @Public on FIELD_DEFINITION
@@ -204,7 +211,7 @@ describe('Wave 4.7 Wire, Schema Diet & Directives Optimizations', () => {
         },
       });
 
-      const transformed = ApplyBuiltInDirectivesTransformer(schema);
+      const transformed = transform(schema);
       const fields = transformed.getQueryType()?.getFields();
       expect(fields).toBeDefined();
 
