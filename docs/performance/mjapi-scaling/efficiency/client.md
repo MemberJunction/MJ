@@ -284,3 +284,18 @@ The last two columns differ slightly when observed. Listeners still get their ow
 2. Rebuild selection and edit membership for each synchronous pass. Never persist an index across mutable inputs. Keep original keys, row offsets, live editing state and alternating classes.
 3. Diff selections with sets, filtering the original arrays for deterministic ordering. Inspect each output again before constructing the next event. Synchronous listeners can subscribe to later events. Always emit the final selection.
 4. Run `live-grid-updates.test.ts`, the row-identity suite and the entire entity viewer package. Verify independent edits, missing keys, duplicate pending changes, same-array input updates and listener snapshots. Use `grid36` in the evidence archive to repeat the measurements. Revert the grid change independently of the wire decoder if field order, selection or live patching differs.
+
+### Copying rows, totals and the closed editor
+
+**Low complexity. Medium impact on large selections.** A second grid pass measured 5,000 generated rows in the compiled TSV-copy handler in Node 24. Measurements include primary key construction and TSV generation. They exclude writing to the operating system clipboard.
+
+| Rows selected | Earlier CPU, ms | Revised CPU, ms | Faster pairs |
+| --- | ---: | ---: | ---: |
+| All 5,000 in reverse order | 14.105 | 0.906 | 13/13 |
+| Every third row | 8.202 | 0.527 | 13/13 |
+| One | 0.192 | 0.187 | 8/13 |
+| None, copy the entire view | 0.448 | 0.445 | 9/13 |
+
+A set for one selected key cost 0.241 ms against 0.193 ms in the pilot. The final version compares a singleton directly, indexes larger lists and filters records in display order. Empty selection keeps the whole-view path. Duplicate keys still copy one displayed record.
+
+The same probe measured four footer summaries at 0.231 ms for two passes and 0.116 ms for one. Calculate them once per template check, retaining no stale result across checks. A closed bulk editor needlessly gathered all selected records on every check, about 0.097 ms here. Keep it mounted to preserve edit state and only supply the rows while open. DOM tests check closed, open and reopened bindings, footer calculation, summary operations, duplicate selection and TSV ordering. The time saved per check is small. Repeat frequency will determine the visible effect.
