@@ -25,6 +25,7 @@ import type {
     IContentScriptDomBridge,
 } from '../types/extension-types.js';
 import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsExecutionIdentityBlocked } from './ExecutionGuardHelper.js';
 
 /**
  * Options for constructing {@link ContentScriptBrowserAdapter}.
@@ -38,6 +39,10 @@ export interface ContentScriptBrowserAdapterOptions {
     NavigateTab?: (url: string) => Promise<void>;
     /** Optional visible tab screenshot capture (`chrome.tabs.captureVisibleTab`). */
     CaptureVisibleTab?: () => Promise<string>;
+    /** Optional active tab ID provider used to enforce `ExecutionGuard.ExpectedTabId`. */
+    GetActiveTabId?: () => Promise<number>;
+    /** Optional active tab metadata provider used to enforce `ExecutionGuard.ExpectedUrl`. */
+    GetActiveTabMetadata?: (tabId: number) => Promise<{ Url: string; Title: string }>;
 }
 
 /**
@@ -50,12 +55,16 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     private readonly guard: SensitivePageGuard;
     private readonly navigateTab?: (url: string) => Promise<void>;
     private readonly captureVisibleTab?: () => Promise<string>;
+    private readonly getActiveTabId?: () => Promise<number>;
+    private readonly getActiveTabMetadata?: (tabId: number) => Promise<{ Url: string; Title: string }>;
 
     public constructor(options: ContentScriptBrowserAdapterOptions) {
         this.domBridge = options.DomBridge;
         this.guard = options.Guard ?? new SensitivePageGuard();
         this.navigateTab = options.NavigateTab;
         this.captureVisibleTab = options.CaptureVisibleTab;
+        this.getActiveTabId = options.GetActiveTabId;
+        this.getActiveTabMetadata = options.GetActiveTabMetadata;
     }
 
     /**
@@ -65,7 +74,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         url: string,
         executionGuard?: BrowserExecutionGuard
     ): Promise<BrowserOperationResult<{ Url: string }>> {
-        if (executionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(executionGuard)) {
             return this.cancelledResult('Navigate');
         }
         if (this.guard.IsDomainBlocked(url)) {
@@ -79,7 +88,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         }
 
         if (this.navigateTab) {
-            if (executionGuard?.IsCancelled?.()) {
+            if (await this.isIdentityBlocked(executionGuard)) {
                 return this.cancelledResult('Navigate');
             }
             await this.navigateTab(url);
@@ -124,7 +133,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
-        if (request.ExecutionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('ClickElement');
         }
         return this.domBridge.ClickElement(request);
@@ -138,7 +147,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Selector?: string;
         Healed: boolean;
     }>> {
-        if (request.ExecutionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('FillInput');
         }
         return this.domBridge.FillInput(request);
@@ -151,7 +160,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         ScrollX: number;
         ScrollY: number;
     }>> {
-        if (request.ExecutionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('Scroll');
         }
         return this.domBridge.Scroll(request);
@@ -163,7 +172,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     public async HighlightElement(request: BrowserCoachMarkRequest): Promise<BrowserOperationResult<{
         HighlightId: string;
     }>> {
-        if (request.ExecutionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('HighlightElement');
         }
         return this.domBridge.HighlightElement(request);
@@ -178,7 +187,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     ): Promise<BrowserOperationResult<{
         ClearedCount: number;
     }>> {
-        if (executionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(executionGuard)) {
             return this.cancelledResult('ClearHighlights');
         }
         return this.domBridge.ClearHighlights(highlightId);
@@ -191,7 +200,7 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         Completed: boolean;
         TriggeredBy: string;
     }>> {
-        if (request.ExecutionGuard?.IsCancelled?.()) {
+        if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('WaitForUserAction');
         }
         return this.domBridge.WaitForUserAction(request);
@@ -228,6 +237,15 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
      */
     public async DetachDebugger(): Promise<void> {
         // Mode 1 never attaches chrome.debugger
+    }
+
+    private async isIdentityBlocked(guard?: BrowserExecutionGuard): Promise<boolean> {
+        return IsExecutionIdentityBlocked({
+            TabId: null,
+            Guard: guard,
+            GetActiveTabId: this.getActiveTabId,
+            GetActiveTabMetadata: this.getActiveTabMetadata,
+        });
     }
 
     private cancelledResult<TData>(operation: string): BrowserOperationResult<TData> {

@@ -35,6 +35,7 @@ import type {
     IContentScriptDomBridge,
 } from '../types/extension-types.js';
 import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsExecutionIdentityBlocked } from './ExecutionGuardHelper.js';
 
 /** Default idle timeout (ms) before automatically detaching `chrome.debugger`. */
 export const DEFAULT_DEBUGGER_IDLE_DETACH_MS = 15_000;
@@ -158,19 +159,19 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             };
         }
 
-        const tabId = await this.getActiveTabId();
-        if (this.isGuardBlocked(tabId, executionGuard)) {
+        const tabId = await this.resolveActiveTabIdOrNull();
+        if (await this.isIdentityBlocked(tabId, executionGuard)) {
             return this.cancelledResult('Navigate');
         }
-        return this.withDebuggerSession(tabId, async () => {
-            if (this.isGuardBlocked(tabId, executionGuard)) {
+        return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, executionGuard)) {
                 return this.cancelledResult('Navigate');
             }
-            await this.debuggerTransport.SendCommand(tabId, 'Page.enable');
-            if (this.isGuardBlocked(tabId, executionGuard)) {
+            await this.debuggerTransport.SendCommand(tabId!, 'Page.enable');
+            if (await this.isIdentityBlocked(tabId, executionGuard)) {
                 return this.cancelledResult('Navigate');
             }
-            await this.debuggerTransport.SendCommand(tabId, 'Page.navigate', { url });
+            await this.debuggerTransport.SendCommand(tabId!, 'Page.navigate', { url });
             return {
                 Success: true,
                 BackendUsed: 'debugger-cdp',
@@ -319,16 +320,16 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (this.isGuardBlocked(null, request.ExecutionGuard)) {
             return this.cancelledResult('ClickElement');
         }
-        const tabId = await this.getActiveTabId();
-        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        const tabId = await this.resolveActiveTabIdOrNull();
+        if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('ClickElement');
         }
-        return this.withDebuggerSession(tabId, async () => {
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
             }
-            const coords = await this.resolveTargetCoordinates(tabId, request);
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            const coords = await this.resolveTargetCoordinates(tabId!, request);
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
             }
             if (!coords) {
@@ -344,17 +345,17 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             const button = request.Button ?? 'left';
             const clickCount = request.ClickCount ?? 1;
 
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mouseMoved',
                 x: coords.X,
                 y: coords.Y,
                 button: 'none',
             });
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
             }
 
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mousePressed',
                 x: coords.X,
                 y: coords.Y,
@@ -364,14 +365,14 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             const cancelledDuringPress = this.isGuardBlocked(tabId, request.ExecutionGuard);
 
             // Preserve mouse-up cleanup whenever mousePressed has already been dispatched
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mouseReleased',
                 x: coords.X,
                 y: coords.Y,
                 button,
                 clickCount,
             });
-            if (cancelledDuringPress) {
+            if (cancelledDuringPress || (await this.isIdentityBlocked(tabId, request.ExecutionGuard))) {
                 return this.cancelledResult('ClickElement');
             }
 
@@ -399,20 +400,20 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (this.isGuardBlocked(null, request.ExecutionGuard)) {
             return this.cancelledResult('FillInput');
         }
-        const tabId = await this.getActiveTabId();
-        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        const tabId = await this.resolveActiveTabIdOrNull();
+        if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('FillInput');
         }
-        return this.withDebuggerSession(tabId, async () => {
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('FillInput');
             }
-            const coords = await this.resolveTargetCoordinates(tabId, {
+            const coords = await this.resolveTargetCoordinates(tabId!, {
                 Index: request.Index,
                 Selector: request.Selector,
                 ExpectedFingerprint: request.ExpectedFingerprint,
             });
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('FillInput');
             }
 
@@ -427,7 +428,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             }
 
             // Focus the element with a trusted click at its center
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mousePressed',
                 x: coords.X,
                 y: coords.Y,
@@ -436,20 +437,20 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             });
             const cancelledDuringFocusPress = this.isGuardBlocked(tabId, request.ExecutionGuard);
             // Preserve mouse-up cleanup whenever mousePressed has already been dispatched
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mouseReleased',
                 x: coords.X,
                 y: coords.Y,
                 button: 'left',
                 clickCount: 1,
             });
-            if (cancelledDuringFocusPress || this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+            if (cancelledDuringFocusPress || (await this.isIdentityBlocked(tabId, request.ExecutionGuard))) {
                 return this.cancelledResult('FillInput');
             }
 
             // Clear existing value if requested (default true)
             if (request.ClearFirst !== false) {
-                await this.debuggerTransport.SendCommand(tabId, 'Runtime.evaluate', {
+                await this.debuggerTransport.SendCommand(tabId!, 'Runtime.evaluate', {
                     expression: `(function() {
                         const el = document.activeElement;
                         if (el && ('value' in el)) {
@@ -458,21 +459,21 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                         }
                     })()`,
                 });
-                if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                     return this.cancelledResult('FillInput');
                 }
             }
 
             // Insert text using CDP Input.insertText
-            await this.debuggerTransport.SendCommand(tabId, 'Input.insertText', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.insertText', {
                 text: request.Value,
             });
 
             if (request.PressEnter) {
-                if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+                if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                     return this.cancelledResult('FillInput');
                 }
-                await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchKeyEvent', {
+                await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchKeyEvent', {
                     type: 'keyDown',
                     key: 'Enter',
                     code: 'Enter',
@@ -481,14 +482,14 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 });
                 const cancelledDuringKeyDown = this.isGuardBlocked(tabId, request.ExecutionGuard);
                 // Preserve key-up cleanup whenever keyDown has already been dispatched
-                await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchKeyEvent', {
+                await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchKeyEvent', {
                     type: 'keyUp',
                     key: 'Enter',
                     code: 'Enter',
                     windowsVirtualKeyCode: 13,
                     nativeVirtualKeyCode: 13,
                 });
-                if (cancelledDuringKeyDown) {
+                if (cancelledDuringKeyDown || (await this.isIdentityBlocked(tabId, request.ExecutionGuard))) {
                     return this.cancelledResult('FillInput');
                 }
             }
@@ -516,12 +517,12 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (this.isGuardBlocked(null, request.ExecutionGuard)) {
             return this.cancelledResult('Scroll');
         }
-        const tabId = await this.getActiveTabId();
-        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        const tabId = await this.resolveActiveTabIdOrNull();
+        if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('Scroll');
         }
-        return this.withDebuggerSession(tabId, async () => {
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('Scroll');
             }
             const amount = request.AmountPx ?? 500;
@@ -542,7 +543,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                     break;
             }
 
-            await this.debuggerTransport.SendCommand(tabId, 'Input.dispatchMouseEvent', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Input.dispatchMouseEvent', {
                 type: 'mouseWheel',
                 x: 400,
                 y: 400,
@@ -572,20 +573,19 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (this.isGuardBlocked(null, request.ExecutionGuard)) {
             return this.cancelledResult('HighlightElement');
         }
+        const tabId = await this.resolveActiveTabIdOrNull();
+        if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
+            return this.cancelledResult('HighlightElement');
+        }
         if (this.domBridge) {
             return this.domBridge.HighlightElement(request);
         }
-
-        const tabId = await this.getActiveTabId();
-        if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
-            return this.cancelledResult('HighlightElement');
-        }
         const highlightId = request.HighlightId ?? `mj-cdp-coach-${Date.now()}`;
-        return this.withDebuggerSession(tabId, async () => {
-            if (this.isGuardBlocked(tabId, request.ExecutionGuard)) {
+        return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('HighlightElement');
             }
-            await this.debuggerTransport.SendCommand(tabId, 'Runtime.evaluate', {
+            await this.debuggerTransport.SendCommand(tabId!, 'Runtime.evaluate', {
                 expression: `(function() {
                     window.__mjLastCdpCoachMark = ${JSON.stringify({ ...request, HighlightId: highlightId })};
                 })()`,
@@ -606,7 +606,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         highlightId?: string,
         executionGuard?: BrowserExecutionGuard
     ): Promise<BrowserOperationResult<{ ClearedCount: number }>> {
-        if (this.isGuardBlocked(null, executionGuard)) {
+        if (await this.isIdentityBlocked(null, executionGuard)) {
             return this.cancelledResult('ClearHighlights');
         }
         if (this.domBridge) {
@@ -627,7 +627,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         Completed: boolean;
         TriggeredBy: string;
     }>> {
-        if (this.isGuardBlocked(null, request.ExecutionGuard)) {
+        if (await this.isIdentityBlocked(null, request.ExecutionGuard)) {
             return this.cancelledResult('WaitForUserAction');
         }
         if (this.domBridge) {
@@ -705,6 +705,14 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     // Private helpers
     // ──────────────────────────────────────────────────────────────────────────
 
+    private async resolveActiveTabIdOrNull(): Promise<number | null> {
+        try {
+            return await this.getActiveTabId();
+        } catch {
+            return null;
+        }
+    }
+
     private isGuardBlocked(tabId: number | null, guard?: BrowserExecutionGuard): boolean {
         if (guard?.IsCancelled?.()) {
             return true;
@@ -713,6 +721,24 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             return true;
         }
         return false;
+    }
+
+    private async isIdentityBlocked(
+        tabId: number | null,
+        guard?: BrowserExecutionGuard
+    ): Promise<boolean> {
+        if (this.isGuardBlocked(tabId, guard)) {
+            return true;
+        }
+        if (guard && (guard.ExpectedTabId !== undefined || guard.ExpectedUrl !== undefined) && tabId === null) {
+            return true;
+        }
+        return IsExecutionIdentityBlocked({
+            TabId: tabId,
+            Guard: guard,
+            GetActiveTabId: this.getActiveTabId,
+            GetActiveTabMetadata: this.getActiveTabMetadata,
+        });
     }
 
     private cancelledResult<TData>(operation: string): BrowserOperationResult<TData> {

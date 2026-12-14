@@ -155,8 +155,9 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
             return csRes;
         }
 
-        // In 'auto' mode, if Mode 1 failed and CDP is permitted + available, escalate for this step
+        // In 'auto' mode, if Mode 1 failed (not superseded) and CDP is permitted + available, escalate for this step
         if (
+            csRes.ErrorCode !== 'operation_superseded' &&
             !request.ExecutionGuard?.IsCancelled?.() &&
             resolution.ConfiguredMode === 'auto' &&
             resolution.DebuggerPermitted &&
@@ -207,6 +208,7 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
         }
 
         if (
+            csRes.ErrorCode !== 'operation_superseded' &&
             !request.ExecutionGuard?.IsCancelled?.() &&
             resolution.ConfiguredMode === 'auto' &&
             resolution.DebuggerPermitted &&

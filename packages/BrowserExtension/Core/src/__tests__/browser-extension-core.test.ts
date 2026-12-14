@@ -1819,5 +1819,169 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(methods).not.toContain('Page.navigate');
             expect(result.ErrorCode).toBe('operation_superseded');
         });
+
+        it('preserves mouseReleased cleanup when MDM downgrades during mousePressed and cancels exposure downgrade inside CDP', async () => {
+            const channel = new LocalBrowserChannel();
+            const events: string[] = [];
+            const transport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(
+                    _id: number,
+                    _method: string,
+                    params?: Record<string, unknown>
+                ): Promise<T> => {
+                    const type = String(params?.['type']);
+                    events.push(type);
+                    if (type === 'mousePressed') {
+                        channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                    }
+                    return {} as T;
+                },
+            };
+            channel.SetAdapter(
+                new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: transport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                })
+            );
+            const result = await channel.ApplyVerb('ClickElement', { x: 10, y: 10 }, 'user');
+            expect(events).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+            expect(result.Success).toBe(false);
+
+            // Exposure downgrade during agent mouseMoved also aborts before mousePressed
+            const exposureEvents: string[] = [];
+            const agentChannel = new LocalBrowserChannel();
+            agentChannel.ApplyExposure({ User: 'state' });
+            const exposureTransport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(
+                    _id: number,
+                    _method: string,
+                    params?: Record<string, unknown>
+                ): Promise<T> => {
+                    const type = String(params?.['type']);
+                    exposureEvents.push(type);
+                    if (type === 'mouseMoved') {
+                        agentChannel.ApplyExposure({ User: 'none' });
+                    }
+                    return {} as T;
+                },
+            };
+            agentChannel.SetAdapter(
+                new ChromeDebuggerBrowserAdapter({
+                    DebuggerTransport: exposureTransport,
+                    GetActiveTabId: async () => 1,
+                    DebuggerIdleDetachMs: 0,
+                })
+            );
+            const agentResult = await agentChannel.ApplyVerb('ClickElement', { x: 15, y: 20 }, 'agent');
+            expect(exposureEvents).toEqual(['mouseMoved']);
+            expect(agentResult.Success).toBe(false);
+        });
+
+        it('fails closed when CDP or ContentScript dispatch cannot verify ExpectedUrl and enforces identity across both paths', async () => {
+            const cdpMethods: string[] = [];
+            const cdpTransport: IChromeDebuggerTransport = {
+                Attach: async () => {},
+                Detach: async () => {},
+                IsAttached: () => true,
+                SendCommand: async <T>(_id: number, method: string): Promise<T> => {
+                    cdpMethods.push(method);
+                    if (method === 'Runtime.evaluate') {
+                        return { result: { value: { Found: true, X: 10, Y: 20 } } } as T;
+                    }
+                    return {} as T;
+                },
+            };
+            // CDP adapter with no GetActiveTabMetadata must fail closed when ExpectedUrl is supplied
+            const unverifiedCdp = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: cdpTransport,
+                GetActiveTabId: async () => 1,
+                DebuggerIdleDetachMs: 0,
+            });
+            const unverifiedRes = await unverifiedCdp.ClickElement({
+                Selector: '#btn',
+                ExecutionGuard: { ExpectedTabId: 1, ExpectedUrl: 'https://example.org/one' },
+            });
+            expect(unverifiedRes.ErrorCode).toBe('operation_superseded');
+            expect(cdpMethods).toEqual([]);
+
+            // CDP adapter detects page change after async coordinate resolution
+            let currentUrl = 'https://example.org/one';
+            const racyCdp = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(_id: number, method: string): Promise<T> => {
+                        cdpMethods.push(method);
+                        if (method === 'Runtime.evaluate') {
+                            currentUrl = 'https://example.org/two';
+                            return { result: { value: { Found: true, X: 10, Y: 20 } } } as T;
+                        }
+                        return {} as T;
+                    },
+                },
+                GetActiveTabId: async () => 1,
+                GetActiveTabMetadata: async () => ({ Url: currentUrl, Title: 'Page' }),
+                DebuggerIdleDetachMs: 0,
+            });
+            const racyRes = await racyCdp.ClickElement({
+                Selector: '#btn',
+                ExecutionGuard: { ExpectedTabId: 1, ExpectedUrl: 'https://example.org/one' },
+            });
+            expect(racyRes.ErrorCode).toBe('operation_superseded');
+            expect(cdpMethods).toEqual(['Runtime.evaluate']);
+
+            // Concrete ContentScriptBrowserAdapter enforces ExpectedTabId, ExpectedUrl, and fails closed without metadata
+            const bridgeClick = vi.fn(async () => ({
+                Success: true,
+                BackendUsed: 'content-script' as const,
+                EscalatedToDebugger: false,
+                Data: { ClickedIndex: 1, Healed: false },
+            }));
+            const stubBridge = {
+                GetPageState: vi.fn(),
+                ClickElement: bridgeClick,
+                FillInput: vi.fn(),
+                Scroll: vi.fn(),
+                HighlightElement: vi.fn(),
+                ClearHighlights: vi.fn(),
+                WaitForUserAction: vi.fn(),
+            };
+            const unverifiedCs = new ContentScriptBrowserAdapter({ DomBridge: stubBridge });
+            const csFailClosed = await unverifiedCs.ClickElement({
+                Index: 1,
+                ExecutionGuard: { ExpectedTabId: 1, ExpectedUrl: 'https://example.org/one' },
+            });
+            expect(csFailClosed.ErrorCode).toBe('operation_superseded');
+            expect(bridgeClick).not.toHaveBeenCalled();
+
+            let csLiveUrl = 'https://example.org/two';
+            const verifiedCs = new ContentScriptBrowserAdapter({
+                DomBridge: stubBridge,
+                GetActiveTabId: async () => 1,
+                GetActiveTabMetadata: async () => ({ Url: csLiveUrl, Title: 'Tab' }),
+            });
+            const csMismatch = await verifiedCs.ClickElement({
+                Index: 1,
+                ExecutionGuard: { ExpectedTabId: 1, ExpectedUrl: 'https://example.org/one' },
+            });
+            expect(csMismatch.ErrorCode).toBe('operation_superseded');
+            expect(bridgeClick).not.toHaveBeenCalled();
+
+            csLiveUrl = 'https://example.org/one';
+            const csMatch = await verifiedCs.ClickElement({
+                Index: 1,
+                ExecutionGuard: { ExpectedTabId: 1, ExpectedUrl: 'https://example.org/one' },
+            });
+            expect(csMatch.Success).toBe(true);
+            expect(bridgeClick).toHaveBeenCalledTimes(1);
+        });
     });
 });
