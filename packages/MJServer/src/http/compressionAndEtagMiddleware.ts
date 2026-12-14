@@ -38,6 +38,7 @@ const MIN_NATIVE_BYTES = 64 * 1024;
 const MAX_NATIVE_BYTES = 256 * 1024;
 const codecInsert = Symbol('middleware-owned compressed output');
 const codecRead = Symbol('read for HTTP');
+type SendTarget = 'express' | 'end';
 interface PrecompressedCacheEntry {
     Body: Buffer | string;
     Private: boolean;
@@ -80,17 +81,17 @@ export class PrecompressedResponseCache {
 
     /** Replace a private allocation in place on a wide native hit. Budget
      * two bytes per code unit. Never evict another entry to make it fit. */
-    public [codecRead](key: string, mode: 'native' | 'wrapped' | 'ordinary'): Buffer | string | undefined {
+    public [codecRead](key: string, target: SendTarget, allowBinary: boolean): Buffer | string | undefined {
         const hit = this.lookup(key);
         if (!hit) return;
-        if (mode === 'native' && hit.Private && typeof hit.Body !== 'string' &&
+        if (allowBinary && hit.Private && typeof hit.Body !== 'string' &&
             this._totalBytes + hit.Bytes <= MAX_PRECOMPRESSED_CACHE_BYTES) {
             hit.Body = hit.Body.toString('latin1');
             this._totalBytes += hit.Bytes;
             hit.Bytes *= 2;
         }
-        if (typeof hit.Body === 'string') return mode === 'native' ? hit.Body : Buffer.from(hit.Body, 'latin1');
-        return hit.Private || mode !== 'ordinary' ? Buffer.from(hit.Body) : hit.Body;
+        if (typeof hit.Body === 'string') return allowBinary ? hit.Body : Buffer.from(hit.Body, 'latin1');
+        return hit.Private || target === 'express' ? Buffer.from(hit.Body) : hit.Body;
     }
 
     public [codecInsert](key: string, compressed: Buffer): void {
@@ -148,12 +149,13 @@ function defaultCache(cache: PrecompressedResponseCache): boolean {
     return cache.Get === nativeCacheGet && cache.Set === nativeCacheSet;
 }
 
-function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'ordinary'): Buffer | undefined;
-function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'native' | 'wrapped'): Buffer | string | undefined;
-function readForSend(cache: PrecompressedResponseCache, key: string, mode: 'native' | 'wrapped' | 'ordinary') {
-    if (defaultCache(cache)) return cache[codecRead](key, mode);
+/** Express or a wrapped writer can retain the bytes it receives. Only the
+ * original HTTP writer understands a private binary string. Public buffers
+ * still go straight to end() and are isolated before calling send(). */
+function readForSend(cache: PrecompressedResponseCache, key: string, target: SendTarget, allowBinary: boolean) {
+    if (defaultCache(cache)) return cache[codecRead](key, target, allowBinary);
     const hit = cache.Get(key);
-    return hit && mode !== 'ordinary' ? Buffer.from(hit) : hit;
+    return hit && target === 'express' ? Buffer.from(hit) : hit;
 }
 
 /**
@@ -364,8 +366,7 @@ function enableNativeSend(
             validators.set(identity, tags);
         }
         const key = `${tags.Digest}:${encoding}`;
-        const direct = nativeHTTP;
-        const copy = readForSend(cache, key, direct ? 'native' : 'wrapped');
+        const copy = readForSend(cache, key, 'express', nativeHTTP);
         if (!copy) return nativeSend.call(res, body);
         record?.(performance.now() - started);
         res.setHeader('ETag', tags.Tag);
@@ -730,14 +731,18 @@ export function CreateCompressionAndEtagMiddleware(
                         ? `${contentDigest ?? ComputeWeakETag(body)}:${negotiated}`
                         : null;
                     const started = performance.now();
-                    const finish = (compressed: Buffer): express.Response => {
+                    const finish = (compressed: Buffer | string): express.Response => {
                         recordCompressionMs?.(performance.now() - started);
                         res.setHeader('Content-Encoding', negotiated);
-                        res.setHeader('Content-Length', String(compressed.byteLength));
+                        res.setHeader('Content-Length', String(compressed.length));
                         appendVaryAcceptEncoding(res);
+                        if (typeof compressed === 'string') return originalEnd(compressed, 'binary', callback);
                         return originalEnd(compressed, callback);
                     };
-                    const cached = key ? readForSend(cache, key, 'ordinary') : undefined;
+                    // The complete body has already been hashed. GraphQL posts
+                    // without a columnar reply identity can also reuse private
+                    // octets if the original HTTP writer owns this send.
+                    const cached = key ? readForSend(cache, key, 'end', nativeGraphQLResponses.has(res)) : undefined;
                     if (cached) return finish(cached);
                     const mode = queue.Submit(body, negotiated, key, res, finish);
                     if (mode === 'deferred' || mode === 'stream') {

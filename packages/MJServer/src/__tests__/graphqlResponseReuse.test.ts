@@ -444,6 +444,39 @@ describe('GraphQL response compression on repeated native Express sends', () => 
         expect(calls).toBe(7);
     });
 
+    it.each(['br', 'gzip'])('avoids repeated %s buffer copies on a wide POST without a view identity', async encoding => {
+        // Use a real Apollo route with the columnar memo disabled. The
+        // compression cache is still keyed by a digest of the final body.
+        ConfigureColumnarMemo(0);
+        wideResponse = true;
+        const options = { 'x-query': checkDocument, 'x-native-end': '1' };
+        const cold = await query(encoding, options);
+        expect(cold.bytes.length).toBeGreaterThan(64 * 1024);
+        expect(GraphQLReplyIdentity(cold.raw.toString())).toBeUndefined();
+        const copies = vi.spyOn(Buffer, 'from');
+        try {
+            for (let i = 0; i < 3; i++) {
+                const hit = await query(encoding, options);
+                expect(hit.bytes.equals(cold.bytes)).toBe(true);
+                expect(hit.headers.etag).toBe(cold.headers.etag);
+                expect(hit.headers['content-length']).toBe(String(cold.bytes.length));
+            }
+            expect(copies.mock.calls.some(([value, codec]) => {
+                if (Buffer.isBuffer(value)) return value.equals(cold.bytes);
+                return typeof value === 'string' && codec === 'latin1' && value.length === cold.bytes.length;
+            })).toBe(false);
+        } finally {
+            copies.mockRestore();
+        }
+        expect(cache.TotalBytes).toBe(2 * cold.bytes.length);
+        const key = `${ComputeWeakETag(cold.raw)}:${encoding}`;
+        const exposed = cache.Get(key);
+        expect(exposed?.equals(cold.bytes)).toBe(true);
+        expect((await query(encoding, options)).bytes.equals(cold.bytes)).toBe(true);
+        expect(cache.Get(key)).toBe(exposed);
+        expect(cache.TotalBytes).toBe(cold.bytes.length);
+    });
+
     it.each(['br', 'gzip'])('sends identical %s octets without a fresh binary buffer only on native HTTP', async encoding => {
         wideResponse = true;
         const options = { 'x-query': checkDocument, 'x-native-end': '1' };
