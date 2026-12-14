@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { EntityInfo, InMemoryLocalStorageProvider, LocalCacheManager } from '@memberjunction/core';
+import { EntityInfo, InMemoryLocalStorageProvider, LocalCacheManager, ProjectEntityValueRowsForUser, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { RedisLocalStorageProvider, TwoTierCacheStorageProvider } from '@memberjunction/redis-provider';
 import { ColumnarMemo } from '../generic/columnarMemo.js';
-import { COLUMNAR_OMITTED_SENTINEL, ConfigureColumnarMemo, SerializeRowsColumnar } from '../generic/columnarWireFormat.js';
+import { BindColumnarMetadata, COLUMNAR_OMITTED_SENTINEL, ConfigureColumnarMemo, SerializeRowsColumnar, PrepareMappedView } from '../generic/columnarWireFormat.js';
 
 const cache = LocalCacheManager.Instance;
 const entity = (key: string, type = 'int') => new EntityInfo({
@@ -45,6 +46,45 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
             expect(SerializeRowsColumnar(rows, null, null).Columns).toEqual(initial.Columns);
         } finally {
             encode.mockRestore();
+        }
+    });
+
+    it('only reuses the peer array that survives field projection for the requesting user', async () => {
+        const redis = new RedisLocalStorageProvider({ options: { lazyConnect: true, enableOfflineQueue: false } });
+        const peer = new TwoTierCacheStorageProvider(redis);
+        const slot = { results: [{ ID: 1, Notes: 'restricted' }], maxUpdatedAt: '2026-01-01T00:00:00Z' };
+        const fetch = vi.spyOn(redis.Client, 'eval').mockResolvedValueOnce(['s', JSON.stringify(slot), -1]);
+        const info = new EntityInfo({
+            ID: 'records', Name: 'Records', EnableFieldLevelSecurity: true,
+            Fields: [
+                { ID: 'key', Name: 'ID', Type: 'int', IsPrimaryKey: true },
+                { ID: 'notes', Name: 'Notes', Type: 'nvarchar',
+                    EntityFieldPermissions: [{ EntityFieldID: 'notes', RoleID: 'reader', ReadAccess: 'Allow' }] },
+            ],
+        });
+        const metadata = { Entities: [info], EntityByID: () => info };
+        const user = (role: string) => new UserInfo(undefined, { ID: role, UserRoles: [new UserRoleInfo({ RoleID: role })] });
+        const read = async (caller: UserInfo) => {
+            const result = await peer.GetItem<typeof slot>('view', 'RunViewCache');
+            const rows = ProjectEntityValueRowsForUser(metadata, info, result!.results, caller)!;
+            return SerializeRowsColumnar(rows, info.ID, info);
+        };
+        const reader = user('reader');
+        try {
+            const first = await read(reader);
+            expect(first.RowsJSON).toBe('[[1,"restricted"]]');
+            expect(await read(reader)).toEqual(first);
+            const encode = vi.spyOn(JSON, 'stringify');
+            expect(await read(reader)).toEqual(first);
+            expect(encode).not.toHaveBeenCalled();
+            encode.mockRestore();
+            const limited = await read(user('limited'));
+            expect(limited.Columns).toEqual(['ID']);
+            expect(limited.RowsJSON).toBe('[[1]]');
+            expect(await read(reader)).toEqual(first);
+            expect(fetch).toHaveBeenCalledTimes(1);
+        } finally {
+            peer.Dispose();
         }
     });
 
@@ -134,6 +174,69 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         }
         expect(encode).toHaveBeenCalledTimes(4);
         bounded.GetOrEncode(first, encode);
+        expect(encode).toHaveBeenCalledTimes(5);
+    });
+
+    it('keeps mapped views and raw cache checks separate for the same frozen array', async () => {
+        const date = new Date('2026-02-01T00:00:00Z');
+        const rows = await cacheRows([{ __mj_UpdatedAt: date, ID: 1, Name: 'sample' }]);
+        const info = entity('ID');
+        const mapped = () => PrepareMappedView(rows, info)!();
+        const raw = () => SerializeRowsColumnar(rows, info.ID, info);
+        for (let pass = 0; pass < 2; pass++) {
+            expect(mapped().Columns).toEqual(['ID', 'Name', '_mj__UpdatedAt']);
+            expect(raw().Columns).toEqual(['__mj_UpdatedAt', 'ID', 'Name']);
+        }
+        const encode = vi.spyOn(JSON, 'stringify');
+        try {
+            const hit = mapped();
+            const separate = raw();
+            expect(encode).not.toHaveBeenCalled();
+            expect(hit.RowsJSON).toBe('[[1,"sample","2026-02-01T00:00:00.000Z"]]');
+            expect(separate.RowsJSON).toBe('[["2026-02-01T00:00:00.000Z",1,"sample"]]');
+            expect(BindColumnarMetadata(hit, 'other', entity('Name')).PrimaryKeyColumnIndices).toEqual([1]);
+            hit.Columns.pop();
+        } finally {
+            encode.mockRestore();
+        }
+        expect(mapped().Columns).toEqual(['ID', 'Name', '_mj__UpdatedAt']);
+        date.setUTCFullYear(2027);
+        expect(mapped().RowsJSON).toContain('2027-02-01');
+        expect(raw().RowsJSON).toContain('2027-02-01');
+        expect(Object.keys(rows[0])).toEqual(['__mj_UpdatedAt', 'ID', 'Name']);
+    });
+
+    it('falls back for missing metadata, API encryption, binary fields and new projections', async () => {
+        const rows = await cacheRows([{ ID: 1, Notes: 'private' }]);
+        const secure = new EntityInfo({ Name: 'Protected', EntityFields: [{ Name: 'Notes', Type: 'nvarchar', Encrypt: true }] });
+        for (const info of [undefined, secure, entity('Notes', 'varbinary')]) {
+            expect(PrepareMappedView(rows, info)).toBeUndefined();
+        }
+        expect(PrepareMappedView(rows.map(({ ID }) => ({ ID })), entity('ID'))).toBeUndefined();
+    });
+
+    it('never admits getters and retains mapping order, sparse cells and alias collision semantics', async () => {
+        let revision = 1;
+        const rows = await cacheRows([
+            { ID: 1, _mj__Flag: 'old', get __mj_Flag() { return revision; } },
+            { ID: 2, Extra: true },
+        ]);
+        for (revision = 1; revision <= 4; revision++) {
+            const body = PrepareMappedView(rows, entity('ID'))!();
+            expect(body.Columns).toEqual(['ID', '_mj__Flag', 'Extra']);
+            expect(JSON.parse(body.RowsJSON)).toEqual([[1, revision, COLUMNAR_OMITTED_SENTINEL], [2, COLUMNAR_OMITTED_SENTINEL, true]]);
+        }
+    });
+
+    it('accounts for both representations against a single worker budget', async () => {
+        const rows = await cacheRows([{ ID: 1 }]);
+        const memo = new ColumnarMemo(1024);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: 'x'.repeat(250) }));
+        for (const mapped of [true, false]) {
+            for (let i = 0; i < 3; i++) memo.GetOrEncode(rows, encode, mapped);
+        }
+        expect(encode).toHaveBeenCalledTimes(4);
+        memo.GetOrEncode(rows, encode, true);
         expect(encode).toHaveBeenCalledTimes(5);
     });
 

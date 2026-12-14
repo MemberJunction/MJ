@@ -11,7 +11,8 @@ import { GetReadOnlyProvider } from '../util.js';
 import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { CompositeKeyInputType, KeyValuePairOutputType } from './KeyInputOutputTypes.js';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { SerializeRowsColumnar } from './columnarWireFormat.js';
+import type { EncodedRows } from './columnarMemo.js';
+import { BindColumnarMetadata, MappedViewBody, SerializeRowsColumnar } from './columnarWireFormat.js';
 import { RecordServerTiming } from '../observability/serverTiming.js';
 
 /**
@@ -1041,7 +1042,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunViewByNameGeneric(input, provider, userPayload, pubSub, input.WireFormat === 'columnar');
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return {
@@ -1083,7 +1084,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewID, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunViewByIDGeneric(input, provider, userPayload, pubSub, input.WireFormat === 'columnar');
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return {
@@ -1125,7 +1126,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.EntityName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunDynamicViewGeneric(input, provider, userPayload, pubSub, input.WireFormat === 'columnar');
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (rawData === null) {
         return {
@@ -1166,7 +1167,7 @@ export class RunViewResolver extends ResolverBase {
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       // Note: RunViewsGeneric returns the core RunViewResult type, not the GraphQL type
       const sqlStart = performance.now();
-      const rawData = await super.RunViewsGeneric(input, provider, userPayload);
+      const rawData = await super.RunViewsGeneric(input, provider, userPayload, true);
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return input.map(() => ({
@@ -1652,6 +1653,7 @@ export class RunViewResolver extends ResolverBase {
    */
   protected buildRunViewWireResult(
     rawData: {
+      [MappedViewBody]?: () => EncodedRows;
       Results?: Record<string, unknown>[];
       UserViewRunID?: string;
       RowCount?: number;
@@ -1680,7 +1682,8 @@ export class RunViewResolver extends ResolverBase {
       AggregateExecutionTime: rawData?.AggregateExecutionTime,
     };
     if (wireFormat === 'columnar') {
-      const col = SerializeRowsColumnar(rows, entityId, entity);
+      const body = rawData?.[MappedViewBody]?.();
+      const col = body ? BindColumnarMetadata(body, entityId, entity) : SerializeRowsColumnar(rows, entityId, entity);
       RecordServerTiming('serialize', performance.now() - serStart);
       return {
         ...base,

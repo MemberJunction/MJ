@@ -1,4 +1,5 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
+import { FrozenViewNormalization } from './frozenViewNormalization';
 import { IsTransportError } from './transportError';
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
@@ -2231,7 +2232,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     message: `[Dedup] Linger hit for [${entities}] — returning cached result (age ${age}ms, window ${ProviderBase.DedupLingerMs}ms)`,
                     verboseOnly: true
                 });
-                return existing.resolvedResults.map(r => this.shallowCopyResult<T>(r));
+                return existing.resolvedResults.map((r, i) => this.shallowCopyResult<T>(r, params[i].ReadOnlyColumnarResult));
             }
             // Linger expired — fall through to fresh execution
             this._inflightViews.delete(key);
@@ -2245,7 +2246,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 verboseOnly: true
             });
             const results = await existing.promise;
-            return results.map(r => this.shallowCopyResult<T>(r));
+            return results.map((r, i) => this.shallowCopyResult<T>(r, params[i].ReadOnlyColumnarResult));
         }
 
         // ── Fresh execution ──
@@ -2267,7 +2268,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         this._inflightViews.set(key, { promise, entityNames: this.collectParamEntityNames(params) });
 
         const results = await promise;
-        return results.map(r => this.shallowCopyResult<T>(r));
+        return results.map((r, i) => this.shallowCopyResult<T>(r, params[i].ReadOnlyColumnarResult));
     }
 
     // ── Dedup helpers ──────────────────────────────────────────────────
@@ -3017,6 +3018,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 p.ViewName ?? '',
                 IsExplicitBaseViewOverride(p) ? 'abv_override:base' : '',
                 p.TimeZone ?? '',
+                ...(p.ReadOnlyColumnarResult ? ['readonly-columnar'] : []),
                 userIdSegment
             ].join('|');
             return `${base}|${extras}`;
@@ -3580,10 +3582,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * new array instance (protecting against push/sort/splice by other
      * callers) but the individual row objects inside are shared references.
      */
-    private shallowCopyResult<T>(result: RunViewResult): RunViewResult<T> {
+    private shallowCopyResult<T>(result: RunViewResult, readOnlyColumnar = false): RunViewResult<T> {
         return {
             ...result,
-            Results: [...result.Results]
+            // The read-only encoder can keep a proven frozen batch by reference.
+            Results: readOnlyColumnar && LocalCacheManager.IsFullyFrozenResultArray(result.Results)
+                ? result.Results
+                : [...result.Results]
         } as RunViewResult<T>;
     }
 
@@ -6663,16 +6668,28 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             return;
         }
 
-        let anyRowChanged = false;
-        const normalized = (result.Results as Array<Record<string, unknown>>).map(row => {
-            const converted = this.normalizeSimpleRow(row, dateKeys, numberKeys);
-            if (converted) {
-                anyRowChanged = true;
-                return converted;
+        const rows: Array<Record<string, unknown>> = result.Results;
+        const canReuse = param.ReadOnlyColumnarResult && LocalCacheManager.IsFullyFrozenResultArray(rows);
+        if (canReuse) {
+            const cached = FrozenViewNormalization.Find(rows, dateKeys, numberKeys);
+            if (cached) {
+                result.Results = cached;
+                return;
             }
-            return row;
-        });
-        if (anyRowChanged) {
+        }
+
+        // Most server reads already have native types. Allocate the output array
+        // only on the first changed cell, leaving the cache's own rows untouched.
+        let normalized: typeof rows | undefined;
+        for (let i = 0; i < rows.length; i++) {
+            const converted = this.normalizeSimpleRow(rows[i], dateKeys, numberKeys);
+            if (converted) {
+                normalized ??= rows.slice();
+                normalized[i] = converted;
+            }
+        }
+        if (normalized) {
+            if (canReuse) FrozenViewNormalization.Remember(rows, normalized, dateKeys, numberKeys);
             result.Results = normalized;
         }
     }

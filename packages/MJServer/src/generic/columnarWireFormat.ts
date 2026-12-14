@@ -1,8 +1,41 @@
 import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, LocalCacheManager } from '@memberjunction/core';
+import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 
 let columnarMemo: ColumnarMemo | undefined;
+const fieldMapper = new FieldMapper();
+
+/** Avoid normalization cache work when this response cannot use the tuple cache. */
+export function CanMemoizeMappedView(entity: EntityInfo | undefined): boolean {
+    return !!columnarMemo && !!entity?.Fields &&
+        !entity.Fields.some(field => field.Encrypt || field.IsBinaryFieldType);
+}
+
+/**
+ * Only the columnar view resolver requests this representation. A regular view
+ * renames fields before encoding, whereas cache checks use storage names.
+ * Keep the copy and rename inside the encoder so a hit skips both operations.
+ * A request that needs API redaction must still take the normal copy/filter path.
+ */
+export function PrepareMappedView(
+    rows: readonly Record<string, unknown>[],
+    entity: EntityInfo | undefined
+): (() => EncodedRows) | undefined {
+    const memo = columnarMemo;
+    if (!memo || !LocalCacheManager.IsFullyFrozenResultArray(rows) || !CanMemoizeMappedView(entity)) {
+        return undefined;
+    }
+    // The wire resolver invokes this after its provider timer stops, so cache
+    // admission and encoding belong to the same serialization stage as a miss.
+    return () => memo.GetOrEncode(rows, () => {
+        const copies = rows.map(row => fieldMapper.MapFields({ ...row }));
+        return encodeRows(copies, false);
+    }, true);
+}
+
+/** Internal transport only. Keep the serializer off the provider's shared result. */
+export const MappedViewBody = Symbol('MappedViewBody');
 
 /** Called at server startup. Standalone serializers have no cache or configuration dependency. */
 export function ConfigureColumnarMemo(budgetMiB = 0): void {
@@ -54,6 +87,14 @@ export function SerializeRowsColumnar(
         ? columnarMemo.GetOrEncode(rawData, () => encodeRows(rawData, false))
         : encodeRows(rawData, hasBinaryFields);
 
+    return BindColumnarMetadata(body, resolvedEntityId, entityInfo);
+}
+
+export function BindColumnarMetadata(
+    body: EncodedRows,
+    resolvedEntityId: string | null,
+    entityInfo: EntityInfo | null | undefined,
+): ColumnarSerializedRows {
     // Metadata can change independently of the rows, including key order and casing.
     const columns = body.Columns;
     const pkFields = entityInfo?.PrimaryKeys ?? [];

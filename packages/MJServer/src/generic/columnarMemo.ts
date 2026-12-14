@@ -20,45 +20,49 @@ type State = 'seen' | 'bypass' | Entry;
  */
 export class ColumnarMemo {
     private entries = new WeakMap<ResultArray, State>();
+    // A dynamic view maps GraphQL aliases. A cache-check response keeps storage names.
+    // The same rows can reach both formats. Keep distinct entries under one byte budget.
+    private mappedEntries = new WeakMap<ResultArray, State>();
     private estimatedBytes = 0;
 
     constructor(private readonly budgetBytes: number) {}
 
-    public GetOrEncode(rows: ResultArray, encode: () => EncodedRows): EncodedRows {
+    public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
         if (this.budgetBytes <= 0 || !LocalCacheManager.IsFullyFrozenResultArray(rows)) {
             return encode();
         }
 
-        const state = this.entries.get(rows);
+        const entries = mapped ? this.mappedEntries : this.entries;
+        const state = entries.get(rows);
         if (typeof state === 'object') {
             // Object.freeze does not prevent setTime(). Stop reusing a mutated result.
             if (state.Dates.every((date, i) => Object.is(date.getTime(), state.Timestamps[i]))) {
                 return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
             }
-            this.entries.set(rows, 'bypass');
+            entries.set(rows, 'bypass');
             return encode();
         }
 
         const body = encode();
         if (state === undefined) {
             // Avoid a second cell walk on one-off reads (including stale client snapshots).
-            this.entries.set(rows, 'seen');
+            entries.set(rows, 'seen');
         } else if (state === 'seen') {
-            this.admit(rows, body);
+            this.admit(rows, body, mapped);
         }
         return body;
     }
 
-    private admit(rows: ResultArray, body: EncodedRows): void {
+    private admit(rows: ResultArray, body: EncodedRows, mapped: boolean): void {
         // Estimate UTF-16 storage, column references and fixed entry/array overhead.
         // Each Date also needs a reference and a timestamp, with room for array growth.
         const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
         const bytesPerDate = 32;
         const dates = bytes <= this.budgetBytes
-            ? this.collectDates(rows, body.Columns, (this.budgetBytes - bytes) / bytesPerDate)
+            ? this.collectDates(rows, body.Columns, (this.budgetBytes - bytes) / bytesPerDate, mapped)
             : null;
         if (!dates) {
-            this.entries.set(rows, 'bypass');
+            (mapped ? this.mappedEntries : this.entries).set(rows, 'bypass');
             return;
         }
 
@@ -67,9 +71,10 @@ export class ColumnarMemo {
         // that would pin cached rows after eviction or require GC timing for correctness.
         if (this.estimatedBytes + size > this.budgetBytes) {
             this.entries = new WeakMap();
+            this.mappedEntries = new WeakMap();
             this.estimatedBytes = 0;
         }
-        this.entries.set(rows, {
+        (mapped ? this.mappedEntries : this.entries).set(rows, {
             Columns: body.Columns.slice(), RowsJSON: body.RowsJSON,
             Dates: dates, Timestamps: dates.map(date => date.getTime())
         });
@@ -77,7 +82,7 @@ export class ColumnarMemo {
     }
 
     /** Accept only dense frozen records of scalars and plain dates. Never invoke a getter here. */
-    private collectDates(rows: ResultArray, columns: string[], dateBudget: number): Date[] | null {
+    private collectDates(rows: ResultArray, columns: string[], dateBudget: number, mapped: boolean): Date[] | null {
         const dates: Date[] = [];
         for (let i = 0; i < rows.length; i++) {
             const slot = Object.getOwnPropertyDescriptor(rows, i);
@@ -85,7 +90,11 @@ export class ColumnarMemo {
             const row = rows[i];
             if (!row || Object.getPrototypeOf(row) !== Object.prototype || !Object.isFrozen(row)) return null;
 
-            for (const column of columns) {
+            // A mapped name may have moved or overwritten an existing alias. Check the
+            // actual source descriptors of every enumerable input, including renamed dates.
+            const keys = mapped ? Object.keys(row) : columns;
+            if (keys.length !== columns.length) return null;
+            for (const column of keys) {
                 const cell = Object.getOwnPropertyDescriptor(row, column);
                 if (!cell || !('value' in cell)) return null;
                 const value = cell.value;
