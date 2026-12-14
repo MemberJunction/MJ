@@ -2,11 +2,11 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewIni
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
-import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
+import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type ViewingRecord } from '@memberjunction/viewing-core';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -1507,68 +1507,122 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   // RefreshInPlace (a change made elsewhere); any other reload starts again at page 1.
   private _pendingReloadKeepsPage = false;
 
-  /**
-   * Fetches the FULL result set for the current entity/view (up to {@link EXPORT_MAX_RECORDS}),
-   * honoring the active sort, business filter (`WhereClause`, or running by `ViewID` with
-   * `Properties` when the view declares properties) and user search — used by the grid's
-   * export and add-all-to-list flows so they aren't capped at the on-screen page (bugs C1/E3). Bound
-   * as an arrow property so it can be pushed to a dynamically-mounted renderer's `exportDataProvider`
-   * input without losing `this`. If the true result count exceeds the cap, the user is warned that
-   * the set was capped (rather than silently truncated). Returns the currently-loaded page on failure.
-   */
-  public FetchAllRowsForExport = async (): Promise<Record<string, unknown>[]> => {
+  /** Fetch the full export shape. Preserve the grid's loaded-page fallback for export callers. */
+  public FetchAllRowsForExport = async (): Promise<ViewingRecord[]> => {
     const entity = this.EffectiveEntity;
-    if (!entity) {
-      return this.InternalRecords;
-    }
-    try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const config = this.EffectiveConfig;
-
-      // Mirror the OrderBy resolution used by LoadData so the export matches the on-screen ordering.
-      let orderBy: string | undefined;
-      const sortState = this.EffectiveSortState;
-      if (config.serverSideSorting && sortState?.field && sortState.direction) {
-        orderBy = `${sortState.field} ${sortState.direction.toUpperCase()}`;
-      } else if (this.ViewEntity?.OrderByClause) {
-        orderBy = this.ViewEntity.OrderByClause;
-      } else if (this.GridState?.sortSettings?.length) {
-        orderBy = this.GridState.sortSettings
-          .map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
-          .join(', ');
-      }
-
-      const routing = this.resolveFilterRouting();
-      const result = await rv.RunView<Record<string, unknown>>({
-        ...this.BuildViewTargetParams(entity),
-        ResultType: 'simple',
-        // No page window — load every matching row up to the safety cap, honoring the same
-        // business filter, view properties and user search as the paged load path.
-        MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS,
-        StartRow: 0,
-        OrderBy: orderBy,
-        UserSearchString: config.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
-          ? this.DebouncedFilterText || undefined
-          : undefined
-      });
-      if (result.Success) {
-        // Non-silent cap: if the entity has more matching rows than we're allowed to pull at once,
-        // tell the user the operation covered the first N — don't let it look like the full set.
-        if ((result.TotalRowCount ?? 0) > EntityViewerComponent.EXPORT_MAX_RECORDS) {
-          MJNotificationService.Instance.CreateSimpleNotification(
-            `This operation is limited to the first ${EntityViewerComponent.EXPORT_MAX_RECORDS.toLocaleString()} of ` +
-            `${(result.TotalRowCount ?? 0).toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
-            'warning',
-            6000
-          );
-        }
+    if (entity) {
+      try {
+        const result = await this.fetchMatchingRows(entity);
+        this.warnIfCapped(result);
         return result.Results;
+      } catch {
+        // Export can still use the loaded page. List membership must never use this fallback.
       }
-    } catch {
-      // Fall through to the loaded page.
     }
     return this.InternalRecords;
   };
+
+  /** The built-in list dialog only needs each compact key and an optional readable display name. */
+  private readonly fetchAllRowsForList = async (project: boolean): Promise<ViewingRecord[]> => {
+    const entity = this.EffectiveEntity;
+    if (!entity) {
+      return [];
+    }
+    const provider = this.ProviderToUse;
+    const userID = provider.CurrentUser?.ID;
+    const view = this.ViewEntity;
+    const sequence = this._loadSequence;
+    const fields = this.listFields(entity);
+    const result = await this.fetchMatchingRows(entity, project ? fields : undefined);
+
+    // A late result must not open a dialog in a different provider, user or view.
+    if (provider !== this.ProviderToUse || !UUIDsEqual(userID, provider.CurrentUser?.ID) ||
+        entity !== this.EffectiveEntity || view !== this.ViewEntity || sequence !== this._loadSequence) {
+      return [];
+    }
+    const rows = result.Results;
+    const cap = EntityViewerComponent.EXPORT_MAX_RECORDS;
+    // A lower bound can also indicate a mid-scan error. Even a full page at the cap
+    // cannot tell us the size of the selection or whether the scan completed.
+    if (result.TotalRowCountIsLowerBound || rows.length < Math.min(result.TotalRowCount ?? 0, cap)) {
+      throw new Error('The provider returned only a partial list of matching records.');
+    }
+    const keys = entity.PrimaryKeys;
+    if (rows.some(row => keys.some(key => row[key.Name] == null || row[key.Name] === ''))) {
+      throw new Error('List results contain an incomplete primary key.');
+    }
+    if (rows.length > cap) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `This operation is limited to the first ${cap.toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
+        'warning', 6000
+      );
+      return rows.slice(0, cap);
+    }
+    this.warnIfCapped(result);
+    return rows;
+  };
+
+  private listFields(entity: EntityInfo): string[] {
+    const user = this.ProviderToUse.CurrentUser;
+    const keys = entity.PrimaryKeys;
+    if (!keys.length || keys.some(key => !entity.IsFieldReadableByUser(key.Name, user))) {
+      throw new Error('List membership requires a readable primary key.');
+    }
+    const fields = new Set(keys.map(key => key.Name));
+    const name = entity.NameField;
+    if (name && !name.IsBinaryFieldType && entity.IsFieldReadableByUser(name.Name, user)) {
+      fields.add(name.Name);
+    }
+    return [...fields];
+  }
+
+  /** Keep the same target, search, order and ceiling for both full-set operations. */
+  private async fetchMatchingRows(entity: EntityInfo, fields?: string[]): Promise<RunViewResult<ViewingRecord>> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const routing = this.resolveFilterRouting();
+    const result = await rv.RunView<ViewingRecord>({
+      ...this.BuildViewTargetParams(entity),
+      // Property and runtime-compiled views supply full Fields in the target. Override those last.
+      // BypassCache reaches the server through GraphQL. Avoid caching a wide copy of this one-off read.
+      ...(fields ? { Fields: fields, SkipTotalRowCount: true, BypassCache: true } : {}),
+      ResultType: 'simple',
+      // One extra row detects overflow in the same read. Exports and full-record listeners retain the exact total.
+      MaxRows: EntityViewerComponent.EXPORT_MAX_RECORDS + (fields ? 1 : 0),
+      StartRow: 0,
+      OrderBy: this.resolveOrderBy(),
+      UserSearchString: this.EffectiveConfig.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
+        ? this.DebouncedFilterText || undefined
+        : undefined
+    });
+    if (!result.Success) {
+      throw new Error(result.ErrorMessage || 'Unable to load matching records.');
+    }
+    return result;
+  }
+
+  private warnIfCapped(result: RunViewResult<ViewingRecord>): void {
+    if ((result.TotalRowCount ?? 0) > EntityViewerComponent.EXPORT_MAX_RECORDS) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `This operation is limited to the first ${EntityViewerComponent.EXPORT_MAX_RECORDS.toLocaleString()} of ` +
+        `${(result.TotalRowCount ?? 0).toLocaleString()} matching records. Narrow the view with a filter to include the rest.`,
+        'warning',
+        6000
+      );
+    }
+  }
+
+  private resolveOrderBy(): string | undefined {
+    const sort = this.EffectiveSortState;
+    if (this.EffectiveConfig.serverSideSorting && sort?.field && sort.direction) {
+      return `${sort.field} ${sort.direction.toUpperCase()}`;
+    }
+    if (this.ViewEntity?.OrderByClause) {
+      return this.ViewEntity.OrderByClause;
+    }
+    return this.GridState?.sortSettings?.length
+      ? this.GridState.sortSettings.map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`).join(', ')
+      : undefined;
+  }
 
   /**
    * The params that aim a run at this view's rows. A view with properties runs by its ID, with
@@ -1680,21 +1734,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build OrderBy clause
-      // Priority: 1) External/internal sort state  2) View's OrderByClause
-      //           3) GridState.sortSettings (saved user defaults)  4) undefined
-      let orderBy: string | undefined;
-      const sortState = this.EffectiveSortState;
-      if (config.serverSideSorting && sortState?.field && sortState.direction) {
-        orderBy = `${sortState.field} ${sortState.direction.toUpperCase()}`;
-      } else if (this.ViewEntity?.OrderByClause) {
-        orderBy = this.ViewEntity.OrderByClause;
-      } else if (this.GridState?.sortSettings?.length) {
-        orderBy = this.GridState.sortSettings
-          .map(s => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
-          .join(', ');
-      }
-
+      const orderBy = this.resolveOrderBy();
       const view = this._viewEntity;
       const routing = this.resolveFilterRouting();
       const userSearchString = config.serverSideFiltering && (!this.ViewEntity?.SmartFilterEnabled || routing.replaceViewWhereClause)
@@ -2803,6 +2843,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.setDynamicInput(ref, 'Provider', this.Provider);
     this.setDynamicInput(ref, 'records', this.FilteredRecords);
     this.setDynamicInput(ref, 'exportDataProvider', this.FetchAllRowsForExport);
+    this.setDynamicInput(ref, 'ListDataProvider', this.fetchAllRowsForList);
     this.setDynamicInput(ref, 'selectedRecordId', this.SelectedRecordID);
     this.setDynamicInput(ref, 'filterText', this.DebouncedFilterText);
     this.setDynamicInput(ref, 'config', this.effectiveRendererConfig(option));

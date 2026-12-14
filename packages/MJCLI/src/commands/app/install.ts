@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import { BuildOrchestratorContext, BuildPackageStepContext } from '../../utils/open-app-context.js';
 import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js';
 import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
+import { ReconcileDerivedSecurityAfterAppChange } from '../../lib/derived-security.js';
 
 /**
  * CLI command: `mj app install <source>`.
@@ -118,8 +119,15 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       if (result.Success) {
         spinner.succeed(chalk.green(`Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version}`));
         if (!flags['packages-only']) {
+          // The app's migrations granted its roles in SQL, which neither builds field-security rows nor
+          // compiles native RLS predicates. Do it before the cache clear so the clear covers these writes.
+          await ReconcileDerivedSecurityAfterAppChange('mj app install', {
+            Log: (message) => this.log(message),
+            Warn: (message) => this.warn(message),
+          });
+          const derivedSecurityEntities = ['MJ: Entity Field Permissions', 'MJ: Row Level Security Filters'];
           const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
-            ? await ClearSharedCacheAfterWrite('mj app install', undefined, result.MutatedEntityNames)
+            ? await ClearSharedCacheAfterWrite('mj app install', undefined, [...result.MutatedEntityNames, ...derivedSecurityEntities])
             : await ClearSharedCacheAfterWrite('mj app install');
           if (cacheReport) {
             if (cacheReport.Ok) this.log(cacheReport.Message);

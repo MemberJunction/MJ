@@ -15,9 +15,15 @@ const contexts = vi.hoisted(() => ({
     BuildOrchestratorContext: vi.fn(async () => ({ Kind: 'full', RepoRoot: '/repo' })),
     BuildPackageStepContext: vi.fn(() => ({ Kind: 'packages', RepoRoot: '/repo' })),
 }));
+const postInstall = vi.hoisted(() => ({
+    ClearSharedCacheAfterWrite: vi.fn(async () => undefined),
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => undefined),
+}));
 
 vi.mock('@memberjunction/open-app-engine', () => engine);
 vi.mock('../utils/open-app-context.js', () => contexts);
+vi.mock('../lib/shared-cache.js', () => ({ ClearSharedCacheAfterWrite: postInstall.ClearSharedCacheAfterWrite }));
+vi.mock('../lib/derived-security.js', () => ({ ReconcileDerivedSecurityAfterAppChange: postInstall.ReconcileDerivedSecurityAfterAppChange }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SOURCE = 'https://github.com/acme/mj-crm';
@@ -44,6 +50,8 @@ describe('mj app install split modes', () => {
         expect(contexts.BuildOrchestratorContext).not.toHaveBeenCalled();
         expect(engine.InstallApp).not.toHaveBeenCalled();
         expect(engine.InstallAppPackages).toHaveBeenCalledWith(expect.objectContaining({ Source: SOURCE }), { Kind: 'packages', RepoRoot: '/repo' });
+        expect(postInstall.ReconcileDerivedSecurityAfterAppChange).not.toHaveBeenCalled();
+        expect(postInstall.ClearSharedCacheAfterWrite).not.toHaveBeenCalled();
     }, 60_000);
 
     it('--database-only passes DatabaseOnly to the engine', async () => {
@@ -51,6 +59,8 @@ describe('mj app install split modes', () => {
 
         expect(error).toBeUndefined();
         expect(engine.InstallApp).toHaveBeenCalledWith(expect.objectContaining({ Source: SOURCE, DatabaseOnly: true }), { Kind: 'full', RepoRoot: '/repo' });
+        expect(postInstall.ReconcileDerivedSecurityAfterAppChange).toHaveBeenCalledWith('mj app install', expect.any(Object));
+        expect(postInstall.ClearSharedCacheAfterWrite).toHaveBeenCalledWith('mj app install');
     }, 60_000);
 
     it('rejects --packages-only with --database-only before any install work', async () => {

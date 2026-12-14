@@ -69,6 +69,8 @@ export class AgentEvalVerdict {
           EntityName: 'MJ: Test Runs',
           Fields: ['ID', 'TestID', 'TestSuiteRunID', 'Sequence', 'Status', 'StartedAt'],
           ExtraFilter: `TestSuiteRunID IN (${list})`,
+          OrderBy: 'ID ASC',
+          SkipTotalRowCount: true,
           AfterKey: after,
           MaxRows: AgentEvalVerdict.TEST_RUNS_PAGE_SIZE,
           ResultType: 'simple',
