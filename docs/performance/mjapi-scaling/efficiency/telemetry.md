@@ -23,6 +23,20 @@ Apple M5 Max, macOS arm64, Node 24.14.0. Each cell in the middle columns is the 
 
 The control varied in both directions. Neither version runs the analysis code when analysis is disabled. The mixed trace repeatedly qualifies for both suggestions, so the early suppression check avoids more work there. These short, high-repetition traces favor suppression. A workload with infrequent calls, fresh entities or a custom analyzer may benefit less.
 
+## Full-history retention
+
+A second experiment isolated a different cost. When history reached 10,000 events, each new event created a new array holding the last 10,000 references. In a three-way pilot, the median CPU cost with analysis off was 10.79 µs for the original slice, 9.52 µs for splice, and 3.63 µs for removing the oldest event with shift. A nested completion made a naive shift lose an event from the outer analyzer’s snapshot. The regression test failed on that version. The final implementation uses shift only when one event needs to be retired and no analyzer is reading this history. A nested call or a larger trim still uses slice.
+
+Seven alternating pairs against the previous implementation at `7ba9d55db1` measured the following additional improvements, using the same full-history fixtures. All 21 pairs improved. The original study above and this follow-up ran at different times. Their percentages should not be added.
+
+| Recording and analysis | Previous µs/event | Current µs/event | Median paired reduction |
+| --- | ---: | ---: | ---: |
+| Same single view | 23.80 | 17.04 | 28.5% |
+| Two entities with four filters each | 11.99 | 5.10 | 58.9% |
+| Analysis off, recording on | 10.36 | 3.58 | 64.8% |
+
+The four-revision replay matched 6,259 completions, 12,518 lifecycle notifications and 1,764 ordered findings without engine loads. The populated registry yielded 1,870 identical findings across all four revisions. The implementation kit includes `telemetry/retention.sh`, its samples and `telemetry/parity.sh`. The inline historical listing below describes the first measurements.
+
 ## Engine registry measurements
 
 The first comparison used no registered engine loads. A separate comparison held the history optimization constant and populated [BaseEngineRegistry](../../../../packages/MJCore/src/generic/baseEngineRegistry.ts) with one engine per synthetic entity. Previously, each eligible single view requested a copy of the entire registry and then selected a single entry. The built-in overlap analyzer now asks for that entry directly. It preserves case-sensitive matching and engine order. Plugins and older registry bridges retain the full-map path.

@@ -183,6 +183,29 @@ describe('TelemetryManager advisory analysis', () => {
         expect(findings[3].relatedEventIds).toEqual(tm.GetEvents().map(event => event.id));
     });
 
+    it('keeps a lazy built-in window stable during a nested completion at capacity', () => {
+        tm.UpdateSettings({ autoTrim: { enabled: true, maxEvents: 2 } });
+        read('first');
+        const firstAnalyzer = tm.GetAnalyzers()[0];
+        const snapshot: string[] = [];
+        vi.spyOn(firstAnalyzer, 'analyze').mockImplementationOnce((_event, context) => {
+            read('nested', true);
+            snapshot.push(...context.recentEvents.map(e => e.id));
+            return null;
+        });
+        const firstId = tm.GetEvents()[0].id;
+        read('outer');
+        const remaining = tm.GetEvents();
+        expect(snapshot).toEqual([firstId, remaining[0].id]);
+        expect(remaining.map(event => event.params)).toMatchObject([
+            { ExtraFilter: 'outer' }, { ExtraFilter: 'nested' },
+        ]);
+        read('after');
+        expect(tm.GetEvents().map(event => event.params)).toMatchObject([
+            { ExtraFilter: 'nested' }, { ExtraFilter: 'after' },
+        ]);
+    });
+
     it('preserves a plugin snapshot across nested dispatch, subsequent events, trim and reset', () => {
         const snapshots: TelemetryAnalyzerContext[] = [];
         tm.UpdateSettings({ autoTrim: { enabled: true, maxEvents: 1 } });

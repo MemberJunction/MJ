@@ -1024,6 +1024,7 @@ const DEEP_TRIM_INTERVAL_MS = 60000;
 export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     private _settings: TelemetrySettings;
     private _events: TelemetryEvent[] = [];
+    private analyzerDepth = 0;
     private _patterns: Map<string, TelemetryPattern> = new Map();
     private _activeEvents: Map<string, TelemetryEvent> = new Map();
 
@@ -1699,8 +1700,15 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             return;
         }
 
-        const context = this.buildAnalyzerContext();
+        this.analyzerDepth++;
+        try {
+            this.dispatchAnalyzers(event, this.buildAnalyzerContext());
+        } finally {
+            this.analyzerDepth--;
+        }
+    }
 
+    private dispatchAnalyzers(event: TelemetryEvent, context: TelemetryAnalyzerContext): void {
         for (const analyzer of this._analyzers) {
             try {
                 const insight = analyzer.analyze(event, context);
@@ -2145,7 +2153,13 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         // Trim by count
         if (maxEvents && this._events.length > maxEvents) {
-            this._events = this._events.slice(-maxEvents);
+            // In steady state we retire just one event. A nested completion must
+            // leave the outer analyzer's lazy snapshot and its indices intact.
+            if (this.analyzerDepth === 0 && this._events.length === maxEvents + 1) {
+                this._events.shift();
+            } else {
+                this._events = this._events.slice(-maxEvents);
+            }
         }
 
         // Three collections derived from `_events` need bounding on the same schedule: `_insights`
