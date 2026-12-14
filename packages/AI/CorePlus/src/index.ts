@@ -46,6 +46,7 @@ export * from './MJAIModelEntityExtended';
 export * from './MJAIAgentRunEntityExtended';
 export * from './MJAIAgentRunStepEntityExtended';
 export * from './MJAIPromptRunEntityExtended';
+export * from './prompt-run-log-writer';
 export * from './MJEntityDocumentEntityExtended';
 export * from './task-graph/graph-algorithms';
 export * from './task-graph/condition-roots';

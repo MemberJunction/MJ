@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, ElementRef, ViewChild, AfterViewInit, OnChanges, OnDestroy, SimpleChanges, ChangeDetectionStrategy, ChangeDetectorRef, inject } from '@angular/core';
+import { Component, Input, Output, EventEmitter, ElementRef, ViewChild, AfterViewInit, OnChanges, OnDestroy, SimpleChanges, ChangeDetectionStrategy, ChangeDetectorRef, DestroyRef, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ComputeGanttDisplayDurationDays, GanttItemData, GanttLinkData, GanttColumnDef, GanttItemClickedEvent, GanttItemChangedEvent } from '../models/gantt.models';
@@ -292,6 +292,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
     private _gridWidth = GANTT_DEFAULT_GRID_WIDTH;
     private _columnWidths: Record<string, number> = {};
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly destroyRef = inject(DestroyRef);
 
     public get CurrentGridWidth(): number {
         return this._gridWidth;
@@ -338,6 +339,8 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
     async ngAfterViewInit(): Promise<void> {
         try {
             const module = await import('dhtmlx-gantt');
+            // Navigation can destroy this view while the chart library loads.
+            if (this.destroyRef.destroyed) return;
             this.gantt = module.gantt;
             this.Loading = false;
             this.cdr.detectChanges();
@@ -347,6 +350,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnChanges, OnDestro
                 this.cdr.markForCheck();
             }
         } catch (error) {
+            if (this.destroyRef.destroyed) return;
             console.error('@memberjunction/ng-gantt: Failed to load dhtmlx-gantt:', error);
             this.Loading = false;
             this.cdr.markForCheck();

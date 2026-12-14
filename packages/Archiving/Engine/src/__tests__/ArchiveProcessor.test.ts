@@ -13,6 +13,7 @@ const mockRunViewResults: { Success: boolean; Results: MockBaseEntity[]; ErrorMe
 };
 
 interface MockRunViewParams {
+    SkipTotalRowCount?: boolean;
     EntityName: string;
     ExtraFilter?: string;
     OrderBy?: string;
@@ -843,6 +844,7 @@ describe('ArchiveProcessor', () => {
             expect(result.Archived).toBe(2500);
             expect(new Set(handedIds).size).toBe(2500);
             expect(mockRunViewCalls.every(call => call.MaxRows === 100 && call.BypassCache === true)).toBe(true);
+            expect(mockRunViewCalls.every(call => call.SkipTotalRowCount === true)).toBe(true);
         });
 
         it('should load one batch per query, ordered by primary key, after the last key of the previous page', async () => {
@@ -988,6 +990,7 @@ describe('ArchiveProcessor', () => {
 
                 expect(mockRunViewCalls.map(call => call.OrderBy)).toEqual(['[ID], [Version]', '[ID], [Version]', '[ID], [Version]']);
                 expect(mockRunViewCalls.every(call => call.AfterKey === undefined && call.StartRow === undefined)).toBe(true);
+                expect(mockRunViewCalls.every(call => call.SkipTotalRowCount === true)).toBe(true);
                 expect(mockRunViewCalls[1].ExtraFilter).toMatch(/\) AND \(\(\[ID\] > N'rec-0099'\) OR \(\[ID\] = N'rec-0099' AND \[Version\] > 1\)\)$/);
             });
 
