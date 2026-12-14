@@ -2021,8 +2021,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private sessionHydrationSeq = 0;
   private handoffMetadataSeq = 0;
   private managedPolicyLoadSeq = 0;
-  private requestedExposureMode: RealtimeChannelExposure = 'state';
-  private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+  private readonly defaultExposureMode: RealtimeChannelExposure = 'state';
+  private readonly defaultSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+  private domainRequestedContextHostname: string | null = null;
+  private requestedExposureMode: RealtimeChannelExposure | null = null;
+  private requestedSupportPermissionLevel: SupportPermissionLevel | null = null;
+  private requestedControlBackendMode: BrowserControlBackendMode | null = null;
+
+  private get defaultControlBackendMode(): BrowserControlBackendMode {
+    return this.BrandProfile.DefaultControlBackend || 'content-script';
+  }
+
+  private resetDomainRequestedPreferences(hostname: string | null): void {
+    this.domainRequestedContextHostname = hostname;
+    this.requestedExposureMode = null;
+    this.requestedSupportPermissionLevel = null;
+    this.requestedControlBackendMode = null;
+  }
 
   public get AgentTabLabel(): string {
     return this.BrandProfile.AgentTabLabel || 'Agent';
@@ -2245,6 +2260,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const val = select?.value;
     if (val === 'state' || val === 'pixels' || val === 'none') {
       const prevRequestedExposure = this.requestedExposureMode;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
       this.requestedExposureMode = val;
       const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
       this.ExposureMode = clamped;
@@ -2283,8 +2299,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const select = event.target as HTMLSelectElement | null;
     const val = select?.value;
     if (val === 'content-script' || val === 'auto' || val === 'debugger-cdp') {
+      const prevRequestedBackend = this.requestedControlBackendMode;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
+      this.requestedControlBackendMode = val;
       const resolution = this.cascade.Resolve({
-        BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
+        BrandDefaultBackend: this.defaultControlBackendMode,
         UserRuntimeOverride: val,
         AgentAllowDebuggerCDP: this.AllowDebuggerCDP,
         ManagedPolicy: this.ManagedPolicy,
@@ -2293,7 +2312,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       });
       this.ControlBackendMode = resolution.EffectiveMode;
-      void this.persistDomainPreferences({ ControlBackend: resolution.EffectiveMode });
+      void this.persistDomainPreferences(
+        { ControlBackend: resolution.EffectiveMode },
+        { ControlBackend: prevRequestedBackend }
+      );
       this.rebuildAgentAppContext();
       if (resolution.LockedByLayer === 'enterprise-safety-ceiling') {
         this.showToast(
@@ -2318,6 +2340,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     ) {
       const prevSuppressed = this.isPerceptionSuppressed();
       const prevRequestedSupportPermission = this.requestedSupportPermissionLevel;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
       this.requestedSupportPermissionLevel = requested;
       const resolved = SupportPermissionLadder.Resolve({
         UserRequestedLevel: requested,
@@ -2931,6 +2954,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveHostLabel = 'Ready';
     if (!options?.keepDomainHostname) {
       this.activeDomainHostname = null;
+      this.resetDomainRequestedPreferences(null);
+      this.ContextualQuickActions = [];
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      this.ElementSearchQuery = '';
+      this.ElementRoleFilter = 'all';
     }
     this.browserChannel.ClearPageSnapshot();
   }
@@ -2946,7 +2976,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   } | {
     Status: 'superseded' | 'suppressed' | 'unavailable';
   }> {
-    const tabTarget = await this.resolveActiveTabTarget();
+    const tabTarget = await this.resolveCurrentWindowActiveWebTabTarget();
     if (scanSeq !== this.activeScanSeq) {
       return { Status: 'superseded' };
     }
@@ -2954,7 +2984,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!tabTarget) {
       this.ActiveTabId = null;
       this.clearPagePerceptionState({ keepDomainHostname: false });
-      this.rebuildAgentAppContext();
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       this.cdr.markForCheck();
       return { Status: 'unavailable' };
     }
@@ -3348,7 +3378,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.BrandProfile = win.__MJ_EXTENSION_BRAND_PROFILE__;
     }
     this.HeaderLogoLoadFailed = false;
-    this.ControlBackendMode = this.BrandProfile.DefaultControlBackend || 'content-script';
+    this.ControlBackendMode = this.defaultControlBackendMode;
+    this.resetDomainRequestedPreferences(this.resolveCurrentDomainHostname());
     this.RunPrivacyMode = this.BrandProfile.RunPrivacyMode || 'EphemeralPayload';
     this.browserChannel.SetRunPrivacyMode(this.RunPrivacyMode);
     if (this.BrandProfile.DefaultServerUrl) {
@@ -3569,16 +3600,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     Exposure: RealtimeChannelExposure | undefined;
     SupportPermissionLevel: SupportPermissionLevel | undefined;
   } {
+    let effectiveControlBackend = savedDomain?.ControlBackend;
+    const pendingBackend = this.pendingDomainPreferences.ControlBackend;
+    if (
+      pendingBackend &&
+      pendingBackend.Seq === this.domainPreferenceWriteSeqByField.ControlBackend &&
+      pendingBackend.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      pendingBackend.StartDomainHostname === hostname
+    ) {
+      effectiveControlBackend = pendingBackend.Value;
+    }
+
     let effectiveExposure = savedDomain?.Exposure;
     const pendingExposure = this.pendingDomainPreferences.Exposure;
     if (
       pendingExposure &&
       pendingExposure.Seq === this.domainPreferenceWriteSeqByField.Exposure &&
       pendingExposure.StartTabActivatedEpoch === this.tabActivatedEpoch &&
-      (pendingExposure.StartDomainHostname === hostname ||
-        (pendingExposure.StartDomainHostname === null && pendingExposure.StartActiveTabId === null))
+      pendingExposure.StartDomainHostname === hostname
     ) {
-      const baselineExposure = effectiveExposure ?? this.ExposureMode;
+      const baselineExposure = effectiveExposure ?? this.defaultExposureMode;
       if (this.exposureRank(pendingExposure.Value) <= this.exposureRank(baselineExposure)) {
         effectiveExposure = pendingExposure.Value;
       }
@@ -3590,10 +3631,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       pendingSupport &&
       pendingSupport.Seq === this.domainPreferenceWriteSeqByField.SupportPermissionLevel &&
       pendingSupport.StartTabActivatedEpoch === this.tabActivatedEpoch &&
-      (pendingSupport.StartDomainHostname === hostname ||
-        (pendingSupport.StartDomainHostname === null && pendingSupport.StartActiveTabId === null))
+      pendingSupport.StartDomainHostname === hostname
     ) {
-      const baselineSupport = effectiveSupport ?? this.SupportPermissionLevel;
+      const baselineSupport = effectiveSupport ?? this.defaultSupportPermissionLevel;
       if (
         SupportPermissionLadder.RankOf(pendingSupport.Value) <=
         SupportPermissionLadder.RankOf(baselineSupport)
@@ -3603,7 +3643,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     return {
-      ControlBackend: savedDomain?.ControlBackend,
+      ControlBackend: effectiveControlBackend,
       Exposure: effectiveExposure,
       SupportPermissionLevel: effectiveSupport,
     };
@@ -3611,6 +3651,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private applyMdmPolicyPrecedence(options?: { invalidateInFlightScans?: boolean }): void {
     const hostname = this.resolveCurrentDomainHostname() || '';
+    const normalizedHostKey = hostname || null;
+    if (normalizedHostKey !== this.domainRequestedContextHostname) {
+      this.resetDomainRequestedPreferences(normalizedHostKey);
+    }
     const savedDomain = hostname
       ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
       : null;
@@ -3619,14 +3663,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       : null;
 
     const resolution = this.cascade.Resolve({
-      BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
+      BrandDefaultBackend: this.defaultControlBackendMode,
       DomainRuleBackend: effectiveSaved?.ControlBackend,
-      UserRuntimeOverride: effectiveSaved?.ControlBackend ?? this.ControlBackendMode,
+      UserRuntimeOverride: effectiveSaved?.ControlBackend ?? this.requestedControlBackendMode ?? undefined,
       AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
       ManagedPolicy: this.ManagedPolicy,
-      UserRequestedExposure: effectiveSaved?.Exposure ?? this.requestedExposureMode,
+      BrandDefaultExposure: this.defaultExposureMode,
+      UserRequestedExposure: effectiveSaved?.Exposure ?? this.requestedExposureMode ?? undefined,
+      BrandDefaultSupportPermission: this.defaultSupportPermissionLevel,
       UserRequestedSupportPermission:
-        effectiveSaved?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel,
+        effectiveSaved?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel ?? undefined,
       BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       RequestedServerUrl: this.ConnectedServerUrl,
     });
@@ -3684,8 +3730,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       SupportPermissionLevel?: SupportPermissionLevel;
     },
     previousRequested?: {
-      Exposure?: RealtimeChannelExposure;
-      SupportPermissionLevel?: SupportPermissionLevel;
+      ControlBackend?: BrowserControlBackendMode | null;
+      Exposure?: RealtimeChannelExposure | null;
+      SupportPermissionLevel?: SupportPermissionLevel | null;
     }
   ): Promise<boolean> {
     const fieldTokens: {
@@ -3744,6 +3791,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             this.requestedExposureMode = previousRequested.Exposure;
           }
           if (
+            previousRequested?.ControlBackend !== undefined &&
+            fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
+          ) {
+            this.requestedControlBackendMode = previousRequested.ControlBackend;
+          }
+          if (
             previousRequested?.SupportPermissionLevel !== undefined &&
             fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
           ) {
@@ -3754,6 +3807,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
           ) {
             delete this.pendingDomainPreferences.Exposure;
+          }
+          if (
+            fieldTokens.ControlBackend !== undefined &&
+            this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+          ) {
+            delete this.pendingDomainPreferences.ControlBackend;
           }
           if (
             fieldTokens.SupportPermissionLevel !== undefined &&
@@ -4025,7 +4084,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private refreshContextualQuickActionsAndPlaybooks(): void {
-    if (this.isPerceptionSuppressed()) {
+    if (this.isPerceptionSuppressed() || (!this.PageSnapshot && !this.ActiveTabUrl)) {
       this.ContextualQuickActions = [];
       this.AvailablePlaybooks = [];
       this.SelectedPlaybook = null;
@@ -5572,28 +5631,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return { TabId: targetTab.id, TabUrl: targetTab.url };
   }
 
-  private async resolveActiveTabTarget(): Promise<{ TabId: number; TabUrl: string | undefined } | null> {
-    const chromeApi = this.getChromeApi();
-    if (!chromeApi?.tabs) {
-      return null;
-    }
-
-    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
-    let targetTab = tabs.find(
-      (t) => t.url && (t.url.startsWith('http://') || t.url.startsWith('https://'))
-    );
-    if (!targetTab) {
-      const allTabs = await chromeApi.tabs.query({});
-      targetTab = allTabs.find(
-        (t) => t.url && (t.url.startsWith('http://') || t.url.startsWith('https://'))
-      );
-    }
-    if (!targetTab?.id) {
-      return null;
-    }
-    return { TabId: targetTab.id, TabUrl: targetTab.url };
-  }
-
   private async sendMessageToTab<TResponse>(
     tabId: number,
     tabUrl: string | undefined,
@@ -5637,7 +5674,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     type: string,
     payload: Record<string, string | number | boolean | undefined>
   ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
-    const target = await this.resolveActiveTabTarget();
+    const target = await this.resolveCurrentWindowActiveWebTabTarget();
     if (!target) {
       return { TabId: null, TabUrl: null, Response: null };
     }

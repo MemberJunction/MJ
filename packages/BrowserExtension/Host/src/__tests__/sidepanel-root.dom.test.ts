@@ -2650,4 +2650,199 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('isolates per-domain preferences when switching from a customized domain to an unconfigured domain and back', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.ClearCache();
+
+        let activeTab: { id: number; url: string } = { id: 1, url: 'https://custom.example.org/app' };
+        const snapFor = (tab: { id: number; url: string }): BrowserPageStateSnapshot => ({
+            Url: tab.url,
+            Hostname: new URL(tab.url).hostname,
+            Title: 'Page',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Body',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [activeTab],
+                sendMessage: async () => snapFor(activeTab),
+            },
+        });
+
+        const dispatchSelect = (handler: (ev: Event) => void, value: string): void => {
+            const sel = document.createElement('select');
+            const opt = document.createElement('option');
+            opt.value = value;
+            sel.appendChild(opt);
+            sel.value = value;
+            sel.onchange = handler;
+            sel.dispatchEvent(new Event('change'));
+        };
+
+        try {
+            await panel.ScanActiveTab();
+            expect(panel.ExposureMode).toBe('state');
+            expect(panel.SupportPermissionLevel).toBe('ActSupervised');
+            expect(panel.ControlBackendMode).toBe('content-script');
+
+            // Customize custom.example.org
+            dispatchSelect((e) => panel.OnExposureChange(e), 'pixels');
+            dispatchSelect((e) => panel.OnSupportPermissionChange(e), 'SeeOnly');
+            dispatchSelect((e) => panel.OnBackendModeChange(e), 'auto');
+            await vi.waitFor(() => {
+                const saved = store.GetDomainPolicy('custom.example.org');
+                expect(saved?.Exposure).toBe('pixels');
+                expect(saved?.SupportPermissionLevel).toBe('SeeOnly');
+                expect(saved?.ControlBackend).toBe('auto');
+            });
+
+            // Switch to unconfigured.example.org -> immutable defaults must apply without carryover
+            activeTab = { id: 2, url: 'https://unconfigured.example.org/home' };
+            await panel.ScanActiveTab();
+            expect(panel.ExposureMode).toBe('state');
+            expect(panel.SupportPermissionLevel).toBe('ActSupervised');
+            expect(panel.ControlBackendMode).toBe('content-script');
+            expect(store.GetDomainPolicy('unconfigured.example.org')).toBeNull();
+
+            // Switch back to custom.example.org -> customized settings must restore
+            activeTab = { id: 1, url: 'https://custom.example.org/app' };
+            await panel.ScanActiveTab();
+            expect(panel.ExposureMode).toBe('pixels');
+            expect(panel.SupportPermissionLevel).toBe('SeeOnly');
+            expect(panel.ControlBackendMode).toBe('auto');
+        } finally {
+            panel.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('clears page, dossier, channel, and contextual selection state on non-web active tab without selecting a background web tab', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.ClearCache();
+
+        Reflect.set(panel, 'allConfiguredPlaybooks', [
+            {
+                Id: 'pb-crm',
+                Name: 'CRM Sync',
+                Description: 'Sync account',
+                Steps: [{ StepId: 's1', Title: 'Step 1', Instruction: 'Wait', Kind: 'WaitForUserAction' }],
+            },
+        ]);
+
+        let currentWindowTabs: Array<{ id: number; active: boolean; url: string }> = [
+            { id: 10, active: true, url: 'https://crm.example.org/accounts' },
+        ];
+        const backgroundTabs = [{ id: 99, active: false, url: 'https://background.example.org/secret' }];
+
+        const sendMessage = vi.fn(async (tabId: number) => {
+            if (tabId === 10) {
+                return {
+                    Url: 'https://crm.example.org/accounts',
+                    Hostname: 'crm.example.org',
+                    Title: 'CRM Accounts',
+                    ViewportWidth: 1280,
+                    ViewportHeight: 800,
+                    InteractiveElements: [],
+                    VisibleTextExcerpt: 'CRM account details',
+                    OpenGraph: {},
+                    SchemaOrgEntities: [],
+                    MetaTags: {},
+                    CapturedSignals: {},
+                    IsAuthOrMfaScreen: false,
+                    ActiveBackend: 'content-script',
+                    CapturedAtIso: new Date().toISOString(),
+                } satisfies BrowserPageStateSnapshot;
+            }
+            throw new Error(`Unexpected sendMessage to background tab ${tabId}`);
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async (filter?: { active?: boolean; currentWindow?: boolean }) => {
+                    if (filter?.active && filter?.currentWindow) {
+                        return currentWindowTabs;
+                    }
+                    return [...currentWindowTabs, ...backgroundTabs];
+                }),
+                sendMessage,
+            },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+            expect(panel.ActiveTabId).toBe(10);
+            expect(panel.PageSnapshot?.Hostname).toBe('crm.example.org');
+            expect(panel.PageDossier?.DisplayName).toBe('CRM Accounts');
+            expect(Reflect.get(panel, 'browserChannel')).toBeDefined();
+            expect(
+                (Reflect.get(panel, 'browserChannel') as { GetLastPageState: () => BrowserPageStateSnapshot | null }).GetLastPageState()?.Hostname
+            ).toBe('crm.example.org');
+            expect(panel.ContextualQuickActions.length).toBeGreaterThan(0);
+            expect(panel.AvailablePlaybooks).toHaveLength(1);
+            expect(panel.SelectedPlaybook?.Id).toBe('pb-crm');
+
+            // Switch focused tab in current window to non-web chrome://settings/ while background web tab exists
+            currentWindowTabs = [{ id: 11, active: true, url: 'chrome://settings/' }];
+            sendMessage.mockClear();
+
+            await panel.ScanActiveTab();
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(panel.ActiveTabId).toBeNull();
+            expect(panel.PageSnapshot).toBeNull();
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.ActiveTabUrl).toBe('');
+            expect(panel.ActiveHostLabel).toBe('Ready');
+            expect(
+                (Reflect.get(panel, 'browserChannel') as { GetLastPageState: () => BrowserPageStateSnapshot | null }).GetLastPageState()
+            ).toBeNull();
+            expect(panel.ContextualQuickActions).toEqual([]);
+            expect(panel.AvailablePlaybooks).toEqual([]);
+            expect(panel.SelectedPlaybook).toBeNull();
+            expect(panel.AgentAppContext.View.Selection).toBeNull();
+            expect(panel.AgentAppContext.AdditionalContext?.['ActiveBrowserTab']).toBeUndefined();
+
+            // Preference changes while focused on non-web tab must never touch background web tab
+            const sel = document.createElement('select');
+            const opt = document.createElement('option');
+            opt.value = 'none';
+            sel.appendChild(opt);
+            sel.value = 'none';
+            sel.onchange = (e) => panel.OnExposureChange(e);
+            sel.dispatchEvent(new Event('change'));
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(store.GetDomainPolicy('background.example.org')).toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
 });
