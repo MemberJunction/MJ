@@ -871,4 +871,104 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(() => ValidateExtensionBrandProfile(candidate)).toThrow();
         }
     });
+
+    it('propagates metadata asset root in BuildFromMetadata across targets and fails repeated builds when source logo is removed', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-meta-logo-'));
+        try {
+            const metaDir = path.join(tmpDir, 'metadata');
+            const outDir = path.join(tmpDir, 'out');
+            const logoRelPath = 'assets/logos/meta-mark.svg';
+            const logoFullPath = path.join(metaDir, logoRelPath);
+            fs.mkdirSync(path.join(metaDir, 'app-agent-settings'), { recursive: true });
+            fs.mkdirSync(path.join(metaDir, 'brand-kits'), { recursive: true });
+            fs.mkdirSync(path.dirname(logoFullPath), { recursive: true });
+            fs.writeFileSync(logoFullPath, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"/>', 'utf8');
+
+            fs.writeFileSync(
+                path.join(metaDir, 'brand-kits', 'acme-kit.json'),
+                JSON.stringify({
+                    primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+                    fields: {
+                        Name: 'Acme Kit',
+                        Description: 'Acme Brand Kit',
+                        Style: { Palette: [{ Name: 'Primary', Value: '#0f766e' }] },
+                    },
+                }),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(metaDir, 'app-agent-settings', 'acme-app.json'),
+                JSON.stringify({
+                    primaryKey: { ID: '22222222-2222-2222-2222-222222222222' },
+                    fields: {
+                        Name: 'Acme App',
+                        AgentSettings: {
+                            BrowserExtension: {
+                                BrandSlug: 'acme-meta-brand',
+                                ExtensionName: 'Acme Meta Extension',
+                                ShortName: 'AcmeMeta',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Acme Kit',
+                                HeaderLogoUrl: logoRelPath,
+                            },
+                        },
+                    },
+                }),
+                'utf8'
+            );
+
+            const builder = new ExtensionBrandBuilder();
+            const multiBuilt = builder.BuildFromMetadata({
+                MetadataDir: metaDir,
+                ApplicationName: 'Acme App',
+                OutputRootDir: outDir,
+                TargetBrowsers: ['chrome', 'firefox'],
+                CreateZipArchive: true,
+            });
+            expect(fs.existsSync(path.join(multiBuilt.BrowserResults.chrome!.UnpackedDir, logoRelPath))).toBe(true);
+            expect(fs.existsSync(path.join(multiBuilt.BrowserResults.firefox!.UnpackedDir, logoRelPath))).toBe(true);
+
+            // Repeated build after removing source logo from metadata asset root MUST fail instead of reusing stale output
+            fs.rmSync(logoFullPath, { force: true });
+            expect(() =>
+                builder.BuildFromMetadata({
+                    MetadataDir: metaDir,
+                    ApplicationName: 'Acme App',
+                    OutputRootDir: outDir,
+                    TargetBrowsers: ['chrome'],
+                    CreateZipArchive: false,
+                })
+            ).toThrow(/not found/i);
+
+            // Generated icon path (e.g. icons/icon-32.png) remains valid without source file
+            fs.writeFileSync(
+                path.join(metaDir, 'app-agent-settings', 'acme-app.json'),
+                JSON.stringify({
+                    primaryKey: { ID: '22222222-2222-2222-2222-222222222222' },
+                    fields: {
+                        Name: 'Acme App',
+                        AgentSettings: {
+                            BrowserExtension: {
+                                BrandSlug: 'acme-meta-brand',
+                                ExtensionName: 'Acme Meta Extension',
+                                ShortName: 'AcmeMeta',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Acme Kit',
+                                HeaderLogoUrl: 'icons/icon-32.png',
+                            },
+                        },
+                    },
+                }),
+                'utf8'
+            );
+            const generatedLogoBuild = builder.BuildFromMetadata({
+                MetadataDir: metaDir,
+                ApplicationName: 'Acme App',
+                OutputRootDir: outDir,
+                TargetBrowsers: ['chrome'],
+                CreateZipArchive: false,
+            });
+            expect(fs.existsSync(path.join(generatedLogoBuild.PrimaryResult.UnpackedDir, 'icons/icon-32.png'))).toBe(true);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

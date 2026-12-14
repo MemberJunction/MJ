@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
+import { ConversationEngine } from '@memberjunction/core-entities';
 import type { GraphQLDataProvider, GraphQLProviderConfigData } from '@memberjunction/graphql-dataprovider';
 
 interface MockGraphQLProviderShape {
@@ -3549,6 +3550,564 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(parsed.searchParams.get('scope')).toBe('openid profile email');
             expect(parsed.searchParams.get('redirect_uri')).toBe('chrome-extension://ext-disc/oauth-callback');
             expect(launchedUrls[0]).not.toContain('cfg-explicit.example.com');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels a playbook click superseded during tabs.query', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let release!: (tabs: { id: number; url: string }[]) => void;
+        const query = vi.fn(
+            () =>
+                new Promise<{ id: number; url: string }[]>((resolve) => {
+                    release = resolve;
+                })
+        );
+        const sendMessage = vi.fn(async () => ({ Success: true }));
+        vi.stubGlobal('chrome', { tabs: { query, sendMessage } });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            const book = {
+                Id: 'A',
+                Name: 'A',
+                Description: 'A',
+                Steps: [
+                    {
+                        StepId: 's',
+                        Title: 'Click',
+                        Instruction: 'Click',
+                        Kind: 'ClickElement' as const,
+                        TargetSelector: '#go',
+                    },
+                ],
+            };
+            panel.SelectPlaybook(book);
+            const pending = panel.OnExecutePlaybookStep({
+                PlaybookID: 'A',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            await vi.waitFor(() => expect(query).toHaveBeenCalled());
+            panel.SelectPlaybook({ ...book, Id: 'B' });
+            release([{ id: 1, url: 'https://app.example.org/' }]);
+            await pending;
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels playbook dispatch on tab identity divergence and during content-script reinjection', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let releaseInject!: (res: Array<{ frameId: number }>) => void;
+        let queryResult = [{ id: 2, url: 'https://other.example.org/' }];
+        const sendMessage = vi.fn(async () => {
+            throw new Error('Receiving end does not exist');
+        });
+        const executeScript = vi.fn(
+            () =>
+                new Promise<Array<{ frameId: number }>>((resolve) => {
+                    releaseInject = resolve;
+                })
+        );
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => queryResult),
+                sendMessage,
+            },
+            scripting: { executeScript },
+        });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            const book = {
+                Id: 'TabCheck',
+                Name: 'TabCheck',
+                Description: 'TabCheck',
+                Steps: [
+                    {
+                        StepId: 's',
+                        Title: 'Click',
+                        Instruction: 'Click',
+                        Kind: 'ClickElement' as const,
+                        TargetSelector: '#go',
+                    },
+                ],
+            };
+            // Case 1: ActiveTabId was 1 when step started, tabs.query resolves tab 2 -> must NOT sendMessage
+            panel.ActiveTabId = 1;
+            panel.SelectPlaybook(book);
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'TabCheck',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            // Case 2: Tab matches (id 1), first sendMessage fails, superseded during executeScript reinjection -> no retry sendMessage
+            queryResult = [{ id: 1, url: 'https://app.example.org/' }];
+            const pendingReinject = panel.OnExecutePlaybookStep({
+                PlaybookID: 'TabCheck',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            panel.SelectPlaybook({ ...book, Id: 'Other' });
+            releaseInject([{ frameId: 0 }]);
+            await pendingReinject;
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('leaves the durable host-sync reply to the worker', () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        type Listener = (
+            msg: { Type: string; Payload: { ConversationID: string } },
+            sender: object,
+            reply: (result: object) => void
+        ) => void;
+        let listener!: Listener;
+        vi.stubGlobal('chrome', {
+            runtime: {
+                onMessage: {
+                    addListener: (fn: Listener) => {
+                        listener = fn;
+                    },
+                },
+            },
+        });
+        try {
+            panel['wireChromeExtensionListeners']();
+            const reply = vi.fn();
+            listener({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'conv-a' } }, {}, reply);
+            expect(reply).not.toHaveBeenCalled();
+            expect(panel.ActiveConversationId).toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('gives the worker exclusive durable reply ownership when both panel and worker listeners are installed and delays panel update until storage commit', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        type Listener = (
+            msg: { Type: string; Payload?: Record<string, unknown> },
+            sender: object,
+            reply: (result: object) => void
+        ) => boolean | void;
+        const listeners: Listener[] = [];
+        const storageListeners: Array<
+            (changes: Record<string, { newValue?: object }>, areaName: string) => void
+        > = [];
+        let releasePersist!: () => void;
+        const persistGate = new Promise<void>((resolve) => {
+            releasePersist = resolve;
+        });
+        const persistedItems: Array<Record<string, object>> = [];
+
+        vi.stubGlobal('chrome', {
+            runtime: {
+                onMessage: {
+                    addListener: (fn: Listener) => {
+                        listeners.push(fn);
+                    },
+                },
+            },
+            storage: {
+                local: {
+                    set: vi.fn(async (items: Record<string, object>) => {
+                        await persistGate;
+                        persistedItems.push(items);
+                        for (const sl of storageListeners) {
+                            sl({ mj_ext_handoff_session: { newValue: items['mj_ext_handoff_session'] } }, 'local');
+                        }
+                    }),
+                },
+                onChanged: {
+                    addListener: (
+                        fn: (changes: Record<string, { newValue?: object }>, areaName: string) => void
+                    ) => {
+                        storageListeners.push(fn);
+                    },
+                },
+            },
+        });
+
+        try {
+            // Install panel listener FIRST, then worker listener SECOND (worst-case race order)
+            panel['wireChromeExtensionListeners']();
+            const workerListener: Listener = (msg, _sender, sendResponse) => {
+                if (msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
+                    const normalized = { ...msg.Payload, RunPrivacyMode: 'EphemeralPayload' };
+                    void Promise.resolve(
+                        (globalThis as { chrome?: { storage?: { local?: { set: (items: Record<string, object>) => Promise<void> } } } })
+                            .chrome?.storage?.local?.set({ mj_ext_handoff_session: normalized })
+                    ).then(() => sendResponse({ Accepted: true, RunPrivacyMode: 'EphemeralPayload' }));
+                    return true;
+                }
+                return false;
+            };
+            listeners.push(workerListener);
+
+            const acks: Array<object> = [];
+            for (const fn of listeners) {
+                fn(
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'conv-durable' } },
+                    {},
+                    (res) => acks.push(res)
+                );
+            }
+
+            // Before storage persistence finishes: zero replies and panel must NOT have applied uncommitted state
+            await Promise.resolve();
+            expect(acks).toHaveLength(0);
+            expect(panel.ActiveConversationId).toBeNull();
+
+            // Complete worker storage write -> worker emits sole Accepted:true ack and panel receives committed state
+            releasePersist();
+            await vi.waitFor(() => expect(acks).toHaveLength(1));
+            expect(acks[0]).toEqual({ Accepted: true, RunPrivacyMode: 'EphemeralPayload' });
+            expect(persistedItems).toHaveLength(1);
+            await vi.waitFor(() => expect(panel.ActiveConversationId).toBe('conv-durable'));
+        } finally {
+            releasePersist();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('re-hydrates same conversation across reauthentication, retries failed queries, and deduplicates provider-ready loads', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: vi.fn(), StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let failFirstLoad = true;
+        let convAFetchCount = 0;
+        let releaseConfig!: () => void;
+        let configCalls = 0;
+
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            const urlStr = typeof input === 'string' ? input : input.toString();
+            const bodyStr = typeof init?.body === 'string' ? init.body : '';
+            if (urlStr.includes('/graphql') && bodyStr.includes('__typename')) {
+                return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+            }
+            if (urlStr.includes('/graphql') && bodyStr.includes('RunViewsQuery')) {
+                if (bodyStr.includes('MJ: Applications')) {
+                    return new Response(
+                        JSON.stringify({ data: { RunViews: [{ Success: true, TotalRowCount: 0, Results: [] }] } }),
+                        { status: 200 }
+                    );
+                }
+                if (bodyStr.includes("ID = 'conv-a'")) {
+                    convAFetchCount += 1;
+                    if (failFirstLoad) {
+                        return new Response(
+                            JSON.stringify({
+                                data: {
+                                    RunViews: [
+                                        { Success: false, ErrorMessage: 'Transient DB error', Results: [] },
+                                        { Success: false, ErrorMessage: 'Transient DB error', Results: [] },
+                                    ],
+                                },
+                            }),
+                            { status: 200 }
+                        );
+                    }
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    { Success: true, TotalRowCount: 1, Results: [{ ID: 'conv-a', Name: 'Conv A' }] },
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [{ ID: 'm-1', Role: 'AI', Message: `Msg ${convAFetchCount}` }],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200 }
+                    );
+                }
+            }
+            return new Response(JSON.stringify({ data: {} }), { status: 200 });
+        });
+
+        vi.stubGlobal('chrome', {
+            storage: { local: { set: vi.fn(), get: (_k: string[], cb: (items: object) => void) => cb({}) } },
+        });
+
+        const configSpy = vi.spyOn(ConversationEngine.Instance, 'Config').mockImplementation(
+            () =>
+                new Promise<boolean>((resolve) => {
+                    configCalls += 1;
+                    releaseConfig = () => resolve(true);
+                })
+        );
+
+        try {
+            graphqlTestMocks.setupClientOverride = async () => {
+                throw new Error('Lightweight mode');
+            };
+            panel.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            // 1. Failed lightweight RunViews query must NOT mark conv-a loaded -> retry re-fetches
+            await panel['applyAuthenticatedSession']({
+                Provider: 'Bearer Token',
+                IdToken: 'token-1',
+                GraphQLUrl: 'https://api.example.com/graphql',
+                ActiveConversationId: 'conv-a',
+            });
+            expect(convAFetchCount).toBe(1);
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+
+            failFirstLoad = false;
+            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-a' });
+            await vi.waitFor(() => expect(convAFetchCount).toBe(2));
+            expect(panel.SyncedLightweightMessages[0].Message).toBe('Msg 2');
+
+            // 2. Reauthentication with token-2 on the SAME conv-a must reload under new auth generation
+            await panel['applyAuthenticatedSession']({
+                Provider: 'Bearer Token',
+                IdToken: 'token-2',
+                GraphQLUrl: 'https://api.example.com/graphql',
+                ActiveConversationId: 'conv-a',
+            });
+            expect(convAFetchCount).toBe(3);
+
+            // 3. Duplicate provider-ready notifications for conv-p while Config(true) is in flight only call Config(true) once
+            panel.IsProviderReady = true;
+            void panel['applyHandoffSessionPayload']({ ConversationID: 'conv-p' });
+            void panel['applyHandoffSessionPayload']({ ConversationID: 'conv-p' });
+            await vi.waitFor(() => expect(configCalls).toBe(1));
+            releaseConfig();
+            await Promise.resolve();
+            expect(configCalls).toBe(1);
+        } finally {
+            configSpy.mockRestore();
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves persisted handoff ConversationID over older mj_ext_auth_session ConversationID on bootstrap', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: vi.fn(), StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                name: 'Boot User',
+                email: 'boot@example.org',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+            })
+        ).toString('base64url');
+        const validJwt = `${header}.${payload}.sig`;
+        const queriedConvIds: string[] = [];
+
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            const urlStr = typeof input === 'string' ? input : input.toString();
+            const bodyStr = typeof init?.body === 'string' ? init.body : '';
+            if (urlStr.includes('/graphql') && bodyStr.includes('__typename')) {
+                return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+            }
+            if (urlStr.includes('/graphql') && bodyStr.includes('RunViewsQuery')) {
+                if (bodyStr.includes("ID = 'conv-auth-older'")) {
+                    queriedConvIds.push('conv-auth-older');
+                }
+                if (bodyStr.includes("ID = 'conv-handoff-newer'")) {
+                    queriedConvIds.push('conv-handoff-newer');
+                }
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: [
+                                { Success: true, TotalRowCount: 1, Results: [{ ID: 'conv-handoff-newer', Name: 'Newer Handoff' }] },
+                                { Success: true, TotalRowCount: 1, Results: [{ ID: 'm-hn', Role: 'AI', Message: 'Handoff Wins' }] },
+                            ],
+                        },
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response(JSON.stringify({ data: {} }), { status: 200 });
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        cb({
+                            mj_ext_auth_session: {
+                                Provider: 'Bearer Token',
+                                IdToken: validJwt,
+                                UserName: 'Boot User',
+                                Email: 'boot@example.org',
+                                GraphQLUrl: 'https://api.example.com/graphql',
+                                ActiveConversationId: 'conv-auth-older',
+                            },
+                            mj_ext_handoff_session: {
+                                SessionID: 'sess-handoff',
+                                ConversationID: 'conv-handoff-newer',
+                                RunPrivacyMode: 'EphemeralPayload',
+                            },
+                        });
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            graphqlTestMocks.setupClientOverride = async () => {
+                throw new Error('Lightweight mode');
+            };
+            await (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.ActiveConversationId).toBe('conv-handoff-newer');
+            expect(queriedConvIds).not.toContain('conv-auth-older');
+            expect(queriedConvIds).toContain('conv-handoff-newer');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('rejects omitted and blank catalog client IDs during discovery and launch without inheriting configured providers', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            UseChromeIdentityRedirect: false,
+            OAuthProviders: [
+                {
+                    Type: 'okta',
+                    DisplayName: 'Configured Okta',
+                    ClientId: 'cfg-okta-id',
+                    AuthorizationEndpoint: 'https://cfg-okta.example.com/oauth2/authorize',
+                    TokenEndpoint: 'https://cfg-okta.example.com/oauth2/token',
+                    Scopes: ['openid', 'cfg:scope'],
+                    RedirectUri: 'https://cfg-okta.example.com/callback',
+                },
+            ],
+        };
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+
+        const launchedUrls: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        { name: 'Okta Omitted ID', driverClass: 'okta', domain: 'omitted.okta.com' },
+                        { name: 'Okta Blank ID', driverClass: 'okta', clientId: '   ', domain: 'blank.okta.com' },
+                        {
+                            name: 'Okta Mismatched ID',
+                            driverClass: 'okta',
+                            clientId: 'disc-other-id',
+                            domain: 'disc-other.okta.com',
+                        },
+                    ],
+                }),
+            }))
+        );
+        vi.stubGlobal('chrome', {
+            runtime: { getURL: (p: string) => `chrome-extension://ext-id/${p}` },
+            windows: {
+                create: vi.fn(async (opts: { url: string }) => {
+                    launchedUrls.push(opts.url);
+                    return { id: launchedUrls.length };
+                }),
+            },
+        });
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            // Omitted and blank client ID entries must not be exposed as discovered providers
+            expect(panel.AdditionalDiscoveredProviders.map((d) => d.ClientId)).toEqual(['disc-other-id']);
+
+            // Direct launch of omitted or blank clientId catalog entries must refuse and never inherit cfg-okta-id
+            await panel.OnLaunchOAuthPopup('okta', {
+                Name: 'Omitted ID',
+                Type: 'okta',
+                Domain: 'omitted.okta.com',
+            });
+            await panel.OnLaunchOAuthPopup('okta', {
+                Name: 'Blank ID',
+                Type: 'okta',
+                ClientId: '   ',
+                Domain: 'blank.okta.com',
+            });
+            expect(launchedUrls).toHaveLength(0);
+
+            // Mismatched catalog ClientId launches solely with its own endpoints, never cfg-okta.example.com
+            await panel.OnLaunchOAuthPopup('okta', panel.AdditionalDiscoveredProviders[0]);
+            expect(launchedUrls).toHaveLength(1);
+            expect(launchedUrls[0]).toContain('disc-other.okta.com');
+            expect(launchedUrls[0]).not.toContain('cfg-okta.example.com');
+
+            // Intentional configuration-only launch path remains functional
+            panel.OnLaunchOAuthProvider(panel.EffectiveOAuthProviders[0]);
+            await vi.waitFor(() => expect(launchedUrls).toHaveLength(2));
+            expect(launchedUrls[1]).toContain('cfg-okta.example.com');
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();

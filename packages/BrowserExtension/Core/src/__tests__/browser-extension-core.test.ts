@@ -1457,5 +1457,96 @@ describe('@memberjunction/browser-extension-core', () => {
                 expect(() => ValidateBrandProfileSchema({ ...validBase, ThemeSeeds: badSeeds })).toThrow();
             }
         });
+
+        it('cancels a click when MDM lowers permission during supervision', async () => {
+            const channel = new LocalBrowserChannel();
+            const adapter = new ContentScriptBrowserAdapter({
+                DomBridge: new InPageContentScriptExecutor({ Document: document, Window: window }),
+                CaptureVisibleTab: async () => '',
+            });
+            const click = vi.spyOn(adapter, 'ClickElement').mockResolvedValue({
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+            });
+            channel.SetAdapter(adapter);
+            let release!: (decision: { Allow: boolean }) => void;
+            channel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        release = resolve;
+                    })
+            );
+            const pending = channel.ApplyVerb('ClickElement', { selector: '#save' }, 'user');
+            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+            release({ Allow: true });
+            const result = await pending;
+            expect(click).not.toHaveBeenCalled();
+            expect(result.Success).toBe(false);
+        });
+
+        it('cancels an agent read verb when MDM lowers exposure to none during supervision and invalidates bounced-back authorization', async () => {
+            const channel = new LocalBrowserChannel();
+            const adapter = new ContentScriptBrowserAdapter({
+                DomBridge: new InPageContentScriptExecutor({ Document: document, Window: window }),
+                CaptureVisibleTab: async () => '',
+            });
+            const getState = vi.spyOn(adapter, 'GetPageState').mockResolvedValue({
+                Success: true,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                Data: {
+                    Url: 'https://example.org',
+                    Title: 'Example',
+                    Hostname: 'example.org',
+                    ViewportWidth: 1280,
+                    ViewportHeight: 720,
+                    InteractiveElements: [],
+                    VisibleTextExcerpt: '',
+                    IsAuthOrMfaScreen: false,
+                    ActiveBackend: 'content-script',
+                },
+            });
+            const click = vi.spyOn(adapter, 'ClickElement').mockResolvedValue({
+                Success: true,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                Data: { Healed: false },
+            });
+            channel.SetAdapter(adapter);
+            channel.ApplyExposure({ Policy: 'state', User: 'state' });
+
+            let releaseExposure!: (decision: { Allow: boolean }) => void;
+            channel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        releaseExposure = resolve;
+                    })
+            );
+            const pendingRead = channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            channel.SetManagedPolicy({ LockedExposureCeiling: 'none' });
+            releaseExposure({ Allow: true });
+            const readRes = await pendingRead;
+            expect(getState).not.toHaveBeenCalled();
+            expect(readRes.Success).toBe(false);
+            expect(readRes.ErrorCode).toBe('exposure_restricted');
+
+            // Also verify permission lowered then restored during supervision invalidates the in-flight click
+            channel.SetManagedPolicy(null);
+            let releaseBounce!: (decision: { Allow: boolean }) => void;
+            channel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        releaseBounce = resolve;
+                    })
+            );
+            const pendingBounce = channel.ApplyVerb('ClickElement', { selector: '#save' }, 'user');
+            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+            channel.SetManagedPolicy(null);
+            releaseBounce({ Allow: true });
+            const bounceRes = await pendingBounce;
+            expect(click).not.toHaveBeenCalled();
+            expect(bounceRes.Success).toBe(false);
+        });
     });
 });
