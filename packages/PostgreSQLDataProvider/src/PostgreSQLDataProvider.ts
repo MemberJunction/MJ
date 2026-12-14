@@ -88,6 +88,34 @@ import {
 const pgDialect = new PostgreSQLDialect();
 
 /**
+ * `pg_class c` / `pg_roles r` predicate for an object the current login owns (directly or through
+ * role membership) that row security depends on: a table with RLS enabled or an MJ `pol_rls_*`
+ * policy attached, or an MJ view-layer RLS wrapper (a view `X` with a sibling `X_Unfiltered`).
+ * The owner of such a table can `ALTER TABLE ... DISABLE / NO FORCE ROW LEVEL SECURITY`, and the
+ * owner of a wrapper view can replace it without the filter. Owning unrelated tables or views does
+ * not weaken RLS, so it is not reported as an elevated login.
+ */
+const PG_RLS_PROTECTED_OWNED_OBJECT_PREDICATE = `(r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                      AND (
+                          (
+                              c.relkind IN ('r', 'p')
+                              AND (
+                                  c.relrowsecurity
+                                  OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND p.polname LIKE 'pol_rls_%')
+                              )
+                          )
+                          OR (
+                              c.relkind = 'v'
+                              AND EXISTS (
+                                  SELECT 1 FROM pg_catalog.pg_class u
+                                  WHERE u.relnamespace = c.relnamespace
+                                    AND u.relkind = 'v'
+                                    AND u.relname = c.relname || '_Unfiltered'
+                              )
+                          )
+                      )`;
+
+/**
  * Escape every regex metacharacter in `literal` so it can be interpolated into a
  * `RegExp` and match itself. PostgreSQL identifiers may legally contain `$`, `.`
  * and parentheses; injecting one raw silently changes the pattern's meaning
@@ -248,20 +276,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                     FROM pg_catalog.pg_class c
                     INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-                    WHERE c.relkind IN ('r', 'p')
-                      AND n.nspname <> 'information_schema'
-                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
-                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                    WHERE ${PG_RLS_PROTECTED_OWNED_OBJECT_PREDICATE}
                 ) AS owns_tables,
                 (
                     SELECT string_agg(DISTINCT n.nspname, ', ' ORDER BY n.nspname)
                     FROM pg_catalog.pg_class c
                     INNER JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     INNER JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-                    WHERE c.relkind IN ('r', 'p')
-                      AND n.nspname <> 'information_schema'
-                      AND n.nspname NOT LIKE 'pg!_%' ESCAPE '!'
-                      AND (r.rolname = current_user OR pg_has_role(current_user, r.rolname, 'MEMBER'))
+                    WHERE ${PG_RLS_PROTECTED_OWNED_OBJECT_PREDICATE}
                 ) AS owned_schemas,
                 (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
         );
@@ -276,7 +298,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 ? `PostgreSQL SUPERUSER role and table ownership${ownedSchemas ? ` (${ownedSchemas})` : ''}`
                 : isSuperuser
                     ? 'PostgreSQL SUPERUSER role'
-                    : `PostgreSQL table ownership${ownedSchemas ? ` on schema(s) ${ownedSchemas}` : ''} (can ALTER TABLE ... DISABLE / NO FORCE ROW LEVEL SECURITY)`
+                    : `PostgreSQL table ownership of row-security-protected tables or RLS wrapper views${ownedSchemas ? ` on schema(s) ${ownedSchemas}` : ''} (can ALTER TABLE ... DISABLE / NO FORCE ROW LEVEL SECURITY, or replace the view without its filter)`
             : undefined;
         const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
 

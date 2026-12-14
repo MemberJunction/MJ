@@ -1489,18 +1489,9 @@ export class SQLServerDataProvider
     try {
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
 
-      // Register the RLS-aware pool.query() executor during provider setup so hosts that do not
-      // boot via MJServer.serve() still get working ExtendConnectionPoolWithQuery() pools
-      // without requiring a module-load side effect or circular util import.
-      const globalStore = GetGlobalObjectStore();
-      if (globalStore && !globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___']) {
-        globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___'] = (
-          pool: sql.ConnectionPool,
-          query: string,
-          parameters?: unknown[]
-        ): Promise<Array<Record<string, unknown>>> =>
-          SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters) as Promise<Array<Record<string, unknown>>>;
-      }
+      // Also runs at module load (end of file); kept here so a host that cleared the store
+      // between load and setup is covered.
+      registerPoolQueryExecutorIfMissing();
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
       if (configured) {
@@ -4800,3 +4791,27 @@ IF ${varName} IS NOT NULL
     return this;
   }
 }
+
+/** Global-store key MJServer's `ExtendConnectionPoolWithQuery()` reads its `pool.query()` executor from. */
+const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
+
+/**
+ * Registers the RLS-aware `pool.query()` executor for `ExtendConnectionPoolWithQuery()` unless a
+ * host already registered one. Runs at module load, so a pool extended before any provider is
+ * configured still routes through the stamped execution path, and again from `Config()`. The
+ * static method is read at call time, so a later patch of it (the PostgreSQL bridge in MJServer's
+ * `serve()`) applies.
+ */
+function registerPoolQueryExecutorIfMissing(): void {
+  const globalStore = GetGlobalObjectStore();
+  if (globalStore && !globalStore[POOL_QUERY_EXECUTOR_STORE_KEY]) {
+    globalStore[POOL_QUERY_EXECUTOR_STORE_KEY] = (
+      pool: sql.ConnectionPool,
+      query: string,
+      parameters?: unknown[]
+    ): Promise<Array<Record<string, unknown>>> =>
+      SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters) as Promise<Array<Record<string, unknown>>>;
+  }
+}
+
+registerPoolQueryExecutorIfMissing();

@@ -1,6 +1,10 @@
+import { AsyncResource } from 'node:async_hooks';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, createBrotliCompress, createGzip, gzip, gzipSync } from 'node:zlib';
 import type express from 'express';
+import type { ConfigInfo } from '../config.js';
 
 /** Minimum uncompressed payload size (1 KB) before applying Brotli or gzip compression. */
 const COMPRESSION_THRESHOLD_BYTES = 1024;
@@ -10,6 +14,9 @@ const BROTLI_DYNAMIC_QUALITY = 4;
 
 /** Gzip compression level (6) matching Express compression middleware default balance. */
 const GZIP_DEFAULT_LEVEL = 6;
+
+/** Both codecs offer level 1 for low latency when the worker and input budgets are exhausted. */
+const OVERFLOW_LEVEL = 1;
 
 /** Maximum aggregate memory budget (32 MB) for pre-compressed Brotli/gzip HTTP response buffers. */
 const MAX_PRECOMPRESSED_CACHE_BYTES = 32 * 1024 * 1024;
@@ -208,32 +215,169 @@ function appendVaryAcceptEncoding(res: express.Response): void {
     }
 }
 
-function compressBufferWithCache(
-    body: Buffer,
-    encoding: 'br' | 'gzip',
-    etag: string | null,
-    cache: PrecompressedResponseCache,
-): Buffer {
-    const cacheKey = etag && body.byteLength <= MAX_PRECOMPRESSED_ENTRY_BYTES ? `${etag}:${encoding}` : null;
-    if (cacheKey) {
-        const cached = cache.Get(cacheKey);
-        if (cached) {
-            return cached;
+function brotliOptions(size: number, quality = BROTLI_DYNAMIC_QUALITY) {
+    return {
+        params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: quality,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: size,
+        },
+    };
+}
+
+type CompressedEncoding = Exclude<NegotiatedEncoding, 'identity'>;
+
+interface CompressionReceiver {
+    Response: express.Response;
+    Complete: (error: Error | null, bytes?: Buffer) => void;
+}
+
+interface CompressionJob {
+    Body: Buffer;
+    Encoding: CompressedEncoding;
+    CacheKey: string | null;
+    Receivers: CompressionReceiver[];
+}
+
+/**
+ * Keep large misses off the event loop without submitting an unbounded number of
+ * zlib jobs. Only distinct input buffers count against the queue budget. A
+ * stream can use a free worker without joining the queue or caching its output.
+ */
+class ResponseCompressionQueue {
+    private readonly queued: CompressionJob[] = [];
+    private readonly pending = new Map<string, CompressionJob>();
+    private pendingBytes = 0;
+    private active = 0;
+    private readonly minBytes: number;
+    private readonly maxConcurrent: number;
+    private readonly maxPendingBytes: number;
+
+    constructor(private readonly cache: PrecompressedResponseCache, settings: NonNullable<ConfigInfo['responseCompression']>) {
+        // Avoid dispatch for small payloads. Leave two of Node's four default workers
+        // for filesystem, DNS and other consumers. Allow two full cacheable bodies.
+        this.minBytes = settings.asyncMinBytes ?? 128 * 1024;
+        this.maxConcurrent = settings.maxConcurrent ?? 2;
+        this.maxPendingBytes = settings.maxPendingBytes ?? 2 * MAX_PRECOMPRESSED_ENTRY_BYTES;
+    }
+
+    public Submit(body: Buffer, encoding: CompressedEncoding, key: string | null, response: express.Response,
+                  send: (buffer: Buffer) => void): 'immediate' | 'deferred' | 'stream' | 'saturated' {
+        if (this.maxConcurrent === 0 || body.length < this.minBytes) return 'immediate';
+        const existing = key ? this.pending.get(key) : undefined;
+        if (existing) {
+            existing.Receivers.push(this.receiver(response, send));
+            return 'deferred';
+        }
+        if (body.length > this.maxPendingBytes - this.pendingBytes) {
+            if (this.active >= this.maxConcurrent) return 'saturated';
+            this.active++;
+            return 'stream';
+        }
+        this.pendingBytes += body.length;
+        const job = { Body: body, Encoding: encoding, CacheKey: key, Receivers: [this.receiver(response, send)] };
+        if (key) this.pending.set(key, job);
+        this.queued.push(job);
+        this.drain();
+        return 'deferred';
+    }
+
+    public FinishStream(): void {
+        this.active--;
+        this.drain();
+    }
+
+    // A shared codec or the previous job's completion can run under a different
+    // request. Restore this request's timing, identity and response hooks on both
+    // success and failure. Keep the caller's duplicate input out of this closure.
+    private receiver(response: express.Response, send: (bytes: Buffer) => void): CompressionReceiver {
+        const complete = AsyncResource.bind((error: Error | null, bytes?: Buffer) => {
+            if (response.destroyed || response.writableEnded) return;
+            if (error || !bytes || response.headersSent) {
+                response.destroy(error ?? new Error('Cannot complete compressed response'));
+                return;
+            }
+            try {
+                send(bytes);
+            } catch (failure) {
+                response.destroy(failure instanceof Error ? failure : new Error(String(failure)));
+            }
+        });
+        return { Response: response, Complete: complete };
+    }
+
+    private drain(): void {
+        while (this.active < this.maxConcurrent && this.queued.length) {
+            const job = this.queued.shift();
+            if (!job) return;
+            if (job.Receivers.every(r => r.Response.destroyed)) {
+                this.release(job);
+                continue;
+            }
+            this.active++;
+            const done = (error: Error | null, bytes?: Buffer) => {
+                this.active--;
+                this.release(job);
+                this.deliver(job, error, bytes);
+                this.drain();
+            };
+            try {
+                if (job.Encoding === 'br') {
+                    brotliCompress(job.Body, brotliOptions(job.Body.length), done);
+                } else {
+                    gzip(job.Body, { level: GZIP_DEFAULT_LEVEL }, done);
+                }
+            } catch (error) {
+                // Native setup can throw synchronously. Always finish outside res.end().
+                queueMicrotask(() => done(error instanceof Error ? error : new Error(String(error))));
+            }
         }
     }
-    const compressed =
-        encoding === 'br'
-            ? brotliCompressSync(body, {
-                  params: {
-                      [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_DYNAMIC_QUALITY,
-                      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.byteLength,
-                  },
-              })
-            : gzipSync(body, { level: GZIP_DEFAULT_LEVEL });
-    if (cacheKey) {
-        cache.Set(cacheKey, compressed);
+
+    private release(job: CompressionJob): void {
+        this.pendingBytes -= job.Body.length;
+        if (job.CacheKey) this.pending.delete(job.CacheKey);
     }
-    return compressed;
+
+    private deliver(job: CompressionJob, error: Error | null, bytes?: Buffer): void {
+        if (!error && bytes && job.CacheKey && job.Receivers.some(r => !r.Response.destroyed)) {
+            this.cache.Set(job.CacheKey, bytes);
+        }
+        for (const receiver of job.Receivers) receiver.Complete(error, bytes);
+    }
+}
+
+/**
+ * An input too large to reserve can still use an available worker. Forward the
+ * codec's output directly to the original socket writer, waiting for each write
+ * callback before consuming more. No second full-size buffer or queue entry.
+ */
+async function streamCompressedBody(
+    res: express.Response, body: Buffer, encoding: CompressedEncoding,
+    write: express.Response['write'], end: express.Response['end'], callback?: () => void,
+): Promise<void> {
+    try {
+        res.removeHeader('Content-Length');
+        res.setHeader('Content-Encoding', encoding);
+        appendVaryAcceptEncoding(res);
+        const codec = encoding === 'br'
+            ? createBrotliCompress(brotliOptions(body.length))
+            : createGzip({ level: GZIP_DEFAULT_LEVEL });
+        const sink = new Writable({
+            write(chunk: Buffer, _encoding, done) {
+                write(chunk, done);
+            },
+        });
+        const abort = () => codec.destroy();
+        res.once('close', abort);
+        try {
+            await pipeline([body], codec, sink);
+        } finally {
+            res.off('close', abort);
+        }
+        if (!res.destroyed && !res.writableEnded) end(callback);
+    } catch (error) {
+        if (!res.destroyed) res.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
 }
 
 function toBufferChunk(chunk: unknown, encoding?: BufferEncoding): Buffer {
@@ -259,7 +403,10 @@ function toBufferChunk(chunk: unknown, encoding?: BufferEncoding): Buffer {
  */
 export function CreateCompressionAndEtagMiddleware(
     cache: PrecompressedResponseCache = SharedPrecompressedResponseCache,
+    settings: ConfigInfo['responseCompression'] = {},
+    recordCompressionMs?: (durationMs: number) => void,
 ): express.RequestHandler {
+    const queue = new ResponseCompressionQueue(cache, settings);
     return (req, res, next) => {
         const reqContentType = String(req.headers['content-type'] ?? '');
         if (isNonCompressibleContentType(reqContentType)) {
@@ -271,12 +418,15 @@ export function CreateCompressionAndEtagMiddleware(
         const originalEnd = res.end.bind(res);
         const chunks: Buffer[] = [];
         let passthrough = false;
+        let pendingEnd = false;
 
         const shouldPassthroughNow = (): boolean => {
             if (passthrough) {
                 return true;
             }
-            if (res.headersSent) {
+            // Range offsets and lengths describe the selected bytes. Re-encoding a
+            // slice here would make them inconsistent with the body on the wire.
+            if (res.headersSent || res.statusCode === 206 || res.getHeader('Content-Range') != null) {
                 return true;
             }
             const resContentType = String(res.getHeader('Content-Type') ?? '');
@@ -302,6 +452,12 @@ export function CreateCompressionAndEtagMiddleware(
             encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
             cb?: (error: Error | null | undefined) => void,
         ): boolean => {
+            const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+            if (res.destroyed || res.writableEnded || pendingEnd) {
+                chunks.length = 0;
+                if (callback) queueMicrotask(() => callback(new Error(res.destroyed ? 'response destroyed' : 'write after end')));
+                return false;
+            }
             if (shouldPassthroughNow()) {
                 if (!passthrough) {
                     flushToPassthrough();
@@ -312,7 +468,6 @@ export function CreateCompressionAndEtagMiddleware(
                 const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
                 chunks.push(toBufferChunk(chunk, enc));
             }
-            const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
             if (callback) {
                 callback(null);
             }
@@ -331,6 +486,19 @@ export function CreateCompressionAndEtagMiddleware(
                         ? encodingOrCb
                         : cb;
 
+            // A slow resolver can complete after a disconnect without having sent
+            // headers. Drop its input before buffering, hashing or reserving a codec.
+            if (res.destroyed || res.writableEnded) {
+                chunks.length = 0;
+                if (res.writableEnded) return originalEnd(callback);
+                const failed: ((error: Error) => void) | undefined = callback;
+                if (failed) queueMicrotask(() => failed(new Error('response destroyed')));
+                return res;
+            }
+            if (pendingEnd) {
+                if (callback) res.once('finish', callback);
+                return res;
+            }
             if (shouldPassthroughNow()) {
                 if (!passthrough) {
                     flushToPassthrough();
@@ -352,9 +520,11 @@ export function CreateCompressionAndEtagMiddleware(
                 resContentType.toLowerCase().includes('application/graphql-response+json');
 
             let etag: string | null = null;
+            let contentDigest: string | undefined;
             if (res.statusCode === 200 && isJson && body.byteLength > 0) {
                 const existingEtag = res.getHeader('ETag');
-                etag = existingEtag ? String(existingEtag) : ComputeWeakETag(body);
+                contentDigest = existingEtag ? undefined : ComputeWeakETag(body);
+                etag = contentDigest ?? String(existingEtag);
                 if (!existingEtag) {
                     res.setHeader('ETag', etag);
                 }
@@ -376,11 +546,39 @@ export function CreateCompressionAndEtagMiddleware(
             if (canCompress) {
                 const negotiated = NegotiateContentEncoding(req.headers['accept-encoding']);
                 if (negotiated === 'br' || negotiated === 'gzip') {
-                    const compressed = compressBufferWithCache(body, negotiated, etag, cache);
-                    res.setHeader('Content-Encoding', negotiated);
-                    res.setHeader('Content-Length', String(compressed.byteLength));
-                    appendVaryAcceptEncoding(res);
-                    return originalEnd(compressed, callback);
+                    // A caller-supplied validator may be revision-scoped or weak. Share work only
+                    // under the digest of these exact bytes, even across different routes/users.
+                    const key = etag && body.length <= MAX_PRECOMPRESSED_ENTRY_BYTES
+                        ? `${contentDigest ?? ComputeWeakETag(body)}:${negotiated}`
+                        : null;
+                    const started = performance.now();
+                    const finish = (compressed: Buffer): express.Response => {
+                        recordCompressionMs?.(performance.now() - started);
+                        res.setHeader('Content-Encoding', negotiated);
+                        res.setHeader('Content-Length', String(compressed.byteLength));
+                        appendVaryAcceptEncoding(res);
+                        return originalEnd(compressed, callback);
+                    };
+                    const cached = key ? cache.Get(key) : undefined;
+                    if (cached) return finish(cached);
+                    const mode = queue.Submit(body, negotiated, key, res, finish);
+                    if (mode === 'deferred' || mode === 'stream') {
+                        pendingEnd = true;
+                        if (mode === 'stream') {
+                            void streamCompressedBody(res, body, negotiated, originalWrite, originalEnd, callback)
+                                .finally(() => queue.FinishStream());
+                        }
+                        return res;
+                    }
+
+                    // Preserve the requested encoding without admitting unlimited
+                    // native jobs or retaining an unbounded backlog of input buffers.
+                    const fast = mode === 'saturated';
+                    const compressed = negotiated === 'br'
+                        ? brotliCompressSync(body, brotliOptions(body.length, fast ? OVERFLOW_LEVEL : BROTLI_DYNAMIC_QUALITY))
+                        : gzipSync(body, { level: fast ? OVERFLOW_LEVEL : GZIP_DEFAULT_LEVEL });
+                    if (key) cache.Set(key, compressed);
+                    return finish(compressed);
                 }
             }
 

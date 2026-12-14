@@ -41,6 +41,7 @@ import { GridViewRendererComponent, type GridViewConfig } from './grid-view-rend
 @Component({ standalone: true, selector: 'mj-entity-data-grid', template: '' })
 class GridStub {
   @Input() Provider: unknown; @Input() Data: unknown; @Input() ExportDataProvider: unknown; @Input() Params: unknown;
+  @Input() ListDataProvider: GridViewRendererComponent['ListDataProvider'] = null;
   @Input() FilterText = ''; @Input() GridState: unknown; @Input() Height = ''; @Input() AllowLoad = false;
   @Input() AutoLoadEntityActions = false; @Input() ShowToolbar = false; @Input() ShowSearch = false;
   @Input() ShowNewButton = true; @Input() ShowRefreshButton = true; @Input() ShowRecycleBin = true;

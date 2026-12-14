@@ -14,7 +14,7 @@ vi.mock('graphql-request', async () => {
     return { gql: wire.FakeGql, GraphQLClient: wire.FakeGraphQLClient };
 });
 
-import { EntityDeleteOptions, EntityInfo, EntitySaveOptions, TransactionItem, UserInfo } from '@memberjunction/core';
+import { EntityDeleteOptions, EntityInfo, EntitySaveOptions, IsConstraintViolation, IsUniqueViolation, TransactionItem, UserInfo } from '@memberjunction/core';
 import { ValidationErrorInfo } from '@memberjunction/global';
 import { GraphQLTransactionGroup } from '../graphQLTransactionGroup';
 import { FakeGraphQLResponseError, GraphQLWire } from './support/graphQLWire';
@@ -1535,6 +1535,42 @@ describe("GraphQLDataProvider rehydrates a refusal's validationErrors extension"
 
         expect(result).toBeNull();
         expect(entity.LatestResult.Errors).toEqual([]);
+    });
+
+    it('Save: rebuilds a key refusal\'s typed constraint violation from the extension', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'Taken');
+        const constraintViolation = { Kind: 'unique', EntityName: 'Customers', FieldNames: ['Name'], RelatedEntityName: null };
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('A Customer with this Name already exists.', 'SAVE_ENTITY_ERROR', { entityName: 'Customers', constraintViolation }));
+
+        await provider.Save(entity, user, new EntitySaveOptions());
+
+        expect(IsUniqueViolation(entity.LatestResult)).toBe(true);
+        expect(entity.LatestResult.ConstraintViolation).toEqual(constraintViolation);
+    });
+
+    it('Save: any other refusal carries no constraint violation, and a malformed one is dropped', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'New Name');
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('Timeout expired while saving.', 'SAVE_ENTITY_ERROR'));
+        await provider.Save(entity, user, new EntitySaveOptions());
+        expect(entity.LatestResult.ConstraintViolation).toBeNull();
+
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('odd', 'SAVE_ENTITY_ERROR', { constraintViolation: { Kind: 'check' } }));
+        await provider.Save(entity, user, new EntitySaveOptions());
+        expect(IsConstraintViolation(entity.LatestResult)).toBe(false);
+    });
+
+    it('Delete: rebuilds a blocked delete\'s typed constraint violation from the extension', async () => {
+        const entity = loaded();
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError("This Customer can't be deleted because other records still reference it.", 'DELETE_ENTITY_ERROR', {
+            constraintViolation: { Kind: 'referenced', EntityName: 'Customers', FieldNames: [], RelatedEntityName: 'Orders' },
+        }));
+
+        expect(await provider.Delete(entity, new EntityDeleteOptions(), user)).toBe(false);
+
+        expect(IsConstraintViolation(entity.LatestResult, 'referenced')).toBe(true);
+        expect(entity.LatestResult.ConstraintViolation?.RelatedEntityName).toBe('Orders');
     });
 
     it('Delete: rehydrates the extension the same way', async () => {

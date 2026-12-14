@@ -1,6 +1,6 @@
 # MemberJunction Wave 1 & Wave 2 Unified Optimization, 21-Repo Clean E2E Verification & `SaveReturnMode: 'datestamps_only'` Rollout Report
 
-> **Master Wave 2 Plan Reference**: **[MJ PR #5809](https://github.com/MemberJunction/MJ/pull/5809)** ([`plans/next-wave-optimization-and-hardening-plan.md`](./next-wave-optimization-and-hardening-plan.md))
+> **Master Wave 2 Plan Reference**: **[MJ PR #5809](https://github.com/MemberJunction/MJ/pull/5809)** ([`next-wave-optimization-and-hardening-plan.md`](./next-wave-optimization-and-hardening-plan.md))
 > **Wave 1 Predecessor PRs**: **[MJ PR #5728](https://github.com/MemberJunction/MJ/pull/5728)** (`IT128` Benchmark Suite) & **[MJ PR #5729](https://github.com/MemberJunction/MJ/pull/5729)** (Wave 1 Track A/B/C Core & Agent Optimizations)
 > **Clean 21-Repo Verification Database**: `MJ_Clean_Wave2_E2E` (`901` entities across `MJ` + `20` OpenApp repositories)
 > **Integration Suite Result**: **`105 / 105` runnable bundles passing (`100%` green; `1` skipped `IT52` gated on `RUN_SEARCH_TESTS`)** + **`13 / 13` `IT128` Performance & Live-Model Agent Benchmarks passing (`100%`)**
@@ -89,7 +89,7 @@ In Pass 2, we configured `"SaveReturnMode": "datestamps_only"` in `Entity.Config
 
 ### 4.1 Core Framework (`__mj` Schema — 25 Entities)
 
-- **Updated in [`metadata/entities/.clone-configurations.json`](../metadata/entities/.clone-configurations.json) (10 entities)**:
+- **Updated in [`metadata/entities/.clone-configurations.json`](../../../metadata/entities/.clone-configurations.json) (10 entities)**:
   1. `MJ: AI Agent Runs` (`AIAgentRun`)
   2. `MJ: Action Execution Logs` (`ActionExecutionLog`)
   3. `MJ: Error Logs` (`ErrorLog`)
@@ -100,7 +100,7 @@ In Pass 2, we configured `"SaveReturnMode": "datestamps_only"` in `Entity.Config
   8. `MJ: Scheduled Job Runs` (`ScheduledJobRun`)
   9. `MJ: Record Clone Logs` (`RecordCloneLog`)
   10. `MJ: Record Clone Log Items` (`RecordCloneLogItem`)
-- **Added in [`metadata/entities/.save-return-datestamps-only-entities.json`](../metadata/entities/.save-return-datestamps-only-entities.json) (15 entities)**:
+- **Added in [`metadata/entities/.save-return-datestamps-only-entities.json`](../../../metadata/entities/.save-return-datestamps-only-entities.json) (15 entities)**:
   11. `MJ: AI Agent Run Steps` (`AIAgentRunStep`)
   12. `MJ: AI Prompt Runs` (`AIPromptRun`)
   13. `MJ: AI Agent Run Medias` (`AIAgentRunMedia`)
@@ -136,30 +136,30 @@ Provisioning `MJ_Clean_Wave2_E2E` with all **21 M5 repositories** (`901` entitie
 
 1. **`LocalCacheManager.estimateResultsSize` Sample Clamp & 21-Repo Cache Budget (`IT81` & `IT91`)**:
    - **Root Cause**: `LocalCacheManager.estimateResultsSize` clamped `sampleCount` to `Math.min(500, Math.max(3, Math.ceil(rowCount * 0.10)))`, which previously intended a `10`-row upper bound (`clamp(ceil(N * 0.10), 3, 10)`). Furthermore, with all 21 repos installed on `MJ_Clean_Wave2_E2E`, `MJ: Entity Fields` contains ~30,000 rows (~`60–63 MB` UTF-16 in memory), exceeding the 25% per-entry cap (`37.5 MB`) of the default `150 MB` cache budget.
-   - **Fix**: Clamped `sampleCount` to `Math.min(10, Math.max(3, Math.ceil(rowCount * 0.10)))` in [`localCacheManager.ts`](../packages/MJCore/src/generic/localCacheManager.ts) (with a new 30,000-row regression test in [`localCacheManager.sizeEstimate.test.ts`](../packages/MJCore/src/__tests__/localCacheManager.sizeEstimate.test.ts)), and configured `maxSizeBytes: 512 * 1024 * 1024` in [`bootstrap.ts`](../packages/TestingFramework/testing-integration/src/bootstrap.ts) and [`bootstrap-shared.ts`](../packages/TestingFramework/testing-integration/src/bootstrap-shared.ts).
+   - **Fix**: Clamped `sampleCount` to `Math.min(10, Math.max(3, Math.ceil(rowCount * 0.10)))` in [`localCacheManager.ts`](../../../packages/MJCore/src/generic/localCacheManager.ts) (with a new 30,000-row regression test in [`localCacheManager.sizeEstimate.test.ts`](../../../packages/MJCore/src/__tests__/localCacheManager.sizeEstimate.test.ts)), and configured `maxSizeBytes: 512 * 1024 * 1024` in [`bootstrap.ts`](../../../packages/TestingFramework/testing-integration/src/bootstrap.ts) and [`bootstrap-shared.ts`](../../../packages/TestingFramework/testing-integration/src/bootstrap-shared.ts).
 2. **`MJVectorIndexEntityServer.saveProviderMetadata` Overwriting `ProviderConfig` (`IT67`)**:
    - **Root Cause**: `MJVectorIndexEntityServer.saveProviderMetadata` overwrote `this.ProviderConfig` with `response.metadata` from `VectorDBBase`, wiping out user-configured keys like `namespaceField` on save.
-   - **Fix**: Updated [`MJVectorIndexEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJVectorIndexEntityServer.server.ts) to merge existing `ProviderConfig` keys with `response.metadata`, and stubbed external Pinecone network calls on the synthetic `VectorIndex` fixture in [`content-vectorization.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/content-vectorization.checks.ts).
+   - **Fix**: Updated [`MJVectorIndexEntityServer.server.ts`](../../../packages/MJCoreEntitiesServer/src/custom/MJVectorIndexEntityServer.server.ts) to merge existing `ProviderConfig` keys with `response.metadata`, and stubbed external Pinecone network calls on the synthetic `VectorIndex` fixture in [`content-vectorization.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/content-vectorization.checks.ts).
 3. **`MJUserViewEntityServer.screenStoredClause` Client-Transport Guard (`IT25`)**:
    - **Root Cause**: When `MJUserViewEntityServer` was instantiated in a hybrid test process where `ctx.Provider` is a `'Network'` provider (`GraphQLDataProvider`), `screenStoredClause` attempted to look up `SQLServerDataProvider`'s SQL parser dialect client-side before sending the GraphQL mutation to `MJAPI`.
-   - **Fix**: Added a `provider.ProviderType === 'Network'` guard in [`MJUserViewEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts) so SQL AST screening is deferred to `MJAPI` on the server side.
+   - **Fix**: Added a `provider.ProviderType === 'Network'` guard in [`MJUserViewEntityServer.server.ts`](../../../packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts) so SQL AST screening is deferred to `MJAPI` on the server side.
 4. **`metadata-consistency.MC4` Primary-Key Foreign Key Alignment (`IT24`)**:
-   - **Root Cause**: `indexableForeignKeys` in [`metadata-consistency.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/metadata-consistency.checks.ts) did not filter `!f.IsPrimaryKey` (unlike `CodeGenDatabaseProvider.isIndexableForeignKey`), flagging IS-A subtype primary keys (`PK` is already backed by a clustered `PK_*` index).
-   - **Fix**: Added `!f.IsPrimaryKey` to `indexableForeignKeys` in [`metadata-consistency.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/metadata-consistency.checks.ts).
+   - **Root Cause**: `indexableForeignKeys` in [`metadata-consistency.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/metadata-consistency.checks.ts) did not filter `!f.IsPrimaryKey` (unlike `CodeGenDatabaseProvider.isIndexableForeignKey`), flagging IS-A subtype primary keys (`PK` is already backed by a clustered `PK_*` index).
+   - **Fix**: Added `!f.IsPrimaryKey` to `indexableForeignKeys` in [`metadata-consistency.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/metadata-consistency.checks.ts).
 5. **`app-wiring.AW4` Multi-App Same-Schema `DriverClass` Sharing (`IT26`)**:
    - **Root Cause**: `bizapps-committees` ships two distinct `MJ: Applications` (`Committees` and `Committee Management`) over the same `__mj_BizAppsCommittees` schema that intentionally share dashboard/nav `DriverClass` components.
-   - **Fix**: Updated `AW4` in [`app-wiring.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/app-wiring.checks.ts) to flag cross-schema `DriverClass` collisions while permitting intentional component sharing between sibling applications bound to the same `SchemaAutoAddNewEntities`.
+   - **Fix**: Updated `AW4` in [`app-wiring.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/app-wiring.checks.ts) to flag cross-schema `DriverClass` collisions while permitting intentional component sharing between sibling applications bound to the same `SchemaAutoAddNewEntities`.
 6. **`runquery-catalog` Parameter Sample Synthesis & `runquery-rendering-client.RRC5` (`IT33`, `IT34`, `IT103`)**:
    - **Root Cause**: OpenApp queries with generic placeholder `SampleValue: "Example"` on UUID/date/number parameters failed parameter validation during `IT33`/`IT34` catalog sweeps; `RRC5` checked only `CURRENT_USER` (`dbo`) whereas SQL Server `SYSTEM_USER` / `SUSER_SNAME()` (`sa`) was the login name echoed in the error.
-   - **Fix**: Enhanced `DeriveSafeValue` in [`runquery-catalog.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/runquery-catalog.checks.ts) to infer type-appropriate fallback values when `SampleValue === 'Example'`, and checked both `CURRENT_USER` and `SUSER_SNAME()` in [`runquery-rendering-client.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/runquery-rendering-client.checks.ts).
+   - **Fix**: Enhanced `DeriveSafeValue` in [`runquery-catalog.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/runquery-catalog.checks.ts) to infer type-appropriate fallback values when `SampleValue === 'Example'`, and checked both `CURRENT_USER` and `SUSER_SNAME()` in [`runquery-rendering-client.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/runquery-rendering-client.checks.ts).
 7. **`trailing-runtime-state.TRS4` Core vs. OpenApp Conditional `_CURRENT_PAYLOAD` Templates (`IT95`)**:
    - **Root Cause**: `TRS4` asserted 0 volatile child prompts across all Loop agents, but OpenApp agents (such as `Skip: Child - Execute Analysis`, `Form Builder`, and `Predictive Studio`) intentionally use `{% if _CURRENT_PAYLOAD %}` Nunjucks conditional blocks in their child prompts, which MJ's `IsVolatileChildPrompt` mechanism is specifically designed to detect and relocate to `trailingMessage`.
-   - **Fix**: Updated `TRS4` in [`trailing-runtime-state.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/trailing-runtime-state.checks.ts) to enforce 0 volatile markers on all core MJ Loop agents while verifying that any OpenApp child prompt using `_CURRENT_PAYLOAD` branching is properly flagged by `IsVolatileChildPrompt` for trailing-message relocation.
+   - **Fix**: Updated `TRS4` in [`trailing-runtime-state.checks.ts`](../../../packages/TestingFramework/integration-test-suite/src/checks/trailing-runtime-state.checks.ts) to enforce 0 volatile markers on all core MJ Loop agents while verifying that any OpenApp child prompt using `_CURRENT_PAYLOAD` branching is properly flagged by `IsVolatileChildPrompt` for trailing-message relocation.
 8. **`bizapps-committees` Custom `Validate()` Date String Coercion & `@RegisterClass` Priority Warnings**:
    - **Fix**: Normalized `StartedAt`/`EndedAt` and `StartedOn`/`EndedOn` via `new Date(v).getTime()` in `MeetingEntity.ts` and `MembershipEntity.ts`, and removed explicit `, 1` priority arguments so they auto-increment cleanly to priority `2` ([`bizapps-committees#75`](https://github.com/MemberJunction/bizapps-committees/pull/75)).
 9. **`DatabaseProviderBase.Save()` Pre-`ExecuteSQL` Snapshot for `datestamps_only` + Pipelined `BaseEntitySaveQueue`**:
    - **Root Cause**: When an entity configured with `SaveReturnMode: 'datestamps_only'` (such as `MJ: AI Prompt Runs` or `MJ: AI Agent Run Steps`) is saved via `BaseEntitySaveQueue`, the caller mutates the entity in memory (e.g. setting `Status = 'Completed'` and `Result = ...`) while the initial `INSERT` is still in flight. Merging post-await `entity.GetAll()` with `result[0]` caused `FinalizeSave` to overwrite `_OldValue` with the post-mutation fields, falsely marking the queued `UPDATE` as clean (`Dirty === false`).
-   - **Fix**: Snapshotted `preSaveValues = entity.GetAll()` in [`databaseProviderBase.ts`](../packages/MJCore/src/generic/databaseProviderBase.ts) at the exact moment SQL parameters are bound (before awaiting `ExecuteSQL`), and added a unit test in [`databaseProviderBase.test.ts`](../packages/MJCore/src/__tests__/databaseProviderBase.test.ts).
+   - **Fix**: Snapshotted `preSaveValues = entity.GetAll()` in [`databaseProviderBase.ts`](../../../packages/MJCore/src/generic/databaseProviderBase.ts) at the exact moment SQL parameters are bound (before awaiting `ExecuteSQL`), and added a unit test in [`databaseProviderBase.test.ts`](../../../packages/MJCore/src/__tests__/databaseProviderBase.test.ts).
 
 ---
 
