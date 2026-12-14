@@ -48432,7 +48432,8 @@ export type MJTaskEntityType = z.infer<typeof MJTaskSchema>;
 /**
  * zod schema definition for the entity MJ: Telemetry Audit Logs
  */
-export const MJTelemetryAuditLogSchema = z.object({
+export const MJTelemetryAuditLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48494,6 +48495,7 @@ export const MJTelemetryAuditLogSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTelemetryAuditLogEntityType = z.infer<typeof MJTelemetryAuditLogSchema>;
@@ -48501,7 +48503,8 @@ export type MJTelemetryAuditLogEntityType = z.infer<typeof MJTelemetryAuditLogSc
 /**
  * zod schema definition for the entity MJ: Telemetry Configs
  */
-export const MJTelemetryConfigSchema = z.object({
+export const MJTelemetryConfigSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48576,6 +48579,7 @@ export const MJTelemetryConfigSchema = z.object({
         * * Field Name: ConsentChangedByUser
         * * Display Name: Consent Changed By User Details
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTelemetryConfigEntityType = z.infer<typeof MJTelemetryConfigSchema>;
@@ -48583,7 +48587,8 @@ export type MJTelemetryConfigEntityType = z.infer<typeof MJTelemetryConfigSchema
 /**
  * zod schema definition for the entity MJ: Telemetry Outbound Queues
  */
-export const MJTelemetryOutboundQueueSchema = z.object({
+export const MJTelemetryOutboundQueueSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48661,6 +48666,7 @@ export const MJTelemetryOutboundQueueSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTelemetryOutboundQueueEntityType = z.infer<typeof MJTelemetryOutboundQueueSchema>;
@@ -48668,7 +48674,8 @@ export type MJTelemetryOutboundQueueEntityType = z.infer<typeof MJTelemetryOutbo
 /**
  * zod schema definition for the entity MJ: Telemetry Watermarks
  */
-export const MJTelemetryWatermarkSchema = z.object({
+export const MJTelemetryWatermarkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48694,6 +48701,7 @@ export const MJTelemetryWatermarkSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTelemetryWatermarkEntityType = z.infer<typeof MJTelemetryWatermarkSchema>;
