@@ -14059,7 +14059,8 @@ export type MJBrandKitAssetEntityType = z.infer<typeof MJBrandKitAssetSchema>;
 /**
  * zod schema definition for the entity MJ: Brand Kit Versions
  */
-export const MJBrandKitVersionSchema = z.object({
+export const MJBrandKitVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14134,6 +14135,7 @@ export const MJBrandKitVersionSchema = z.object({
         * * Field Name: PublishedByUser
         * * Display Name: Published By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJBrandKitVersionEntityType = z.infer<typeof MJBrandKitVersionSchema>;
@@ -14248,7 +14250,8 @@ export type MJBrandKitEntityType = z.infer<typeof MJBrandKitSchema>;
 /**
  * zod schema definition for the entity MJ: Brands
  */
-export const MJBrandSchema = z.object({
+export const MJBrandSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14326,6 +14329,7 @@ export const MJBrandSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJBrandEntityType = z.infer<typeof MJBrandSchema>;
@@ -17326,7 +17330,8 @@ export type MJCommunicationSubscriptionEntityType = z.infer<typeof MJCommunicati
 /**
  * zod schema definition for the entity MJ: Communication Suppression Lists
  */
-export const MJCommunicationSuppressionListSchema = z.object({
+export const MJCommunicationSuppressionListSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17424,6 +17429,7 @@ export const MJCommunicationSuppressionListSchema = z.object({
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationSuppressionListEntityType = z.infer<typeof MJCommunicationSuppressionListSchema>;
@@ -25079,7 +25085,8 @@ export type MJEncryptionKeyEntityType = z.infer<typeof MJEncryptionKeySchema>;
 /**
  * zod schema definition for the entity MJ: Engagement Events
  */
-export const MJEngagementEventSchema = z.object({
+export const MJEngagementEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25255,6 +25262,7 @@ export const MJEngagementEventSchema = z.object({
         * * Field Name: SplitTestVariant
         * * Display Name: Split Test Variant
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJEngagementEventEntityType = z.infer<typeof MJEngagementEventSchema>;
@@ -40511,7 +40519,8 @@ export type MJOutputFormatTypeEntityType = z.infer<typeof MJOutputFormatTypeSche
 /**
  * zod schema definition for the entity MJ: Page Domains
  */
-export const MJPageDomainSchema = z.object({
+export const MJPageDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40585,6 +40594,7 @@ export const MJPageDomainSchema = z.object({
         * * Field Name: DefaultPage
         * * Display Name: Default Page
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJPageDomainEntityType = z.infer<typeof MJPageDomainSchema>;
@@ -40592,7 +40602,8 @@ export type MJPageDomainEntityType = z.infer<typeof MJPageDomainSchema>;
 /**
  * zod schema definition for the entity MJ: Page Versions
  */
-export const MJPageVersionSchema = z.object({
+export const MJPageVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40688,6 +40699,7 @@ export const MJPageVersionSchema = z.object({
         * * Field Name: PublishedByUser
         * * Display Name: Published By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
@@ -40695,7 +40707,8 @@ export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
 /**
  * zod schema definition for the entity MJ: Pages
  */
-export const MJPageSchema = z.object({
+export const MJPageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40829,6 +40842,7 @@ export const MJPageSchema = z.object({
         * * Field Name: SplitTest
         * * Display Name: Split Test
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJPageEntityType = z.infer<typeof MJPageSchema>;
@@ -41518,7 +41532,8 @@ export type MJProjectEntityType = z.infer<typeof MJProjectSchema>;
 /**
  * zod schema definition for the entity MJ: Public Endpoints
  */
-export const MJPublicEndpointSchema = z.object({
+export const MJPublicEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41626,6 +41641,7 @@ export const MJPublicEndpointSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJPublicEndpointEntityType = z.infer<typeof MJPublicEndpointSchema>;
@@ -48418,7 +48434,8 @@ export type MJSkillEntityType = z.infer<typeof MJSkillSchema>;
 /**
  * zod schema definition for the entity MJ: Split Test Assignments
  */
-export const MJSplitTestAssignmentSchema = z.object({
+export const MJSplitTestAssignmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48539,6 +48556,7 @@ export const MJSplitTestAssignmentSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSplitTestAssignmentEntityType = z.infer<typeof MJSplitTestAssignmentSchema>;
@@ -48546,7 +48564,8 @@ export type MJSplitTestAssignmentEntityType = z.infer<typeof MJSplitTestAssignme
 /**
  * zod schema definition for the entity MJ: Split Test Goals
  */
-export const MJSplitTestGoalSchema = z.object({
+export const MJSplitTestGoalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48620,6 +48639,7 @@ export const MJSplitTestGoalSchema = z.object({
         * * Field Name: SplitTest
         * * Display Name: Split Test
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSplitTestGoalEntityType = z.infer<typeof MJSplitTestGoalSchema>;
@@ -48627,7 +48647,8 @@ export type MJSplitTestGoalEntityType = z.infer<typeof MJSplitTestGoalSchema>;
 /**
  * zod schema definition for the entity MJ: Split Test Groups
  */
-export const MJSplitTestGroupSchema = z.object({
+export const MJSplitTestGroupSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48685,6 +48706,7 @@ export const MJSplitTestGroupSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJSplitTestGroupEntityType = z.infer<typeof MJSplitTestGroupSchema>;
@@ -48692,7 +48714,8 @@ export type MJSplitTestGroupEntityType = z.infer<typeof MJSplitTestGroupSchema>;
 /**
  * zod schema definition for the entity MJ: Split Test Snapshots
  */
-export const MJSplitTestSnapshotSchema = z.object({
+export const MJSplitTestSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48794,6 +48817,7 @@ export const MJSplitTestSnapshotSchema = z.object({
         * * Field Name: SplitTestGoal
         * * Display Name: Split Test Goal
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSplitTestSnapshotEntityType = z.infer<typeof MJSplitTestSnapshotSchema>;
@@ -48801,7 +48825,8 @@ export type MJSplitTestSnapshotEntityType = z.infer<typeof MJSplitTestSnapshotSc
 /**
  * zod schema definition for the entity MJ: Split Test Variants
  */
-export const MJSplitTestVariantSchema = z.object({
+export const MJSplitTestVariantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48891,6 +48916,7 @@ export const MJSplitTestVariantSchema = z.object({
         * * Field Name: TargetList
         * * Display Name: Target List
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJSplitTestVariantEntityType = z.infer<typeof MJSplitTestVariantSchema>;
@@ -48898,7 +48924,8 @@ export type MJSplitTestVariantEntityType = z.infer<typeof MJSplitTestVariantSche
 /**
  * zod schema definition for the entity MJ: Split Tests
  */
-export const MJSplitTestSchema = z.object({
+export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49086,6 +49113,7 @@ export const MJSplitTestSchema = z.object({
         * * Field Name: WinnerVariant
         * * Display Name: Winner Variant
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSplitTestEntityType = z.infer<typeof MJSplitTestSchema>;
@@ -54658,7 +54686,8 @@ export type MJViewTypeEntityType = z.infer<typeof MJViewTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Visitors
  */
-export const MJVisitorSchema = z.object({
+export const MJVisitorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -54794,6 +54823,7 @@ export const MJVisitorSchema = z.object({
         * * Field Name: Jurisdiction
         * * Display Name: Jurisdiction
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJVisitorEntityType = z.infer<typeof MJVisitorSchema>;
@@ -55734,7 +55764,8 @@ export type MJWorkSurfaceTypeEntityType = z.infer<typeof MJWorkSurfaceTypeSchema
 /**
  * zod schema definition for the entity MJ: Workflow Enrollments
  */
-export const MJWorkflowEnrollmentSchema = z.object({
+export const MJWorkflowEnrollmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -55875,6 +55906,7 @@ export const MJWorkflowEnrollmentSchema = z.object({
         * * Field Name: CurrentStep
         * * Display Name: Current Step
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJWorkflowEnrollmentEntityType = z.infer<typeof MJWorkflowEnrollmentSchema>;
