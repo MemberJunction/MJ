@@ -49,7 +49,7 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 
 ### White-Label OAuth PKCE & MJAPI Discovery (`sidepanel-root.component.ts`)
 
-- Authenticates using `BrandProfile.OAuthProviders`, `UseChromeIdentityRedirect` (`chrome.identity.getRedirectURL()` + `chrome.identity.launchWebAuthFlow()`), and runtime `/auth/providers` discovery against the active server URL with zero hardcoded development tenant domains or localhost client IDs.
+- Authenticates using `BrandProfile.OAuthProviders`, `UseChromeIdentityRedirect` (`chrome.identity.getRedirectURL()` + `chrome.identity.launchWebAuthFlow()`), and runtime `/auth/providers` discovery against the active server URL with zero hardcoded development tenant domains or localhost client IDs; filters unusable or whitespace-only provider entries before rendering and invalidates displayed conversation state whenever the authentication generation changes, retrying lightweight conversation hydration until a matching parent conversation row is returned.
 - Renders `BrandProfile.HeaderLogoUrl` inside `.mj-brand-mark` with an automatic uppercase initials fallback styled with `--mj-*` CSS design tokens.
 - Parameterizes all UI portal and workspace references using `BrandProfile.PortalDisplayName` and `BrandProfile.PlatformDisplayName`.
 - Persists per-domain control backend, exposure, and support permission preferences via `DomainPolicyPreferencesStore` (`UserInfoEngine.Instance`) without using `localStorage`.
@@ -61,5 +61,5 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 ### Enterprise MDM, Permission Ladder & Pre-Act Supervisor (`sidepanel-bootstrap.ts`)
 
 - Reads Chromium `chrome.storage.managed` policies (`LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`, `LockedExposureCeiling`, `TenantOrganizationID`) and monitors `chrome.storage.onChanged` for policy updates.
-- Enforces `ControlModeCascade`, `SupportPermissionLadder`, and zero-DOM `PreActSupervisorHook` across all interactive tool bridges and playbook executions on `LocalBrowserChannel.ApplyVerb()`.
+- Enforces `ControlModeCascade`, `SupportPermissionLadder`, zero-DOM `PreActSupervisorHook`, and originating tab/page cancellation guards (`ExpectedTabId`, `ExpectedUrl`) across all grounded UI actions, interactive tool bridges, and playbook executions on `LocalBrowserChannel.ApplyVerb()` through dispatch and content-script reinjection.
 
