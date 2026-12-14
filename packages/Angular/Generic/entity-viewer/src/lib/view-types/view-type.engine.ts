@@ -77,8 +77,8 @@ export class ViewTypeEngine extends BaseEngine<ViewTypeEngine> {
 
   /**
    * True when a concrete descriptor is registered for this DriverClass. Probing first avoids
-   * ClassFactory's "no registration found, falling back to the base" warning for seeded rows
-   * whose plugin has not been built yet (TagCloudViewType today).
+   * ClassFactory's "no registration found, falling back to the base" warning for any external
+   * or optional view-type plugin that is not loaded in the current bundle.
    */
   private hasDescriptorRegistration(driverClass: string): boolean {
     return MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseViewTypeDescriptor, driverClass).length > 0;

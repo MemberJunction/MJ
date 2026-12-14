@@ -289,6 +289,12 @@ export interface GridToolbarButton {
   /** Button position: 'left' | 'right' */
   position?: 'left' | 'right';
 
+  /** Optional test identifier bound to `data-testid`. */
+  testId?: string;
+
+  /** Highlights the toolbar button as an active toggle. */
+  active?: boolean;
+
   /** Click handler (if not using event) */
   onClick?: () => void;
 }
@@ -402,6 +408,20 @@ export interface ForeignKeyClickEvent {
   fieldName: string;
   /** The entity name of the related entity (if available) */
   relatedEntityName?: string;
+}
+
+/**
+ * Event emitted when a column's pin state changes from inside the grid (e.g. header context menu).
+ */
+export interface GridColumnPinChangeEvent {
+  /** Field name whose pin state changed */
+  FieldName: string;
+  /** New pin side ('left', 'right', or null when unpinned) */
+  Pinned: 'left' | 'right' | null;
+  /** Updated list of fields pinned to the left edge */
+  PinnedLeftFields: string[];
+  /** Updated list of fields pinned to the right edge */
+  PinnedRightFields: string[];
 }
 
 // ========================================

@@ -122,9 +122,14 @@ export class ClusteringService {
             return this.buildEmptyResult(config, performance.now() - startTime);
         }
 
+        // Sort input vectors deterministically by Key so identical vector sets always yield
+        // identical cluster assignments, membership fingerprints, and UMAP projections across reloads.
+        const sortedVectors = [...vectors].sort((a, b) => (a.Key < b.Key ? -1 : a.Key > b.Key ? 1 : 0));
+        const deterministicSeed = this.computeDeterministicSeed(sortedVectors, config);
+
         // Step 1: Load into SimpleVectorService and run clustering
         const svc = new SimpleVectorService();
-        const entries: VectorEntry[] = vectors.map(v => ({
+        const entries: VectorEntry[] = sortedVectors.map(v => ({
             key: v.Key,
             vector: v.Vector,
             metadata: v.Metadata ?? {},
@@ -135,19 +140,21 @@ export class ClusteringService {
         if (config.Algorithm === 'dbscan') {
             clusterResult = svc.DBSCANCluster(config.Epsilon, config.MinPoints, config.DistanceMetric);
         } else {
-            const k = Math.min(config.K, vectors.length);
-            clusterResult = svc.KMeansCluster(k, 100, config.DistanceMetric);
+            const k = Math.min(config.K, sortedVectors.length);
+            clusterResult = this.withSeededMathRandom(deterministicSeed, () =>
+                svc.KMeansCluster(k, 100, config.DistanceMetric)
+            );
         }
 
         // Step 2: Reduce dimensions to 2D or 3D
         const vectorMap = new Map<string, number[]>();
-        for (const v of vectors) {
+        for (const v of sortedVectors) {
             vectorMap.set(v.Key, v.Vector);
         }
-        const projected = await this.reduceDimensionsKeyed(vectorMap, config.Dimensions ?? 2);
+        const projected = await this.reduceDimensionsKeyed(vectorMap, config.Dimensions ?? 2, deterministicSeed);
 
         // Step 3: Build result
-        return this.buildResult(vectors, clusterResult, projected, config, startTime);
+        return this.buildResult(sortedVectors, clusterResult, projected, config, startTime);
     }
 
     /**
@@ -274,6 +281,7 @@ export class ClusteringService {
     private async reduceDimensionsKeyed(
         vectorMap: Map<string, number[]>,
         dimensions: 2 | 3 = 2,
+        seed?: number,
     ): Promise<Map<string, number[]>> {
         const keys = Array.from(vectorMap.keys());
         const vectors = keys.map(k => vectorMap.get(k)!);
@@ -294,6 +302,7 @@ export class ClusteringService {
                 nNeighbors: Math.min(15, Math.max(2, Math.floor(vectors.length / 5))),
                 minDist: 0.1,
                 spread: 1.0,
+                ...(seed !== undefined ? { random: this.createMulberry32(seed) } : {}),
             });
             const embedding = umap.fit(vectors);
             this.normalizeAndAssign(keys, embedding, result, dimensions);
@@ -303,6 +312,49 @@ export class ClusteringService {
         }
 
         return result;
+    }
+
+    /** Computes a deterministic 32-bit FNV-1a seed from sorted vector keys and clustering config. */
+    private computeDeterministicSeed(sortedVectors: readonly ClusterInputVector[], config: ClusterConfig): number {
+        let hash = 0x811c9dc5;
+        const mix = (str: string): void => {
+            for (let i = 0; i < str.length; i++) {
+                hash ^= str.charCodeAt(i);
+                hash = Math.imul(hash, 0x01000193);
+            }
+        };
+        mix(`${config.Algorithm}|${config.K}|${config.DistanceMetric}|`);
+        for (const v of sortedVectors) {
+            mix(v.Key);
+            mix('|');
+        }
+        return hash >>> 0;
+    }
+
+    /** Mulberry32 deterministic PRNG returning values in [0, 1). */
+    private createMulberry32(seed: number): () => number {
+        let state = seed >>> 0;
+        return () => {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let t = Math.imul(state ^ (state >>> 15), 1 | state);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    /**
+     * Executes a synchronous callback with a deterministic seeded `Math.random` and always
+     * restores the original `Math.random` before returning. Used strictly around synchronous
+     * K-Means++ initialization so identical vector sets yield repeatable clusters & cache keys.
+     */
+    private withSeededMathRandom<T>(seed: number, fn: () => T): T {
+        const originalRandom = Math.random;
+        Math.random = this.createMulberry32(seed);
+        try {
+            return fn();
+        } finally {
+            Math.random = originalRandom;
+        }
     }
 
     /** Normalize an N-dimensional embedding to the [padding, size - padding] range per axis. */

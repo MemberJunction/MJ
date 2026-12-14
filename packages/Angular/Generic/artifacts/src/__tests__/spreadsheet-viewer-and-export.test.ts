@@ -2,13 +2,25 @@
  * @vitest-environment jsdom
  */
 import '@angular/compiler';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Injector, runInInjectionContext, ChangeDetectorRef } from '@angular/core';
-import type { EntityInfo, EntityUserPermissionInfo, IMetadataProvider, IRunViewProvider } from '@memberjunction/core';
+import {
+  UserInfo,
+  type EntityInfo,
+  type EntityUserPermissionInfo,
+  type IMetadataProvider,
+  type IRunViewProvider,
+} from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import {
+  BuildLiveTableIdentityBinding,
+  ComputeFrozenSnapshotHash,
+  DocumentLiveBlockEngine,
   SpreadsheetEngine,
+  type FrozenBlockSnapshot,
   type MJArtifactVersionEntity,
+  type SpreadsheetEmbeddedArtifactSpec,
+  type SpreadsheetLiveTableSpec,
 } from '@memberjunction/core-entities';
 import { BaseArtifactViewerPluginComponent } from '../lib/components/base-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from '../lib/components/plugins/spreadsheet-artifact-viewer.component';
@@ -306,5 +318,248 @@ describe('Wave 3 Sheets: SpreadsheetArtifactViewerComponent & Collaborative Work
     expect(component.CanEdit).toBe(false);
 
     component.ngOnDestroy();
+  });
+
+  it('P1-13 & P0-1 (Sheets Viewer Browser Reopen & XLSX Export): honors server-verified frozen table without local HMAC secret, scrubs denied Salary from cells & EVERY .xlsx XML entry, and fails closed on mutation', async () => {
+    const secret = 'p1-13-sheets-viewer-reopen-secret-at-least-32-bytes!!';
+    const restrictedUser = new UserInfo(undefined, {
+      ID: '55555555-5555-4555-8555-555555555555',
+      Name: 'Restricted Sheets Viewer',
+      Email: 'restricted-sheets@example.com',
+    });
+    const adminUser = new UserInfo(undefined, {
+      ID: '66666666-6666-4666-8666-666666666666',
+      Name: 'HR Admin',
+      Email: 'hr-admin@example.com',
+    });
+
+    const empEntity = {
+      ID: 'e0000000-0000-4000-8000-000000000071',
+      Name: 'Employees',
+      DisplayNameOrName: 'Employees',
+      FieldLevelSecurityApplies: true,
+      GetUserPermisions: (): EntityUserPermissionInfo => ({ CanRead: true }) as EntityUserPermissionInfo,
+      GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+    } as unknown as EntityInfo;
+
+    const gqlExecute = vi.fn().mockImplementation(async (query: string) => {
+      if (query.includes('VerifyFrozenBlockSnapshot')) {
+        return { VerifyFrozenBlockSnapshot: { SnapshotVerified: true } };
+      }
+      if (query.includes('ResolveArtifactPermissions')) {
+        return {
+          ResolveArtifactPermissions: {
+            CanRead: true,
+            CanEdit: true,
+            CanShare: false,
+            CanManageLocks: false,
+            EffectiveRole: 'Edit',
+          },
+        };
+      }
+      return {};
+    });
+
+    const mockProvider: IMetadataProvider & IRunViewProvider & { ExecuteGQL: typeof gqlExecute } = {
+      CurrentUser: restrictedUser,
+      Entities: [empEntity],
+      EntityByName: (name: string) => (name.toLowerCase() === 'employees' ? empEntity : undefined),
+      EntityByID: (id: string) => (id === empEntity.ID ? empEntity : undefined),
+      ExecuteGQL: gqlExecute,
+      RunView: async () => ({ Success: true, Results: [], TotalRowCount: 0 }),
+      RunViews: async (paramsList: unknown[]) =>
+        paramsList.map(() => ({ Success: true, Results: [], TotalRowCount: 0 })),
+      GetEntityObject: async () => stubEntity<SavedRecordStub>({ ID: 'stub', NewRecord: () => {}, Load: async () => true, Save: async () => true }),
+    } as unknown as IMetadataProvider & IRunViewProvider & { ExecuteGQL: typeof gqlExecute };
+
+    // Build signed frozen workbook bound to SHEET_ARTIFACT_ID and serialize it
+    const wbOrig = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Frozen Employees Reopen', ['Roster']);
+    const tableSpec: SpreadsheetLiveTableSpec = {
+      TableID: 'tbl-emp-browser-reopen',
+      Title: 'Employees Roster',
+      SourceType: 'EntityView',
+      EntityName: 'Employees',
+      Mode: 'Frozen',
+      AnchorCell: 'A1',
+      IncludeHeaders: true,
+    };
+    const snapBase: FrozenBlockSnapshot = {
+      FrozenAt: '2026-12-12T10:00:00.000Z',
+      FrozenByUserID: adminUser.ID,
+      FrozenByUserName: adminUser.Name,
+      EntityName: 'Employees',
+      Columns: [
+        { Name: 'Name', DisplayName: 'Name', Type: 'string' },
+        { Name: 'Salary', DisplayName: 'Salary', Type: 'number' },
+      ],
+      Rows: [{ Name: 'Alex', Salary: 821731 }],
+      TotalRowCount: 1,
+      SecurityWarningAcknowledged: true,
+      Binding: BuildLiveTableIdentityBinding(tableSpec, SHEET_ARTIFACT_ID),
+    };
+    wbOrig.Worksheets[0].LiveTables.push({
+      ...tableSpec,
+      FrozenSnapshot: {
+        ...snapBase,
+        SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase, secret),
+      },
+    });
+    const serialized = SpreadsheetEngine.Instance.SerializeWorkbook(wbOrig);
+
+    const prevEnvMain = process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+    const prevEnvAlt = process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+    const prevEngineSecret = DocumentLiveBlockEngine.Instance.GetSigningSecret();
+
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: DocumentCollaborationService, useValue: collabService },
+        { provide: ArtifactFileService, useValue: new ArtifactFileService() },
+      ],
+    });
+    const component = runInInjectionContext(injector, () => new SpreadsheetArtifactViewerComponent());
+
+    try {
+      // Browser environment: NO local HMAC secret
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(null);
+      delete process.env.MJ_FROZEN_BLOCK_HMAC_SECRET;
+      delete process.env.MJ_FROZEN_SNAPSHOT_SECRET;
+
+      component.Provider = mockProvider;
+      component.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+        ID: SHEET_VERSION_ID,
+        ArtifactID: SHEET_ARTIFACT_ID,
+        VersionNumber: 1,
+        Name: 'Frozen Employees Reopen',
+        Content: serialized,
+      });
+
+      await component.ngOnInit();
+
+      // Local refresh succeeds after server verification -> renders Alex (NOT #MJ_ACCESS_DENIED!) while scrubbing Salary
+      const renderedText = Object.values(component.ActiveSheet.Cells)
+        .map((c) => String(c.DisplayValue ?? c.ComputedValue ?? ''))
+        .join(' ');
+      expect(renderedText).toContain('Alex');
+      expect(renderedText).not.toContain('#MJ_ACCESS_DENIED!');
+      expect(renderedText).not.toContain('Salary');
+      expect(renderedText).not.toContain('821731');
+
+      // Exported .xlsx must have ZERO Salary/821731 in EVERY XML entry (sheet1.xml, sheet2.xml _mj_sheets_meta, etc.)
+      const xlsxBytes = component.ExportWorkbookAsXlsx();
+      const entries = SpreadsheetEngine.Instance.ExtractZipArchive(xlsxBytes);
+      const decoder = new TextDecoder();
+      let combinedXml = '';
+      for (const [entryName, data] of entries.entries()) {
+        if (!entryName.toLowerCase().endsWith('.xml')) continue;
+        const xml = decoder.decode(data);
+        combinedXml += xml;
+        expect(xml, `Denied field leaked in ${entryName}`).not.toContain('Salary');
+        expect(xml, `Denied value leaked in ${entryName}`).not.toContain('821731');
+      }
+      expect(combinedXml).toContain('Alex');
+
+      // Mutating the frozen payload mid-session must fail closed when server rejects the mutated snapshot
+      gqlExecute.mockImplementation(async (query: string) => {
+        if (query.includes('VerifyFrozenBlockSnapshot')) {
+          return { VerifyFrozenBlockSnapshot: { SnapshotVerified: false } };
+        }
+        return {};
+      });
+      component.ActiveSheet.LiveTables[0].FrozenSnapshot!.Rows[0]['Name'] = 'Mutated';
+      await component.RefreshAllLiveData(false);
+      expect(component.ActiveSheet.Cells['A1']?.ComputedValue).toBe('#MJ_ACCESS_DENIED!');
+    } finally {
+      component.ngOnDestroy();
+      DocumentLiveBlockEngine.Instance.SetSigningSecret(prevEngineSecret);
+      if (prevEnvMain !== undefined) process.env.MJ_FROZEN_BLOCK_HMAC_SECRET = prevEnvMain;
+      if (prevEnvAlt !== undefined) process.env.MJ_FROZEN_SNAPSHOT_SECRET = prevEnvAlt;
+    }
+  });
+
+  it('P1-15 (Sheets Embed Live-Mode Switch): explicitly switching a frozen Sheets embed to DisplayMode="live" clears FrozenSnapshot and yields effective mode "live", while unchanged frozen embeds remain "snapshot"', () => {
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { detectChanges: () => {}, markForCheck: () => {} } },
+        { provide: DocumentCollaborationService, useValue: collabService },
+        { provide: ArtifactFileService, useValue: new ArtifactFileService() },
+      ],
+    });
+    const component = runInInjectionContext(injector, () => new SpreadsheetArtifactViewerComponent());
+
+    try {
+      const frozenSnap: FrozenBlockSnapshot = {
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-1',
+        FrozenByUserName: 'Alice',
+        Columns: [{ Name: 'Name', DisplayName: 'Name', Type: 'string' }],
+        Rows: [{ Name: 'Frozen Row' }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+        SnapshotContentHash: 'hmac-sha256:placeholder',
+      };
+
+      const embWithLegacyMode: SpreadsheetEmbeddedArtifactSpec & { Mode?: 'Live' | 'Frozen' } = {
+        EmbedID: 'emb-frozen-switch',
+        ArtifactID: '77777777-7777-4777-8777-777777777777',
+        ArtifactTypeName: 'User View',
+        AnchorCell: 'E2',
+        WidthPx: 480,
+        HeightPx: 360,
+        AllowInlineEdit: false,
+        SourceKind: 'user_view',
+        TargetID: '88888888-8888-4888-8888-888888888888',
+        Title: 'Revenue View',
+        DisplayMode: 'snapshot',
+        Mode: 'Frozen',
+        FrozenSnapshot: frozenSnap,
+      };
+
+      const unchangedFrozenEmb: SpreadsheetEmbeddedArtifactSpec = {
+        EmbedID: 'emb-stays-frozen',
+        ArtifactID: '99999999-9999-4999-8999-999999999999',
+        ArtifactTypeName: 'User View',
+        AnchorCell: 'E20',
+        WidthPx: 480,
+        HeightPx: 360,
+        AllowInlineEdit: false,
+        SourceKind: 'user_view',
+        TargetID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        Title: 'Board Snapshot',
+        DisplayMode: 'snapshot',
+        FrozenSnapshot: frozenSnap,
+      };
+
+      component.ActiveSheet.EmbeddedArtifacts = [embWithLegacyMode, unchangedFrozenEmb];
+
+      // Before switching: both frozen embeds resolve to effective DisplayMode 'snapshot'
+      expect(component.GetEmbedSpecForSheetEmbed(embWithLegacyMode).DisplayMode).toBe('snapshot');
+      expect(component.GetEmbedSpecForSheetEmbed(unchangedFrozenEmb).DisplayMode).toBe('snapshot');
+
+      // Explicitly switch first embed back to 'live'
+      component.OnSheetEmbedDisplayModeChanged(embWithLegacyMode, 'live');
+      expect(embWithLegacyMode.DisplayMode).toBe('live');
+      expect(embWithLegacyMode.FrozenSnapshot).toBeUndefined();
+      expect(embWithLegacyMode.Mode).toBe('Live');
+      expect(component.GetEmbedSpecForSheetEmbed(embWithLegacyMode).DisplayMode).toBe('live');
+
+      // Reopening an unchanged frozen embed still keeps DisplayMode 'snapshot'
+      const reparsed = SpreadsheetEngine.Instance.ParseWorkbook(
+        SpreadsheetEngine.Instance.SerializeWorkbook(component.Workbook),
+      );
+      const reopenedUnchanged = reparsed.Worksheets[0].EmbeddedArtifacts!.find(
+        (e) => e.EmbedID === 'emb-stays-frozen',
+      )!;
+      const reopenedSwitched = reparsed.Worksheets[0].EmbeddedArtifacts!.find(
+        (e) => e.EmbedID === 'emb-frozen-switch',
+      )!;
+      expect(component.GetEmbedSpecForSheetEmbed(reopenedUnchanged).DisplayMode).toBe('snapshot');
+      expect(reopenedUnchanged.FrozenSnapshot).toBeDefined();
+      expect(component.GetEmbedSpecForSheetEmbed(reopenedSwitched).DisplayMode).toBe('live');
+      expect(reopenedSwitched.FrozenSnapshot).toBeUndefined();
+    } finally {
+      component.ngOnDestroy();
+    }
   });
 });

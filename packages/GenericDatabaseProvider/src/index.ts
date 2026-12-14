@@ -5,12 +5,14 @@ export {
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
     FormatRLSLoginExemptionError,
+    AssertRLSEnforcementStartupHealth,
 } from './GenericDatabaseProvider.js';
 export type {
     SqlParameterSummary,
     SqlObservation,
     ISqlObserver,
     RLSEnforcementHealthReport,
+    RLSStartupPolicyCheckConfig,
     RLSLiveEnforcementState,
     RLSLiveIntrospectionOptions,
     RLSIntrospectionQueryRunner,
@@ -118,7 +120,14 @@ export {
     NormalizePrincipalValue,
 } from './serverPrincipal.js';
 export type { ServerPrincipalCandidate, ServerPrincipalReason, ServerPrincipalResolution } from './serverPrincipal.js';
-export { ClientClauseScreen, IsClientClauseScreeningProvider } from './clientClauseScreen.js';
+export {
+    ClientClauseScreen,
+    IsClientClauseScreeningProvider,
+    type DeclaredRelationReference,
+    type DeclaredRelationReferenceLookup,
+    type ResolveStatementEntitiesOptions,
+} from './clientClauseScreen.js';
+export { ParseDeclaredRelationReferenceRows, type DeclaredRelationReferenceRow } from './declaredRelationReferences.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
 export {
     SystemUserFieldAccessLossReason,

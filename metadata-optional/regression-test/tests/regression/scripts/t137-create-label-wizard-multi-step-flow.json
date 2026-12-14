@@ -1,0 +1,181 @@
+{
+  "TestId": "C5512104-2C61-48FA-863E-60FF95A7FDDF",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "1825ac0d",
+  "RecordedAt": "2026-11-22T21:28:12.013Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Open the application switcher dropdown to switch to the Version History app.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher overlay is open with a 'Find an app...' search box focused (or selectable via element [42] in the interactive list which is 'Version History'). I will click element [42] direc",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Version History",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[38]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 1233,
+            "XMax": 778,
+            "YMax": 1311
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "We are now on the Version History app -> Labels surface. I will click the 'Create Label' button (element index 12 or 17).",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1130,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The wizard overlay is open with 3 steps (1: Entity, 2: Records, 3: Details). Now I need to search for an entity (e.g. 'Users'), click it to advance to step 2 (Records), verify it advances, and then ca",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "type",
+        "Text": "Users",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 249,
+            "XMax": 916,
+            "YMax": 285
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "I have typed 'Users' into the search entities input in step 1 of the Create Version Label wizard. The matching result 'MJ: Users' (element [20]) is visible. I will click element [20] to advance to ste",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MJ: Users\nA list of all users who have or had access to the system",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 365,
+            "YMin": 355,
+            "XMax": 915,
+            "YMax": 413
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The wizard has advanced to Step 2: Records (showing 'Select records from MJ: Users to label.'). The instructions state: 'Seeing the wizard render and advance one step is success \u2014 you do NOT need to f",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Close",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 884,
+            "YMin": 74,
+            "XMax": 916,
+            "YMax": 106
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/version-history/Labels",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

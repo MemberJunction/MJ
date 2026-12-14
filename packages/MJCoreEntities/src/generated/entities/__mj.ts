@@ -138734,6 +138734,8 @@ export interface MJTestEntity_IReplayScript {
     Steps: MJTestEntity_IReplayScriptStep[];
     /** Final goal-level deterministic assertions. */
     GoalPostconditions: MJTestEntity_IReplayScriptGoalPostcondition[];
+    /** Tour checkpoints the recording run confirmed on the screen after the last step. */
+    EndCheckpoints?: string[];
 }
 
 /** Viewport at record time. */
@@ -138751,12 +138753,16 @@ export interface MJTestEntity_IReplayScriptStep {
     Action: MJTestEntity_IReplayScriptAction;
     Precondition: MJTestEntity_IReplayScriptPrecondition;
     Postcondition?: MJTestEntity_IReplayScriptPostcondition;
+    /** Tour checkpoints the recording run confirmed on the screen at the start of this step. */
+    CheckpointsSeen?: string[];
 }
 
 /** The deterministic subset of browser actions a step can record — elements, never pixels. */
 export type MJTestEntity_IReplayScriptActionMethod =
     | 'click'
     | 'type'
+    | 'select'
+    | 'hover'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -138768,9 +138774,9 @@ export type MJTestEntity_IReplayScriptActionMethod =
 /** Only the fields relevant to {@link MJTestEntity_IReplayScriptAction.Method} are populated. */
 export interface MJTestEntity_IReplayScriptAction {
     Method: MJTestEntity_IReplayScriptActionMethod;
-    /** Target for click / type / scroll actions. */
+    /** Target for click / type / select / hover / scroll actions. */
     Target?: MJTestEntity_IReplayScriptTarget;
-    /** Text to type, possibly with `%placeholder%` variable tokens. */
+    /** Text to type, or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     Text?: string;
     /** Key or chord to press. */
     Key?: string;
@@ -138781,8 +138787,16 @@ export interface MJTestEntity_IReplayScriptAction {
     /** 1 = single click, 2 = double. */
     ClickCount?: number;
     Button?: 'left' | 'right' | 'middle';
+    /** Modifier keys held during the click; absent for a plain click. */
+    Modifiers?: ('Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta')[];
     /** Wait duration in ms. */
     DurationMs?: number;
+    /** Scroll delta in pixels (scroll); positive is right / down. */
+    DeltaX?: number;
+    DeltaY?: number;
+    /** Point the scroll is made at, in the action space (scroll); absent for a page scroll. */
+    PointX?: number;
+    PointY?: number;
 }
 
 /**
@@ -147802,6 +147816,94 @@ export class MJVideoArchetypeEntity extends BaseEntity<MJVideoArchetypeEntityTyp
 
 
 /**
+ * Standard built-in tab keys supported by the unified View Properties studio
+ * (`<mj-view-config-panel>`).
+ */
+export type MJViewTypeEntity_ViewConfigStandardTabKey =
+  | 'view-type'
+  | 'type-settings'
+  | 'columns'
+  | 'filters'
+  | 'sorting'
+  | 'aggregates'
+  | 'sharing'
+  | 'properties';
+
+/**
+ * Pluggable per-tab component definition inside `MJViewTypeEntity_ViewTypeConfiguration.PropSheetTabs`.
+ * The View Properties studio resolves `DriverClass` through `MJGlobal.Instance.ClassFactory`
+ * and renders the plugin component inside its own left-rail tab.
+ */
+export interface MJViewTypeEntity_ViewConfigCustomTabDefinition {
+  /** Stable unique tab key (e.g. 'chart-styling', 'geo-layers'). */
+  Key: string;
+  /** Tab display label in the View Properties left rail. */
+  Label: string;
+  /** Optional Font Awesome icon class (e.g. 'fa-solid fa-palette'). */
+  Icon?: string;
+  /** Registered ClassFactory driver class implementing a pluggable prop-sheet tab component. */
+  DriverClass: string;
+}
+
+/**
+ * Either a built-in standard tab key or a pluggable custom tab descriptor.
+ */
+export type MJViewTypeEntity_ViewConfigTabEntry = MJViewTypeEntity_ViewConfigStandardTabKey | MJViewTypeEntity_ViewConfigCustomTabDefinition;
+
+/**
+ * Metadata-driven subtype schematic preview rule for Saved View cards (e.g., Data Explorer Overview).
+ * Matches a property inside the saved view's `DisplayState.viewTypeConfigs[viewTypeId]` bag
+ * to display a subtype badge (`Chart · Donut`) and crisp `--mj-*`-tokenized schematic SVG.
+ */
+export interface MJViewTypeEntity_ViewTypePreviewMotifRule {
+  /** Config property name in `DisplayState.viewTypeConfigs[viewTypeId]` to match (e.g. `'chartType'`, `'renderMode'`). */
+  MatchField: string;
+  /** Expected value (case-insensitive string match, e.g. `'donut'`, `'combo'`, `'cluster'`, `'heatmap'`, `'gantt'`). */
+  MatchValue: string;
+  /** Crisp subtype suffix appended to the badge (e.g. `'Donut'` -> `'Chart · Donut'`). */
+  SubtypeLabel?: string;
+  /** Compact schematic SVG markup using strictly `var(--mj-*)` CSS tokens (`viewBox="0 0 160 56"`). */
+  PreviewSvg: string;
+}
+
+/**
+ * Metadata-driven configuration stored as JSON in `MJ: View Types.Configuration`.
+ * CodeGen emits a typed `ConfigurationObject` accessor on `MJViewTypeEntity` returning
+ * `MJViewTypeEntity_ViewTypeConfiguration | null`.
+ */
+export interface MJViewTypeEntity_ViewTypeConfiguration {
+  /**
+   * - `'unified'` (default): mounts `PropertySheetDriverClass` inside the `'type-settings'` tab
+   *   alongside the standard/custom tabs declared in `PropSheetTabs`.
+   * - `'custom'`: `PropertySheetDriverClass` completely takes over the entire View Properties dialog.
+   */
+  PropertySheetMode?: 'unified' | 'custom';
+  /** Ordered list of tabs shown in the unified View Properties dialog. */
+  PropSheetTabs?: MJViewTypeEntity_ViewConfigTabEntry[];
+  /** Which tab activates by default when opening View Properties (e.g. `'columns'` or `'type-settings'`). */
+  DefaultPropSheetTab?: string;
+  /** Custom display label for the built-in `'type-settings'` tab (e.g. `'Chart Studio'`). */
+  TypeSettingsTabLabel?: string;
+  /** Custom Font Awesome icon class for the built-in `'type-settings'` tab. */
+  TypeSettingsTabIcon?: string;
+  /**
+   * Whether saving requires at least one visible GridState column
+   * (`true` for Grid; `false` for Chart, Pivot, Map, Kanban, Cards, Timeline, Calendar, Cluster, TagCloud).
+   */
+  RequiresVisibleColumns?: boolean;
+  /** Whether the ViewType supports multi-column sorting in View Properties. */
+  SupportsSorting?: boolean;
+  /** Whether the ViewType supports summary aggregates in View Properties. */
+  SupportsAggregates?: boolean;
+  /** Whether the ViewType supports interactive drill-down tabs. */
+  SupportsDrillDown?: boolean;
+  /** Default schematic SVG preview (`viewBox="0 0 160 56"`, strictly `--mj-*` CSS tokens) for Saved View cards. */
+  DefaultPreviewSvg?: string;
+  /** Ordered subtype preview rules matching saved view config properties for richer card thumbnails & subtype badges. */
+  PreviewMotifs?: MJViewTypeEntity_ViewTypePreviewMotifRule[];
+}
+
+/**
  * MJ: View Types - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: ViewType
@@ -147982,6 +148084,35 @@ export class MJViewTypeEntity extends BaseEntity<MJViewTypeEntityType> {
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJViewTypeEntity_ViewTypeConfiguration
+    * * Description: Optional JSON configuration (ViewTypeConfiguration) declaring property sheet mode (unified or custom), ordered property sheet tabs (standard keys or pluggable DriverClass tabs), default tab, type-settings label/icon, and capability flags (RequiresVisibleColumns, SupportsSorting, SupportsAggregates, SupportsDrillDown).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJViewTypeEntity_ViewTypeConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJViewTypeEntity_ViewTypeConfiguration | null {
+        return this.GetJSONFieldObject<MJViewTypeEntity_ViewTypeConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJViewTypeEntity_ViewTypeConfiguration | null) {
+        this.SetJSONFieldObject<MJViewTypeEntity_ViewTypeConfiguration>('Configuration', value);
     }
 }
 

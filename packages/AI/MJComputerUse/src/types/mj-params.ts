@@ -135,6 +135,8 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      * is not a candidate. Absent means `'Any'`.
      */
     public CredentialScope?: AICredentialScope;
+    /** Generation overrides of the judge prompt: `temperature` and `effortLevel` (1–100). */
+    public JudgeGeneration?: { temperature?: number; effortLevel?: number };
 }
 
 // ─── MJ Domain Auth Binding ──────────────────────────────────

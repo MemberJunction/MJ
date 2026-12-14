@@ -9,7 +9,7 @@ import { QueryEngine } from '@memberjunction/core-entities';
 import { UserCache, resolveDbPlatformFromEnv, GenericDatabaseProvider, SummarizeSqlParameters } from '@memberjunction/generic-database-provider';
 import { MJGlobal, MJEventType, IndexByUUID, UUIDsEqual, ShutdownRegistry } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { extendConnectionPoolWithQuery } from './util.js';
+import { extendConnectionPoolWithQuery, RegisterPoolQueryExecutor } from './util.js';
 import { ResolveOriginSessionId } from './requestSessionContext.js';
 import { ImportResolverModules } from './resolverModuleImport.js';
 import { registerIntegrationCustomColumnPromoter, IntegrationCustomColumnPromoter } from './integration/CustomColumnPromoter.js';
@@ -53,6 +53,7 @@ import { TranslateBracketsToPG } from './postgresqlCompat.js';
 import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { default as jwt } from 'jsonwebtoken';
 import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
+import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-database-provider';
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
@@ -75,6 +76,7 @@ import {
   ClearRegisteredBroadcastExcludedEntities,
 } from './broadcast/broadcastExclusionRegistry.js';
 import {
+  ConfigureColumnarMemo,
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
@@ -118,6 +120,7 @@ import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
 import { RegisterUserNotificationPushBridge } from './generic/UserNotificationPushBridge.js';
+import { ConfigureListDeltaSecret } from './listDeltaSecret.js';
 import { StartOrphanedConversationDetailReconciler } from './generic/OrphanedConversationDetailReconciler.js';
 import {
   HANDOFF_OFFER_FANOUT_CHANNEL,
@@ -654,6 +657,9 @@ const serveBehindStartupGate = async (
   // service; register the engine-backed one before any search configures its providers (GraphEngine
   // itself loads lazily on first use).
   RegisterSemanticGraphExpansionService();
+  // Configure HMAC signing secret for Lists delta previews & set-operation commits (explicit env var
+  // in production, ephemeral per-process secret in single-instance dev/CI).
+  ConfigureListDeltaSecret();
   // Level-gated startup logger. Resolves verbosity from telemetry.level (single
   // operator knob). At `standard` (default), per-phase timings are collapsed into
   // the one-line summary; at `verbose`+ each phase prints inline as before.
@@ -755,20 +761,21 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 /**
  * Verifies live database RLS enforcement parity, rule-hash alignment, and non-exempt MJAPI login
  * status at startup (W1, W2, W5). Logs errors with actionable fix hints and exposes degraded
- * status on `/healthcheck`. Refuses startup by default whenever `rlsEnforcement.mode !== 'off'`
- * (unless `rlsEnforcement.strictStartupCheck` is explicitly set to `false`).
+ * status on `/healthcheck`. Refuses startup whenever active policies exist while session stamping
+ * is off (fatal regardless of `strictStartupCheck`), and refuses elevated DDL / owner logins
+ * (`db_owner`, `dbo`, `sysadmin`, `SUPERUSER`) or misconfigured enforcement under `strictStartupCheck`.
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
   const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
-  const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
-  if (report.Status === 'misconfigured' && strictStartup) {
-    throw new Error(
-      `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
-      (report.FixHint ? ` Fix: ${report.FixHint}` : '')
-    );
-  }
+  const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
+  const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
+  AssertRLSEnforcementStartupHealth(report, {
+    Mode: effectiveMode,
+    EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
+    StrictStartupCheck: rlsCfg?.strictStartupCheck,
+    BypassRoleName: bypassRoleName,
+  });
 }
 
 /**
@@ -815,6 +822,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     prev?.(callerLabel);
   };
 }
+
+  RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params) as Promise<Record<string, unknown>[]>);
 
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────
@@ -1500,6 +1509,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // publish hook above so the first RSU event also reaches live subscribers.
   RegisterRSUProgressBridge();
 
+  ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config
   // validation into every import chain that touches the resolver, unit tests included.
@@ -1858,7 +1869,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   });
 
   // Negotiated Brotli (`br`) / gzip compression + content-hash ETag/304 + bounded pre-compressed buffer cache.
-  app.use(CreateCompressionAndEtagMiddleware());
+  app.use(CreateCompressionAndEtagMiddleware(
+    SharedPrecompressedResponseCache, configInfo.responseCompression, ms => RecordServerTiming('compress', ms),
+  ));
 
   // Health check — before every middleware contribution and the auth middleware, so cloud platform
   // probes never generate auth noise. Every core route mounts under MJAPI_BASE_PATH (see apiRoot.ts).

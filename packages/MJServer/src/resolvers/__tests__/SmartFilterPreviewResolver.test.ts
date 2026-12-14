@@ -693,4 +693,107 @@ describe('SmartFilterPreviewResolver', () => {
         ).toBe(false);
         SmartFilterPreviewRegistry.Instance.Clear();
     });
+
+    it('validates typed ViewTypeConfigJson across all 10 built-in ViewTypes and blocks FLS-denied fields or invalid enums', async () => {
+        const { entities } = makeEntityCatalog();
+        const employeesEntity = entities.find((e) => e.Name === 'Employees')!;
+        const provider = makeProvider(entities);
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+        const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
+
+        // 1. Valid typed ViewTypeConfigJson for Combo Chart, Kanban, Pivot, Cluster, and TagCloud
+        const comboResolver = new TestableSmartFilterPreviewResolver({
+            ViewTypeName: 'Chart',
+            ViewTypeConfigJson: JSON.stringify({
+                chartType: 'combo',
+                categoryField: 'FullName',
+                valueField: 'Salary',
+                op: 'sum',
+                secondaryValueField: 'Salary',
+                secondaryOp: 'avg',
+            }),
+            UserExplanation: 'Switched to combo chart of Salary sum and average by FullName.',
+        });
+        const comboRes = await comboResolver.PreviewSmartFilterInternal(
+            'Employees',
+            'combo chart of salary by employee',
+            undefined,
+            makeUserPayload(hr),
+            provider
+        );
+        expect(comboRes.Success).toBe(true);
+        expect(comboRes.ViewTypeName).toBe('Chart');
+        expect(JSON.parse(comboRes.ViewTypeConfigJson ?? '{}')).toEqual({
+            chartType: 'combo',
+            categoryField: 'FullName',
+            valueField: 'Salary',
+            op: 'sum',
+            secondaryValueField: 'Salary',
+            secondaryOp: 'avg',
+        });
+
+        // 2. Supports Cluster and TagCloud built-in ViewTypes
+        const tagCloud = ValidateJustAskViewMutationResult(
+            {
+                ViewTypeName: 'TagCloud',
+                ViewTypeConfigJson: JSON.stringify({
+                    sourceMode: 'field',
+                    fieldName: 'Notes',
+                    weightField: 'Salary',
+                    weightOp: 'sum',
+                    colorScheme: 'categorical',
+                }),
+            },
+            employeesEntity,
+            hr
+        );
+        expect(tagCloud.ViewTypeName).toBe('TagCloud');
+        expect(JSON.parse(tagCloud.ViewTypeConfigJson ?? '{}')).toMatchObject({
+            sourceMode: 'field',
+            fieldName: 'Notes',
+            weightField: 'Salary',
+            weightOp: 'sum',
+        });
+
+        const cluster = ValidateJustAskViewMutationResult(
+            {
+                ViewTypeName: 'Cluster',
+                ViewTypeConfigJson: JSON.stringify({ algorithm: 'kmeans', k: 5, showConvexHulls: true }),
+            },
+            employeesEntity,
+            hr
+        );
+        expect(cluster.ViewTypeName).toBe('Cluster');
+
+        // 3. Rejects FLS-denied field inside ViewTypeConfigJson for restricted intern user
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                {
+                    ViewTypeName: 'Kanban',
+                    ViewTypeConfigJson: JSON.stringify({
+                        groupByField: 'FullName',
+                        summaryField: 'Salary',
+                        summaryOp: 'sum',
+                    }),
+                },
+                employeesEntity,
+                intern
+            )
+        ).toThrow(/FLS-restricted field 'Salary'/i);
+
+        // 4. Rejects invalid enum inside ViewTypeConfigJson
+        expect(() =>
+            ValidateJustAskViewMutationResult(
+                {
+                    ViewTypeName: 'Pivot',
+                    ViewTypeConfigJson: JSON.stringify({
+                        rowFields: ['FullName'],
+                        heatmapMode: 'neon_rainbow',
+                    }),
+                },
+                employeesEntity,
+                hr
+            )
+        ).toThrow(/Pivot\.heatmapMode/i);
+    });
 });

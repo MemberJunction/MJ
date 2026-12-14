@@ -22,6 +22,7 @@ import {
 import { MAX_AI_FORMULA_BATCH_CELLS } from './operations/ArtifactEvaluateAiFormulaOperation';
 import {
     BuildBlockIdentityBinding,
+    BuildFrozenSnapshotCacheKey,
     ComputeFrozenSnapshotHash,
     DocumentBlockColumn,
     DocumentBlockExecutionResult,
@@ -1797,11 +1798,11 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     EmbedID: string;
     /** Display title. */
     Title: string;
-    /** Target `MJ: Artifacts` ID. */
+    /** Target `MJ: Artifacts` ID (empty when embedding a non-artifact source like `user_view` or `saved_query`). */
     ArtifactID: string;
     /** Optional pinned `MJ: Artifact Versions` ID. */
     ArtifactVersionID?: string | null;
-    /** Target artifact type name (e.g. `'Whiteboard'`). */
+    /** Target artifact type name (e.g. `'Whiteboard'`, `'User View'`, `'Saved Query'`). */
     ArtifactTypeName: string;
     /** Viewer plugin driver class (e.g. `'WhiteboardArtifactViewerPlugin'`). */
     DriverClass?: string;
@@ -1815,6 +1816,18 @@ export interface SpreadsheetEmbeddedArtifactSpec {
     AllowInlineEdit: boolean;
     /** Latest inline JSON payload (e.g. serialized Whiteboard state). */
     InlineContentJSON?: string | null;
+    /** Universal embed source kind (defaults to `'artifact'` when omitted). */
+    SourceKind?: 'user_view' | 'saved_query' | 'artifact' | 'component_spec' | 'entity_records';
+    /** Target identifier for non-artifact embeds (`ViewID`, `QueryID`, `ComponentID`, or `EntityName`). */
+    TargetID?: string;
+    /** Target MJ entity name when `SourceKind` is `'user_view'` or `'entity_records'`. */
+    EntityName?: string;
+    /** Optional ViewType override (e.g. `'Chart'`, `'Pivot'`, `'Kanban'`) for User View embeds. */
+    ViewTypeOverride?: string | null;
+    /** Visual presentation mode (`'live' | 'card' | 'snapshot'`). */
+    DisplayMode?: 'live' | 'card' | 'snapshot';
+    /** Optional frozen snapshot payload when `DisplayMode === 'snapshot'`. */
+    FrozenSnapshot?: FrozenBlockSnapshot | null;
 }
 
 /**
@@ -2051,6 +2064,71 @@ export function BuildLiveTableIdentityBinding(
         },
         hostArtifactId
     );
+}
+
+/**
+ * Builds the canonical host-bound SHA-256 verification cache key for a frozen {@link SpreadsheetLiveTableSpec},
+ * covering every HMAC-signed snapshot field, signature hash, and table identity binding.
+ */
+export function BuildLiveTableFrozenSnapshotCacheKey(
+    table: Pick<
+        SpreadsheetLiveTableSpec,
+        'TableID' | 'SourceType' | 'EntityName' | 'ViewID' | 'ViewName' | 'QueryID' | 'QueryName' | 'FrozenSnapshot'
+    >,
+    hostArtifactId?: string | null
+): string {
+    return BuildFrozenSnapshotCacheKey(
+        {
+            BlockID: table.TableID,
+            Kind: table.SourceType,
+            EntityName: table.EntityName,
+            ViewID: table.ViewID,
+            ViewName: table.ViewName,
+            QueryID: table.QueryID,
+            QueryName: table.QueryName,
+            FrozenSnapshot: table.FrozenSnapshot
+        },
+        hostArtifactId
+    );
+}
+
+/**
+ * Options controlling {@link SpreadsheetEngine.RefreshLiveTables}.
+ */
+export interface RefreshLiveTablesOptions {
+    TableID?: string;
+    ForceRefreshFrozen?: boolean;
+    /** Host artifact ID bound to the workbook (used to match `VerifiedFrozenSnapshotKeys` and `Binding.ArtifactID`). */
+    HostArtifactID?: string | null;
+    /**
+     * Optional set of exact host-bound canonical snapshot cache keys
+     * ({@link BuildLiveTableFrozenSnapshotCacheKey}) authenticated on the server
+     * (e.g., via `VerifyFrozenBlockSnapshot` in browser runtimes without `MJ_FROZEN_BLOCK_HMAC_SECRET`).
+     */
+    VerifiedFrozenSnapshotKeys?: ReadonlySet<string>;
+}
+
+/**
+ * Options controlling {@link SpreadsheetEngine.ExportToXlsxBytes} and {@link SpreadsheetEngine.PatchXlsxBytes}.
+ */
+export interface SpreadsheetXlsxExportOptions {
+    SkipEvaluate?: boolean;
+    /** Viewer user context for FLS projection of entity-backed frozen live tables before export. */
+    ContextUser?: UserInfo | null;
+    /** Optional metadata provider used for viewer-scoped FLS projection (defaults to `Metadata.Provider`). */
+    Provider?: IMetadataProvider | null;
+    /** Host artifact ID bound to the workbook (used to validate `VerifiedFrozenSnapshotKeys` and `Binding.ArtifactID`). */
+    HostArtifactID?: string | null;
+    /**
+     * Optional set of exact host-bound canonical snapshot cache keys
+     * ({@link BuildLiveTableFrozenSnapshotCacheKey}) authenticated on the server.
+     */
+    VerifiedFrozenSnapshotKeys?: ReadonlySet<string>;
+    /**
+     * Optional set of server-verified frozen table IDs when `VerifiedFrozenSnapshotKeys` is not provided.
+     * Prefer `VerifiedFrozenSnapshotKeys` + `HostArtifactID` so payload mutations always invalidate verification.
+     */
+    VerifiedFrozenTableIds?: ReadonlySet<string>;
 }
 
 /**
@@ -3105,15 +3183,20 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
 
     private isCellInLiveTableFootprint(ws: WorksheetSpec, rowIndex: number, colIndex: number): string | null {
         for (const table of ws.LiveTables) {
-            if (table.Mode === 'Frozen') continue;
+            if (table.Mode === 'Frozen' && !table.FrozenSnapshot && !(table.LastRowCount && table.LastRowCount > 0)) {
+                continue;
+            }
             const anchor = ParseCellAddress(table.AnchorCell || 'A1');
             if (!anchor) continue;
+            const snapshotRows = table.FrozenSnapshot?.Rows?.length ?? 0;
+            const snapshotCols = table.FrozenSnapshot?.Columns?.length ?? 0;
             const rowSpan =
-                (table.IncludeHeaders !== false ? 1 : 0) + Math.max(0, table.LastRowCount ?? 0);
+                (table.IncludeHeaders !== false ? 1 : 0) + Math.max(0, table.LastRowCount ?? 0, snapshotRows);
             if (rowSpan <= 0) continue;
             const colSpan = Math.max(
                 1,
-                table.LastColumnCount ?? ((table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0))
+                table.LastColumnCount ?? ((table.Fields?.length ?? 0) + (table.CalculatedColumns?.length ?? 0)),
+                snapshotCols
             );
             if (
                 rowIndex >= anchor.row &&
@@ -3135,9 +3218,7 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         const spilledChildrenByAnchorKey = new Map<string, string[]>();
 
         for (const ws of workbook.Worksheets) {
-            const liveModeTableIds = new Set(
-                ws.LiveTables.filter((t) => t.Mode !== 'Frozen').map((t) => t.TableID)
-            );
+            const liveModeTableIds = new Set(ws.LiveTables.map((t) => t.TableID));
             liveTableIdsBySheet.set(ws.SheetID, liveModeTableIds);
 
             for (const [addr, cell] of Object.entries(ws.Cells)) {
@@ -3359,7 +3440,18 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                         FilterSpecs: ws.FilterSpecs.map((f) => ({ ...f })),
                         ValidationRules: ws.ValidationRules.map((v) => ({ ...v })),
                         ConditionalFormats: ws.ConditionalFormats.map((cf) => ({ ...cf })),
-                        LiveTables: ws.LiveTables.map((t) => ({ ...t })),
+                        LiveTables: ws.LiveTables.map((t) => ({
+                            ...t,
+                            ...(t.FrozenSnapshot
+                                ? {
+                                      FrozenSnapshot: {
+                                          ...t.FrozenSnapshot,
+                                          Columns: t.FrozenSnapshot.Columns.map((c) => ({ ...c })),
+                                          Rows: t.FrozenSnapshot.Rows.map((r) => ({ ...r }))
+                                      }
+                                  }
+                                : {})
+                        })),
                         Charts: ws.Charts.map((c) => ({ ...c })),
                         EmbeddedArtifacts: ws.EmbeddedArtifacts.map((e) => ({ ...e })),
                         ProtectedRanges: (ws.ProtectedRanges ?? []).map((p) => ({ ...p }))
@@ -13223,6 +13315,126 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
     // -----------------------------------------------------------------------
 
     /**
+     * Validates a frozen live table's snapshot via local HMAC verification when `MJ_FROZEN_BLOCK_HMAC_SECRET`
+     * is available, or via a caller-supplied host-bound, exact-payload-matched server verification verdict
+     * when running in browser environments without a local signing secret. Always fails closed on missing
+     * acknowledgement, invalid structure, host-binding mismatch, or unverified/mutated payload.
+     */
+    private verifyFrozenLiveTableSnapshot(
+        table: SpreadsheetLiveTableSpec,
+        options?: {
+            HostArtifactID?: string | null;
+            VerifiedFrozenSnapshotKeys?: ReadonlySet<string>;
+            VerifiedFrozenTableIds?: ReadonlySet<string>;
+        }
+    ): { Valid: boolean; SnapshotVerified: boolean; CacheKey?: string; ErrorMessage?: string } {
+        const snap = table.FrozenSnapshot;
+        if (!snap || typeof snap !== 'object') {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: 'Invalid FrozenSnapshot: Mode is Frozen but snapshot is missing.'
+            };
+        }
+        if (snap.SecurityWarningAcknowledged !== true) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage:
+                    'Invalid FrozenSnapshot: Mode is Frozen but SecurityWarningAcknowledged is not true.'
+            };
+        }
+        if (typeof snap.FrozenByUserID !== 'string' || snap.FrozenByUserID.trim().length === 0) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: 'Invalid FrozenSnapshot: FrozenByUserID is required.'
+            };
+        }
+        if (
+            typeof snap.FrozenAt !== 'string' ||
+            !/^\d{4}-\d{2}-\d{2}T/.test(snap.FrozenAt.trim()) ||
+            Number.isNaN(Date.parse(snap.FrozenAt))
+        ) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: 'Invalid FrozenSnapshot: FrozenAt must be a valid ISO 8601 timestamp.'
+            };
+        }
+        if (!Array.isArray(snap.Columns) || !Array.isArray(snap.Rows)) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: 'Invalid FrozenSnapshot: Columns and Rows must be arrays.'
+            };
+        }
+
+        const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
+        if (hostArtifactId && snap.Binding?.ArtifactID && !UUIDsEqual(hostArtifactId, snap.Binding.ArtifactID)) {
+            return {
+                Valid: false,
+                SnapshotVerified: false,
+                ErrorMessage: 'FrozenSnapshot host artifact binding mismatch.'
+            };
+        }
+
+        const expectedBinding = BuildLiveTableIdentityBinding(table, hostArtifactId);
+        const localValidation = ValidateFrozenBlockSnapshot(snap, undefined, expectedBinding);
+        const cacheKey = hostArtifactId ? BuildLiveTableFrozenSnapshotCacheKey(table, hostArtifactId) : undefined;
+        if (localValidation.Valid) {
+            return {
+                Valid: true,
+                SnapshotVerified: localValidation.SnapshotVerified,
+                ...(cacheKey ? { CacheKey: cacheKey } : {})
+            };
+        }
+
+        const missingLocalSecret = Boolean(
+            localValidation.ErrorMessage?.includes('MJ_FROZEN_BLOCK_HMAC_SECRET')
+        );
+        const hasSignatureHash =
+            typeof snap.SnapshotContentHash === 'string' && snap.SnapshotContentHash.trim().length > 0;
+        const bindingMatchesTable =
+            (!snap.Binding?.BlockID || snap.Binding.BlockID === table.TableID) &&
+            (!snap.Binding?.Kind || snap.Binding.Kind === table.SourceType);
+
+        if (missingLocalSecret && hasSignatureHash && bindingMatchesTable) {
+            if (options?.VerifiedFrozenSnapshotKeys) {
+                if (cacheKey && options.VerifiedFrozenSnapshotKeys.has(cacheKey)) {
+                    return {
+                        Valid: true,
+                        SnapshotVerified: true,
+                        CacheKey: cacheKey
+                    };
+                }
+                return {
+                    Valid: false,
+                    SnapshotVerified: false,
+                    ErrorMessage:
+                        localValidation.ErrorMessage ||
+                        'FrozenSnapshot did not match any host-bound server verification verdict.'
+                };
+            }
+            if (options?.VerifiedFrozenTableIds && options.VerifiedFrozenTableIds.has(table.TableID)) {
+                return {
+                    Valid: true,
+                    SnapshotVerified: true,
+                    ...(cacheKey ? { CacheKey: cacheKey } : {})
+                };
+            }
+        }
+
+        return {
+            Valid: false,
+            SnapshotVerified: false,
+            ErrorMessage:
+                localValidation.ErrorMessage ||
+                'Invalid FrozenSnapshot: Mode is Frozen but snapshot failed verification.'
+        };
+    }
+
+    /**
      * Refreshes all `LiveTables` across `workbook` under `contextUser`'s permissions (`§ 6.3`, `Accept #2`),
      * expanding rows, filling down `CalculatedColumns` formulas, and recalculating the workbook.
      */
@@ -13230,7 +13442,7 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         workbook: WorkbookSpec,
         contextUser: UserInfo,
         provider?: IMetadataProvider,
-        options?: { TableID?: string; ForceRefreshFrozen?: boolean }
+        options?: RefreshLiveTablesOptions
     ): Promise<Record<string, DocumentBlockExecutionResult>> {
         const effectiveProvider = provider ?? Metadata.Provider;
         const resultsByTableId: Record<string, DocumentBlockExecutionResult> = {};
@@ -13239,12 +13451,8 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
             for (const table of sheet.LiveTables) {
                 if (options?.TableID && table.TableID !== options.TableID) continue;
                 if (table.Mode === 'Frozen' && !options?.ForceRefreshFrozen) {
-                    const validation = ValidateFrozenBlockSnapshot(
-                        table.FrozenSnapshot,
-                        undefined,
-                        BuildLiveTableIdentityBinding(table)
-                    );
-                    if (!validation.Valid || !table.FrozenSnapshot || table.FrozenSnapshot.SecurityWarningAcknowledged !== true) {
+                    const validation = this.verifyFrozenLiveTableSnapshot(table, options);
+                    if (!validation.Valid || !table.FrozenSnapshot) {
                         const errMsg =
                             validation.ErrorMessage ||
                             'Invalid FrozenSnapshot: Mode is Frozen but snapshot is missing or SecurityWarningAcknowledged is not true.';
@@ -13266,15 +13474,48 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                     }
 
                     const snap = table.FrozenSnapshot;
+                    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        {
+                            Kind: table.SourceType,
+                            EntityName: table.EntityName,
+                            ViewID: table.ViewID,
+                            FrozenSnapshot: snap
+                        },
+                        contextUser,
+                        effectiveProvider
+                    );
+                    if (!projection.Allowed) {
+                        const errMsg =
+                            projection.ErrorMessage ||
+                            'Cannot enforce field-level security on frozen live table snapshot.';
+                        const deniedFrozenRes: DocumentBlockExecutionResult = {
+                            BlockID: table.TableID,
+                            Kind: table.SourceType,
+                            Mode: 'Frozen',
+                            Success: false,
+                            AccessDenied: true,
+                            ErrorMessage: errMsg,
+                            Columns: [],
+                            Rows: [],
+                            TotalRowCount: 0
+                        };
+                        resultsByTableId[table.TableID] = deniedFrozenRes;
+                        table.AccessDenied = true;
+                        table.LastError = errMsg;
+                        table.LastRowCount = 0;
+                        this.clearLiveTableCellsOnAccessDenied(sheet, table);
+                        continue;
+                    }
+
                     const frozenByName = snap.FrozenByUserName || snap.FrozenByUserID;
                     const frozenRes: DocumentBlockExecutionResult = {
                         BlockID: table.TableID,
                         Kind: table.SourceType,
                         Mode: 'Frozen',
                         Success: true,
-                        Columns: snap.Columns,
-                        Rows: snap.Rows,
-                        TotalRowCount: snap.TotalRowCount ?? snap.Rows.length,
+                        Columns: projection.Columns,
+                        Rows: projection.Rows,
+                        TotalRowCount: snap.TotalRowCount ?? projection.Rows.length,
                         FrozenMetadata: {
                             FrozenAt: snap.FrozenAt,
                             FrozenByUserID: snap.FrozenByUserID,
@@ -13286,13 +13527,14 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                             FrozenAt: snap.FrozenAt,
                             FrozenByUserID: snap.FrozenByUserID,
                             FrozenByUserName: frozenByName,
-                            SnapshotContentHash: snap.SnapshotContentHash
+                            SnapshotContentHash: snap.SnapshotContentHash,
+                            ...(validation.CacheKey ? { SnapshotCacheKey: validation.CacheKey } : {})
                         }
                     };
                     resultsByTableId[table.TableID] = frozenRes;
                     table.AccessDenied = false;
                     table.LastError = null;
-                    table.LastRowCount = snap.Rows.length;
+                    table.LastRowCount = projection.Rows.length;
                     this.populateSheetCellsFromLiveTable(sheet, table, frozenRes);
                     continue;
                 }
@@ -13600,6 +13842,9 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         }
         const expectedBinding = BuildLiveTableIdentityBinding(table, hostArtifactId);
         const frozenAt = new Date().toISOString();
+        const resolvedEntityName = (executionResult.EntityName ?? table.EntityName ?? '').trim() || undefined;
+        const resolvedViewId = (executionResult.ViewID ?? table.ViewID ?? '').trim() || undefined;
+        const resolvedViewName = (executionResult.ViewName ?? table.ViewName ?? '').trim() || undefined;
         const baseSnapshot = {
             FrozenAt: frozenAt,
             FrozenByUserID: freezingUser.ID,
@@ -13607,6 +13852,9 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
             Columns: executionResult.Columns,
             Rows: executionResult.Rows,
             TotalRowCount: executionResult.TotalRowCount,
+            ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+            ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+            ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
             SecurityWarningAcknowledged: true,
             Binding: expectedBinding
         };
@@ -14415,10 +14663,91 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
      * - Frozen panes (`<pane ySplit="..." xSplit="..." state="frozen"/>`)
      * - Hidden `_mj_sheets_meta` worksheet holding the chunked `WorkbookSpec` JSON for lossless round-tripping
      */
+    /**
+     * Produces a viewer-safe cloned workbook for `.xlsx` export and patching:
+     * - Strips all viewer-scoped live/frozen table cells and transitively dependent formula values.
+     * - Verifies every frozen `LiveTable` snapshot and projects it through viewer-scoped FLS
+     *   (`DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer`).
+     * - Fails closed (stripping `FrozenSnapshot.Rows` and `FrozenSnapshot.Columns` and omitting cells)
+     *   whenever frozen verification fails, viewer context is missing for an entity-backed table,
+     *   or FLS projection fails.
+     */
+    private prepareWorkbookForXlsxExport(
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions
+    ): WorkbookSpec {
+        const sanitized = this.cloneWorkbookWithoutViewerScopedData(workbook);
+        let populatedAnyProjectedFrozenTable = false;
+
+        for (const ws of sanitized.Worksheets) {
+            for (const table of ws.LiveTables) {
+                if (table.Mode !== 'Frozen' || !table.FrozenSnapshot) {
+                    continue;
+                }
+                const origSnap = table.FrozenSnapshot;
+                const failClosedSnapshot = (): FrozenBlockSnapshot => {
+                    const scrubbed: FrozenBlockSnapshot = {
+                        ...origSnap,
+                        Columns: [],
+                        Rows: [],
+                        TotalRowCount: 0
+                    };
+                    if ('ArtifactContentSnapshot' in scrubbed) {
+                        delete scrubbed.ArtifactContentSnapshot;
+                    }
+                    return scrubbed;
+                };
+
+                const verification = this.verifyFrozenLiveTableSnapshot(table, options);
+                if (!verification.Valid) {
+                    table.FrozenSnapshot = failClosedSnapshot();
+                    table.LastRowCount = 0;
+                    continue;
+                }
+
+                const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                    {
+                        Kind: table.SourceType,
+                        EntityName: table.EntityName,
+                        ViewID: table.ViewID,
+                        FrozenSnapshot: origSnap
+                    },
+                    options?.ContextUser ?? null,
+                    options?.Provider
+                );
+                if (!projection.Allowed || !projection.Snapshot) {
+                    table.FrozenSnapshot = failClosedSnapshot();
+                    table.LastRowCount = 0;
+                    continue;
+                }
+
+                table.FrozenSnapshot = projection.Snapshot;
+                table.LastRowCount = projection.Rows.length;
+                const projectedRes: DocumentBlockExecutionResult = {
+                    BlockID: table.TableID,
+                    Kind: table.SourceType,
+                    Mode: 'Frozen',
+                    Success: true,
+                    Columns: projection.Columns,
+                    Rows: projection.Rows,
+                    TotalRowCount: projection.Rows.length
+                };
+                this.populateSheetCellsFromLiveTable(ws, table, projectedRes);
+                populatedAnyProjectedFrozenTable = true;
+            }
+        }
+
+        if (populatedAnyProjectedFrozenTable && !options?.SkipEvaluate) {
+            this.EvaluateWorkbook(sanitized);
+        }
+
+        return sanitized;
+    }
+
     public ExportToXlsxBytes(
         workbook: WorkbookSpec,
         includeMjMetadataSheet = true,
-        options?: { SkipEvaluate?: boolean }
+        options?: SpreadsheetXlsxExportOptions
     ): Uint8Array {
         if (!options?.SkipEvaluate) {
             this.EvaluateWorkbook(workbook);
@@ -14515,7 +14844,7 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         let hasDynamicArrayCm = false;
         let globalChartNum = 1;
         const usedExcelSheetNamesLower = new Set<string>([HIDDEN_META_SHEET_NAME.toLowerCase()]);
-        const sanitizedWorkbook = this.cloneWorkbookWithoutViewerScopedData(workbook);
+        const sanitizedWorkbook = this.prepareWorkbookForXlsxExport(workbook, options);
         sanitizedWorkbook.Worksheets.forEach((ws, idx) => {
             const sheetNum = idx + 1;
             const relId = `rId${sheetNum}`;
@@ -14741,11 +15070,15 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
      * and all non-`<sheetData>` worksheet XML elements (`<mergeCells>`, `<hyperlinks>`, `<dataValidations>`,
      * `<conditionalFormatting>`, `<drawing>`, `<legacyDrawing>`, etc.).
      */
-    public PatchXlsxBytes(originalBytes: Uint8Array | ArrayBuffer, workbook: WorkbookSpec): Uint8Array {
+    public PatchXlsxBytes(
+        originalBytes: Uint8Array | ArrayBuffer,
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions
+    ): Uint8Array {
         const u8 = originalBytes instanceof Uint8Array ? originalBytes : new Uint8Array(originalBytes);
         const baselineWb = this.ImportFromXlsxBytes(u8);
         const files = this.extractZipArchive(u8);
-        const sanitized = this.cloneWorkbookWithoutViewerScopedData(workbook);
+        const sanitized = this.prepareWorkbookForXlsxExport(workbook, options);
 
         const stripSelfClosingTagsWithAttr = (xml: string, openTagPrefix: string, attrPredicate: (tagBody: string) => boolean): string => {
             let out = '';
@@ -18787,8 +19120,12 @@ export class XlsxOpenXmlAdapter extends BaseSingleton<XlsxOpenXmlAdapter> {
         return super.getInstance<XlsxOpenXmlAdapter>();
     }
 
-    public ExportXlsx(workbook: WorkbookSpec, includeMjMetadataSheet = true): Uint8Array {
-        return SpreadsheetEngine.Instance.ExportToXlsxBytes(workbook, includeMjMetadataSheet);
+    public ExportXlsx(
+        workbook: WorkbookSpec,
+        includeMjMetadataSheet = true,
+        options?: SpreadsheetXlsxExportOptions
+    ): Uint8Array {
+        return SpreadsheetEngine.Instance.ExportToXlsxBytes(workbook, includeMjMetadataSheet, options);
     }
 
     public ImportXlsx(
@@ -18810,8 +19147,12 @@ export class XlsxOpenXmlAdapter extends BaseSingleton<XlsxOpenXmlAdapter> {
         return SpreadsheetEngine.Instance.ImportFromXlsxBytesIsolated(bytes, configurationJson, options);
     }
 
-    public PatchXlsxBytes(originalBytes: Uint8Array | ArrayBuffer, workbook: WorkbookSpec): Uint8Array {
-        return SpreadsheetEngine.Instance.PatchXlsxBytes(originalBytes, workbook);
+    public PatchXlsxBytes(
+        originalBytes: Uint8Array | ArrayBuffer,
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions
+    ): Uint8Array {
+        return SpreadsheetEngine.Instance.PatchXlsxBytes(originalBytes, workbook, options);
     }
 
     public PatchXlsxBytesIsolated(

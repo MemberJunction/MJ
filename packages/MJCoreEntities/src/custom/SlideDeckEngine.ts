@@ -2,11 +2,13 @@ import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     BuildBlockIdentityBinding,
+    BuildFrozenSnapshotCacheKey,
     ComputeFrozenSnapshotHash,
     DocumentBlockExecutionResult,
     DocumentBlockSpec,
     DocumentLiveBlockEngine,
-    FrozenBlockSnapshot
+    FrozenBlockSnapshot,
+    ValidateFrozenBlockSnapshot
 } from './DocumentLiveBlockEngine.js';
 import {
     ExportDeckToPptxBytesInternal,
@@ -651,8 +653,15 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
 
     /**
      * Renders a standalone printable HTML document for `deck` with sanitized CSS theme tokens.
+     * Applies viewer-scoped FLS projection fail-closed to every entity-backed frozen snapshot.
      */
-    public RenderPrintHtml(deck: SlideDeckSpec): string {
+    public RenderPrintHtml(
+        deck: SlideDeckSpec,
+        options?: {
+            ContextUser?: UserInfo | null;
+            Provider?: IMetadataProvider | null;
+        }
+    ): string {
         const escapeHtml = (str: string): string =>
             String(str ?? '')
                 .replace(/&/g, '&amp;')
@@ -670,21 +679,31 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
         const renderBlockHtml = (region: SlideRegionSpec, block: DocumentBlockSpec): string => {
             const snap = block.FrozenSnapshot;
             const titleText = escapeHtml(block.Title || region.Label || block.Kind);
-            if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
-                const headers = snap.Columns.map((col) => `<th>${escapeHtml(col.DisplayName || col.Name)}</th>`).join('');
-                const bodyRows = snap.Rows.slice(0, 100)
-                    .map((row) => {
-                        const cells = snap.Columns.map((col) => {
-                            const cellVal = row[col.Name];
-                            return `<td>${escapeHtml(cellVal === null || cellVal === undefined ? '' : String(cellVal))}</td>`;
-                        }).join('');
-                        return `<tr>${cells}</tr>`;
-                    })
-                    .join('');
-                return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><table class="slide-block-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
-            }
-            if (snap?.ArtifactContentSnapshot) {
-                return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(snap.ArtifactTypeSnapshot || block.ArtifactType || 'Artifact')} snapshot</div></div>`;
+            if (snap) {
+                const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                    block,
+                    options?.ContextUser ?? null,
+                    options?.Provider
+                );
+                if (!projection.Allowed || !projection.Snapshot) {
+                    return `<div class="slide-block slide-block-live" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(block.Kind)} (${escapeHtml(block.Mode)})</div></div>`;
+                }
+                if (Array.isArray(projection.Columns) && projection.Columns.length > 0 && Array.isArray(projection.Rows)) {
+                    const headers = projection.Columns.map((col) => `<th>${escapeHtml(col.DisplayName || col.Name)}</th>`).join('');
+                    const bodyRows = projection.Rows.slice(0, 100)
+                        .map((row) => {
+                            const cells = projection.Columns.map((col) => {
+                                const cellVal = row[col.Name];
+                                return `<td>${escapeHtml(cellVal === null || cellVal === undefined ? '' : String(cellVal))}</td>`;
+                            }).join('');
+                            return `<tr>${cells}</tr>`;
+                        })
+                        .join('');
+                    return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><table class="slide-block-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+                }
+                if (snap.ArtifactContentSnapshot) {
+                    return `<div class="slide-block" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(snap.ArtifactTypeSnapshot || block.ArtifactType || 'Artifact')} snapshot</div></div>`;
+                }
             }
             return `<div class="slide-block slide-block-live" data-block-id="${escapeHtml(block.BlockID)}"><div class="slide-block-title">${titleText}</div><div class="slide-block-meta">${escapeHtml(block.Kind)} (${escapeHtml(block.Mode)})</div></div>`;
         };
@@ -2259,11 +2278,37 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
         deck: SlideDeckSpec,
         blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
         user?: Pick<UserInfo, 'ID' | 'Name'> | null,
-        options?: { SigningSecret?: string; RequireSignature?: boolean; ForceRefreshFrozen?: boolean; ArtifactID?: string }
+        options?: {
+            SigningSecret?: string;
+            RequireSignature?: boolean;
+            ForceRefreshFrozen?: boolean;
+            ArtifactID?: string;
+            /** Optional viewer user used to scrub existing frozen entity-backed snapshots through FLS. */
+            ViewerUser?: UserInfo | null;
+            /** Optional metadata provider used for viewer-scoped FLS projection. */
+            Provider?: IMetadataProvider | null;
+            /** When true, projects already-frozen snapshots through viewer-scoped FLS (failing closed when unavailable). */
+            ProjectExistingFrozenForViewer?: boolean;
+            /**
+             * Optional set of exact host-bound canonical cache keys (`BuildFrozenSnapshotCacheKey`) of
+             * already-verified original frozen blocks in `deck` (verified BEFORE FLS projection).
+             */
+            VerifiedOriginalSnapshotKeys?: ReadonlySet<string>;
+            /**
+             * Optional output set populated with the host-bound canonical cache keys of FLS-projected
+             * frozen blocks whose ORIGINAL signed snapshots verified cleanly before projection.
+             */
+            OutVerifiedProjectedKeys?: Set<string>;
+        }
     ): SlideDeckSpec {
         const frozenAt = new Date().toISOString();
         const frozenByUserId = user?.ID ?? 'presenter';
         const frozenByUserName = user?.Name ?? 'Presenter';
+        const shouldProjectExistingFrozen = Boolean(
+            options?.ProjectExistingFrozenForViewer ||
+                options?.ViewerUser !== undefined ||
+                options?.Provider !== undefined
+        );
 
         const nextSlides = deck.Slides.map((slide) => {
             const nextRegions = slide.Regions.map((region) => {
@@ -2271,14 +2316,91 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                 if (!block) {
                     return { ...region };
                 }
-                // Preserve existing Frozen snapshots verbatim; never silently resign already-frozen blocks (`S3`).
+                // Preserve existing Frozen snapshots verbatim unless viewer FLS scrubbing is requested;
+                // never silently resign already-frozen blocks (`S3`).
                 if (block.Mode === 'Frozen' && !options?.ForceRefreshFrozen) {
-                    return { ...region };
+                    if (!shouldProjectExistingFrozen || !block.FrozenSnapshot) {
+                        return { ...region };
+                    }
+                    // Verify authenticity of the ORIGINAL signed snapshot BEFORE FLS projection
+                    // replaces rows/columns with viewer-scoped display rows (`P1-14`).
+                    const hostArtifactId = (options?.ArtifactID ?? '').trim() || undefined;
+                    const originalCacheKey = BuildFrozenSnapshotCacheKey(block, hostArtifactId);
+                    const localOriginalValidation = ValidateFrozenBlockSnapshot(
+                        block.FrozenSnapshot,
+                        options?.SigningSecret,
+                        BuildBlockIdentityBinding(block, hostArtifactId)
+                    );
+                    const originalPreVerified = Boolean(
+                        originalCacheKey &&
+                            options?.VerifiedOriginalSnapshotKeys?.has(originalCacheKey) &&
+                            block.FrozenSnapshot.SecurityWarningAcknowledged === true &&
+                            typeof block.FrozenSnapshot.SnapshotContentHash === 'string' &&
+                            block.FrozenSnapshot.SnapshotContentHash.trim().length > 0 &&
+                            (!hostArtifactId ||
+                                !block.FrozenSnapshot.Binding?.ArtifactID ||
+                                UUIDsEqual(hostArtifactId, block.FrozenSnapshot.Binding.ArtifactID))
+                    );
+                    const originalVerified = localOriginalValidation.Valid || originalPreVerified;
+
+                    const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                        block,
+                        options?.ViewerUser ?? null,
+                        options?.Provider
+                    );
+                    const scrubbedSnapshot: FrozenBlockSnapshot =
+                        projection.Allowed && projection.Snapshot
+                            ? projection.Snapshot
+                            : {
+                                  ...block.FrozenSnapshot,
+                                  Columns: [],
+                                  Rows: [],
+                                  TotalRowCount: 0
+                              };
+                    const scrubbedBlock: DocumentBlockSpec = {
+                        ...block,
+                        FrozenSnapshot: scrubbedSnapshot
+                    };
+                    if (
+                        originalVerified &&
+                        projection.Allowed &&
+                        projection.Snapshot &&
+                        options?.OutVerifiedProjectedKeys
+                    ) {
+                        const projectedKey = BuildFrozenSnapshotCacheKey(scrubbedBlock, hostArtifactId);
+                        if (projectedKey) {
+                            options.OutVerifiedProjectedKeys.add(projectedKey);
+                        }
+                    }
+                    return {
+                        ...region,
+                        Kind: 'mj-block' as const,
+                        BlockSpec: scrubbedBlock,
+                        MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(scrubbedBlock)
+                    };
                 }
                 const result = blockResultsByBlockId.get(block.BlockID);
                 if (!result || !result.Success) {
                     return { ...region };
                 }
+                const resolvedEntityName = (result.EntityName ?? block.EntityName ?? '').trim() || undefined;
+                const resolvedViewId = (result.ViewID ?? block.ViewID ?? '').trim() || undefined;
+                const resolvedViewName = (result.ViewName ?? block.ViewName ?? '').trim() || undefined;
+                const resolvedViewTypeId = (result.ViewTypeID ?? block.ViewTypeID ?? '').trim() || undefined;
+                const resolvedViewTypeName = (result.ViewTypeName ?? block.ViewTypeName ?? '').trim() || undefined;
+                const resolvedViewTypeOverride =
+                    result.ViewTypeOverride !== undefined ? result.ViewTypeOverride : block.ViewTypeOverride;
+                const resolvedDisplayState =
+                    result.DisplayState !== undefined ? result.DisplayState : block.DisplayState;
+                const resolvedEmbedDisplayMode = result.EmbedDisplayMode ?? block.EmbedDisplayMode;
+
+                const resolvedBlockForBinding: DocumentBlockSpec = {
+                    ...block,
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {})
+                };
+
                 const snapshotBase: FrozenBlockSnapshot = {
                     FrozenAt: frozenAt,
                     FrozenByUserID: frozenByUserId,
@@ -2288,8 +2410,16 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                     TotalRowCount: result.TotalRowCount,
                     ...(result.ArtifactContent !== undefined ? { ArtifactContentSnapshot: result.ArtifactContent } : {}),
                     ...(result.ArtifactType !== undefined ? { ArtifactTypeSnapshot: result.ArtifactType } : {}),
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+                    ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+                    ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+                    ...(resolvedViewTypeOverride !== undefined ? { ViewTypeOverride: resolvedViewTypeOverride } : {}),
+                    ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+                    ...(resolvedEmbedDisplayMode ? { EmbedDisplayMode: resolvedEmbedDisplayMode } : {}),
                     SecurityWarningAcknowledged: true,
-                    Binding: BuildBlockIdentityBinding(block, options?.ArtifactID)
+                    Binding: BuildBlockIdentityBinding(resolvedBlockForBinding, options?.ArtifactID)
                 };
                 let snapshotContentHash: string | undefined;
                 try {
@@ -2304,6 +2434,14 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                     : snapshotBase;
                 const frozenBlock: DocumentBlockSpec = {
                     ...block,
+                    ...(resolvedEntityName ? { EntityName: resolvedEntityName } : {}),
+                    ...(resolvedViewId ? { ViewID: resolvedViewId } : {}),
+                    ...(resolvedViewName ? { ViewName: resolvedViewName } : {}),
+                    ...(resolvedViewTypeId ? { ViewTypeID: resolvedViewTypeId } : {}),
+                    ...(resolvedViewTypeName ? { ViewTypeName: resolvedViewTypeName } : {}),
+                    ...(resolvedViewTypeOverride !== undefined ? { ViewTypeOverride: resolvedViewTypeOverride } : {}),
+                    ...(resolvedDisplayState !== undefined ? { DisplayState: resolvedDisplayState } : {}),
+                    ...(resolvedEmbedDisplayMode ? { EmbedDisplayMode: resolvedEmbedDisplayMode } : {}),
                     Mode: 'Frozen',
                     FrozenSnapshot: signedSnapshot
                 };

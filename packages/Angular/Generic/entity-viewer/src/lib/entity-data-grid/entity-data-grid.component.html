@@ -30,13 +30,38 @@
               }
             </div>
           }
+          <!-- Row Density Selector (Compact / Comfortable / Spacious) -->
+          @if (ShowDensitySelector) {
+            <div
+              class="grid-density-segmented"
+              role="group"
+              aria-label="Row density"
+              data-testid="grid-density-selector">
+              @for (opt of DensityOptions; track opt.Mode) {
+                <button
+                  type="button"
+                  class="grid-density-btn"
+                  [class.active]="Density === opt.Mode"
+                  [attr.aria-pressed]="Density === opt.Mode"
+                  [attr.data-density]="opt.Mode"
+                  [title]="opt.Label + ' row density'"
+                  [attr.aria-label]="opt.Label + ' row density'"
+                  (click)="OnDensitySelected(opt.Mode)">
+                  <span class="density-label-full">{{ opt.Label }}</span>
+                  <span class="density-label-compact" aria-hidden="true">{{ opt.ShortLabel }}</span>
+                </button>
+              }
+            </div>
+          }
           <!-- Custom Left Buttons -->
-          @for (button of ToolbarConfig.customButtons; track button) {
+          @for (button of ToolbarConfig.customButtons; track button.id) {
             @if (button.position !== 'right' && isButtonVisible(button)) {
               <button
                 type="button"
-                class="toolbar-button toolbar-btn-secondary"
-                [class]="button.cssClass"
+                [class]="'toolbar-button toolbar-btn-secondary' + (button.cssClass ? ' ' + button.cssClass : '')"
+                [class.toolbar-btn-active]="button.active === true"
+                [attr.data-testid]="button.testId ?? null"
+                [attr.aria-pressed]="button.active !== undefined ? button.active : null"
                 [disabled]="isButtonDisabled(button)"
                 [title]="button.tooltip || button.text || ''"
                 [attr.aria-label]="button.tooltip || button.text || 'Action'"
@@ -316,12 +341,14 @@
             </button>
           }
           <!-- Custom Right Buttons -->
-          @for (button of ToolbarConfig.customButtons; track button) {
+          @for (button of ToolbarConfig.customButtons; track button.id) {
             @if (button.position === 'right' && isButtonVisible(button)) {
               <button
                 type="button"
-                class="toolbar-button toolbar-btn-secondary"
-                [class]="button.cssClass"
+                [class]="'toolbar-button toolbar-btn-secondary' + (button.cssClass ? ' ' + button.cssClass : '')"
+                [class.toolbar-btn-active]="button.active === true"
+                [attr.data-testid]="button.testId ?? null"
+                [attr.aria-pressed]="button.active !== undefined ? button.active : null"
                 [disabled]="isButtonDisabled(button)"
                 [title]="button.tooltip || button.text || ''"
                 [attr.aria-label]="button.tooltip || button.text || 'Action'"

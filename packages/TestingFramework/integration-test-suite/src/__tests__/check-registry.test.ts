@@ -176,6 +176,7 @@ import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks'
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
 import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
+import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -241,7 +242,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 21], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14
+        ['runquery-cache', RunQueryCacheChecks, 23], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation); Q23 (#7528 ambient-user permission parity, split out of Q22)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -417,6 +418,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
+        ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -599,6 +601,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'list-from-query': 5,
         'list-refresh': 7,
         'lists': 4,
+        'lists-and-views-graphql': 6,
         'lists-members-client': 1,
         'livekit-room': 1,
         'materialized-entity-read': 2,
@@ -756,9 +759,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-performance': 6,
         'rls-security-pentest': 6,
         'rls-transaction-perf-guards': 6,
-        'role-elevation': 6,
+        'role-elevation': 8,
         'rubrics': 15,
-        'runquery-cache': 21,
+        'runquery-cache': 23,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
@@ -797,7 +800,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'transaction-group-concurrency-client': 4,
         'transaction-groups': 6,
         'transaction-groups-batched': 5,
-        'user-elevation': 5,
+        'user-elevation': 6,
         'user-impersonation': 5,
         'user-routines': 18,
         'user-views-platform': 6,
@@ -836,7 +839,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(349);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(350);
     });
 });
 

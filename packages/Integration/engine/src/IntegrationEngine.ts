@@ -38,7 +38,7 @@ import type {
     SchemaPromotionResult,
     PostSyncSchemaPromotionCallback,
 } from './types.js';
-import { ClassifyError, IsRetryableError } from './types.js';
+import { ClassifyError, IsRetryableError, RecordWriteError } from './types.js';
 import { WithRetry } from '@memberjunction/network-utils';
 import { DecideKeylessRefusal, DescribeKeylessRefusal, MissingKeyFieldNames, type KeyFieldLike } from './KeylessRecordGuard.js';
 import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from './BaseIntegrationConnector.js';
@@ -6308,7 +6308,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
             const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
             if (schemaErr) throw schemaErr;
-            throw new Error(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`);
+            throw new RecordWriteError(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`, entity.LatestResult?.ConstraintViolation);
         }
 
         // Use the entity's actual PK as the EntityRecordID in the record map, NOT the external ID.
@@ -6502,7 +6502,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
             const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
             if (schemaErr) throw schemaErr;
-            throw new Error(`Failed to update ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`);
+            throw new RecordWriteError(`Failed to update ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`, entity.LatestResult?.ConstraintViolation);
         }
 
         // Maintain the external↔MJ record map on UPDATE too, not just on CREATE. A record matched via
@@ -7128,20 +7128,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * `Complete` is the honest half: paging can still fail part-way, and callers must decide
      * what a partial read means for them rather than acting on it as if it were whole.
      *
-     * **Keyset, not OFFSET.** `AfterKey` is used rather than `StartRow` for two independent
-     * reasons, both of which bite precisely at the volumes this helper exists for:
-     *
-     *  1. `StartRow` + `MaxRows` sets the provider's `usingPagination` flag, which forces a
-     *     `SELECT COUNT(*)` over the whole record-map view *for every page*. Paging 100k
-     *     mappings would issue 20 full counts nobody reads — reintroducing, twenty-fold, the
-     *     speculative-count cost removed elsewhere in this change. Keyset queries deliberately
-     *     do not set that flag.
-     *  2. OFFSET paging assumes the row set does not shift underneath the cursor. This table is
-     *     written by the same sync (`RecordMapBatch`), and on Postgres `ID` defaults to a RANDOM
-     *     uuid, so a concurrent insert can land *before* the cursor and shift every later page —
-     *     silently skipping rows while still reporting `Complete: true`. That is exactly the
-     *     truncation this helper exists to prevent, and the orphan sweep would archive live
-     *     records on the strength of it. Keyset seeks on the last ID seen and cannot shift.
+     * Seek from the last ID so concurrent inserts before that ID cannot shift later pages.
+     * A short page signals completion. Even a keyset read can trigger a separate full-filter
+     * count on every full page, so explicitly skip totals and track RowsRead here.
      *
      * **STREAMING, when the caller can use it.** Paging bounds the QUERY, not the resident set: with
      * every page appended to one array, a table with a million mappings for one (CompanyIntegration,
@@ -7189,6 +7178,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // read. Do NOT add IgnoreMaxRows: it drops MaxRows too, so the first "page" becomes the
                 // whole record map.
                 MaxRows: PAGE_SIZE,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true, // sync decisions must reflect committed record-map state
             }, contextUser);
@@ -7313,7 +7303,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         this.enrolInWriteGroup(recordMap);
         const saved = await recordMap.Save();
         if (!saved) {
-            throw new Error(`Failed to save record map for external ID ${externalID}: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            throw new RecordWriteError(
+                `Failed to save record map for external ID ${externalID}: ${recordMap.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                recordMap.LatestResult?.ConstraintViolation,
+            );
         }
     }
 

@@ -87,6 +87,7 @@ export class ArchiveRecordPager {
             EntityName: this.entityInfo.Name,
             ExtraFilter: this.filter,
             MaxRows: this.pageSize,
+            SkipTotalRowCount: true, // Both cursor paths terminate on an empty page.
             BypassCache: true,
             ResultType: 'entity_object',
         };

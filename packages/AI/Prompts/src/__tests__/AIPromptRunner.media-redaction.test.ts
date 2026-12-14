@@ -92,6 +92,7 @@ import { AIPromptRunner } from '../AIPromptRunner';
 import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { BaseLLM, type ChatMessage, type ChatParams, type ChatResult, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from './__fixtures__/ai-metadata.fixtures';
@@ -183,7 +184,7 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
         exception: null,
       })),
     };
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+    StubLLMCreation(stubLlm);
 
     const runUnset = new FakePromptRun();
     const paramsUnset = new AIPromptParams();
@@ -280,7 +281,7 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
         };
       }),
     };
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+    StubLLMCreation(stubLlm);
 
     const runOptIn = new FakePromptRun();
     const params = new AIPromptParams();
@@ -325,7 +326,7 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
         exception: null,
       })),
     };
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+    StubLLMCreation(stubLlm);
 
     const run = new FakePromptRun();
     const params = new AIPromptParams();
@@ -489,7 +490,7 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
         exception: null,
       })),
     };
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+    StubLLMCreation(stubLlm);
 
     // Default (OmitMediaPayloadsInRunLog: false) preserves raw /9j/ JPEG base64 untouched
     const runDefault = new FakePromptRun();
