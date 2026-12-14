@@ -1,0 +1,1 @@
+Full-featured TSX viewer for MemberJunction saved `MJ: User Views` with view switcher dropdown, multi-mode projection toggle (`grid`, `cards`, `kanban`, `pivot`), interactive filter pills, and host `callbacks.OpenUserView` navigation.

@@ -11,7 +11,7 @@ import {
     MJPageSearchComponent,
     MJRefreshButtonComponent,
 } from '@memberjunction/ng-ui-components';
-import { RubricDriftResourceComponent } from './AI/components/rubric-drift.component';
+import { RubricDriftResourceComponent } from './Rubrics/rubric-drift.component';
 import { RubricsDashboardComponent } from './Rubrics/rubrics-dashboard.component';
 import { RubricsResourceComponent } from './Rubrics/rubrics-resource.component';
 import { RubricScalesDashboardComponent } from './Rubrics/scales-dashboard.component';

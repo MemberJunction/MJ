@@ -6,7 +6,7 @@ import { RunViewParams } from "../views/runView"
 import { BaseEntity } from "./baseEntity"
 import { MarkupFilterOptions, RowFilterParameterBinder, RowLevelSecurityFilterInfo, UserInfo, UserRoleInfo } from "./securityInfo"
 import type { DatabasePlatform } from "./platformSQL"
-import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength, FormatValue, CodeNameFromString, CanonicalPrimaryKeyValue } from "./util"
+import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength, FormatValue, CodeNameFromString, CanonicalPrimaryKeyValue, ExtractActualDefaultValue } from "./util"
 import { IsFixedWidthStringSQLType } from "@memberjunction/sql-dialect"
 import { LogError } from "./logging"
 import { CompositeKey } from "./compositeKey"
@@ -34,6 +34,7 @@ import type {
 import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./entityLifecyclePolicy"
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
+import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -1263,6 +1264,11 @@ export const GeneratedFormSectionType = {
 
 export type GeneratedFormSectionType = typeof GeneratedFormSectionType[keyof typeof GeneratedFormSectionType];
 
+/** Child lists accepted by EntityFieldInfo and preserved when a deferred field is serialized. */
+const entityFieldChildKeys: ReadonlySet<string> = new Set([
+    'EntityFieldValues', '_EntityFieldValues',
+    'EntityFieldPermissions', '_FieldPermissions', 'FieldPermissions',
+]);
 
 /**
  * Field information within an entity - object models data from the Entity Fields entity in the metadata
@@ -2936,15 +2942,21 @@ export class EntityFieldInfo extends BaseInfo {
         return FormatValue(this.Type, value, decimals, currency, maxLength, trailingChars);
     }
 
-    private static readonly CHILD_INIT_KEYS: ReadonlySet<string> = new Set([
-        'EntityFieldValues', '_EntityFieldValues',
-        'EntityFieldPermissions', '_FieldPermissions', 'FieldPermissions',
-    ]);
+    /** A restored field parses its default as SQL again. Quote literals only when a
+     * second parse would change them (for example, the string 'NULL' or '(1)'). */
+    public override toJSON(): Record<string, unknown> {
+        const row = super.toJSON();
+        const value = this.DefaultValue;
+        if (value && ExtractActualDefaultValue(value) !== value) {
+            row.DefaultValue = `'${value}'`;
+        }
+        return row;
+    }
 
     constructor(initData: any = null) {
         super();
         if (initData) {
-            this.copyInitData(initData, EntityFieldInfo.CHILD_INIT_KEYS);
+            this.copyInitData(initData, entityFieldChildKeys);
 
             // Lazy-construct EntityFieldValueInfo objects — stash raw data now,
             // construct typed instances on first access via the getter.
@@ -4374,19 +4386,44 @@ export class EntityInfo extends BaseInfo {
             return super.toJSON();
         }
         const savedRaw = this._rawFields;
-        this._fieldsLoaded = true;
-        this._fields = [];
         let result: Record<string, unknown>;
         try {
+            // BaseInfo serializes the two backed flags through their getters. While Fields
+            // is hidden to avoid hydration, an empty array would permanently cache false
+            // for both. Supply the real answers for the snapshot and leave first access lazy.
+            this._hasInactiveFields = savedRaw?.some(EntityInfo.isInactiveField) ?? false;
+            this._hasSearchFields = savedRaw?.some(EntityInfo.isSearchField) ?? false;
+            this._fieldsLoaded = true;
             result = super.toJSON();
         } finally {
             this._fieldsLoaded = false;
-            this._rawFields = savedRaw;
+            this._hasInactiveFields = undefined;
+            this._hasSearchFields = undefined;
         }
-        result['Fields'] = savedRaw
-            ? savedRaw.map((item) => (item instanceof EntityFieldInfo ? item.toJSON() : item))
-            : [];
+        result['Fields'] = savedRaw?.map(EntityInfo.snapshotDeferredField) ?? [];
         return result;
+    }
+
+    /** A direct toJSON() caller can edit the snapshot before the live entity first reads Fields.
+     * Keep those edits away from the field rows and their value and permission lists. */
+    private static snapshotDeferredField(field: EntityFieldInfo | Record<string, unknown> | null): Record<string, unknown> | null {
+        if (field == null) return null;
+        const row = field instanceof EntityFieldInfo ? field.toJSON() : { ...field };
+        for (const key of entityFieldChildKeys) {
+            const children = row[key];
+            if (Array.isArray(children)) {
+                // Field values have a deliberately compact storage contract. Use the
+                // same projection for untouched raw rows and already constructed values.
+                if (key === 'EntityFieldValues' || key === '_EntityFieldValues') {
+                    row[key] = children.map((value: EntityFieldValueInfo | Record<string, unknown>) =>
+                        (value instanceof EntityFieldValueInfo ? value : new EntityFieldValueInfo(value)).toJSON());
+                } else {
+                    row[key] = children.map((rule: EntityFieldPermissionInfo | Record<string, unknown>) =>
+                        rule instanceof EntityFieldPermissionInfo ? rule.toJSON() : { ...rule });
+                }
+            }
+        }
+        return row;
     }
 
     /**
@@ -5067,6 +5104,15 @@ export class EntityInfo extends BaseInfo {
 
     private _hasInactiveFields: boolean | undefined = undefined;
     private _hasSearchFields: boolean | undefined = undefined;
+
+    private static isInactiveField(field: EntityFieldInfo | Record<string, unknown>): boolean {
+        return field?.Status === 'Deprecated' || field?.Status === 'Disabled';
+    }
+
+    private static isSearchField(field: EntityFieldInfo | Record<string, unknown>): boolean {
+        return Boolean(field?.IncludeInUserSearchAPI);
+    }
+
     /**
      * Returns true if ANY field on this entity is `Deprecated` or `Disabled` (i.e. not `Active`).
      *
@@ -5080,7 +5126,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasInactiveFields(): boolean {
         if (this._hasInactiveFields === undefined) {
-            this._hasInactiveFields = this.Fields.some(f => f.Status === 'Deprecated' || f.Status === 'Disabled');
+            this._hasInactiveFields = this.Fields.some(EntityInfo.isInactiveField);
         }
         return this._hasInactiveFields;
     }
@@ -5107,7 +5153,7 @@ export class EntityInfo extends BaseInfo {
      */
     get HasSearchFields(): boolean {
         if (this._hasSearchFields === undefined) {
-            this._hasSearchFields = this.Fields.some(f => f.IncludeInUserSearchAPI);
+            this._hasSearchFields = this.Fields.some(EntityInfo.isSearchField);
         }
         return this._hasSearchFields;
     }
@@ -5905,6 +5951,9 @@ export class EntityInfo extends BaseInfo {
      */
     public UserExemptFromRowLevelSecurity(user: UserInfo, type: EntityPermissionType): boolean {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
+        if (this.hasMatchingDenyPermission(user, type)) {
+            return false;
+        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return false;
@@ -5938,6 +5987,41 @@ export class EntityInfo extends BaseInfo {
             }
         }
         return false; // if we get here, the user is NOT exempt from RLS for this Permission Type
+    }
+
+    /**
+     * Returns true if the user holds an explicit Deny permission row targeting `type`.
+     */
+    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
+        const userRoleIds = getUserRoleIdSet(user);
+        if (userRoleIds.size === 0) {
+            return false;
+        }
+        for (let j: number = 0; j < this.Permissions.length; j++) {
+            const ep: EntityPermissionInfo = this.Permissions[j];
+            if (!ep.IsDeny) {
+                continue;
+            }
+            const normRoleId = ep.NormalizedRoleID;
+            if (!normRoleId || !userRoleIds.has(normRoleId)) {
+                continue;
+            }
+            switch (type) {
+                case EntityPermissionType.Create:
+                    if (ep.CanCreate) return true;
+                    break;
+                case EntityPermissionType.Read:
+                    if (ep.CanRead) return true;
+                    break;
+                case EntityPermissionType.Update:
+                    if (ep.CanUpdate) return true;
+                    break;
+                case EntityPermissionType.Delete:
+                    if (ep.CanDelete) return true;
+                    break;
+            }
+        }
+        return false;
     }
     
     /**
@@ -6051,6 +6135,11 @@ export class EntityInfo extends BaseInfo {
         if (!userRLS || userRLS.length === 0) {
             return '';
         }
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            // An unscoped anonymous magic-link user subject to a row filter on this entity fails
+            // closed cleanly rather than risking partial evaluation against SHARED_ANONYMOUS_USER_ID.
+            return '(1=0)';
+        }
         const resolvedPlatform = this.resolveRLSPlatform(platform);
         const options: MarkupFilterOptions | undefined = resolvedPlatform ? { platform: resolvedPlatform } : undefined;
         // The user is NOT exempt, so every filter that applies is OR'd together. Each filter is
@@ -6094,7 +6183,7 @@ export class EntityInfo extends BaseInfo {
         returnPrefix: string,
         binder?: RowFilterParameterBinder,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
         const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform, options);
         if (sql.length === 0) {
@@ -6109,14 +6198,25 @@ export class EntityInfo extends BaseInfo {
         type: EntityPermissionType,
         binder: RowFilterParameterBinder | null,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
+        if (options?.HasNativePolicy && IsUnscopedAnonymousMagicLinkUser(user)) {
+            return '(1=0)';
+        }
         const layers: string[] = [];
         if (!options?.SkipRoleClause) {
-            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
+            if (user && this.hasMatchingDenyPermission(user, type)) {
+                return '(1=0)';
+            }
+            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption
+            // itself (and respects test spies); roleRowFilterClause fails closed to (1=0) when an unscoped
+            // anonymous magic-link caller has an applicable row filter on this entity.
             const roleClause = binder === null
                 ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
                 : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
+            if (roleClause === '(1=0)') {
+                return '(1=0)';
+            }
             if (roleClause && roleClause.length > 0) {
                 layers.push(`(${roleClause})`);
             }
@@ -6576,7 +6676,15 @@ export class EntityInfo extends BaseInfo {
 
             const ef = initData.EntityFields || initData._Fields || initData.Fields;
             if (ef && ef.length > 0) {
-                this._rawFields = ef;
+                // Rebuilding another provider's EntityInfo must never reparent its
+                // typed fields. This is a live copy, so retain full value IDs and order.
+                this._rawFields = initData instanceof EntityInfo
+                    ? initData.Fields.map(field => ({
+                        ...field.toJSON(),
+                        EntityFieldValues: field.EntityFieldValues.map(value => ({ ...value })),
+                        FieldPermissions: field.FieldPermissions.map(rule => rule.toJSON()),
+                    }))
+                    : ef;
             } else {
                 this._rawFields = null;
                 this._fieldsLoaded = true;

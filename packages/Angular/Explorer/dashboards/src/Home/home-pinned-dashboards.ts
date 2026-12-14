@@ -3,14 +3,37 @@
  * names dashboard pins show, and the list, filter and lookup of the Dashboards switcher.
  */
 import type { MJDashboardEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import type { HomeAppPinnedItem } from '@memberjunction/ng-shared';
 import { ResolveNamedRecord } from './home-agent-context';
 
-/** A dashboard the Dashboards switcher lists: a pinned Config dashboard the user can open. */
+/** A dashboard the Dashboards switcher lists: a Config dashboard the user can open in Home. */
 export interface HomeSwitcherDashboard {
   ID: string;
   Name: string;
+  /** Optional short description shown in rich icon-tile switcher cards. */
+  Description?: string;
+  /** Optional Font Awesome icon class (from pin metadata or inferred from layout mode). */
+  Icon?: string;
+  /** Optional layout engine mode inferred from `UIConfigDetails`. */
+  LayoutMode?: 'card-grid' | 'golden-layout';
+}
+
+/** Infers whether a Config dashboard uses Card Grid or Golden Layout from its JSON config. */
+export function InferDashboardLayoutMode(dashboard: Pick<MJDashboardEntity, 'UIConfigDetails'>): 'card-grid' | 'golden-layout' {
+  const raw = dashboard.UIConfigDetails;
+  if (!raw) return 'golden-layout';
+  try {
+    const parsed = JSON.parse(raw) as { layoutMode?: string };
+    return parsed?.layoutMode === 'card-grid' ? 'card-grid' : 'golden-layout';
+  } catch {
+    return 'golden-layout';
+  }
+}
+
+/** Default Font Awesome icon class for a dashboard based on its layout mode. */
+export function DefaultDashboardIcon(layoutMode: 'card-grid' | 'golden-layout'): string {
+  return layoutMode === 'card-grid' ? 'fa-solid fa-grip' : 'fa-solid fa-table-columns';
 }
 
 const KNOWN_PIN_TYPES = ['Dashboards', 'User Views', 'Queries', 'Reports', 'Records', 'Custom', 'Actions'];
@@ -67,10 +90,49 @@ export function BuildPinnedDashboards(pins: readonly HomeAppPinnedItem[], dashbo
   for (const pin of pins) {
     const dashboard = FindDashboard(dashboards, DashboardIdOfPin(pin));
     if (dashboard && CanShowInHome(dashboard) && !FindDashboard(result, dashboard.ID)) {
-      result.push({ ID: dashboard.ID, Name: dashboard.Name });
+      const layoutMode = InferDashboardLayoutMode(dashboard);
+      const description = dashboard.Description?.trim() || pin.Description?.trim() || undefined;
+      result.push({
+        ID: dashboard.ID,
+        Name: dashboard.Name,
+        Description: description,
+        Icon: pin.Icon?.trim() || DefaultDashboardIcon(layoutMode),
+        LayoutMode: layoutMode,
+      });
     }
   }
   return result;
+}
+
+/**
+ * Other accessible Config dashboards the user can open in Home that are not already pinned (and not excluded, such as
+ * Home's own internal Card Grid record), sorted alphabetically by name.
+ */
+export function BuildOtherAccessibleDashboards(
+  pinnedDashboards: readonly HomeSwitcherDashboard[],
+  dashboards: readonly MJDashboardEntity[],
+  excludeIds: readonly string[] = []
+): HomeSwitcherDashboard[] {
+  const excluded = new UUIDSet([
+    ...pinnedDashboards.map(d => d.ID),
+    ...excludeIds,
+  ]);
+  const seen = new UUIDSet();
+  const result: HomeSwitcherDashboard[] = [];
+  for (const dashboard of dashboards) {
+    if (!CanShowInHome(dashboard)) continue;
+    if (excluded.Has(dashboard.ID) || seen.Has(dashboard.ID)) continue;
+    seen.Add(dashboard.ID);
+    const layoutMode = InferDashboardLayoutMode(dashboard);
+    result.push({
+      ID: dashboard.ID,
+      Name: dashboard.Name,
+      Description: dashboard.Description?.trim() || undefined,
+      Icon: DefaultDashboardIcon(layoutMode),
+      LayoutMode: layoutMode,
+    });
+  }
+  return result.sort((a, b) => a.Name.localeCompare(b.Name));
 }
 
 /** The dashboards whose name contains `query` (case-insensitive). An empty query keeps them all. */

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { of } from 'rxjs';
 import { CommonModule } from '@angular/common';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, queryAll, text } from '@memberjunction/ng-test-utils';
@@ -37,7 +38,7 @@ describe('AgentProcessPanelComponent (DOM)', () => {
 
   const render = (agents: AgentWithStatus[], dialog: Partial<DialogService> = {}) =>
     renderComponentFixture(AgentProcessPanelComponent, {
-      imports: [CommonModule],
+      imports: [CommonModule, MJButtonDirective],
       declarations: [AgentProcessPanelComponent],
       providers: [
         { provide: AgentStateService, useValue: { startPolling: vi.fn(), getActiveAgents: () => of(agents), cancelAgent: vi.fn() } },
@@ -132,7 +133,7 @@ describe('AgentProcessPanelComponent (DOM)', () => {
   it('does not cancel the agent when the confirmation is declined', async () => {
     const cancelAgent = vi.fn();
     const f = renderComponentFixture(AgentProcessPanelComponent, {
-      imports: [CommonModule],
+      imports: [CommonModule, MJButtonDirective],
       declarations: [AgentProcessPanelComponent],
       providers: [
         { provide: AgentStateService, useValue: { startPolling: vi.fn(), getActiveAgents: () => of([makeProcess('working')]), cancelAgent } },

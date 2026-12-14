@@ -338,7 +338,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v8-pg-helper-cost';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v9-ss-inline-compact-rolematch';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
@@ -683,6 +683,12 @@ export function BuildRLSAllowedExpression(
             group.RoleIDs.length === 1
                 ? primitives.RenderSingleRoleMatch(group.RoleIDs[0])
                 : primitives.RenderAnyRoleMatch(group.RoleIDs);
+        // Include roleMatchExpr inside subquery/barrier startup guards so SQL Server
+        // short-circuits cold MSTVF or helper subtrees with zero reads for non-member roles.
+        const branchStartupGuardExpr =
+            startupGuardExpr.length > 0
+                ? `${startupGuardExpr} AND (${roleMatchExpr})`
+                : roleMatchExpr;
         const transformedBranch = options.TransformFilteredRoleBranch?.({
             Entity: options.Entity,
             Rules: options.Rules,
@@ -693,7 +699,7 @@ export function BuildRLSAllowedExpression(
             RoleIDs: group.RoleIDs,
             RoleLabels: group.RoleLabels,
             RoleMatchExpr: roleMatchExpr,
-            StartupGuardExpr: startupGuardExpr,
+            StartupGuardExpr: branchStartupGuardExpr,
             FilterSQL: group.FilterSQL,
             OuterColumnMap: options.OuterColumnMap,
             PreserveViews: options.PreserveViews,
@@ -709,8 +715,8 @@ export function BuildRLSAllowedExpression(
             );
         } else {
             const effectiveFilterSQL =
-                startupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
-                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, startupGuardExpr)
+                branchStartupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
+                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, branchStartupGuardExpr)
                     : group.FilterSQL;
             roleBranches.push(
                 [
@@ -1171,17 +1177,13 @@ export function BuildProtectedRLSBaseTableSet(
     includeAllFiltered = false
 ): ReadonlySet<string> {
     const protectedTables = new Set<string>();
+    // With no overrides and no request for filtered entities, an inactive rollout
+    // cannot add a table. Never reuse a set across providers or metadata changes.
+    if (!includeAllFiltered && (!rolloutConfig || rolloutConfig.Mode === 'off') &&
+        (!rolloutConfig?.EntityOverrides || Object.keys(rolloutConfig.EntityOverrides).length === 0)) {
+        return protectedTables;
+    }
     for (const entity of entities) {
-        // Virtual entities have no physical base table (`BaseTable === BaseView`), so never add
-        // their BaseView name to the forbidden base-table set.
-        // Helper-view and record-access infrastructure entities are never subject to user-row DB RLS
-        // enforcement across any mode ('off', 'sensitive', 'all', or EntityOverrides).
-        if (entity.VirtualEntity || IsRLSHelperViewSourceEntity(entity.Name)) {
-            continue;
-        }
-        const hasAnyRLSFilter = (entity.Permissions ?? []).some(
-            p => !isDenyPermission(p) && Boolean(p.ReadRLSFilterID || p.CreateRLSFilterID || p.UpdateRLSFilterID || p.DeleteRLSFilterID)
-        );
         let isEnforced = false;
         if (rolloutConfig) {
             const override = rolloutConfig.EntityOverrides?.[entity.Name];
@@ -1194,7 +1196,15 @@ export function BuildProtectedRLSBaseTableSet(
             }
         }
 
-        if (!isEnforced && !(includeAllFiltered && hasAnyRLSFilter)) {
+        // Only candidates need the helper-view check. Virtual entities have no
+        // physical base table, and the helper infrastructure is always excluded.
+        if ((!isEnforced && !includeAllFiltered) || entity.VirtualEntity || IsRLSHelperViewSourceEntity(entity.Name)) {
+            continue;
+        }
+        // Permissions affect membership only in the opt-in, all-filtered scan.
+        if (!isEnforced && !(entity.Permissions ?? []).some(
+            p => !isDenyPermission(p) && Boolean(p.ReadRLSFilterID || p.CreateRLSFilterID || p.UpdateRLSFilterID || p.DeleteRLSFilterID)
+        )) {
             continue;
         }
         const table = (entity.BaseTable ?? '').trim().toLowerCase();

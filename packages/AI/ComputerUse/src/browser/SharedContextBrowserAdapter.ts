@@ -40,9 +40,13 @@ import {
     ExtractElementAtPoint,
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
+    SelectOptionOfInteractiveElement,
+    HoverInteractiveElement,
+    HoverLocator,
 } from './element-extraction.js';
 // ambiguous-selector narrowing, shared with PlaywrightBrowserAdapter.
 import { ResolveActionLocator } from './selector-resolution.js';
+import { ClickCenter, ReadHitSelector, ResolveClickPosition } from './click-point.js';
 // warm-seed in-page storage helpers, shared with PlaywrightBrowserAdapter.
 import { StorageSnapshot, CaptureStorageInPage, RestoreStorageInPage } from './page-storage.js';
 
@@ -269,6 +273,10 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         return this.lastInteractiveElements;
     }
 
+    public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs, true);
+    }
+
     public override async ExtractElementAtPoint(x: number, y: number): Promise<InteractiveElement | null> {
         return ExtractElementAtPoint(this.page, x, y, this.config.ActionTimeoutMs);
     }
@@ -290,6 +298,9 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
         const startTime = performance.now();
 
         try {
+            if (action.Type === 'Click' && !action.Selector) {
+                result.HitSelector = await ReadHitSelector(this.page!, ClickCenter(action));
+            }
             await this.executeActionInternal(action);
             result.Success = true;
         } catch (error) {
@@ -313,12 +324,16 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                 if (action.Selector) {
                     const target = await ResolveActionLocator(page, action.Selector);
                     // Waiting out a backdrop is unwinnable — dismiss it and retry.
-                    await RetryPastDismissableOverlay(page, timeout => target.click({
-                        button: action.Button,
-                        clickCount: action.ClickCount,
-                        timeout,
-                        ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
-                    }), this.config.ActionTimeoutMs);
+                    await RetryPastDismissableOverlay(page, async timeout => {
+                        const position = await ResolveClickPosition(target);
+                        await target.click({
+                            button: action.Button,
+                            clickCount: action.ClickCount,
+                            timeout,
+                            ...(position ? { position } : {}),
+                            ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
+                        });
+                    }, this.config.ActionTimeoutMs);
                     break;
                 }
                 let x = action.X;
@@ -354,6 +369,15 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                     this.config.ActionTimeoutMs
                 );
                 break;
+            case 'SelectOption':
+                if (action.Selector) {
+                    const dropdown = await ResolveActionLocator(page, action.Selector);
+                    await dropdown.selectOption({ label: action.Option }, { timeout: this.config.ActionTimeoutMs });
+                } else {
+                    await SelectOptionOfInteractiveElement(page, this.resolveElementByIndex(action.Index), action.Option, this.config.ActionTimeoutMs);
+                }
+                break;
+
             case 'TypeIntoElement':
                 await TypeIntoInteractiveElement(
                     page,
@@ -363,8 +387,20 @@ export class SharedContextBrowserAdapter extends BaseBrowserAdapter {
                     this.config.ActionTimeoutMs
                 );
                 break;
+            case 'HoverElement':
+                if (action.Selector) {
+                    await HoverLocator(await ResolveActionLocator(page, action.Selector), this.config.ActionTimeoutMs);
+                } else {
+                    await HoverInteractiveElement(page, this.resolveElementByIndex(action.Index), this.config.ActionTimeoutMs);
+                }
+                break;
             case 'Type': {
                 // Selector path: focus the matched element first, then type.
+                if (action.Selector && action.ReplaceContent) {
+                    const target = await ResolveActionLocator(page, action.Selector);
+                    await target.fill(action.Text, { timeout: this.config.ActionTimeoutMs });
+                    break;
+                }
                 if (action.Selector) {
                     const target = await ResolveActionLocator(page, action.Selector);
                     await target.focus({ timeout: this.config.ActionTimeoutMs });

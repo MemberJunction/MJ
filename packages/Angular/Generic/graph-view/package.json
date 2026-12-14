@@ -8,7 +8,10 @@
     "/dist"
   ],
   "scripts": {
-    "build": "ngc"
+    "build": "ngc",
+    "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
+    "test:watch": "vitest"
   },
   "keywords": [
     "angular",
@@ -23,7 +26,9 @@
   "license": "BUSL-1.1",
   "devDependencies": {
     "@angular/compiler": "21.2.22",
-    "@angular/compiler-cli": "21.2.22"
+    "@angular/compiler-cli": "21.2.22",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.4",
+    "vitest": "^4.0.18"
   },
   "peerDependencies": {
     "@angular/common": "^21.2.22",

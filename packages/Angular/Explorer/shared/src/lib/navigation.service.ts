@@ -10,7 +10,7 @@ import { map, distinctUntilChanged, filter } from 'rxjs/operators';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import type { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
-import { ResolveMovedNavItem } from './moved-nav-items';
+import { ResolveMovedNavItem, ResolveRetiredApplication } from './moved-nav-items';
 import { RecordTabShowsRecord } from './record-delete';
 import { ExtractPrimaryKeyDisplayValue, FormatEntityRecordDisplayTitle, IsRawUUIDString } from './record-tab-title';
 
@@ -1415,9 +1415,12 @@ export class NavigationService implements OnDestroy {
    */
   async SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<void> {
     // Resolved before SetActiveApp, so the app the nav item moved from never activates.
-    const moved = navItemName ? await this.resolveMovedNavItem(appId, navItemName) : null;
+    const moved = await this.resolveMovedNavItem(appId, navItemName);
     if (moved) {
-      return this.SwitchToApp(moved.AppId, moved.NavItemName, queryParams);
+      const mergedParams = moved.ToQueryParams
+        ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
+        : queryParams;
+      return this.SwitchToApp(moved.AppId, moved.NavItemName, mergedParams);
     }
     await this.appManager.SetActiveApp(appId);
 
@@ -1512,11 +1515,35 @@ export class NavigationService implements OnDestroy {
    * The new app and nav item for a nav item the app no longer has ({@link ResolveMovedNavItem}); null when the nav
    * item did not move, the app still has it, or the user lacks the new app.
    */
-  private async resolveMovedNavItem(appId: string, navItemName: string): Promise<MovedNavItemTarget | null> {
+  private async resolveMovedNavItem(appId: string, navItemName?: string, fallbackAppName?: string): Promise<MovedNavItemTarget | null> {
     const apps = this.appManager.GetAllApps();
-    const app = apps.find(a => UUIDsEqual(a.ID, appId));
-    const resolved = app ? await ResolveMovedNavItem(app.Name, navItemName, apps) : null;
-    return resolved ? { AppId: resolved.App.ID, AppName: resolved.App.Name, NavItemName: resolved.Move.ToNavItem } : null;
+    const activeApp = apps.find(a => UUIDsEqual(a.ID, appId));
+    const appName = activeApp?.Name ?? fallbackAppName ?? this.findMetadataAppNameById(appId);
+    if (!appName) {
+      return null;
+    }
+    const resolved = navItemName
+      ? await ResolveMovedNavItem(appName, navItemName, apps)
+      : ResolveRetiredApplication(appName, apps);
+    return resolved
+      ? {
+          AppId: resolved.App.ID,
+          AppName: resolved.App.Name,
+          NavItemName: resolved.Move.ToNavItem,
+          ToQueryParams: resolved.Move.ToQueryParams,
+        }
+      : null;
+  }
+
+  /** Resolves an application's Name from metadata (including retired Status='Deprecated' rows) by ID. */
+  private findMetadataAppNameById(appId: string): string | undefined {
+    try {
+      const md = Metadata.Provider; // global-provider-ok: navigation service shell singleton resolves retired application name by ID from global metadata cache
+      const hit = md?.Applications?.find(a => UUIDsEqual(a.ID, appId));
+      return hit?.Name;
+    } catch {
+      return undefined;
+    }
   }
 
   /** The retarget run in progress, if any. */
@@ -1589,7 +1616,8 @@ export class NavigationService implements OnDestroy {
       if (typeof navItemName !== 'string' || navItemName.length === 0) {
         continue;
       }
-      const target = await this.resolveMovedNavItem(tab.applicationId, navItemName);
+      const fallbackAppName = typeof tab.configuration?.['appName'] === 'string' ? tab.configuration['appName'] : undefined;
+      const target = await this.resolveMovedNavItem(tab.applicationId, navItemName, fallbackAppName);
       if (target) {
         movedTabs.set(tab.id, { ApplicationId: tab.applicationId, NavItemName: navItemName, Target: target });
       }
@@ -1636,11 +1664,21 @@ export class NavigationService implements OnDestroy {
 
   /** The tab as a tab of the target's app and nav item. Its id, driver class, query params and other fields stay. */
   private retargetTab(tab: WorkspaceTab, target: MovedNavItemTarget): WorkspaceTab {
+    const existingQp = (tab.configuration?.['queryParams'] as Record<string, string> | undefined) ?? undefined;
+    const mergedQp = target.ToQueryParams
+      ? { ...target.ToQueryParams, ...(existingQp ?? {}) }
+      : existingQp;
     return {
       ...tab,
       applicationId: target.AppId,
       title: target.NavItemName,
-      configuration: { ...tab.configuration, appId: target.AppId, appName: target.AppName, navItemName: target.NavItemName },
+      configuration: {
+        ...tab.configuration,
+        appId: target.AppId,
+        appName: target.AppName,
+        navItemName: target.NavItemName,
+        ...(mergedQp ? { queryParams: mergedQp } : {}),
+      },
     };
   }
 
@@ -1899,6 +1937,7 @@ interface MovedNavItemTarget {
   AppId: string;
   AppName: string;
   NavItemName: string;
+  ToQueryParams?: Record<string, string>;
 }
 
 /** A saved tab of a nav item that moved: the app and nav item it was read with, and where the nav item moved. */

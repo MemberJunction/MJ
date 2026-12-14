@@ -12,7 +12,11 @@
  * IDENTITY (the server fast path costs nothing), and rows that convert are COPIES (cache-hit rows
  * can be the cache's own objects; writing Dates into them would corrupt the entry).
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { FrozenViewProjection } from '../generic/frozenViewProjection';
+import { FrozenViewNormalization } from '../generic/frozenViewNormalization';
+import { LocalCacheManager } from '../generic/localCacheManager';
+import { StripServerOnlyRunViewParams } from '../views/runView';
 import { ProviderBase } from '../generic/providerBase';
 import { EntityInfo, EntityFieldTSType } from '../generic/entityInfo';
 import type { RunViewParams, RunViewResult } from '../views/runView';
@@ -219,5 +223,215 @@ describe('NormalizeSimpleRowTypes — identity and cache safety', () => {
         // ...and the cache's own object is untouched.
         expect(cached[0].OrderDate).toBe('2026-08-01T00:00:00.000Z');
         expect(cached[0].Balance).toBe('12.50');
+    });
+});
+
+describe('Read-only columnar normalization', () => {
+    beforeEach(() => ProviderBase.ConfigureColumnarNormalization(() => true));
+    afterEach(() => ProviderBase.ConfigureColumnarNormalization());
+    const timestamp = '2026-08-01T00:00:00.000Z';
+    const params: RunViewParams = { EntityName: ENTITY, ResultType: 'simple', ReadOnlyColumnarResult: true };
+    function read(rows: Array<Record<string, unknown>>, input = params) {
+        const result = resultOf(rows);
+        provider.Normalize(input, result);
+        return result.Results;
+    }
+
+    it('limits conversion to proven columns and rechecks current field types', () => {
+        const source = [
+            { ID: 'a', ShipDate: timestamp, Balance: '3', DueDate: timestamp },
+            { ID: 'b', ShipDate: null, Balance: '0', DueDate: null },
+        ];
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => false, TryReserveNativeShape: () => true,
+        });
+        const fields = ['ID', 'ShipDate', 'Balance'];
+        FrozenViewProjection.Find(source, fields);
+        const selected = FrozenViewProjection.Find(source, fields)!;
+        const lookup = vi.spyOn(FrozenViewNormalization, 'Find');
+        try {
+            const converted = read(selected);
+            expect(converted).toEqual([
+                { ID: 'a', ShipDate: new Date(timestamp), Balance: 3 },
+                { ID: 'b', ShipDate: null, Balance: 0 },
+            ]);
+            expect(lookup).toHaveBeenCalledWith(selected, [['ShipDate']], [['Balance']]);
+            const admitted = read(selected);
+            expect(read(selected)).toBe(admitted);
+            const metadata = makeEntityInfo();
+            Object.defineProperty(metadata, 'Fields', { value: [
+                { Name: 'ShipDate', TSType: EntityFieldTSType.String },
+                { Name: 'DueDate', TSType: EntityFieldTSType.Date },
+            ] });
+            Object.defineProperty(provider, 'Entities', { value: [metadata] });
+            expect(read(selected)).toBe(selected);
+            expect(lookup).toHaveBeenCalledTimes(3);
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
+    it('reserves the native shape of a uniform subset just once with only the code alias present', () => {
+        const source = [{ ID: 'a', ShipDate: new Date(timestamp), Balance: 3, DueDate: null }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        const reserve = vi.fn(() => true);
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => true, TryReserveNativeShape: reserve,
+        });
+        const fields = ['ID', 'ShipDate', 'Balance'];
+        FrozenViewProjection.Find(source, fields);
+        const selected = FrozenViewProjection.Find(source, fields)!;
+        expect(selected).toBeDefined();
+        reserve.mockClear();
+        expect(read(selected)).toBe(selected);
+        expect(read(selected)).toBe(selected);
+        expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not infer a uniform projection from the first row of ordinary frozen input', () => {
+        const rows = [{ ID: 'a' }, { ID: 'b', 'Ship Date': timestamp, Balance: '42' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        expect(read(rows)[1]).toEqual({ ID: 'b', 'Ship Date': new Date(timestamp), Balance: 42 });
+    });
+
+    it('rechecks a previously native batch when metadata changes a numeric field to a date', () => {
+        let charges = 0;
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => true,
+            TryReserveNativeShape: () => { charges++; return true; },
+        });
+        const rows = [{
+            OrderDate: new Date(timestamp), DueDate: null, 'Ship Date': null, ShipDate: null,
+            Balance: 1234, ExternalRef: 890,
+        }];
+        expect(read(rows)).toBe(rows);
+        expect(charges).toBe(0);
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        expect(read(rows)).toBe(rows);
+        expect(read(rows)).toBe(rows);
+        expect(charges).toBe(1);
+
+        const changed = makeEntityInfo();
+        Object.defineProperty(changed, 'Fields', { value: [{ Name: 'Balance', TSType: EntityFieldTSType.Date }] });
+        Object.defineProperty(provider, 'Entities', { value: [changed] });
+        expect(read(rows)[0].Balance).toEqual(new Date(1234));
+        expect(rows[0].Balance).toBe(1234);
+    });
+
+    it('can admit a repeated conversion after an earlier raw encoding without trusting string dates', () => {
+        const rows = [{ ID: 'a', OrderDate: timestamp, Balance: '003' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const reserve = vi.fn(() => true);
+        const native = { HasEncodedView: vi.fn(() => true), TryReserveNativeShape: vi.fn(() => true) };
+        ProviderBase.ConfigureColumnarNormalization(reserve, native);
+        const first = read(rows);
+        expect(first[0]).toEqual({ ID: 'a', OrderDate: new Date(timestamp), Balance: 3 });
+        expect(reserve).not.toHaveBeenCalled();
+
+        const next = read(rows);
+        expect(next).not.toBe(first);
+        expect(read(rows)).toBe(next);
+        expect(native.TryReserveNativeShape).not.toHaveBeenCalled();
+        expect(native.HasEncodedView).toHaveBeenCalledTimes(1);
+        expect(reserve).toHaveBeenCalledTimes(1);
+        expect(read(rows, StripServerOnlyRunViewParams(params))).not.toBe(next);
+
+        next[0].OrderDate.setTime(0);
+        const repaired = read(rows);
+        expect(repaired).not.toBe(next);
+        expect(repaired[0].OrderDate.toISOString()).toBe(timestamp);
+        expect(rows[0].OrderDate).toBe(timestamp);
+    });
+
+    it('stops after a failed conversion reservation on a raw hit', () => {
+        const rows = [{ OrderDate: timestamp }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const reserve = vi.fn(() => false);
+        ProviderBase.ConfigureColumnarNormalization(reserve, {
+            HasEncodedView: () => true, TryReserveNativeShape: () => true,
+        });
+        read(rows);
+        expect(read(rows)).not.toBe(read(rows));
+        expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses only the exact immutable batch and rechecks converted dates after setTime', () => {
+        const rows = [{ ID: 'a', OrderDate: timestamp, Balance: '003' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const first = read(rows);
+        const second = read(rows);
+        expect(second).not.toBe(first);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(second)).toBe(true);
+        expect(read(rows)).toBe(second);
+        expect(second[0]).toEqual({ ID: 'a', OrderDate: new Date(timestamp), Balance: 3 });
+        second[0].OrderDate.setUTCFullYear(2030);
+        const next = read(rows);
+        expect(next).not.toBe(second);
+        expect(next[0].OrderDate.toISOString()).toBe(timestamp);
+        expect(rows[0].OrderDate).toBe(timestamp);
+        expect(read([{ ...rows[0], Balance: '5' }])[0].Balance).toBe(5);
+    });
+
+    it('keeps ordinary callers isolated and strips the optimization from inbound parameters', () => {
+        const plain = StripServerOnlyRunViewParams(params);
+        expect(plain.ReadOnlyColumnarResult).toBeUndefined();
+        const rows = [{ ID: 'a', OrderDate: timestamp }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        read(rows);
+        const wire = read(rows);
+        expect(read(rows, plain)).not.toBe(wire);
+        expect(Object.isFrozen(read(rows, plain))).toBe(false);
+        expect(read(rows, { ...params, EntityName: 'Unresolved' })).toBe(rows);
+        expect(read(rows)).toBe(wire);
+    });
+
+    it('charges the converted shape and values once, releases on rotation and bypasses over-budget copies', () => {
+        const rows = [{ ID: 'a', OrderDate: timestamp }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        const charges: number[] = [];
+        const chargedRows: (readonly object[])[] = [];
+        ProviderBase.ConfigureColumnarNormalization((size, converted) => {
+            charges.push(size);
+            chargedRows.push(converted);
+            return true;
+        });
+        read(rows);
+        expect(charges).toEqual([]);
+        const retained = read(rows);
+        expect(read(rows)).toBe(retained);
+        expect(charges).toHaveLength(1);
+        expect(chargedRows[0]).toBe(retained);
+        expect(charges[0]).toBeGreaterThan(0);
+        ProviderBase.ConfigureColumnarNormalization(() => false);
+        expect(read(rows)).not.toBe(retained);
+        expect(read(rows)).not.toBe(read(rows));
+        ProviderBase.ConfigureColumnarNormalization();
+        expect(read(rows)).not.toBe(read(rows));
+    });
+
+    it('skips retention for sparse integer keys and dictionary-sized conversions', () => {
+        const sparse = [{ '1000': 1, OrderDate: timestamp }];
+        const names = Array.from({ length: 1020 }, (_, i) => ['Col' + i, i]);
+        const wide = [{ ...Object.fromEntries(names), OrderDate: timestamp }];
+        for (const rows of [sparse, wide]) {
+            LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+            read(rows);
+            expect(read(rows)).not.toBe(read(rows));
+        }
+    });
+
+    it('rejects shallow freezes, accessors, nested objects and local-time dates', () => {
+        let amount = 0;
+        const shallow = [{ OrderDate: timestamp }];
+        Object.freeze(shallow);
+        const getter = [{ OrderDate: timestamp, get Balance() { return String(++amount); } }];
+        const nested = [{ OrderDate: timestamp, object: { value: 1 } }];
+        const noncanonical = [{ OrderDate: '2026-08-01' }];
+        for (const results of [getter, nested, noncanonical]) LocalCacheManager.FreezeSharedCachePayload({ results });
+        for (const rows of [shallow, getter, nested, noncanonical]) {
+            read(rows);
+            expect(read(rows)).not.toBe(read(rows));
+        }
     });
 });

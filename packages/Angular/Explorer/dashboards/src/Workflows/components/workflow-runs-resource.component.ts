@@ -3,7 +3,7 @@ import { CompositeKey, RunView } from '@memberjunction/core';
 import { MJTaskDependencyEntity, MJTaskEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { ComputeTasksToBlock, type TaskGraphNode, type TaskGraphEdge } from '@memberjunction/ai-core-plus';
 import { ParseJSONOptions, ParseJSONRecursive, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseDashboard, BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseDashboard, BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { TaskGraphDebuggerComponent, type TaskGraphRunFrame } from '@memberjunction/ng-task-graph-editor';
 import { SortWorkflowRuns, type WorkflowRunSortColumn } from './workflow-run-sorting';
 import { WorkflowRunLayout } from './workflow-run-layout';
@@ -20,6 +20,7 @@ import {
 
 const RAIL_PREF_KEY = 'mj.workflowRuns.railCollapsed.v1';
 const WATERFALL_PREF_KEY = 'mj.workflowRuns.waterfallOpen.v1';
+const RUNS_PREFS_KEY = 'mj.workflowRuns.prefs.v1';
 
 /** Below this the detail pane cannot hold a canvas AND a JSON pane side by side. */
 const STACK_INNER_BELOW_PX = 1100;
@@ -183,15 +184,84 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
         return 'Workflow Runs';
     }
 
+    private pendingRunParam: string | null = null;
+
     initDashboard(): void {
         this.Layout.Restore();
         try {
             this.RunRailCollapsed = UserInfoEngine.Instance.GetSetting(RAIL_PREF_KEY) === 'true';
             this.WaterfallOpen = UserInfoEngine.Instance.GetSetting(WATERFALL_PREF_KEY) === 'true';
+            const prefs = ReadUserJsonSetting<{ StatusFilter?: WorkflowRunStatusFilter; SortColumn?: WorkflowRunSortColumn; SortDescending?: boolean }>(
+                RUNS_PREFS_KEY,
+                {},
+            );
+            if (prefs.StatusFilter && STATUS_FILTERS.includes(prefs.StatusFilter)) {
+                this.StatusFilter = prefs.StatusFilter;
+            }
+            if (prefs.SortColumn) {
+                this.SortColumn = prefs.SortColumn;
+            }
+            if (typeof prefs.SortDescending === 'boolean') {
+                this.SortDescending = prefs.SortDescending;
+            }
         } catch {
             // Engine not bootstrapped in unit tests
         }
+        this.applyQueryParams(this.GetQueryParams());
         this.applyViewportRules();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const status = params['status'] as WorkflowRunStatusFilter | undefined;
+        if (status && STATUS_FILTERS.includes(status)) {
+            this.StatusFilter = status;
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+        const tab = params['tab'] as WorkflowRunDetailTab | undefined;
+        if (tab === 'graph' || tab === 'json') {
+            this.DetailTab = tab;
+        }
+        const runId = params['run']?.trim();
+        if (runId) {
+            this.pendingRunParam = runId;
+            if (this.Runs.length > 0) {
+                const match = this.Runs.find((r) => UUIDsEqual(r.ID, runId));
+                if (match && !UUIDsEqual(this.SelectedRunID ?? '', match.ID)) {
+                    this.OnSelectRun(match);
+                }
+            }
+        } else if ('run' in params && !params['run'] && this.SelectedRunID) {
+            const current = this.SelectedRun;
+            if (current) this.OnSelectRun(current);
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            run: this.SelectedRunID ?? null,
+            status: this.StatusFilter !== 'all' ? this.StatusFilter : null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+            tab: this.SelectedRunID && this.DetailTab !== 'graph' ? this.DetailTab : null,
+        });
+    }
+
+    private saveRunsPrefs(): void {
+        try {
+            WriteUserJsonSettingDebounced(RUNS_PREFS_KEY, {
+                StatusFilter: this.StatusFilter,
+                SortColumn: this.SortColumn,
+                SortDescending: this.SortDescending,
+            });
+        } catch {
+            // Ignore in unit tests
+        }
     }
 
     ngAfterViewInit(): void {
@@ -363,6 +433,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
             this.SortColumn = column;
             this.SortDescending = column === 'StartedAt' || column === 'CompletedAt' || column === 'Duration';
         }
+        this.saveRunsPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
@@ -412,6 +483,13 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
                     .filter((id) => id.length > 0),
             );
             this.Runs = (result.Results ?? []).map((t) => this.toRow(t, waitingParents));
+            if (this.pendingRunParam) {
+                const pending = this.Runs.find((r) => UUIDsEqual(r.ID, this.pendingRunParam!));
+                this.pendingRunParam = null;
+                if (pending && !UUIDsEqual(this.SelectedRunID ?? '', pending.ID)) {
+                    this.OnSelectRun(pending);
+                }
+            }
         } catch (e) {
             this.LoadError = e instanceof Error ? e.message : String(e);
             this.Runs = [];
@@ -466,6 +544,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
         this.Invocation = {};
         // Frames are owned by <mj-task-graph-debugger>; it re-emits them for stall/engine chrome.
         this.publishAgentContext();
+        this.syncQueryParams();
         this.cdr.markForCheck();
         if (!closing) {
             void this.loadSteps(run.ID);
@@ -525,6 +604,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
     private static readonly ENGINE_TICK_LIMIT = 10;
 
     public override ngOnDestroy(): void {
+        FlushPendingUserJsonSetting(RUNS_PREFS_KEY);
         this.detachFrames();
         super.ngOnDestroy();
     }
@@ -971,6 +1051,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
 
     public OnDetailTab(tab: WorkflowRunDetailTab): void {
         this.DetailTab = tab;
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -1023,12 +1104,15 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
 
     public OnFilterByStatus(status: WorkflowRunStatusFilter): void {
         this.StatusFilter = status;
+        this.saveRunsPrefs();
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
     public OnSearch(text: string): void {
         this.SearchText = text;
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }

@@ -7,7 +7,6 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 
 import { AgentPermissionsPanelComponent } from './components/agent-permissions-panel.component';
 import { AgentPermissionsDialogComponent } from './components/agent-permissions-dialog.component';
-import { AgentPermissionsSlideoverComponent } from './components/agent-permissions-slideover.component';
 import { SkillPermissionsPanelComponent } from './components/skill-permissions-panel.component';
 import { SkillPermissionsDialogComponent } from './components/skill-permissions-dialog.component';
 import { CreateAgentPanelComponent } from './components/create-agent-panel.component';
@@ -22,7 +21,6 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
  * Components:
  * - `<mj-agent-permissions-panel>` — Embeddable permissions manager
  * - `<mj-agent-permissions-dialog>` — Centered modal dialog wrapper
- * - `<mj-agent-permissions-slideover>` — Right-side slide-over wrapper
  * - `<mj-skill-permissions-panel>` — Embeddable AI Skill permissions manager
  * - `<mj-skill-permissions-dialog>` — Centered modal dialog wrapper for skill permissions
  * - `<mj-create-agent-panel>` — Embeddable agent creation form
@@ -45,7 +43,6 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
     declarations: [
         AgentPermissionsPanelComponent,
         AgentPermissionsDialogComponent,
-        AgentPermissionsSlideoverComponent,
         SkillPermissionsPanelComponent,
         SkillPermissionsDialogComponent,
         CreateAgentPanelComponent,
@@ -67,7 +64,6 @@ import { AgentRubricsComponent } from './components/agent-rubrics.component';
     exports: [
         AgentPermissionsPanelComponent,
         AgentPermissionsDialogComponent,
-        AgentPermissionsSlideoverComponent,
         SkillPermissionsPanelComponent,
         SkillPermissionsDialogComponent,
         CreateAgentPanelComponent,

@@ -447,19 +447,21 @@ export class ComponentPartComponent extends BaseDashboardPart implements AfterVi
         }
 
         this.setLoading(false);
-        this.cdr.detectChanges();
         if (generation !== this.mountGeneration) return;
 
         if (this.CompiledWidgetHost) {
-            this.destroyCompiledWidget();
-            const widgetClass = reg.SubClass as Type<CompiledWidgetComponentInstance>;
-            const ref = this.CompiledWidgetHost.createComponent(widgetClass, {
-                environmentInjector: this.environmentInjector ?? undefined,
-                injector: this.injector ?? undefined,
+            this.RunInZoneAndDetectChanges(() => {
+                if (generation !== this.mountGeneration || !this.CompiledWidgetHost) return;
+                this.destroyCompiledWidget();
+                const widgetClass = reg.SubClass as Type<CompiledWidgetComponentInstance>;
+                const ref = this.CompiledWidgetHost.createComponent(widgetClass, {
+                    environmentInjector: this.environmentInjector ?? undefined,
+                    injector: this.injector ?? undefined,
+                });
+                this.compiledWidgetRef = ref;
+                this.wireCompiledWidgetInstance(ref.instance, config, resolution);
+                ref.changeDetectorRef.detectChanges();
             });
-            this.compiledWidgetRef = ref;
-            this.wireCompiledWidgetInstance(ref.instance, config, resolution);
-            ref.changeDetectorRef.detectChanges();
         }
     }
 

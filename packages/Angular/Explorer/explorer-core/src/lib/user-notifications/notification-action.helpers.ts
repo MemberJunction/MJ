@@ -182,7 +182,8 @@ export function IsNotificationClickable(
       typeName === 'meet-room' ||
       typeName === 'handoff-offer' ||
       typeName === 'meeting' ||
-      typeName === 'meeting-invitation'
+      typeName === 'meeting-invitation' ||
+      typeName === 'user-view'
     ) {
       return true;
     }
@@ -313,13 +314,29 @@ export async function HandlePushNotificationToastClick(
     || '';
 
   if (conversationId.length > 0) {
+    const messageId = (typeof statusObj['messageId'] === 'string' && statusObj['messageId'].trim())
+      || (typeof resourceConfig?.['messageId'] === 'string' && resourceConfig['messageId'].trim())
+      || '';
     const chatApp = deps.AppManager.GetAppByName('Chat');
     if (chatApp) {
-      await deps.NavigationService.OpenNavItemByName('Conversations', { conversationId }, chatApp.ID, {
-        queryParams: { conversationId },
+      const navConfig: Record<string, string> = { conversationId };
+      if (messageId) {
+        navConfig['messageId'] = messageId;
+      }
+      await deps.NavigationService.OpenNavItemByName('Conversations', navConfig, chatApp.ID, {
+        queryParams: { ...navConfig },
       });
       return true;
     }
+  }
+
+  const viewId = (typeof statusObj['viewId'] === 'string' && statusObj['viewId'].trim())
+    || (typeof resourceConfig?.['viewId'] === 'string' && resourceConfig['viewId'].trim())
+    || '';
+
+  if (viewId.length > 0) {
+    deps.NavigationService.OpenView(viewId, 'View');
+    return true;
   }
 
   const routineId = (typeof statusObj['routineId'] === 'string' && statusObj['routineId'].trim())
@@ -411,6 +428,13 @@ function navigateToMeeting(notification: MJUserNotificationEntity, deps: Notific
 }
 
 function navigateToResource(notification: MJUserNotificationEntity, deps: NotificationNavigationDeps): boolean {
+  if (notification.ResourceConfiguration && notification.ResourceConfiguration.trim().length > 0) {
+    const viewConfig = SafeJSONParse<{ type?: string; viewId?: string }>(notification.ResourceConfiguration);
+    if (viewConfig?.type?.trim().toLowerCase() === 'user-view' && viewConfig.viewId) {
+      deps.NavigationService.OpenView(viewConfig.viewId, 'View');
+      return true;
+    }
+  }
   if (!notification.ResourceRecordID || !notification.ResourceTypeID) {
     return false;
   }

@@ -19,6 +19,54 @@ const UUID_COLUMN_BASE_TYPES = new Set<string>(['uniqueidentifier', 'uuid']);
 const UUID_STRING_LITERAL_BODY_LENGTH = 36;
 
 /**
+ * Upper bound on distinct UUIDs in a SQL Server `IN (...)` / `NOT IN (...)` filter before
+ * switching from fixed power-of-2 padded scalar parameter lists (`@mj_p0..@mj_p{K-1}`) to
+ * `OPENJSON(@mj_pN)`. Power-of-2 buckets (`1` via `=`/`<>`, plus `2`, `4`, `8`, `16`, `32`)
+ * bound plan-cache growth to 6 plans total per query shape while giving SQL Server exact scalar
+ * cardinality and B-tree index seek plans instead of `OPENJSON`'s 50-row TVF table-scan estimate.
+ */
+const SQLSERVER_POWER_OF_TWO_BUCKET_MAX = 32;
+
+const SQL_CAST_UUID_TYPE_NAMES = new Set<string>(['UNIQUEIDENTIFIER', 'UUID']);
+
+const REVERSED_LHS_SQL_KEYWORD_BOUNDARIES = new Set<string>([
+    'AND',
+    'OR',
+    'NOT',
+    'WHERE',
+    'ON',
+    'WHEN',
+    'THEN',
+    'ELSE',
+    'CASE',
+    'HAVING',
+    'IF',
+]);
+
+const RESERVED_COLUMN_KEYWORDS = new Set<string>([
+    'AND',
+    'OR',
+    'NOT',
+    'WHERE',
+    'ON',
+    'SELECT',
+    'FROM',
+    'NULL',
+    'TRUE',
+    'FALSE',
+    'CASE',
+    'WHEN',
+    'THEN',
+    'ELSE',
+    'IN',
+    'IS',
+    'LIKE',
+    'BETWEEN',
+    'HAVING',
+    'SET',
+]);
+
+/**
  * WeakMap cache for relation lookup maps keyed by the `allEntities` array reference.
  * Re-validates `.length` so in-place array growth (e.g. dynamic entity registration)
  * cleanly invalidates the cached map without leaking memory across providers.
@@ -51,12 +99,14 @@ interface AliasScopeMap {
  * `=` / `<>` / `!=` equality predicates on confirmed UUID-typed entity columns inside RunView
  * user/view SQL filter fragments.
  *
- * - On SQL Server, rewrites `col [NOT] IN ('u1', ...)` to
- *   `col [NOT] IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@mj_pN))`
- *   with a fixed `nvarchar(max)` {@link TypedQueryParameter}, and rewrites `col = 'u1'` to
- *   `col = @mj_pN` with a `uniqueidentifier` {@link TypedQueryParameter}.
+ * - On SQL Server, rewrites `col IN ('u1')` / `col NOT IN ('u1')` to scalar `col = @mj_pN` /
+ *   `col <> @mj_pN` (`uniqueidentifier`), `2..32` distinct UUIDs to fixed power-of-2 padded
+ *   `col [NOT] IN (@mj_p0, ..., @mj_p{K-1})` buckets (`2`, `4`, `8`, `16`, `32`) for index-seek
+ *   plan stability, `> 32` distinct UUIDs to `OPENJSON(@mj_pN)` (`nvarchar(max)`), and `=`,
+ *   `<>`, `!=` comparisons (forward or reversed, bare or `CAST`/`CONVERT` to UUID) to `@mj_pN`
+ *   with a `uniqueidentifier` {@link TypedQueryParameter}.
  * - On PostgreSQL, rewrites `col IN ('u1', ...)` to `col = ANY($N::uuid[])`,
- *   `col NOT IN ('u1', ...)` to `NOT (col = ANY($N::uuid[]))`, and `col = 'u1'` to `col = $N`.
+ *   `col NOT IN ('u1', ...)` to `NOT (col = ANY($N::uuid[]))`, and `=`/`<>`/`!=` to `$N`.
  *
  * Uses `@memberjunction/sql-parser`'s `SqlTokens.Lex` and non-overlapping `EditSet`
  * so string literals, comments, quoted identifiers, and non-UUID columns (`NVARCHAR` strings that
@@ -178,29 +228,7 @@ function parseColumnRefBackward(tokens: readonly SqlToken[], endIdx: number, cla
     }
     const colToken = tokens[endIdx];
     const colUpper = colToken.Text.toUpperCase();
-    if (
-        colToken.Kind === 'Word' &&
-        (colUpper === 'AND' ||
-            colUpper === 'OR' ||
-            colUpper === 'NOT' ||
-            colUpper === 'WHERE' ||
-            colUpper === 'ON' ||
-            colUpper === 'SELECT' ||
-            colUpper === 'FROM' ||
-            colUpper === 'NULL' ||
-            colUpper === 'TRUE' ||
-            colUpper === 'FALSE' ||
-            colUpper === 'CASE' ||
-            colUpper === 'WHEN' ||
-            colUpper === 'THEN' ||
-            colUpper === 'ELSE' ||
-            colUpper === 'IN' ||
-            colUpper === 'IS' ||
-            colUpper === 'LIKE' ||
-            colUpper === 'BETWEEN' ||
-            colUpper === 'HAVING' ||
-            colUpper === 'SET')
-    ) {
+    if (colToken.Kind === 'Word' && RESERVED_COLUMN_KEYWORDS.has(colUpper)) {
         return null;
     }
 
@@ -245,6 +273,180 @@ function parseColumnRefBackward(tokens: readonly SqlToken[], endIdx: number, cla
         StartSpan: startSpan,
         EndSpan: endSpan,
     };
+}
+
+/**
+ * Forward counterpart of {@link parseColumnRefBackward} for reversed literal comparisons
+ * (`'<uuid>' = colRef`). Tracks the consumed token end index so callers advance cleanly.
+ */
+function parseColumnRefForward(
+    tokens: readonly SqlToken[],
+    startIdx: number,
+    clauseText: string
+): (ParsedColumnRef & { readonly EndTokenIdx: number }) | null {
+    const firstTok = tokens[startIdx];
+    if (!isIdentifierOrQuoted(firstTok)) {
+        return null;
+    }
+    if (firstTok.Kind === 'Word' && RESERVED_COLUMN_KEYWORDS.has(firstTok.Text.toUpperCase())) {
+        return null;
+    }
+
+    let cursor = startIdx;
+    let qualifier: string | null = null;
+    for (let hop = 0; hop < 2; hop++) {
+        if (
+            tokens[cursor + 1]?.Kind === 'Punctuation' &&
+            tokens[cursor + 1].Text === '.' &&
+            isIdentifierOrQuoted(tokens[cursor + 2])
+        ) {
+            qualifier = unquoteSqlIdent(tokens[cursor].Text);
+            cursor += 2;
+        } else {
+            break;
+        }
+    }
+
+    const colToken = tokens[cursor];
+    if (!colToken || (colToken.Kind === 'Word' && RESERVED_COLUMN_KEYWORDS.has(colToken.Text.toUpperCase()))) {
+        return null;
+    }
+
+    const after = tokens[cursor + 1];
+    if (
+        after &&
+        ((after.Kind === 'Punctuation' && (after.Text === '.' || after.Text === '(' || after.Text === ':')) ||
+            hasBinaryConcatOrCastOperator(after) ||
+            after.Kind === 'String' ||
+            after.Kind === 'Number')
+    ) {
+        return null;
+    }
+
+    const startSpan = firstTok.Span.Start;
+    const endSpan = colToken.Span.End;
+    return {
+        ColumnExpr: clauseText.slice(startSpan, endSpan),
+        Qualifier: qualifier,
+        ColumnName: unquoteSqlIdent(colToken.Text),
+        StartSpan: startSpan,
+        EndSpan: endSpan,
+        EndTokenIdx: cursor,
+    };
+}
+
+function hasBinaryConcatOrCastOperator(token: SqlToken | undefined): boolean {
+    if (!token) {
+        return false;
+    }
+    if (token.Kind === 'Operator') {
+        return (
+            token.Text === '+' ||
+            token.Text === '|' ||
+            token.Text === '||' ||
+            token.Text === '-' ||
+            token.Text === ':' ||
+            token.Text === '::'
+        );
+    }
+    return token.Kind === 'Punctuation' && token.Text === ':';
+}
+
+function isPrecededByUnsafeLiteralContext(token: SqlToken | undefined): boolean {
+    if (!token) {
+        return false;
+    }
+    if (hasBinaryConcatOrCastOperator(token)) {
+        return true;
+    }
+    if (token.Kind === 'Punctuation') {
+        return token.Text !== '(' && token.Text !== ',';
+    }
+    if (token.Kind === 'String' || token.Kind === 'Number' || token.Kind === 'QuotedIdentifier') {
+        return true;
+    }
+    if (token.Kind === 'Word') {
+        return !REVERSED_LHS_SQL_KEYWORD_BOUNDARIES.has(token.Text.toUpperCase());
+    }
+    return true;
+}
+
+/**
+ * Parses a literal UUID expression starting at `startIdx`:
+ * - `'uuid'` / `N'uuid'`
+ * - `CAST('uuid' AS UNIQUEIDENTIFIER)` / `CAST('uuid' AS UUID)`
+ * - `CONVERT(UNIQUEIDENTIFIER, 'uuid')` / `CONVERT(UUID, 'uuid')`
+ */
+function parseUuidLiteralExpression(
+    tokens: readonly SqlToken[],
+    startIdx: number
+): { readonly Uuid: string; readonly EndIdx: number } | null {
+    const direct = tokens[startIdx];
+    if (!direct) {
+        return null;
+    }
+    const directUuid = parseSingleQuotedUUID(direct);
+    if (directUuid) {
+        return { Uuid: directUuid, EndIdx: startIdx };
+    }
+
+    // CAST('<uuid>' AS UNIQUEIDENTIFIER|UUID)
+    if (
+        isKeywordWord(direct, 'CAST') &&
+        tokens[startIdx + 1]?.Kind === 'Punctuation' &&
+        tokens[startIdx + 1].Text === '(' &&
+        isKeywordWord(tokens[startIdx + 3], 'AS') &&
+        tokens[startIdx + 4]?.Kind === 'Word' &&
+        SQL_CAST_UUID_TYPE_NAMES.has(tokens[startIdx + 4].Text.toUpperCase()) &&
+        tokens[startIdx + 5]?.Kind === 'Punctuation' &&
+        tokens[startIdx + 5].Text === ')'
+    ) {
+        const castUuid = parseSingleQuotedUUID(tokens[startIdx + 2]);
+        if (castUuid) {
+            return { Uuid: castUuid, EndIdx: startIdx + 5 };
+        }
+    }
+
+    // CONVERT(UNIQUEIDENTIFIER|UUID, '<uuid>')
+    if (
+        isKeywordWord(direct, 'CONVERT') &&
+        tokens[startIdx + 1]?.Kind === 'Punctuation' &&
+        tokens[startIdx + 1].Text === '(' &&
+        tokens[startIdx + 2]?.Kind === 'Word' &&
+        SQL_CAST_UUID_TYPE_NAMES.has(tokens[startIdx + 2].Text.toUpperCase()) &&
+        tokens[startIdx + 3]?.Kind === 'Punctuation' &&
+        tokens[startIdx + 3].Text === ',' &&
+        tokens[startIdx + 5]?.Kind === 'Punctuation' &&
+        tokens[startIdx + 5].Text === ')'
+    ) {
+        const convertUuid = parseSingleQuotedUUID(tokens[startIdx + 4]);
+        if (convertUuid) {
+            return { Uuid: convertUuid, EndIdx: startIdx + 5 };
+        }
+    }
+
+    return null;
+}
+
+function deduplicateUuidsPreserveOrder(uuids: readonly string[]): string[] {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const u of uuids) {
+        const key = u.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            unique.push(u);
+        }
+    }
+    return unique;
+}
+
+function computeSQLServerBucketSize(uniqueCount: number): number {
+    let bucket = 2;
+    while (bucket < uniqueCount && bucket < SQLSERVER_POWER_OF_TWO_BUCKET_MAX) {
+        bucket *= 2;
+    }
+    return bucket;
 }
 
 function isUuidColumnOnEntity(entity: EntityInfo | undefined, colNameLower: string): boolean {
@@ -374,6 +576,17 @@ function matchEqualityComparisonOperator(
     return null;
 }
 
+function bindScalarUuidParameter(
+    platform: 'sqlserver' | 'postgresql',
+    uuid: string,
+    allocTypedParam: (sqlType: string, value: TypedQueryParameterValue) => string,
+    allocNamedParam: (value: TypedQueryParameterValue) => string
+): string {
+    return platform === 'sqlserver'
+        ? allocTypedParam('uniqueidentifier', uuid)
+        : allocNamedParam(uuid);
+}
+
 function rewriteSingleClause(
     clause: string,
     entityInfo: EntityInfo,
@@ -442,27 +655,44 @@ function rewriteSingleClause(
                     validList = false;
                     break;
                 }
-                const uuid = parseSingleQuotedUUID(cur);
-                if (!uuid) {
+                const parsedItem = parseUuidLiteralExpression(tokens, cursor);
+                if (!parsedItem) {
                     validList = false;
                     break;
                 }
-                uuids.push(uuid);
+                uuids.push(parsedItem.Uuid);
                 expectComma = true;
-                cursor++;
+                cursor = parsedItem.EndIdx + 1;
             }
             if (!validList || rparenIdx === -1 || uuids.length === 0 || !expectComma) {
                 continue;
             }
 
+            const uniqueUuids = deduplicateUuidsPreserveOrder(uuids);
             const replaceEnd = tokens[rparenIdx].Span.End;
             let replacementText: string;
             if (platform === 'sqlserver') {
-                const placeholder = allocTypedParam('nvarchar(max)', JSON.stringify(uuids));
-                const notPrefix = hasNot ? 'NOT ' : '';
-                replacementText = `${colRef.ColumnExpr} ${notPrefix}IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(${placeholder}) AS [__mj_oj])`;
+                if (uniqueUuids.length === 1) {
+                    const placeholder = allocTypedParam('uniqueidentifier', uniqueUuids[0]);
+                    const eqOp = hasNot ? '<>' : '=';
+                    replacementText = `${colRef.ColumnExpr} ${eqOp} ${placeholder}`;
+                } else if (uniqueUuids.length <= SQLSERVER_POWER_OF_TWO_BUCKET_MAX) {
+                    const bucketSize = computeSQLServerBucketSize(uniqueUuids.length);
+                    const lastUuid = uniqueUuids[uniqueUuids.length - 1];
+                    const placeholders: string[] = [];
+                    for (let idx = 0; idx < bucketSize; idx++) {
+                        const value = idx < uniqueUuids.length ? uniqueUuids[idx] : lastUuid;
+                        placeholders.push(allocTypedParam('uniqueidentifier', value));
+                    }
+                    const notPrefix = hasNot ? 'NOT ' : '';
+                    replacementText = `${colRef.ColumnExpr} ${notPrefix}IN (${placeholders.join(', ')})`;
+                } else {
+                    const placeholder = allocTypedParam('nvarchar(max)', JSON.stringify(uniqueUuids));
+                    const notPrefix = hasNot ? 'NOT ' : '';
+                    replacementText = `${colRef.ColumnExpr} ${notPrefix}IN (SELECT CAST([__mj_oj].[value] AS UNIQUEIDENTIFIER) FROM OPENJSON(${placeholder}) AS [__mj_oj])`;
+                }
             } else {
-                const pgArrayLiteral = `{${uuids.join(',')}}`;
+                const pgArrayLiteral = `{${uniqueUuids.join(',')}}`;
                 const placeholder = allocTypedParam('uuid[]', pgArrayLiteral);
                 const anyExpr = `${colRef.ColumnExpr} = ANY(${placeholder})`;
                 replacementText = hasNot ? `NOT (${anyExpr})` : anyExpr;
@@ -472,33 +702,12 @@ function rewriteSingleClause(
             continue;
         }
 
-        // Pattern 2: `<colRef> (= | <> | !=) '<uuid>'`
+        // Pattern 2: Forward `<colRef> (= | <> | !=) <uuidExpr>`
         const eqMatch = matchEqualityComparisonOperator(tokens, i);
         if (eqMatch) {
-            const rhsIdx = eqMatch.OpEndIdx + 1;
-            const rhs = tokens[rhsIdx];
-            if (!rhs) {
-                continue;
-            }
-            // Reject if RHS has trailing string concatenation or explicit type cast
-            const afterRhs = tokens[rhsIdx + 1];
-            if (
-                afterRhs &&
-                afterRhs.Kind === 'Operator' &&
-                (afterRhs.Text === '+' ||
-                    afterRhs.Text === '|' ||
-                    afterRhs.Text === '||' ||
-                    afterRhs.Text === '-' ||
-                    afterRhs.Text === ':' ||
-                    afterRhs.Text === '::')
-            ) {
-                continue;
-            }
-            if (afterRhs && afterRhs.Kind === 'Punctuation' && afterRhs.Text === ':') {
-                continue;
-            }
-            const uuid = parseSingleQuotedUUID(rhs);
-            if (!uuid) {
+            const rhsStartIdx = eqMatch.OpEndIdx + 1;
+            const rhsUuid = parseUuidLiteralExpression(tokens, rhsStartIdx);
+            if (!rhsUuid || hasBinaryConcatOrCastOperator(tokens[rhsUuid.EndIdx + 1])) {
                 continue;
             }
             const colRef = parseColumnRefBackward(tokens, i - 1, clause);
@@ -506,11 +715,32 @@ function rewriteSingleClause(
                 continue;
             }
 
-            const placeholder = platform === 'sqlserver'
-                ? allocTypedParam('uniqueidentifier', uuid)
-                : allocNamedParam(uuid);
-            edits = edits.Replace(rhs.Span, placeholder);
-            i = rhsIdx;
+            const placeholder = bindScalarUuidParameter(platform, rhsUuid.Uuid, allocTypedParam, allocNamedParam);
+            const rhsSpan = {
+                Start: tokens[rhsStartIdx].Span.Start,
+                End: tokens[rhsUuid.EndIdx].Span.End,
+            };
+            edits = edits.Replace(rhsSpan, placeholder);
+            i = rhsUuid.EndIdx;
+            continue;
+        }
+
+        // Pattern 3: Reversed `<uuidExpr> (= | <> | !=) <colRef>`
+        const lhsUuid = parseUuidLiteralExpression(tokens, i);
+        if (lhsUuid && !isPrecededByUnsafeLiteralContext(tokens[i - 1])) {
+            const revEqMatch = matchEqualityComparisonOperator(tokens, lhsUuid.EndIdx + 1);
+            if (revEqMatch) {
+                const colRef = parseColumnRefForward(tokens, revEqMatch.OpEndIdx + 1, clause);
+                if (colRef && isConfirmedUUIDColumn(colRef, entityInfo, scope)) {
+                    const placeholder = bindScalarUuidParameter(platform, lhsUuid.Uuid, allocTypedParam, allocNamedParam);
+                    const lhsSpan = {
+                        Start: tokens[i].Span.Start,
+                        End: tokens[lhsUuid.EndIdx].Span.End,
+                    };
+                    edits = edits.Replace(lhsSpan, placeholder);
+                    i = colRef.EndTokenIdx;
+                }
+            }
         }
     }
 

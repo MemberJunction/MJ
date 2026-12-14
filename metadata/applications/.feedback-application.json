@@ -7,16 +7,8 @@
       "Color": "#634e79",
       "DefaultForNewUser": false,
       "DefaultSequence": 930,
-      "Status": "Active",
-      "DefaultNavItems": [
-        {
-          "Label": "All Feedback",
-          "Icon": "fa-solid fa-comment-dots",
-          "ResourceType": "Custom",
-          "DriverClass": "ConversationFeedbackResource",
-          "isDefault": true
-        }
-      ]
+      "Status": "Deprecated",
+      "DefaultNavItems": null
     },
     "primaryKey": {
       "ID": "4E621C4B-D29E-4EF9-A438-6930EC139A97"

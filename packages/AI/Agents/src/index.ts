@@ -69,6 +69,7 @@ export * from './agent-run-watchdog';
 export * from './agent-types';
 export * from './AgentRunner';
 export * from './artifact-target-plan';
+export * from './artifact-save-retry';
 export * from './PayloadManager';
 export * from './ScratchpadManager';
 export * from './constants';

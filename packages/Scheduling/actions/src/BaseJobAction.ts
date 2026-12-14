@@ -1,7 +1,7 @@
 import { BaseAction } from '@memberjunction/actions';
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { Metadata, UserInfo, RunView, IMetadataProvider } from '@memberjunction/core';
+import { LogError, Metadata, UserInfo, RunView, IMetadataProvider } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
 import cronParser from 'cron-parser';
 
@@ -153,11 +153,12 @@ export abstract class BaseJobAction extends BaseAction {
         }, contextUser);
 
         if (!result.Success) {
+            LogError(`BaseJobAction.resolveJobTypeId: failed to load scheduled job types: ${result.ErrorMessage}`);
             return {
                 error: {
                     Success: false,
                     ResultCode: 'FAILED',
-                    Message: `Failed to load scheduled job types: ${result.ErrorMessage}`
+                    Message: 'Failed to load scheduled job types'
                 }
             };
         }

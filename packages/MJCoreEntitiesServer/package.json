@@ -13,6 +13,10 @@
     "./safe-oauth-fetch": {
       "types": "./dist/custom/safeOAuthFetch.d.ts",
       "default": "./dist/custom/safeOAuthFetch.js"
+    },
+    "./dist/custom/query-extraction/index.js": {
+      "types": "./dist/custom/query-extraction/index.d.ts",
+      "default": "./dist/custom/query-extraction/index.js"
     }
   },
   "files": [

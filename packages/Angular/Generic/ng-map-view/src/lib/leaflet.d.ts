@@ -8,6 +8,7 @@ declare namespace L {
     function marker(latlng: LatLngExpression, options?: Record<string, unknown>): Marker;
     function latLng(lat: number, lng: number): LatLng;
     function latLngBounds(latlngs: LatLng[]): LatLngBounds;
+    function point(x: number, y: number): Point;
     function layerGroup(): LayerGroup;
     function circleMarker(latlng: LatLngExpression, options?: Record<string, unknown>): CircleMarker;
     function geoJSON(geojson?: Record<string, unknown>, options?: Record<string, unknown>): GeoJSONLayer;
@@ -30,6 +31,13 @@ declare namespace L {
 
     type LatLngExpression = [number, number] | LatLng;
 
+    interface Point {
+        x: number;
+        y: number;
+    }
+
+    type PointExpression = Point | [number, number];
+
     interface LatLng {
         lat: number;
         lng: number;
@@ -47,6 +55,7 @@ declare namespace L {
         fitBounds(bounds: LatLngBounds, options?: Record<string, unknown>): Map;
         getCenter(): LatLng;
         getZoom(): number;
+        containerPointToLatLng(point: PointExpression): LatLng;
         on(event: string, handler: (...args: unknown[]) => void): Map;
         remove(): void;
         invalidateSize(): void;

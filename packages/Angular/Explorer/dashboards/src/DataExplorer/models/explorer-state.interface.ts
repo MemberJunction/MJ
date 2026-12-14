@@ -287,7 +287,7 @@ export interface AutoCardTemplate {
  */
 export const DEFAULT_EXPLORER_STATE: DataExplorerState = {
   navigationPanelWidth: 280,
-  navigationPanelCollapsed: true,
+  navigationPanelCollapsed: false,
   selectedEntityName: null,
   selectedViewId: null,
   viewModified: false,
