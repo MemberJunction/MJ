@@ -15,10 +15,15 @@ vi.mock('@memberjunction/communication-types', () => ({
 vi.mock('../config.js', () => ({
   configInfo: {},
 }));
-// Provisioning is stubbed in this suite; keep the real provider stack out of the module graph.
+// RedeemInvite runs provisioning and the consume on one isolated provider (MJ-132); the
+// RedeemInvite specs below hand it the fake. Keeps the real provider stack out of the module graph.
+const isolated = vi.hoisted(() => ({ provider: null as object | null }));
 vi.mock('../isolatedProvider.js', () => ({
-  CreateIsolatedProvider: async () => {
-    throw new Error('provisioning is stubbed in this suite');
+  CreateIsolatedProvider: async (): Promise<object> => {
+    if (!isolated.provider) {
+      throw new Error('no isolated provider configured for this spec');
+    }
+    return isolated.provider;
   },
 }));
 
@@ -27,6 +32,7 @@ import type { MJMagicLinkInviteEntity } from '@memberjunction/core-entities';
 import type { MagicLinkConfig } from '../config.js';
 import { MagicLinkService } from '../auth/magicLink/MagicLinkService.js';
 import { MAGIC_LINK_TOKEN_PREFIX, BuildConsumeInvitePostgresSQL } from '../auth/magicLink/magicLinkCore.js';
+import { MagicLinkKeyManager } from '../auth/magicLink/MagicLinkKeys.js';
 
 type Platform = 'sqlserver' | 'postgresql';
 
@@ -39,10 +45,19 @@ interface FakeProvider {
   Dialect: { ProcedureCallSyntax: (schema: string, name: string, params: string[]) => string };
   BuildParameterPlaceholder: (index: number) => string;
   ExecuteSQL: Mock;
+  TransactionDepth: number;
+  BeginTransaction: Mock;
+  CommitTransaction: Mock;
+  RollbackTransaction: Mock;
+  ResetTransactionState: Mock;
+  ReleaseIndependentInstance: Mock;
+  /** Transaction-lifecycle calls made on this provider, in order. */
+  Calls: string[];
 }
 
 function makeProvider(platform: Platform): FakeProvider {
   const isPg = platform === 'postgresql';
+  const calls: string[] = [];
   return {
     PlatformKey: platform,
     MJCoreSchemaName: '__mj',
@@ -55,6 +70,13 @@ function makeProvider(platform: Platform): FakeProvider {
     },
     BuildParameterPlaceholder: isPg ? (i) => `$${i + 1}` : (i) => `@p${i}`,
     ExecuteSQL: vi.fn(),
+    TransactionDepth: 0,
+    BeginTransaction: vi.fn(async () => { calls.push('BeginTransaction'); }),
+    CommitTransaction: vi.fn(async () => { calls.push('CommitTransaction'); }),
+    RollbackTransaction: vi.fn(async () => { calls.push('RollbackTransaction'); }),
+    ResetTransactionState: vi.fn(async () => { calls.push('ResetTransactionState'); }),
+    ReleaseIndependentInstance: vi.fn(async () => { calls.push('ReleaseIndependentInstance'); }),
+    Calls: calls,
   };
 }
 
@@ -80,7 +102,8 @@ interface ServicePrivates {
   resolveProvisioningContextUser: () => UserInfo | null;
   isInviterActive: (id: string) => boolean;
   recordRedemption: () => Promise<void>;
-  provisionUser: () => Promise<{ success: boolean; error?: string }>;
+  provisionUser: () => Promise<{ success: boolean; userId?: string; email?: string; error?: string }>;
+  ensureAppAccess: () => Promise<void>;
 }
 
 describe('MagicLinkService.consumeInvite (#4753)', () => {
@@ -180,51 +203,76 @@ describe('MagicLinkService.consumeInvite (#4753)', () => {
 
 describe('MagicLinkService.RedeemInvite consume outcome mapping (#4753)', () => {
   let service: MagicLinkService;
-  let provider: FakeProvider;
+  let globalProvider: FakeProvider;
+  let iso: FakeProvider;
   let provisionUser: Mock;
   const contextUser = { ID: 'ctx-user' } as UserInfo;
   const rawToken = MAGIC_LINK_TOKEN_PREFIX + 'x';
 
   beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    provider = makeProvider('sqlserver');
-    Metadata.Provider = provider as unknown as IMetadataProvider;
+    globalProvider = makeProvider('sqlserver');
+    Metadata.Provider = globalProvider as unknown as IMetadataProvider;
+    iso = makeProvider('sqlserver');
+    isolated.provider = iso;
 
-    service = new MagicLinkService('https://mj.example.com', {} as MagicLinkConfig);
+    service = new MagicLinkService('https://mj.example.com', { sessionTokenTtlHours: 8 } as MagicLinkConfig);
     const privates = service as unknown as ServicePrivates;
     vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({ Success: true, Results: [makeInvite()] } as Awaited<ReturnType<RunView['RunView']>>);
     vi.spyOn(privates, 'resolveProvisioningContextUser').mockReturnValue(contextUser);
     vi.spyOn(privates, 'isInviterActive').mockReturnValue(true);
     vi.spyOn(privates, 'recordRedemption').mockResolvedValue(undefined);
-    provisionUser = vi.fn().mockResolvedValue({ success: false, error: 'stop-here' });
+    vi.spyOn(privates, 'ensureAppAccess').mockResolvedValue(undefined);
+    provisionUser = vi.fn().mockResolvedValue({ success: true, userId: 'user-1', email: 'g@example.com' });
     privates.provisionUser = provisionUser;
   });
 
   afterEach(() => {
     Metadata.Provider = null as unknown as IMetadataProvider;
+    isolated.provider = null;
   });
 
-  it('RedeemInvite maps a failed consume to server_error, not consumed, and never provisions', async () => {
-    provider.ExecuteSQL.mockRejectedValue(new Error("The EXECUTE permission was denied on the object 'spConsumeMagicLinkInvite'"));
+  // MJ-132: provisioning runs first, then the consume, both inside one transaction on the isolated
+  // provider. A consume that does not win rolls the provisioning back with it.
+  it('RedeemInvite maps a failed consume to server_error, not consumed, and rolls the provisioning back', async () => {
+    iso.ExecuteSQL.mockRejectedValue(new Error("The EXECUTE permission was denied on the object 'spConsumeMagicLinkInvite'"));
     const result = await service.RedeemInvite(rawToken);
 
     expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'server_error' }));
-    expect(provisionUser).not.toHaveBeenCalled();
+    expect(provisionUser).toHaveBeenCalledTimes(1);
+    expect(iso.RollbackTransaction).toHaveBeenCalledTimes(1);
+    expect(iso.CommitTransaction).not.toHaveBeenCalled();
+    expect(iso.Calls).toEqual(['BeginTransaction', 'RollbackTransaction', 'ReleaseIndependentInstance']);
   });
 
-  it('RedeemInvite still reports consumed when the race is lost', async () => {
-    provider.ExecuteSQL.mockResolvedValue([]);
+  it('RedeemInvite still reports consumed when the race is lost, and rolls the provisioning back', async () => {
+    iso.ExecuteSQL.mockResolvedValue([]);
     const result = await service.RedeemInvite(rawToken);
 
     expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'consumed' }));
-    expect(provisionUser).not.toHaveBeenCalled();
+    expect(iso.RollbackTransaction).toHaveBeenCalledTimes(1);
+    expect(iso.CommitTransaction).not.toHaveBeenCalled();
+    expect(iso.Calls).toEqual(['BeginTransaction', 'RollbackTransaction', 'ReleaseIndependentInstance']);
   });
 
-  it('RedeemInvite proceeds to provisioning when the consume wins', async () => {
-    provider.ExecuteSQL.mockResolvedValue([{ ID: INVITE_ID }]);
+  it('RedeemInvite consumes on the isolated provider, never the global one, and never when provisioning failed', async () => {
+    provisionUser.mockResolvedValue({ success: false, error: 'stop-here' });
     const result = await service.RedeemInvite(rawToken);
 
-    expect(provisionUser).toHaveBeenCalledTimes(1);
     expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'provisioning_failed' }));
+    expect(iso.ExecuteSQL).not.toHaveBeenCalled();
+    expect(globalProvider.ExecuteSQL).not.toHaveBeenCalled();
+    expect(globalProvider.BeginTransaction).not.toHaveBeenCalled();
+    expect(iso.RollbackTransaction).toHaveBeenCalledTimes(1);
+    expect(iso.Calls).toEqual(['BeginTransaction', 'RollbackTransaction', 'ReleaseIndependentInstance']);
+  });
+
+  it('RedeemInvite commits a won consume and releases the isolated provider last', async () => {
+    iso.ExecuteSQL.mockResolvedValue([{ ID: INVITE_ID }]);
+    vi.spyOn(MagicLinkKeyManager.Instance, 'Sign').mockReturnValue('signed');
+    const result = await service.RedeemInvite(rawToken);
+
+    expect(result).toEqual(expect.objectContaining({ success: true }));
+    expect(iso.Calls).toEqual(['BeginTransaction', 'CommitTransaction', 'ReleaseIndependentInstance']);
   });
 });
