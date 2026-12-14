@@ -76,6 +76,7 @@ import {
   ClearRegisteredBroadcastExcludedEntities,
 } from './broadcast/broadcastExclusionRegistry.js';
 import {
+  ConfigureColumnarMemo,
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
@@ -769,13 +770,12 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
   const effectiveMode = rlsCfg?.mode ?? 'sensitive';
-  const strictStartup = rlsCfg?.strictStartupCheck ?? provider.EnableRLSSessionStamping;
   const bypassRoleName = rlsCfg?.bypassRoleName ?? 'mj_rls_bypass';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(bypassRoleName);
   AssertRLSEnforcementStartupHealth(report, {
     Mode: effectiveMode,
     EnableRLSSessionStamping: provider.EnableRLSSessionStamping,
-    StrictStartupCheck: strictStartup,
+    StrictStartupCheck: rlsCfg?.strictStartupCheck,
     BypassRoleName: bypassRoleName,
   });
 }
@@ -1511,6 +1511,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // publish hook above so the first RSU event also reaches live subscribers.
   RegisterRSUProgressBridge();
 
+  ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config
   // validation into every import chain that touches the resolver, unit tests included.
@@ -1869,7 +1871,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   });
 
   // Negotiated Brotli (`br`) / gzip compression + content-hash ETag/304 + bounded pre-compressed buffer cache.
-  app.use(CreateCompressionAndEtagMiddleware());
+  app.use(CreateCompressionAndEtagMiddleware(
+    SharedPrecompressedResponseCache, configInfo.responseCompression, ms => RecordServerTiming('compress', ms),
+  ));
 
   // Health check — before every middleware contribution and the auth middleware, so cloud platform
   // probes never generate auth noise. Every core route mounts under MJAPI_BASE_PATH (see apiRoot.ts).

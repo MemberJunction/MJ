@@ -205,6 +205,46 @@
   },
   {
     "fields": {
+      "Name": "Magic Link: Own Workspace Items",
+      "Description": "Restricts Workspace Items to items in workspaces the current user owns. Workspace Items has no UserID column, so it scopes through the parent Workspace. Anonymous magic-link visitors all share one Anonymous user, so they get no rows rather than each other's.",
+      "FilterText": "[WorkspaceID] IN (SELECT [w].[ID] FROM [__mj].[Workspace] [w] WHERE [w].[UserID] = '{{UserID}}' AND [w].[UserID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"WorkspaceID\" IN (SELECT w.\"ID\" FROM \"__mj\".\"Workspace\" w WHERE w.\"UserID\" = '{{UserID}}' AND w.\"UserID\" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "C05BB9E8-C2F5-4439-A741-CCCC8B3D2FFE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Magic Link: Own Non-Anonymous Rows by UserID",
+      "Description": "Restricts access to rows owned by the current user via UserID = '{{UserID}}', and gives anonymous magic-link visitors no rows: they all share one Anonymous user, so own-rows would let one visitor see and change another's.",
+      "FilterText": "[UserID] = '{{UserID}}' AND [UserID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1'",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"UserID\" = '{{UserID}}' AND \"UserID\" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1'"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "5171E177-5260-48BF-AA97-E30E5A9E54E5"
+    }
+  },
+  {
+    "fields": {
       "Name": "UI: Own Projects",
       "Description": "Restricts write access on MJ: Projects to projects owned by the current user.",
       "FilterText": "([OwnerUserID] = '{{UserID}}')",
