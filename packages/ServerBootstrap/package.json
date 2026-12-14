@@ -101,6 +101,7 @@
     "@memberjunction/archiving-action": "6.3.0-edge.4",
     "@memberjunction/archiving-engine": "6.3.0-edge.4",
     "@memberjunction/auth-providers": "6.3.0-edge.4",
+    "@memberjunction/clustering-engine": "6.3.0-edge.4",
     "@memberjunction/codegen-lib": "6.3.0-edge.4",
     "@memberjunction/communication-engine": "6.3.0-edge.4",
     "@memberjunction/communication-ms-graph": "6.3.0-edge.4",

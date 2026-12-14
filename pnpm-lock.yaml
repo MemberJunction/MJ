@@ -16640,6 +16640,9 @@ importers:
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.4
         version: link:../AuthProviders
+      '@memberjunction/clustering-engine':
+        specifier: 6.3.0-edge.4
+        version: link:../AI/Clustering
       '@memberjunction/codegen-lib':
         specifier: 6.3.0-edge.4
         version: link:../CodeGenLib
@@ -17043,6 +17046,9 @@ importers:
       '@memberjunction/ai-zhipu':
         specifier: 6.3.0-edge.4
         version: link:../AI/Providers/Zhipu
+      '@memberjunction/clustering-engine':
+        specifier: 6.3.0-edge.4
+        version: link:../AI/Clustering
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.4
         version: link:../Communication/base-types
