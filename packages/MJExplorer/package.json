@@ -112,7 +112,7 @@
     "leaflet": "^1.9.4",
     "lib0": "^0.2.99",
     "livekit-client": "^2.7.4",
-    "lodash": "^4.17.23",
+    "lodash": "^4.18.1",
     "mammoth": "^1.8.0",
     "marked": "^17.0.1",
     "marked-alert": "^2.1.2",
