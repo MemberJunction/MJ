@@ -3612,6 +3612,102 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     };
   }
 
+  private createIntentionalNavigationGuard(options: {
+    ExpectedDestinationUrl: string | null;
+    Verb: string;
+    ApprovedByUser?: boolean;
+    ExtraIsValid?: () => boolean;
+  }): {
+    Guard: BrowserExecutionGuard;
+    IsNavigationCompletionValid: () => boolean;
+    Dispose: () => void;
+  } {
+    const expectedTabId = this.ActiveTabId;
+    const expectedOriginatingUrl = this.getCurrentPageIdentityUrl();
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startPolicyEpoch = this.policyChangeEpoch;
+    let expectedDestinationUrl = this.normalizeUrlForNavigation(options.ExpectedDestinationUrl);
+    let navigationDispatched = false;
+    let sawExpectedDestination = false;
+    let unexpectedNavigationOccurred = false;
+
+    const navObserver = (info: { TabId: number | null; Url: string | null }): void => {
+      if (!navigationDispatched) {
+        return;
+      }
+      if (expectedTabId !== null && info.TabId !== null && info.TabId !== expectedTabId) {
+        return;
+      }
+      const observedUrl = info.Url;
+      if (!observedUrl) {
+        return;
+      }
+      if (expectedDestinationUrl && observedUrl === expectedDestinationUrl) {
+        sawExpectedDestination = true;
+        return;
+      }
+      if (!sawExpectedDestination && expectedOriginatingUrl && observedUrl === expectedOriginatingUrl) {
+        return;
+      }
+      unexpectedNavigationOccurred = true;
+    };
+    this.activeTabNavObservers.add(navObserver);
+
+    const isTabAndPolicyValid = (): boolean =>
+      startTabActivatedEpoch === this.tabActivatedEpoch &&
+      (expectedTabId === null || this.ActiveTabId === expectedTabId) &&
+      startPolicyEpoch === this.policyChangeEpoch &&
+      !this.isPerceptionSuppressed() &&
+      SupportPermissionLadder.EvaluateVerb(options.Verb, this.SupportPermissionLevel, {
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+        ApprovedByUser: options.ApprovedByUser,
+      }).Allowed &&
+      (!options.ExtraIsValid || options.ExtraIsValid());
+
+    const originatingGuard = this.createOriginatingTabAndPageGuard(isTabAndPolicyValid);
+    const isNavigationCompletionValid = (): boolean => {
+      if (!isTabAndPolicyValid() || unexpectedNavigationOccurred) {
+        return false;
+      }
+      if (!navigationDispatched) {
+        return !originatingGuard.IsCancelled?.();
+      }
+      const currentUrl = this.getCurrentPageIdentityUrl();
+      if (currentUrl) {
+        if (expectedDestinationUrl && currentUrl === expectedDestinationUrl) {
+          return true;
+        }
+        if (expectedOriginatingUrl && currentUrl === expectedOriginatingUrl) {
+          return true;
+        }
+        return false;
+      }
+      return true;
+    };
+
+    return {
+      Guard: {
+        IsCancelled: () =>
+          navigationDispatched
+            ? !isNavigationCompletionValid()
+            : Boolean(originatingGuard.IsCancelled?.()),
+        IsCompletionCancelled: () => !isNavigationCompletionValid(),
+        OnNavigationDispatched: (dispatchedUrl?: string) => {
+          navigationDispatched = true;
+          if (!expectedDestinationUrl && dispatchedUrl) {
+            expectedDestinationUrl = this.normalizeUrlForNavigation(dispatchedUrl);
+          }
+        },
+        ExpectedTabId: originatingGuard.ExpectedTabId,
+        ExpectedUrl: originatingGuard.ExpectedUrl,
+      },
+      IsNavigationCompletionValid: isNavigationCompletionValid,
+      Dispose: () => {
+        this.activeTabNavObservers.delete(navObserver);
+      },
+    };
+  }
+
   public async OnSpotlightElement(el: InteractiveElement): Promise<void> {
     const labelText = this.GetElementDisplayLabel(el);
     const executionGuard = this.createOriginatingTabAndPageGuard();
@@ -3767,41 +3863,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.pendingPlaybookStepKey = stepKey;
 
     const isNavigateStep = step.Kind === 'Navigate';
-    const expectedDestinationUrl = isNavigateStep
-      ? this.normalizeUrlForNavigation((step.NavigateUrl ?? playbook.StartUrl ?? '').trim())
-      : null;
     const expectedTabId = this.ActiveTabId;
-    const expectedOriginatingUrl = this.getCurrentPageIdentityUrl();
     const startTabActivatedEpoch = this.tabActivatedEpoch;
     const startPolicyEpoch = this.policyChangeEpoch;
-    let navigationDispatched = false;
-    let sawExpectedDestination = false;
-    let unexpectedNavigationOccurred = false;
-
-    const navObserver = (info: { TabId: number | null; Url: string | null }): void => {
-      if (!navigationDispatched) {
-        return;
-      }
-      if (expectedTabId !== null && info.TabId !== null && info.TabId !== expectedTabId) {
-        return;
-      }
-      const observedUrl = info.Url;
-      if (!observedUrl) {
-        return;
-      }
-      if (expectedDestinationUrl && observedUrl === expectedDestinationUrl) {
-        sawExpectedDestination = true;
-        return;
-      }
-      if (!sawExpectedDestination && expectedOriginatingUrl && observedUrl === expectedOriginatingUrl) {
-        return;
-      }
-      unexpectedNavigationOccurred = true;
-    };
-    if (isNavigateStep) {
-      this.activeTabNavObservers.add(navObserver);
-    }
-
     const stepVerb =
       step.Kind === 'HighlightElement'
         ? 'HighlightElement'
@@ -3822,43 +3886,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ApprovedByUser: true,
       }).Allowed;
 
-    const originatingGuard = this.createOriginatingTabAndPageGuard(isPlaybookAndPolicyValid);
-    const isNavigationCompletionValid = (): boolean => {
-      if (!isPlaybookAndPolicyValid() || unexpectedNavigationOccurred) {
-        return false;
-      }
-      if (!navigationDispatched) {
-        return !originatingGuard.IsCancelled?.();
-      }
-      const currentUrl = this.getCurrentPageIdentityUrl();
-      if (currentUrl) {
-        if (expectedDestinationUrl && currentUrl === expectedDestinationUrl) {
-          return true;
-        }
-        if (expectedOriginatingUrl && currentUrl === expectedOriginatingUrl) {
-          return true;
-        }
-        return false;
-      }
-      return true;
-    };
-
-    const executionGuard: BrowserExecutionGuard = isNavigateStep
-      ? {
-          IsCancelled: () =>
-            navigationDispatched
-              ? !isNavigationCompletionValid()
-              : Boolean(originatingGuard.IsCancelled?.()),
-          IsCompletionCancelled: () => !isNavigationCompletionValid(),
-          OnNavigationDispatched: () => {
-            navigationDispatched = true;
-          },
-          ExpectedTabId: originatingGuard.ExpectedTabId,
-          ExpectedUrl: originatingGuard.ExpectedUrl,
-        }
-      : originatingGuard;
+    const intentionalNavGuard = isNavigateStep
+      ? this.createIntentionalNavigationGuard({
+          ExpectedDestinationUrl: (step.NavigateUrl ?? playbook.StartUrl ?? '').trim() || null,
+          Verb: stepVerb,
+          ApprovedByUser: true,
+          ExtraIsValid: isPlaybookAndPolicyValid,
+        })
+      : null;
+    const executionGuard: BrowserExecutionGuard = intentionalNavGuard
+      ? intentionalNavGuard.Guard
+      : this.createOriginatingTabAndPageGuard(isPlaybookAndPolicyValid);
     const isExecutionValid = (): boolean =>
-      isNavigateStep ? isNavigationCompletionValid() : !executionGuard.IsCancelled?.();
+      intentionalNavGuard ? intentionalNavGuard.IsNavigationCompletionValid() : !executionGuard.IsCancelled?.();
 
     try {
       let receipt: { Success: boolean; Error?: string } = {
@@ -3981,7 +4021,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       this.cdr.markForCheck();
     } finally {
-      this.activeTabNavObservers.delete(navObserver);
+      intentionalNavGuard?.Dispose();
       if (executionSeq === this.playbookExecutionSeq && this.pendingPlaybookStepKey === stepKey) {
         this.pendingPlaybookStepKey = null;
       }
@@ -5123,141 +5163,157 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MJ_CS_NAVIGATE: 'Navigate',
       };
       const mappedVerb = commandVerbMap[commandType];
-      const executionGuard = this.createOriginatingTabAndPageGuard();
-      void (async () => {
-        if (executionGuard.IsCancelled?.()) {
-          document.dispatchEvent(
-            new CustomEvent('mj-ext-response', {
-              detail: {
-                RequestId: reqId,
-                Result: {
-                  Success: false,
-                  ErrorCode: 'operation_superseded',
-                  ErrorMessage: 'Tool command was superseded or cancelled before evaluation.',
-                },
-              },
+      const intentionalNavGuard =
+        mappedVerb === 'Navigate'
+          ? this.createIntentionalNavigationGuard({
+              ExpectedDestinationUrl:
+                typeof commandPayload['Url'] === 'string' ? commandPayload['Url'].trim() : null,
+              Verb: 'Navigate',
             })
-          );
-          return;
-        }
-        if (mappedVerb) {
-          const ladderDecision = SupportPermissionLadder.EvaluateVerb(
-            mappedVerb,
-            this.SupportPermissionLevel,
-            { EnterpriseCeiling: this.SupportPermissionCeiling }
-          );
-          if (!ladderDecision.Allowed) {
+          : null;
+      const executionGuard = intentionalNavGuard
+        ? intentionalNavGuard.Guard
+        : this.createOriginatingTabAndPageGuard();
+      void (async () => {
+        try {
+          if (executionGuard.IsCancelled?.()) {
             document.dispatchEvent(
               new CustomEvent('mj-ext-response', {
                 detail: {
                   RequestId: reqId,
                   Result: {
                     Success: false,
-                    ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
-                    ErrorMessage: ladderDecision.Reason,
+                    ErrorCode: 'operation_superseded',
+                    ErrorMessage: 'Tool command was superseded or cancelled before evaluation.',
                   },
                 },
               })
             );
             return;
           }
-          const verbArgs: Record<string, string | number | boolean | null> = {
+          if (mappedVerb) {
+            const ladderDecision = SupportPermissionLadder.EvaluateVerb(
+              mappedVerb,
+              this.SupportPermissionLevel,
+              { EnterpriseCeiling: this.SupportPermissionCeiling }
+            );
+            if (!ladderDecision.Allowed) {
+              document.dispatchEvent(
+                new CustomEvent('mj-ext-response', {
+                  detail: {
+                    RequestId: reqId,
+                    Result: {
+                      Success: false,
+                      ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                      ErrorMessage: ladderDecision.Reason,
+                    },
+                  },
+                })
+              );
+              return;
+            }
+            const verbArgs: Record<string, string | number | boolean | null> = {
+              selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+              index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+              label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
+              stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
+              value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
+              url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+              pressEnter: commandPayload['PressEnter'] === true,
+              clearFirst: typeof commandPayload['ClearFirst'] === 'boolean' ? commandPayload['ClearFirst'] : null,
+            };
+            const verbResult = await this.browserChannel.ApplyVerb(
+              mappedVerb,
+              verbArgs,
+              'agent',
+              undefined,
+              () => Boolean(executionGuard.IsCancelled?.()),
+              executionGuard
+            );
+            const responseResult =
+              (intentionalNavGuard
+                ? !intentionalNavGuard.IsNavigationCompletionValid()
+                : executionGuard.IsCancelled?.()) || verbResult.ErrorCode === 'operation_superseded'
+                ? {
+                    Success: false,
+                    ErrorCode: 'operation_superseded',
+                    ErrorMessage: verbResult.Error || 'Operation superseded before completion.',
+                  }
+                : verbResult.Success && mappedVerb === 'GetPageContext'
+                  ? (this.browserChannel.GetLastPageState() ?? this.PageSnapshot ?? verbResult.Result ?? { Success: true })
+                  : verbResult.Success
+                    ? (verbResult.Result ?? { Success: true })
+                    : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error };
+            document.dispatchEvent(
+              new CustomEvent('mj-ext-response', {
+                detail: {
+                  RequestId: reqId,
+                  Result: responseResult,
+                },
+              })
+            );
+            return;
+          }
+          const policyVerb = commandType === 'MJ_CS_SCROLL' ? 'Scroll' : commandType;
+          const policyArgs: Record<string, string | number | boolean | null> = {
             selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
             index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
-            label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
-            stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
-            value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
             url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
-            pressEnter: commandPayload['PressEnter'] === true,
-            clearFirst: typeof commandPayload['ClearFirst'] === 'boolean' ? commandPayload['ClearFirst'] : null,
           };
-          const verbResult = await this.browserChannel.ApplyVerb(
-            mappedVerb,
-            verbArgs,
-            'agent',
-            undefined,
-            () => Boolean(executionGuard.IsCancelled?.()),
+          const policyDenial = await this.browserChannel.EvaluatePreActPolicy(policyVerb, policyArgs, 'agent');
+          if (policyDenial) {
+            document.dispatchEvent(
+              new CustomEvent('mj-ext-response', {
+                detail: {
+                  RequestId: reqId,
+                  Result: {
+                    Success: false,
+                    ErrorCode: policyDenial.ErrorCode ?? 'support_permission_mutating_blocked',
+                    ErrorMessage: policyDenial.Error,
+                  },
+                },
+              })
+            );
+            return;
+          }
+          if (executionGuard.IsCancelled?.()) {
+            document.dispatchEvent(
+              new CustomEvent('mj-ext-response', {
+                detail: {
+                  RequestId: reqId,
+                  Result: {
+                    Success: false,
+                    ErrorCode: 'operation_superseded',
+                    ErrorMessage: 'Tool command was superseded during supervision.',
+                  },
+                },
+              })
+            );
+            return;
+          }
+          const result = await this.sendToActiveTab<Record<string, string | number | boolean | object | null>>(
+            commandType,
+            commandPayload,
             executionGuard
           );
-          const responseResult =
-            executionGuard.IsCancelled?.() || verbResult.ErrorCode === 'operation_superseded'
-              ? {
-                  Success: false,
-                  ErrorCode: 'operation_superseded',
-                  ErrorMessage: verbResult.Error || 'Operation superseded before completion.',
-                }
-              : verbResult.Success && mappedVerb === 'GetPageContext'
-                ? (this.browserChannel.GetLastPageState() ?? this.PageSnapshot ?? verbResult.Result ?? { Success: true })
-                : verbResult.Success
-                  ? (verbResult.Result ?? { Success: true })
-                  : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error };
+          const finalResult = executionGuard.IsCancelled?.()
+            ? {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                ErrorMessage: 'Tool command was superseded before completion.',
+              }
+            : (result ?? { Success: false, ErrorMessage: 'No active tab content script response' });
           document.dispatchEvent(
             new CustomEvent('mj-ext-response', {
               detail: {
                 RequestId: reqId,
-                Result: responseResult,
+                Result: finalResult,
               },
             })
           );
-          return;
+        } finally {
+          intentionalNavGuard?.Dispose();
         }
-        const policyVerb = commandType === 'MJ_CS_SCROLL' ? 'Scroll' : commandType;
-        const policyArgs: Record<string, string | number | boolean | null> = {
-          selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
-          index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
-          url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
-        };
-        const policyDenial = await this.browserChannel.EvaluatePreActPolicy(policyVerb, policyArgs, 'agent');
-        if (policyDenial) {
-          document.dispatchEvent(
-            new CustomEvent('mj-ext-response', {
-              detail: {
-                RequestId: reqId,
-                Result: {
-                  Success: false,
-                  ErrorCode: policyDenial.ErrorCode ?? 'support_permission_mutating_blocked',
-                  ErrorMessage: policyDenial.Error,
-                },
-              },
-            })
-          );
-          return;
-        }
-        if (executionGuard.IsCancelled?.()) {
-          document.dispatchEvent(
-            new CustomEvent('mj-ext-response', {
-              detail: {
-                RequestId: reqId,
-                Result: {
-                  Success: false,
-                  ErrorCode: 'operation_superseded',
-                  ErrorMessage: 'Tool command was superseded during supervision.',
-                },
-              },
-            })
-          );
-          return;
-        }
-        const result = await this.sendToActiveTab<Record<string, string | number | boolean | object | null>>(
-          commandType,
-          commandPayload,
-          executionGuard
-        );
-        const finalResult = executionGuard.IsCancelled?.()
-          ? {
-              Success: false,
-              ErrorCode: 'operation_superseded',
-              ErrorMessage: 'Tool command was superseded before completion.',
-            }
-          : (result ?? { Success: false, ErrorMessage: 'No active tab content script response' });
-        document.dispatchEvent(
-          new CustomEvent('mj-ext-response', {
-            detail: {
-              RequestId: reqId,
-              Result: finalResult,
-            },
-          })
-        );
       })();
     };
     document.addEventListener('mj-ext-command', this.boundForwardListener);

@@ -5106,4 +5106,171 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('accepts intentional agent navigation when loading fires before tabs.update resolves while rejecting hijacks, tab switches, pre-dispatch drift, and policy downgrades', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let updatedListener!: (
+            tabId: number,
+            changeInfo: { status?: string; url?: string },
+            tab: { id: number; active: boolean; url: string; windowId?: number }
+        ) => void;
+        let activeTabUrl = 'https://agent-nav.example.org/start';
+        let pendingUpdateCallback: ((tabId: number, url: string) => void) | null = null;
+        const tabsUpdate = vi.fn(async (tabId: number, props: { url: string }) => {
+            pendingUpdateCallback?.(tabId, props.url);
+            return { id: tabId, url: props.url, active: true, windowId: 10 };
+        });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                get: async (id: number) => ({ id, url: activeTabUrl, active: true, windowId: 10 }),
+                query: async () => [{ id: 1, url: activeTabUrl, active: true, windowId: 10 }],
+                update: tabsUpdate,
+                sendMessage: vi.fn(async () => null),
+                onUpdated: {
+                    addListener: (fn: typeof updatedListener) => {
+                        updatedListener = fn;
+                    },
+                },
+            },
+        });
+
+        const dispatchAgentNavigate = (url: string): Promise<Record<string, unknown>> =>
+            new Promise((resolve) => {
+                const reqId = `nav-${Math.random().toString(36).slice(2)}`;
+                const handler = (ev: Event) => {
+                    const detail = (ev as CustomEvent<{ RequestId?: string; Result?: Record<string, unknown> }>).detail;
+                    if (detail?.RequestId === reqId) {
+                        document.removeEventListener('mj-ext-response', handler);
+                        resolve(detail.Result ?? {});
+                    }
+                };
+                document.addEventListener('mj-ext-response', handler);
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: reqId,
+                            Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                            Payload: {
+                                CommandType: 'MJ_CS_NAVIGATE',
+                                CommandPayload: { Url: url },
+                            },
+                        },
+                    })
+                );
+            });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            panel['wireInProcessBrowserToolBridge']();
+            panel['configureBrowserChannelAdapter']();
+
+            const resetSupervised = (url: string): void => {
+                activeTabUrl = url;
+                panel.ActiveTabId = 1;
+                panel.ActiveTabUrl = url;
+                panel['activeWindowId'] = 10;
+                panel['committedSnapshotUrl'] = url;
+                panel['domainRequestedContextHostname'] = 'agent-nav.example.org';
+                panel['requestedExposureMode'] = 'pixels';
+                panel['requestedSupportPermissionLevel'] = 'ActSupervised';
+                panel.SupportPermissionLevel = 'ActSupervised';
+                panel.ExposureMode = 'pixels';
+                (
+                    Reflect.get(panel, 'browserChannel') as {
+                        ApplyExposure: (p: { User: 'pixels' }) => void;
+                        SetSupportPermissionPolicy: (p: { UserRequestedLevel: 'ActSupervised' }) => void;
+                    }
+                ).ApplyExposure({ User: 'pixels' });
+                (
+                    Reflect.get(panel, 'browserChannel') as {
+                        SetSupportPermissionPolicy: (p: { UserRequestedLevel: 'ActSupervised' }) => void;
+                    }
+                ).SetSupportPermissionPolicy({ UserRequestedLevel: 'ActSupervised' });
+            };
+
+            // 1. Expected loading event fires before tabs.update resolves -> succeeds cleanly
+            resetSupervised('https://agent-nav.example.org/start');
+            pendingUpdateCallback = (tabId, destUrl) => {
+                activeTabUrl = destUrl;
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: destUrl },
+                    { id: tabId, active: true, url: destUrl, windowId: 10 }
+                );
+            };
+            const okResult = await dispatchAgentNavigate('https://agent-nav.example.org/dest');
+            expect(okResult).toMatchObject({ url: 'https://agent-nav.example.org/dest' });
+            expect(okResult['Success']).not.toBe(false);
+            expect(okResult['ErrorCode']).toBeUndefined();
+
+            // 2. Original page drifted before dispatch -> rejected before tabs.update is called
+            resetSupervised('https://agent-nav.example.org/start');
+            const callsBeforeDrift = tabsUpdate.mock.calls.length;
+            activeTabUrl = 'https://agent-nav.example.org/already-navigated-away';
+            const driftResult = await dispatchAgentNavigate('https://agent-nav.example.org/dest');
+            expect(driftResult).toMatchObject({
+                Success: false,
+                ErrorCode: 'operation_superseded',
+            });
+            expect(tabsUpdate.mock.calls.length).toBe(callsBeforeDrift);
+
+            // 3. Unrelated navigation before tabs.update resolves -> rejected as superseded
+            resetSupervised('https://agent-nav.example.org/start');
+            pendingUpdateCallback = (tabId) => {
+                activeTabUrl = 'https://evil.example.org/hijack';
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: activeTabUrl },
+                    { id: tabId, active: true, url: activeTabUrl, windowId: 10 }
+                );
+            };
+            const hijackResult = await dispatchAgentNavigate('https://agent-nav.example.org/dest');
+            expect(hijackResult).toMatchObject({
+                Success: false,
+                ErrorCode: 'operation_superseded',
+            });
+
+            // 4. Tab switch before tabs.update resolves -> rejected as superseded
+            resetSupervised('https://agent-nav.example.org/start');
+            pendingUpdateCallback = () => {
+                panel.ActiveTabId = 2;
+                panel['tabActivatedEpoch'] += 1;
+            };
+            const tabSwitchResult = await dispatchAgentNavigate('https://agent-nav.example.org/dest');
+            expect(tabSwitchResult).toMatchObject({
+                Success: false,
+                ErrorCode: 'operation_superseded',
+            });
+
+            // 5. Policy downgrade before tabs.update resolves -> rejected
+            resetSupervised('https://agent-nav.example.org/start');
+            pendingUpdateCallback = (tabId, destUrl) => {
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: destUrl },
+                    { id: tabId, active: true, url: destUrl, windowId: 10 }
+                );
+                const select = document.createElement('select');
+                const opt = document.createElement('option');
+                opt.value = 'SeeOnly';
+                select.appendChild(opt);
+                select.value = 'SeeOnly';
+                const changeEv = new Event('change');
+                Object.defineProperty(changeEv, 'target', { value: select });
+                panel.OnSupportPermissionChange(changeEv);
+            };
+            const downgradeResult = await dispatchAgentNavigate('https://agent-nav.example.org/dest');
+            expect(downgradeResult).toMatchObject({ Success: false });
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });
