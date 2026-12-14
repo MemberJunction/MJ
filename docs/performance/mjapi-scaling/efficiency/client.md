@@ -12,7 +12,30 @@ The [kernel host](../../../../packages/GraphQLDataProvider/src/SharedTabKernelHo
 
 The provider acquires each eligible key once per batch and gives duplicate positions independent copies. It starts owned work immediately and batches retries that arrive together when a tab disconnects. The client registers for the second worker reply as soon as it learns another caller owns a request.
 
-## Pilot results
+## Dense batches across a worker boundary
+
+A tab already has the column names and a string of tuples. Repeating the property names on every row costs time when the browser copies a message. In `a49e381ab2`, a successful dense batch crosses the port in its compact form. Each tab still receives its own decoded objects.
+
+| Fixture | Chrome elapsed, ms | Node CPU, ms | V8 serialized bytes | Faster Chrome pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Mixed 100 × 10 | 0.167 → 0.093 | 0.209 → 0.106 | 19,906 → 12,290 | 11/11 |
+| Mixed 1,000 × 36 | 3.55 → 1.80 | 4.88 → 2.83 | 648,111 → 364,021 | 11/11 |
+| Numeric 1,000 × 36 | 2.90 → 1.10 | 3.74 → 1.39 | 444,377 → 187,602 | 11/11 |
+| Unicode 1,000 × 36 | 3.65 → 1.75 | 4.67 → 2.18 | 763,907 → 623,603 | 11/11 |
+| Half of cells omitted | 1.90 → 1.85 | 2.43 → 2.34 | 300,661 → 300,661 | 7/11 |
+| Long text 200 × 20 | 0.65 → 0.45 | 0.63 → 0.61 | 637,599 → 603,509 | 10/11 |
+
+These are medians of 11 alternating warm pairs with scripted GraphQL and a real native port. Chrome 159 used a separate dedicated worker. Node 24 ran both endpoints on one thread. The table excludes HTTP, rendering and signing in. V8 bytes measure serialization in Node. They do not measure JS heap, HTTP payload size or bytes copied by Chrome.
+
+**Implementation and regression checks**
+
+1. The owner runs the ordinary decoder before publishing. A malformed response must release waiters and permit a retry. Keep the owner's decoded value in a weak map local to that batch.
+2. Use the versioned `rvs2` key for batches. Older tabs can continue using `rvs`. Verify that an invalidation reaches both formats and that the request scope, projection and entity list still participate.
+3. Send one representation. Keep sparse, failed, ineligible and legacy replies decoded. Omission markers cost more to transfer than absent object properties. In a sparse prototype, sending the tuple string would have raised V8 size from 300,661 to 624,571 bytes.
+4. Decode compact replies for each reader. Change a nested property and a total in one response and check that another tab, a duplicate in the same batch and a future warm hit all retain their original values. Preserve the client-side copy at the port boundary.
+5. From the built checkout run `node "$p/client/worker-compare.cjs"`, where `p` points to the extracted kit. Also test text with many escapes and mixed string widths. A single non-Latin value among long ASCII fields can widen the whole tuple string. A separate stress probe found about twice the V8 bytes for that layout. Avoid extrapolating the mixed-row win to arbitrary text.
+
+## Earlier pilot results
 
 | Synthetic rows × columns | CPU ms/read before | CPU ms/read after | V8 bytes before | V8 bytes after |
 | --- | ---: | ---: | ---: | ---: |

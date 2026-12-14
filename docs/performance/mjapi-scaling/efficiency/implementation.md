@@ -17,7 +17,7 @@ These experiments answer different questions. Neither their percentages nor thei
 | Reuse normalized rows for ordinary columnar reads | High | High | 7.54 → 0.075 ms warm CPU in a synthetic 1,000 × 81 mapping and encoding step. Cold admission is more expensive. |
 | Stop duplicating decoded rows on shared-tab hits | Medium | High | 6.70 → 3.50 ms CPU per 1,000 × 36 warm read in Node. Serialized size down 35%. |
 | [Build the catalog once](client.md#catalog-startup-and-snapshot-compatibility) | Medium | High | 114.11 → 88.00 ms thread CPU for a synthetic 160 × 30 catalog at 20% access. Full access saved 9.2%. |
-| Scan dataset timestamps numerically | Low | High on large native-date results | 30,000 native timestamps took 22.71 → 2.38 ms of CPU. ISO strings saved 41% in the same isolated scan. |
+| Scan dataset timestamps numerically | Low | High on large native-date results | 30,000 native timestamps took 21.07 → 0.92 ms of CPU. ISO strings saved 43% in the same isolated scan. |
 | Reuse protected dataset rows | Medium | High on repeated eligible downloads | 1,000 × 36 warm body including its JSON wrapper took 3.18 → 0.98 ms. A large table can exceed the allowance and gets no reuse. |
 | Ask only for fields the Create Agent picker displays | Low | High | 146,972 → 68,672 Brotli bytes for 821 options. Browser rendering excluded. |
 | Select live dataset status columns explicitly | Low | Medium | 11,870 → 8,604 total socket bytes for the definition query. Six repeat pairs, 33 matching rows. |
@@ -101,9 +101,11 @@ Across four alternating pairs per case, the 32 windows had 13,236 successful HTT
 
 ## Dataset freshness and serialization
 
-**Where to look.** `GenericDatabaseProvider.computeLatestUpdateDate` runs on both a cache hit and a SQL result. It converted every native date to local text, parsed that text and allocated a Date. A numeric maximum now preserves the previous whole-second behavior of ordinary native dates and the fractional precision of ISO strings. Invalid values, unusual historical dates, extended years and custom text conversions retain their previous behavior. The scan runs on every call. A mutable Date inside a frozen result still changes the next answer.
+**Where to look.** Both the SQL and cache paths use `GenericDatabaseProvider.computeLatestUpdateDate`. The earlier code formatted each Date in the local time zone, parsed it and allocated a Date per row. A numeric maximum keeps the scan linear and allocates one result Date. A repeat scan still observes `setTime` on a Date inside a frozen row.
 
-The six-zone replay matched all 14,832 reference cases. Seven alternating pairs per case gave 28/28 lower thread CPU results. For 30,000 rows the medians were 22.712 → 2.376 ms for native dates and 6.065 → 3.576 ms for strings. These are scan costs. They do not include SQL or a browser.
+**Why milliseconds changed.** In `720135c9f5`, matching the previous behavior also preserved an inconsistency. Formatting a native Date discarded its milliseconds, while Redis ISO values kept them. On two real MJAPI workers, the old code lagged SQL by 440 ms for Applications and 950 ms for Entities. Both versions agreed on all 537 entities and 37 applications in the same order. Commit `f103c51751` preserves milliseconds in the definition floor, status SQL result and row scan. Both fixed arms produced identical responses across workers, 1,536,132 bytes decoded and 100,661 bytes transferred, with zero header drift against SQL. The unchanged-data replay does not test cache invalidation after an edit or rolling upgrades.
+
+The updated six-zone replay checked 14,832 cases against an independent millisecond reference. The inputs deliberately stress fractional and historic dates. Of those comparisons, 14,524 differ from the old text conversion. There were 28/28 lower thread CPU measurements in seven alternating pairs per shape. For 30,000 rows the medians were 21.069 → 0.917 ms for native dates and 5.408 → 3.064 ms for strings. These are isolated scan costs.
 
 **Why the old JSON cache missed.** The standard SQL provider includes `Success` on each dataset item. The earlier cache accepted only items without that key. In a downstream BizApps validation request, all 838 protected rows were frozen, but neither of the two successful items could use that cache. The revised path checks the provider’s exact successful shape, serializes only previously protected frozen rows and rebuilds all current item metadata. Extra keys, custom serialization, alternate ordering, projections into ordinary arrays and mutable inputs follow the standard serializer. Only dense scalar rows and plain frozen Dates can be admitted. Changing a Date invalidates reuse. Keying solely by protected array identity keeps different projections separate.
 
@@ -120,6 +122,18 @@ Values are thread CPU milliseconds including an outer JSON serialization, exclud
 **Reality check.** A ten-call, single-reader pilot on a private BizApps snapshot compared the baseline, the date scan and both changes. All responses matched. The 780-entity, 58-application metadata response was 147,465 compressed bytes and 2,224,867 decoded bytes. Both arrays were admitted and reused. The 12,497-field payload was 32.1 MB decoded, and its proposed charge of 59 MB exceeded the existing 8 MiB limit. It correctly bypassed reuse. This pilot used the first admission policy and measures eligibility. Performance comparisons on the revised checkout are separate.
 
 **Reproduce.** Run the `dataset` scripts from the [implementation kit](MJAPI-implementation-evidence.zip). For a rollout, measure third and later hits, admission CPU, pressure on existing view bodies and the largest item per dataset. Keep the existing memory setting during evaluation. Changing it to zero disables these new dataset entries together with the other wire caches.
+
+### BizApps timing
+
+On a private downstream database, 30 windows produced 4,019 checked completions. The two changes reduced median p95 latency for a repeated update from 114.8 to 76.6 ms. Throughput rose from 54.8 to 84.7 responses/s. Process CPU per call **increased** from 17.26 to 24.82 ms. The earlier code was the CPU winner in that comparison. Thread CPU for one function cannot establish process-wide savings.
+
+The large field catalog bypassed the allowance on all 43 warm attempts in the combined arm. Its p95 rose from 315 to 456 ms. Host occupancy varied between 55% and 100%. Retest large downloads and steady-state memory separately from small repeated updates. In the extracted kit, run `node apps/verify.cjs` and `node apps/parity-check.cjs`. The first measures the earlier date and body changes. The second isolates the later precision change.
+
+## Repeated native views
+
+**Decision.** Only check the full field layout after the same frozen array has already been admitted by the server encoder. Require an ordinary frozen record and an own data property for every requested date or number name and alias. Keep the shape in the existing memory allowance without evicting a body. Recompute its signature on lookup. Changing the metadata must cause a miss. A changed Date remains a Date, but the encoder must still check its value before reusing JSON.
+
+**Cost.** On a synthetic 1,000 × 81 view, the warm normalization and encoding stage fell from 0.342 to 0.012 ms. Including outer JSON, UTF-8 encoding and SHA-256, CPU fell from 1.645 to 1.389 ms in the median, with 9/11 pairs faster. Read three cost an additional 0.193 ms. The warm saving repaid that cost on the next read for this fixture. ISO and narrow projections are controls. The script `native/read.cjs` replays both arms with identical input and checks tuple equality. The figures exclude the GraphQL pipeline and HTTP.
 
 ## One, two, four and eight workers under contention
 
@@ -142,6 +156,52 @@ After qualification, **427,568 timed responses over 110 windows** passed GraphQL
 **Live status.** Four servers delivered 324 requests/s on both passes, eight delivered 333 and 278. The p95 roughly doubled from 160–167 to 364–369 ms, with approximately 2.1 SQL leases per API response and rising CPU cost. Adding more workers here deserves a stop condition. Compare matched throughput and latency at fixed offered load, and capture pool wait and SQL CPU before increasing concurrency.
 
 **Limits.** These are stress observations on a single shared host with overlapping work, 85.5–100% occupied. Cells over 100% expose changes in the available capacity between windows. Each window had a 1.3 s warm-up and 5 s sample. HTTP timing ends at body receipt. The load generator also decompresses, parses and checks each response before issuing the next request. The processes already included peer reuse and compact SQL labels. They predate the final legacy-row safeguards and catalog changes. All view requests in this matrix used columnar data and the SQL pool used query validation. This is neither a capacity forecast nor a controlled before/after result. Repeat on reserved hardware with SQL, Redis and generators isolated. Use `node scale/scale-report.cjs reads data` in the extracted kit for exact rates, CPU, leases, memory and network data.
+
+## Repeating the study with more idle CPU
+
+The second run used `f103c51751`, eight MJAPI instances, Redis 7 and a private SQL Server clone. Each window required two consecutive 650 ms samples at least 55% idle **before** starting. CPU utilization **during** the windows ranged from 29.2 to 96.9%. Ten low-concurrency qualification windows passed 126,095 responses. All **1,641,378 measured responses** across a further 110 windows passed the response checks, with zero errors or diverging seed digests. Each request was decoded and checked for success and shape. Digests compare identical initial requests across workers, since SQL paging intentionally varies offsets.
+
+| Workload | 2 workers | 4 workers | 8 workers | 8-worker requests/s | 8-worker p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current user ID | 86 / 70% | 71 / 54% | 59 / 52% | 31,782 / 29,219 | 4.3 / 4.8 |
+| Cached 100-row page | 90 / 86% | 80 / 76% | 52 / 56% | 6,071 / 6,675 | 18.8 / 17.3 |
+| Cached 1,000 × 81 view | 90 / 108% | 80 / 85% | 62 / 57% | 1,246 / 1,162 | 98.8 / 107.4 |
+| Live dataset status | 78 / 70% | 50 / 51% | 26 / 30% | 1,094 / 1,294 | 83.4 / 73.2 |
+| 100-row SQL page | 89 / 78% | 63 / 60% | 39 / 43% | 2,619 / 3,236 | 39.5 / 27.6 |
+
+**CPU and throughput.** The earlier four-worker wide-view result tracked CPU allocation closely. On the repeat, eight workers used 9.24 / 7.22 cores and 7.42 / 6.21 ms per call. The cost per call was 69% / 36% higher than the unweighted mean across solo runs. At the same time the driver consumed 3.39 / 3.30 cores decoding, decompressing and validating bodies. No SQL leases were sampled in those windows and combined Redis traffic averaged under seven bytes per request. Code revisions and available CPU both changed. These experiments do not isolate hardware scheduling, compression, memory bandwidth or contention from the client.
+
+**Shared database.** Doubling from four workers to eight raised live status throughput by only 6.4% / 8.6% while p95 rose from 44.7 / 38.8 to 83.4 / 73.2 ms. Pool leases stayed near 2.15 per request. Eight servers still used just 2.93 / 3.04 cores on this path. This is the strongest reason to cut SQL demand before adding workers. Compare SQL elapsed time and worker CPU at constant offered traffic with an external load generator. A saturated closed loop cannot measure thousands of independent users.
+
+### Freshness when upgrading replicas
+
+- On `4c4329be9a`, SQL and Redis slots are checked at millisecond precision when a live status is available. Changing either definition timestamp or the projection changes the cache key. Existing slots warm again. Datasets using multiple codes for one entity require a full read because the status has no item code. Unambiguous items in that response still get checked.
+- New servers write a whole-second date and an additional precise timestamp for native fractional SQL metadata dates. Readers on the previous version see the expected seconds. Current readers recover milliseconds. ISO and custom dates keep their previous representation. A malformed or stale precision marker is ignored.
+- A lagging delta falls back to a full read. A dated, equal-count full response behind status gets one retry, then fails without caching the suspect rows. The client cannot force the server to bypass its storage over the current GraphQL interface. During a mixed rollout, precise status followed twice by legacy data can therefore require another attempt. Keep the last good metadata graph, observe refresh failures and finish upgrading peers before diagnosing persistent lag.
+- A maximum timestamp and a row count still cannot detect all possible changes. A change that moves neither value needs explicit invalidation. The precision fix does not turn status into a transactionally consistent snapshot.
+
+### Downstream deployment check
+
+The first five tiers through Sales installed 446 migrations with 884 entities and 40/40 expected server registrations. Across downstream package commands, 26,931 assertions passed and 44 skipped. Six of 107 commands exited with errors. Of 42 browser build targets, 41 passed. The Marketplace harness emitted conflicting Font Awesome assets.
+
+The published More Cheese fixture stopped at batch 51,165 of its third seed file. Its Committees calls use an older procedure signature and refer to four removed procedures. Only 3 of 11 entries were committed. The partial 968-entity database was excluded from performance testing. A separate 442/3 gate run included two missing-history failures, which passed when historical objects were supplied. A teardown parity failure remains. See `downstream/` in the kit for revisions and individual failures.
+
+### Reducing the work of a status check
+
+The 33-view SQL Server trial compared four versions in 12 alternating rounds for each scope. Every variant returned identical timestamps and row counts. The numbers cover the aggregate request and response on one driver connection. They exclude the live definition read, GraphQL and HTTP. Client CPU here means the SQL driver thread.
+
+| Shape | Unfiltered bytes | Nine excluded items, bytes | Filtered CPU, µs | Filtered elapsed, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Existing short aliases and SQL date literals | 14,530 | 14,710 | 445.5 | 4.13 |
+| Apply the definition floor after the query | 7,728 | 7,818 | 446.5 | 4.34 |
+| Also omit exact empty items | 7,728 | 5,727 | 422.5 | 4.02 |
+| One UNION ALL with ordinals | 7,936 | 5,887 | 407.0 | 3.84 |
+
+**Decision.** Keep the third shape. It saved 47% of unfiltered and 61% of filtered socket bytes. Each view still uses the existing driver batch, preserving the provider's result-set boundaries. The union was a little quicker on this fixture but needs type unification and a single statement across views. The sub-millisecond timing differences need a larger repeat. No throughput improvement is inferred from these bytes.
+
+The server reads current definitions and resolves every scope first. For the standard update column it returns the larger of the live row maximum and the definition timestamps. An exact empty filter returns the definition timestamp and count zero at its original position. Custom fields retain their SQL comparisons. A missing result set fails the status, even when other items were empty by design. Roll back the provider package if scope, order or freshness checks fail.
+
+**Application graph.** In a separate synthetic CPU replay, grouping links and settings once per metadata build reduced the median for 36 applications from 0.831 to 0.318 ms, and for 100 applications from 10.157 to 2.119 ms. Both won seven of seven pairs. Eight applications took 0.031 → 0.027 ms with five wins. The equality checks included order, case-normalized IDs and provider ownership. This isolates construction and excludes rendering.
 
 ## Verification and rollout
 
