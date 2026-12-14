@@ -502,14 +502,20 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         mergedCount += 1;
         affectedIds.push(mergedId);
       } else {
-        const promotedId = await this.promoteVisitorAssignmentInPlace(
+        const outcome = await this.promoteVisitorAssignmentInPlace(
+          rv,
           visitorAssignment,
           targetSubjectKind,
           input,
           principalSubjectKey,
+          options,
         );
-        promotedCount += 1;
-        affectedIds.push(promotedId);
+        if (outcome.Merged) {
+          mergedCount += 1;
+        } else {
+          promotedCount += 1;
+        }
+        affectedIds.push(outcome.Assignment.ID);
       }
     }
 
@@ -1859,6 +1865,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!existingPrincipal.PromotedFromVisitorID) {
       existingPrincipal.PromotedFromVisitorID = visitorId;
     }
+    if (!existingPrincipal.VisitorID) {
+      existingPrincipal.VisitorID = visitorId;
+    }
     existingPrincipal.ExposureCount = (existingPrincipal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
     if (
       visitorAssignment.FirstExposedAt &&
@@ -1877,19 +1886,62 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async promoteVisitorAssignmentInPlace(
+    rv: RunView,
     visitorAssignment: MJSplitTestAssignmentEntity,
     targetSubjectKind: Exclude<MJSplitTestAssignmentEntity['SubjectKind'], 'Visitor'>,
     input: PromoteVisitorInput,
     principalSubjectKey: string,
-  ): Promise<string> {
+    options: SplitTestExecutionOptions,
+  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean }> {
     visitorAssignment.SubjectKind = targetSubjectKind;
     visitorAssignment.EntityID = input.PrincipalEntityID;
     visitorAssignment.RecordID = input.PrincipalRecordID;
     visitorAssignment.VisitorID = input.VisitorID;
     visitorAssignment.SubjectKey = principalSubjectKey;
     visitorAssignment.PromotedFromVisitorID = input.VisitorID;
-    await this.saveEntityOrThrow(visitorAssignment, 'MJ: Split Test Assignments');
-    return visitorAssignment.ID;
+    return this.savePromotedAssignmentOrRecoverRace(
+      rv,
+      visitorAssignment,
+      visitorAssignment.SplitTestID,
+      principalSubjectKey,
+      input.VisitorID,
+      options,
+    );
+  }
+
+  private async savePromotedAssignmentOrRecoverRace(
+    rv: RunView,
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    splitTestId: string,
+    principalSubjectKey: string,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean }> {
+    let saveError: unknown = null;
+    let saved = false;
+    try {
+      saved = await visitorAssignment.Save();
+    } catch (error) {
+      saveError = error;
+    }
+    if (saved) {
+      return { Assignment: visitorAssignment, Merged: false };
+    }
+
+    const winner = await this.findAssignmentBySubjectKey(rv, splitTestId, principalSubjectKey, options);
+    if (winner) {
+      if (!UUIDsEqual(winner.ID, visitorAssignment.ID)) {
+        await this.mergeVisitorIntoPrincipalAssignment(winner, visitorAssignment, visitorId);
+      }
+      return { Assignment: winner, Merged: true };
+    }
+
+    if (saveError instanceof Error) {
+      throw saveError;
+    }
+    throw new Error(
+      `Failed to save MJ: Split Test Assignments: ${visitorAssignment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
   }
 
   private async saveAssignmentOrRecoverRace(
@@ -1973,8 +2025,15 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     visitorAssignment.VisitorID = visitorId;
     visitorAssignment.SubjectKey = targetSubjectKey;
     visitorAssignment.PromotedFromVisitorID = visitorId;
-    await this.saveEntityOrThrow(visitorAssignment, 'MJ: Split Test Assignments');
-    return visitorAssignment;
+    const outcome = await this.savePromotedAssignmentOrRecoverRace(
+      rv,
+      visitorAssignment,
+      splitTestId,
+      targetSubjectKey,
+      visitorId,
+      options,
+    );
+    return outcome.Assignment;
   }
 
   private async resolveGroupCarryover(

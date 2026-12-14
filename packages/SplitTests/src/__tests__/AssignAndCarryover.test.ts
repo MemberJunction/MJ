@@ -1539,3 +1539,179 @@ describe('RecordExposure lifecycle gating', () => {
     expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(eventsBeforeKill);
   });
 });
+
+describe('concurrent visitor promotion race recovery', () => {
+  it('recovers and merges cleanly when Assign promotion races with a concurrent principal Assign on (SplitTestID, SubjectKey)', async () => {
+    const visitorId = '66666666-0000-0000-0000-0000000000cc';
+    const principalRecordId = 'contact-promo-race-1';
+    const principalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${principalRecordId}`;
+
+    let raceArmed = false;
+    let arrivedAtPrincipalSave = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    const provider = CreateInMemorySplitTestProvider({
+      EnforceUniqueAssignments: true,
+      async BeforeSaveHook(entityName, state) {
+        if (
+          raceArmed &&
+          entityName === 'MJ: Split Test Assignments' &&
+          state['SubjectKey'] === principalKey &&
+          arrivedAtPrincipalSave < 2
+        ) {
+          arrivedAtPrincipalSave += 1;
+          if (arrivedAtPrincipalSave === 2) {
+            releaseBarrier();
+          }
+          await barrier;
+          // Ensure the non-promotion principal insert saves before the promotion update so the promotion hits unique-key conflict
+          if (state['PromotedFromVisitorID'] === visitorId) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
+      },
+    });
+    const contextUser = CreateTestContextUser();
+    const opts = { ContextUser: contextUser, Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Concurrent Promotion Race Test',
+        Slug: 'concurrent-promotion-race-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    // Pre-existing anonymous visitor assignment with 2 exposures
+    const anon = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+    await SplitTestEngine.Instance.RecordExposure({ AssignmentID: anon.AssignmentID }, opts);
+
+    // Arm the race barrier: concurrent plain principal Assign + visitor-promoting Assign
+    raceArmed = true;
+    const principalSubject = {
+      SubjectKind: 'Principal' as const,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: principalRecordId,
+    };
+
+    const [plainRes, promoRes] = await Promise.all([
+      SplitTestEngine.Instance.Assign(
+        { SplitTestID: created.SplitTestID, Subject: principalSubject, RecordExposureImmediately: true },
+        opts,
+      ),
+      SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: principalSubject,
+          AnonymousVisitorID: visitorId,
+        },
+        opts,
+      ),
+    ]);
+
+    expect(promoRes.AssignmentID).toBe(plainRes.AssignmentID);
+    expect(promoRes.VariantID).toBe(plainRes.VariantID);
+    expect(promoRes.PromotedFromVisitorID).toBe(visitorId);
+
+    // Only one surviving merged row with combined exposure count (1 from plain + 2 from visitor = 3)
+    const rows = provider.GetTableRows('MJ: Split Test Assignments');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]['ID']).toBe(plainRes.AssignmentID);
+    expect(rows[0]['PromotedFromVisitorID']).toBe(visitorId);
+    expect(rows[0]['ExposureCount']).toBe(3);
+  });
+
+  it('recovers and merges cleanly when PromoteVisitorAssignments races with a concurrent principal Assign', async () => {
+    const visitorId = '66666666-0000-0000-0000-0000000000dd';
+    const principalRecordId = 'contact-bulk-promo-race-1';
+    const principalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${principalRecordId}`;
+
+    let raceArmed = false;
+    let arrivedAtPrincipalSave = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    const provider = CreateInMemorySplitTestProvider({
+      EnforceUniqueAssignments: true,
+      async BeforeSaveHook(entityName, state) {
+        if (
+          raceArmed &&
+          entityName === 'MJ: Split Test Assignments' &&
+          state['SubjectKey'] === principalKey &&
+          arrivedAtPrincipalSave < 2
+        ) {
+          arrivedAtPrincipalSave += 1;
+          if (arrivedAtPrincipalSave === 2) {
+            releaseBarrier();
+          }
+          await barrier;
+          if (state['PromotedFromVisitorID'] === visitorId) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
+      },
+    });
+    const contextUser = CreateTestContextUser();
+    const opts = { ContextUser: contextUser, Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bulk Concurrent Promotion Race',
+        Slug: 'bulk-concurrent-promotion-race',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId }, RecordExposureImmediately: true },
+      opts,
+    );
+
+    raceArmed = true;
+    const [plainRes, bulkRes] = await Promise.all([
+      SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: principalRecordId },
+          RecordExposureImmediately: true,
+        },
+        opts,
+      ),
+      SplitTestEngine.Instance.PromoteVisitorAssignments(
+        {
+          VisitorID: visitorId,
+          PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+          PrincipalRecordID: principalRecordId,
+          SplitTestID: created.SplitTestID,
+        },
+        opts,
+      ),
+    ]);
+
+    expect(bulkRes.MergedCount).toBe(1);
+    expect(bulkRes.PromotedCount).toBe(0);
+    expect(bulkRes.AssignmentIDs).toEqual([plainRes.AssignmentID]);
+    const rows = provider.GetTableRows('MJ: Split Test Assignments');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]['PromotedFromVisitorID']).toBe(visitorId);
+    expect(rows[0]['ExposureCount']).toBe(2);
+  });
+});
