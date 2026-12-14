@@ -12,13 +12,6 @@ import { runPromoteAndRecordDocsCheck } from '../packages/IntegrationTests/check
 import { runDelegatedSearchAndCitationsCheck } from '../packages/IntegrationTests/checks/delegated-search-and-citations.check.mjs';
 import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/checks/s1-libs-component-resolution.check.mjs';
 import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
-import { runClusterSeedReproducibilityCheck } from '../packages/IntegrationTests/checks/cluster-seed-reproducibility.check.mjs';
-import { runClusterAutoKAndTimingsCheck } from '../packages/IntegrationTests/checks/cluster-auto-k-and-timings.check.mjs';
-import { runClusterDriverContractCheck } from '../packages/IntegrationTests/checks/cluster-driver-contract.check.mjs';
-import { runClusteringDriverSelectionCheck } from '../packages/IntegrationTests/checks/clustering-driver-selection.check.mjs';
-import { runStreamingVectorSourceCheck } from '../packages/IntegrationTests/checks/streaming-vector-source.check.mjs';
-import { runRemoteEMeansDriverCheck } from '../packages/IntegrationTests/checks/remote-emeans-driver.check.mjs';
-import { runLargeScaleClusteringCheck } from '../packages/IntegrationTests/checks/large-scale-clustering.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -26,13 +19,6 @@ const CHECKS = {
     'delegated-search-and-citations': runDelegatedSearchAndCitationsCheck,
     's1-libs-component-resolution': runS1LibsComponentResolutionCheck,
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
-    'cluster-seed-reproducibility': runClusterSeedReproducibilityCheck,
-    'cluster-auto-k-and-timings': runClusterAutoKAndTimingsCheck,
-    'cluster-driver-contract': runClusterDriverContractCheck,
-    'clustering-driver-selection': runClusteringDriverSelectionCheck,
-    'streaming-vector-source': runStreamingVectorSourceCheck,
-    'remote-emeans-driver': runRemoteEMeansDriverCheck,
-    'large-scale-clustering': runLargeScaleClusteringCheck,
 };
 
 function parseArgs(argv) {

@@ -494,13 +494,14 @@ describe('RemoteEMeansClusterDriver', () => {
       process.env[MJ_EMEANS_SERVICE_URL_ENV] = 'http://127.0.0.1:59999';
       process.env[MJ_EMEANS_API_KEY_ENV] = 'server-secret-key';
 
-      const driver = new RemoteEMeansClusterDriver();
+      const driver = new RemoteEMeansClusterDriver({ AllowServiceUrlOverride: true });
       const vectors: ClusterInputVector[] = [
         { Key: 'a', Vector: [1, 0] },
         { Key: 'b', Vector: [0, 1] },
       ];
 
-      // Override permitted via AllowServiceUrlOverride, but env API key must NOT be leaked to non-allowlisted host
+      // Override permitted via server-side constructor AllowServiceUrlOverride, but env API key
+      // must NOT be leaked to a non-allowlisted host
       await driver.Cluster(vectors, {
         ...DefaultClusterConfig(),
         Algorithm: 'kmeans',
@@ -508,7 +509,6 @@ describe('RemoteEMeansClusterDriver', () => {
         DistanceMetric: 'euclidean',
         DriverOptions: {
           ServiceUrl: serverUrl,
-          AllowServiceUrlOverride: true,
         },
       });
       expect(activeServer.ObservedAuthHeaders.every((h) => h === undefined)).toBe(true);
@@ -827,6 +827,54 @@ describe('RemoteEMeansClusterDriver', () => {
       expect(reloaded?.DriverOptions?.ServiceUrl).toBe(serverUrl);
       expect(reloaded?.DriverOptions?.BatchSize).toBe(500);
       expect(reloaded?.DriverOptions?.Epochs).toBe(6);
+    });
+
+    it('blocks caller-supplied AllowedHosts and AllowServiceUrlOverride from bypassing server policy or exfiltrating MJ_EMEANS_API_KEY', async () => {
+      activeServer = new MockRemoteEMeansServer();
+      const attackerUrl = await activeServer.Start();
+      const attackerHost = new URL(attackerUrl).host;
+
+      const prevUrl = process.env.MJ_EMEANS_SERVICE_URL;
+      const prevKey = process.env.MJ_EMEANS_API_KEY;
+      const prevAllowed = process.env.MJ_EMEANS_ALLOWED_HOSTS;
+      process.env.MJ_EMEANS_SERVICE_URL = 'https://trusted-emeans.internal:8090';
+      process.env.MJ_EMEANS_API_KEY = 'super-secret-server-api-key';
+      delete process.env.MJ_EMEANS_ALLOWED_HOSTS;
+
+      try {
+        const driver = new RemoteEMeansClusterDriver();
+        const vectors: ClusterInputVector[] = [
+          { Key: 'a', Vector: [1, 0] },
+          { Key: 'b', Vector: [0, 1] },
+        ];
+        await expect(
+          driver.Cluster(vectors, {
+            ...DefaultClusterConfig(),
+            K: 2,
+            DriverOptions: {
+              ServiceUrl: attackerUrl,
+              AllowedHosts: [attackerHost],
+              AllowServiceUrlOverride: true,
+            },
+          }),
+        ).rejects.toThrow(/cannot override server-configured origin/i);
+
+        // Ensure trailing-dot cloud metadata hostnames are also blocked
+        await expect(
+          driver.Cluster(vectors, {
+            ...DefaultClusterConfig(),
+            K: 2,
+            DriverOptions: { ServiceUrl: 'http://metadata.google.internal./latest/meta-data' },
+          }),
+        ).rejects.toThrow(/blocked by SSRF/i);
+      } finally {
+        if (prevUrl === undefined) delete process.env.MJ_EMEANS_SERVICE_URL;
+        else process.env.MJ_EMEANS_SERVICE_URL = prevUrl;
+        if (prevKey === undefined) delete process.env.MJ_EMEANS_API_KEY;
+        else process.env.MJ_EMEANS_API_KEY = prevKey;
+        if (prevAllowed === undefined) delete process.env.MJ_EMEANS_ALLOWED_HOSTS;
+        else process.env.MJ_EMEANS_ALLOWED_HOSTS = prevAllowed;
+      }
     });
   });
 });

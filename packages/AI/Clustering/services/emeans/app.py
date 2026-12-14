@@ -26,6 +26,7 @@ import faiss
 from faiss.contrib.e_means import NumpyEmeans
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 import numpy as np
 
 logger = logging.getLogger("mj.emeans")
@@ -101,10 +102,21 @@ def _detect_gpu_support() -> tuple[bool, Optional[Any]]:
         return False, None
 
 
+def _normalize_seed(seed: Optional[int | float]) -> Optional[int]:
+    """Normalize an optional numeric seed into uint32 [0, 2**32 - 1] matching SeededRandom.ts."""
+    if seed is None:
+        return None
+    if isinstance(seed, float):
+        if not np.isfinite(seed):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Seed must be a finite number.")
+        seed = int(seed)
+    return int(seed) & 0xFFFFFFFF
+
+
 class StartSessionRequest(BaseModel):
     k: int = Field(..., ge=1, description="Target cluster count (>= 1).")
     metric: Literal["cosine", "euclidean"] = "cosine"
-    seed: Optional[int] = Field(default=None, description="Optional deterministic random seed.")
+    seed: Optional[int | float] = Field(default=None, description="Optional deterministic random seed.")
     nepochs: float = Field(default=5.0, gt=0.0, description="Training epoch budget.")
     batch_law: Literal["auto", "quality", "throughput"] = "auto"
     dimensions: Optional[int] = Field(default=None, ge=1, description="Optional expected vector dimensionality.")
@@ -135,14 +147,14 @@ class AppendChunkResponse(BaseModel):
 class FinalizeSessionRequest(BaseModel):
     nepochs: Optional[float] = Field(default=None, gt=0.0)
     batch_law: Optional[Literal["auto", "quality", "throughput"]] = None
-    seed: Optional[int] = None
+    seed: Optional[int | float] = None
 
 
 class ClusterRequest(BaseModel):
     vectors: list[list[float]]
     k: int = Field(..., ge=1)
     metric: Literal["cosine", "euclidean"] = "cosine"
-    seed: Optional[int] = None
+    seed: Optional[int | float] = None
     nepochs: float = Field(default=5.0, gt=0.0)
     batch_law: Literal["auto", "quality", "throughput"] = "auto"
 
@@ -313,14 +325,34 @@ class SessionStore:
             return False
 
 
-def _normalize_rows_l2(matrix: np.ndarray) -> np.ndarray:
+def _normalize_rows_l2(matrix: np.ndarray, *, in_place: bool = False) -> np.ndarray:
     """L2-normalize rows safely (zero rows stay zero without NaN)."""
-    out = np.array(matrix, dtype=np.float32, copy=True)
+    if in_place and matrix.dtype == np.float32 and matrix.flags.writeable and matrix.flags.c_contiguous:
+        out = matrix
+    else:
+        out = np.array(matrix, dtype=np.float32, copy=True)
     if out.size == 0:
         return out
     norms = np.linalg.norm(out, axis=1, keepdims=True)
     nonzero = norms[:, 0] > 0.0
     out[nonzero] /= norms[nonzero]
+    return out
+
+
+def _assemble_chunks_inplace(chunks: list[np.ndarray]) -> np.ndarray:
+    """Assemble session chunks into one contiguous float32 buffer while releasing chunk references."""
+    if len(chunks) == 1:
+        single = chunks.pop()
+        return np.ascontiguousarray(single, dtype=np.float32)
+    total_rows = sum(int(c.shape[0]) for c in chunks)
+    dims = int(chunks[0].shape[1])
+    out = np.empty((total_rows, dims), dtype=np.float32)
+    offset = 0
+    while chunks:
+        chunk = chunks.pop(0)
+        rows = int(chunk.shape[0])
+        out[offset : offset + rows] = chunk
+        offset += rows
     return out
 
 
@@ -394,8 +426,9 @@ def _run_emeans_clustering(
 
     effective_k = min(k, n)
     spherical = metric == "cosine"
-    work = _normalize_rows_l2(matrix) if spherical else np.ascontiguousarray(matrix, dtype=np.float32)
-    effective_seed = int(seed) if seed is not None else 1234
+    work = _normalize_rows_l2(matrix, in_place=True) if spherical else np.ascontiguousarray(matrix, dtype=np.float32)
+    normalized_seed = _normalize_seed(seed)
+    effective_seed = normalized_seed if normalized_seed is not None else 1234
 
     gpu_available, torch_emeans_cls = _detect_gpu_support()
     use_gpu_backend = settings.use_gpu and gpu_available and torch_emeans_cls is not None
@@ -589,24 +622,25 @@ def create_app(settings: Optional[ServiceSettings] = None) -> FastAPI:
 
             if not session.chunks:
                 empty_matrix = np.empty((0, session.dimensions or 0), dtype=np.float32)
-                return _run_emeans_clustering(
+                return await run_in_threadpool(
+                    _run_emeans_clustering,
                     empty_matrix,
                     session.k,
                     session.metric,
-                    seed,
+                    _normalize_seed(seed),
                     nepochs,
                     batch_law,
                     resolved_settings,
                     session_id=session_id,
                 )
 
-            matrix = np.concatenate(session.chunks, axis=0) if len(session.chunks) > 1 else session.chunks[0]
-            session.chunks.clear()
-            return _run_emeans_clustering(
+            matrix = _assemble_chunks_inplace(session.chunks)
+            return await run_in_threadpool(
+                _run_emeans_clustering,
                 matrix,
                 session.k,
                 session.metric,
-                seed,
+                _normalize_seed(seed),
                 nepochs,
                 batch_law,
                 resolved_settings,
@@ -634,11 +668,12 @@ def create_app(settings: Optional[ServiceSettings] = None) -> FastAPI:
     ) -> ClusterResponse:
         if len(payload.vectors) == 0:
             empty = np.empty((0, 0), dtype=np.float32)
-            return _run_emeans_clustering(
+            return await run_in_threadpool(
+                _run_emeans_clustering,
                 empty,
                 payload.k,
                 payload.metric,
-                payload.seed,
+                _normalize_seed(payload.seed),
                 payload.nepochs,
                 payload.batch_law,
                 resolved_settings,
@@ -649,11 +684,12 @@ def create_app(settings: Optional[ServiceSettings] = None) -> FastAPI:
                 detail=f"Vector count ({len(payload.vectors)}) exceeds limit ({resolved_settings.max_vectors_per_session}).",
             )
         matrix = _parse_json_vectors(payload.vectors)
-        return _run_emeans_clustering(
+        return await run_in_threadpool(
+            _run_emeans_clustering,
             matrix,
             payload.k,
             payload.metric,
-            payload.seed,
+            _normalize_seed(payload.seed),
             payload.nepochs,
             payload.batch_law,
             resolved_settings,
@@ -668,6 +704,8 @@ app = create_app()
 if __name__ == "__main__":
     import uvicorn
 
-    host = os.environ.get("EMEANS_HOST", "0.0.0.0")
+    host = os.environ.get("EMEANS_HOST", "127.0.0.1")
     port = _env_int("EMEANS_PORT", 8090)
+    if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("EMEANS_API_KEY", "").strip():
+        logger.warning("Binding e-means service to %s:%s without EMEANS_API_KEY configured.", host, port)
     uvicorn.run("app:app", host=host, port=port, reload=False)

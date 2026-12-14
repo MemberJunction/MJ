@@ -297,10 +297,11 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
     const envUrl = readProcessEnv(MJ_EMEANS_SERVICE_URL_ENV);
     const envKey = readProcessEnv(MJ_EMEANS_API_KEY_ENV);
     const envAllowedHosts = parseAllowedHosts(readProcessEnv(MJ_EMEANS_ALLOWED_HOSTS_ENV));
-    const mergedAllowedHosts = mergeAllowedHosts(
+    // Security: trust boundary allowlist comes strictly from server env + constructor options.
+    // Never merge caller-supplied callOptions.AllowedHosts into the trusted allowlist.
+    const serverAllowedHosts = mergeAllowedHosts(
       envAllowedHosts,
       this.defaultOptions.AllowedHosts,
-      callOptions?.AllowedHosts,
     );
 
     const { RawUrl, Source } = selectRawServiceUrl(callOptions?.ServiceUrl, this.defaultOptions.ServiceUrl, envUrl);
@@ -311,8 +312,8 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
         parsedUrl,
         envUrl,
         this.defaultOptions.ServiceUrl,
-        Boolean(callOptions?.AllowServiceUrlOverride || this.defaultOptions.AllowServiceUrlOverride),
-        mergedAllowedHosts,
+        Boolean(this.defaultOptions.AllowServiceUrlOverride),
+        serverAllowedHosts,
       );
     }
 
@@ -324,7 +325,7 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
       envKey,
       envUrl,
       this.defaultOptions.ServiceUrl,
-      mergedAllowedHosts,
+      serverAllowedHosts,
     );
 
     return {
@@ -578,7 +579,7 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
     }, timeoutMs);
 
     try {
-      return await fetch(url, { ...init, signal: controller.signal });
+      return await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
     } catch (err) {
       const cause = err instanceof Error ? err : new Error(String(err));
       if (callerSignal?.aborted) {
@@ -826,7 +827,7 @@ function validateServiceUrl(rawUrl: string): URL {
 }
 
 function isBlockedMetadataOrLinkLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (
     host === '0.0.0.0' ||
     host === '::' ||

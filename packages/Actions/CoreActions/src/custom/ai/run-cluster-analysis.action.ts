@@ -84,11 +84,27 @@ export class RunClusterAnalysisAction extends BaseAction {
     private buildConfig(params: RunActionParams): ClusterConfig {
         const algorithm = this.getString(params, 'algorithm', 'kmeans').toLowerCase();
         const metric = this.getString(params, 'distancemetric', 'cosine').toLowerCase();
+        const autoK = this.getBoolean(params, 'autok', false);
+        const kParam = this.findParam(params, 'k');
+        const hasExplicitK = kParam?.Value !== undefined && kParam?.Value !== null && String(kParam.Value).trim() !== '';
+        const seedParam = this.findParam(params, 'seed');
+        const parsedSeed = seedParam?.Value !== undefined && seedParam?.Value !== null && String(seedParam.Value).trim() !== ''
+            ? Number(seedParam.Value)
+            : undefined;
+        const maxVectorsParam = this.findParam(params, 'maxvectors');
+        const parsedMaxVectors = maxVectorsParam?.Value !== undefined && maxVectorsParam?.Value !== null && String(maxVectorsParam.Value).trim() !== ''
+            ? Number(maxVectorsParam.Value)
+            : undefined;
+        const driverKey = this.getString(params, 'driverkey', '');
         return {
             EntityID: this.getString(params, 'entityid', ''),
             EntityDocumentID: this.getString(params, 'entitydocumentid', ''),
             Algorithm: (algorithm === 'dbscan' ? 'dbscan' : 'kmeans') as ClusterAlgorithm,
-            K: this.getNumber(params, 'k', 4),
+            K: autoK && !hasExplicitK ? undefined : this.getNumber(params, 'k', 4),
+            AutoK: autoK || undefined,
+            Seed: parsedSeed !== undefined && Number.isFinite(parsedSeed) ? parsedSeed : undefined,
+            MaxVectors: parsedMaxVectors !== undefined && Number.isFinite(parsedMaxVectors) && parsedMaxVectors > 0 ? parsedMaxVectors : undefined,
+            DriverKey: driverKey || undefined,
             Epsilon: this.getNumber(params, 'epsilon', 0.3),
             MinPoints: this.getNumber(params, 'minpoints', 3),
             DistanceMetric: this.normalizeMetric(metric),

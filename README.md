@@ -327,7 +327,7 @@ AI infrastructure -- model abstractions, provider implementations, vector operat
 | [Engine](./packages/AI/Engine/README.md) | `@memberjunction/aiengine` | AI orchestration engine handling automatic execution of Entity AI Actions using AI Models |
 | [Prompts](./packages/AI/Prompts/README.md) | `@memberjunction/ai-prompts` | Prompt execution engine with hierarchical template composition, system placeholders, parallel execution, and output validation |
 | [Agents](./packages/AI/Agents/README.md) | `@memberjunction/ai-agents` | AI agent execution and management with metadata-driven agent types and sub-agent delegation |
-| [Clustering](./packages/AI/Clustering/README.md) | `@memberjunction/clustering-engine` | Pluggable `BaseClusterAlgorithm` / `InProcessClusterDriver` clustering, dimensionality reduction, and `MJ: Cluster Analysis` persistence |
+| [Clustering](./packages/AI/Clustering/README.md) | `@memberjunction/clustering-engine` | Pluggable `BaseClusterAlgorithm` clustering (`InProcessClusterDriver` and optional streaming `RemoteEMeansClusterDriver`), Auto-K (Silhouette/X-Means), seeded reproducibility, sampled UMAP/silhouette, and `MJ: Cluster Analysis` persistence |
 | [Reranker](./packages/AI/Reranker/README.md) | `@memberjunction/ai-reranker` | AI reranker service and LLM-based reranking for two-stage retrieval |
 
 #### Protocol and Server Packages

@@ -624,6 +624,16 @@ export class ClusteringEngine {
         }
 
         const threshold = config.LargeScaleThreshold ?? DEFAULT_LARGE_SCALE_THRESHOLD;
+        // Respect small explicit/default MaxRecords caps unless the caller opted into a larger
+        // corpus via MaxVectors, LargeScaleThreshold, or MaxRecords > threshold (prevents silently
+        // ignoring MaxRecords=500 when MJ_EMEANS_SERVICE_URL is configured globally).
+        if (
+            config.MaxVectors === undefined &&
+            config.LargeScaleThreshold === undefined &&
+            config.MaxRecords <= threshold
+        ) {
+            return null;
+        }
         let preCountMs = 0;
         let estimatedCount: number | undefined;
         if (typeof vectorSource.CountVectors === 'function') {
@@ -1911,15 +1921,7 @@ function candidatesToClusterPoints(candidates: readonly RepresentativeCandidate[
 }
 
 function isRichLabelOrMetadata(item: ClusterInputVector): boolean {
-    if (item.Label !== undefined && item.Label !== item.Key) {
-        return true;
-    }
-    if (item.Metadata !== undefined) {
-        for (const key in item.Metadata) {
-            if (Object.prototype.hasOwnProperty.call(item.Metadata, key)) {
-                return true;
-            }
-        }
-    }
-    return false;
+    // ClusterNamer only consumes Label (never Metadata). Avoid triggering redundant full-corpus
+    // DB rescans when Label === Key (as emitted by EntityDocumentVectorSource).
+    return item.Label !== undefined && item.Label.length > 0 && item.Label !== item.Key;
 }
