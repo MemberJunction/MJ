@@ -155,6 +155,48 @@ describe('MapCore built-in zoom-aware clustering (@memberjunction/geo-maps)', ()
     }
   });
 
+  it('retains inclusive ties, point order and a moving center across pixel bucket boundaries', () => {
+    const point = (x: number, y: number) => ({
+      lat: y / 100,
+      lng: x / 100,
+      latLng: { x, y },
+      record: { x, y },
+    });
+    const map = { latLngToContainerPoint: (p: { x: number; y: number }) => p };
+    // Many distinct centers activate the indexed path. The later center
+    // appears first in the spatial search and must win an exact distance tie.
+    const prefix = Array.from({ length: 300 }, (_, i) => point(50 * i, 1000));
+    const tie = [point(9, 0), point(-11, 0), point(-1, 0)];
+    const moving = [19, 29, 34, 37, 39, 41].map(x => point(x, -100));
+    for (const initial of [[], prefix]) {
+      const input = [...initial, ...tie, ...moving];
+      const result = MapCore.clusterPointsByPixel(map, input, 10).slice(initial.length);
+      expect(result).toHaveLength(3);
+      expect(result[0].points).toEqual([tie[0]]);
+      expect(result[1].points).toEqual([tie[1], tie[2]]);
+      expect(result[2].points).toEqual(moving);
+      expect(result[2].records).toEqual(moving.map(item => item.record));
+      expect(result[2].records[0]).toBe(moving[0].record);
+      expect(result[2].centerLng).toBeCloseTo(moving.reduce((sum, item) => sum + item.lng, 0) / moving.length);
+    }
+  });
+
+  it('keeps projected cluster ordering across zooms and index rebuilds', () => {
+    const points = Array.from({ length: 400 }, (_, i) => ({
+      lat: (i % 4) - 2,
+      lng: i - 200,
+      latLng: { lat: (i % 4) - 2, lng: i - 200 },
+      record: { id: i },
+    }));
+    const pairs = points.flatMap(item => [item, { ...item, record: { id: item.record.id + 400 } }]);
+    const map = { latLngToContainerPoint: (p: FakeLatLng) => ({ x: p.lng * 60, y: p.lat * 60 }) };
+    const first = MapCore.clusterPointsByPixel(map, pairs);
+    expect(first.map(g => g.records.map(r => r.id))).toEqual(points.map((_, i) => [i, i + 400]));
+    expect(MapCore.clusterPointsByPixel(map, pairs, Infinity)).toHaveLength(1);
+    expect(MapCore.clusterPointsByPixel(map, pairs)).toEqual(first);
+    expect(MapCore.clusterPointsByPixel(map, [])).toEqual([]);
+  });
+
   it('clusters nearby points into numbered divIcon badges when clusterMarkers=true without L.markerClusterGroup, and splits on zoomend', () => {
     const harness = createFakeLeaflet(2); // low zoom -> scale = 8 px/deg -> NYC points ~8px apart (< 56px)
     (globalThis as Record<string, unknown>)['L'] = harness.globalL;

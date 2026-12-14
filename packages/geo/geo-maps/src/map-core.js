@@ -344,6 +344,80 @@ var MapCore = (function () {
     // Rendering: Point Markers (individual + zoom-aware clustering)
     // ================================================================
 
+    // On small or tightly packed maps the original scan is faster. The
+    // browser comparison crossed over between 160 and 320 distinct centers.
+    var PIXEL_GRID_THRESHOLD = 256;
+
+    function nearestByScan(clusters, entry, radiusSq) {
+        var matched = null;
+        var bestDistSq = radiusSq;
+        for (var c = 0; c < clusters.length; c++) {
+            var cl = clusters[c];
+            var dx = entry.x - cl.cx;
+            var dy = entry.y - cl.cy;
+            var distSq = dx * dx + dy * dy;
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                matched = cl;
+            }
+        }
+        return matched;
+    }
+
+    // A moving centroid belongs to one cell. Reindex it if a new point
+    // shifts it across a boundary. The original creation order breaks ties.
+    function indexCluster(grid, cluster, size) {
+        var x = Math.floor(cluster.cx / size);
+        var y = Math.floor(cluster.cy / size);
+        if (cluster.cellX === x && cluster.cellY === y) return;
+        if (cluster.cellX !== undefined) {
+            var previous = grid.get(cluster.cellX);
+            var bucket = previous.get(cluster.cellY);
+            bucket.splice(bucket.indexOf(cluster), 1);
+            if (!bucket.length) previous.delete(cluster.cellY);
+            if (!previous.size) grid.delete(cluster.cellX);
+        }
+        cluster.cellX = x;
+        cluster.cellY = y;
+        var column = grid.get(x);
+        if (!column) {
+            column = new Map();
+            grid.set(x, column);
+        }
+        var cell = column.get(y);
+        if (!cell) {
+            cell = [];
+            column.set(y, cell);
+        }
+        cell.push(cluster);
+    }
+
+    function nearestInGrid(grid, entry, size, radiusSq) {
+        var x = Math.floor(entry.x / size);
+        var y = Math.floor(entry.y / size);
+        var best = null;
+        var distance = radiusSq;
+        for (var i = -1; i <= 1; i++) {
+            var column = grid.get(x + i);
+            if (!column) continue;
+            for (var j = -1; j <= 1; j++) {
+                var cell = column.get(y + j);
+                if (!cell) continue;
+                for (var k = 0; k < cell.length; k++) {
+                    var cluster = cell[k];
+                    var dx = entry.x - cluster.cx;
+                    var dy = entry.y - cluster.cy;
+                    var d = dx * dx + dy * dy;
+                    if (d < distance || (d === distance && (!best || cluster.order > best.order))) {
+                        distance = d;
+                        best = cluster;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     /**
      * Cluster projected map points by screen-space pixel radius so nearby points
      * merge cleanly at low zoom levels and split naturally as the user zooms in.
@@ -387,23 +461,20 @@ var MapCore = (function () {
             });
         }
 
+        var grid = null;
+        // A cell two radii wide leaves room for floating-point rounding at
+        // inclusive radius boundaries. The exact distance still decides.
+        var cellSize = radius * 2;
         var clusters = [];
         for (var p = 0; p < projected.length; p++) {
             var entry = projected[p];
-            var matched = null;
-            var bestDistSq = radiusSq;
-
-            for (var c = 0; c < clusters.length; c++) {
-                var cl = clusters[c];
-                var dx = entry.x - cl.cx;
-                var dy = entry.y - cl.cy;
-                var distSq = dx * dx + dy * dy;
-                if (distSq <= bestDistSq) {
-                    bestDistSq = distSq;
-                    matched = cl;
-                }
+            if (!grid && clusters.length === PIXEL_GRID_THRESHOLD && radiusSq > 0 && Number.isFinite(radiusSq)) {
+                grid = new Map();
+                for (var k = 0; k < clusters.length; k++) indexCluster(grid, clusters[k], cellSize);
             }
-
+            var matched = grid
+                ? nearestInGrid(grid, entry, cellSize, radiusSq)
+                : nearestByScan(clusters, entry, radiusSq);
             if (matched) {
                 matched.points.push(entry.item);
                 matched.records.push(entry.item.record);
@@ -414,8 +485,10 @@ var MapCore = (function () {
                 var n = matched.points.length;
                 matched.cx = matched.sumX / n;
                 matched.cy = matched.sumY / n;
+                if (grid) indexCluster(grid, matched, cellSize);
             } else {
                 clusters.push({
+                    order: clusters.length,
                     points: [entry.item],
                     records: [entry.item.record],
                     sumLat: entry.item.lat,
@@ -425,6 +498,7 @@ var MapCore = (function () {
                     cx: entry.x,
                     cy: entry.y
                 });
+                if (grid) indexCluster(grid, clusters[clusters.length - 1], cellSize);
             }
         }
 
