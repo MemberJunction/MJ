@@ -686,7 +686,7 @@
   [Entity]="EntityInfo"
   [CurrentUser]="CurrentGridUser"
   [Provider]="MutationProvider"
-  [SelectedRows]="SelectedRowDataForBulk"
+  [SelectedRows]="ShowBulkEditDialog ? SelectedRowDataForBulk : []"
   (Completed)="OnBulkEditCompleted($event)"
   (Cancelled)="OnBulkEditCancelled()">
 </mj-grid-bulk-edit-dialog>

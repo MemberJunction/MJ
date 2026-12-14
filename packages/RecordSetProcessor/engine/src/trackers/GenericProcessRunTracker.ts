@@ -41,7 +41,8 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         run.ScheduledJobRunID = meta.ScheduledJobRunID ?? null;
         run.EntityID = meta.EntityID ?? null;
         run.TriggeredBy = meta.TriggeredBy;
-        run.SourceType = meta.SourceType;
+        // Persist 'Queue' directly once S3 adds it to ProcessRun.SourceType metadata; otherwise fall back safely to 'Array'.
+        run.SourceType = this.resolvePersistedSourceType(run, meta.SourceType);
         run.SourceID = meta.SourceID ?? null;
         run.SourceFilter = meta.SourceFilter ?? null;
         run.Status = 'Running';
@@ -78,7 +79,7 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         detail.StartedAt = result.DurationMs != null ? new Date(Date.now() - result.DurationMs) : null;
         detail.DurationMs = result.DurationMs ?? null;
         detail.AttemptCount = result.AttemptCount ?? 1;
-        detail.ResultPayload = result.ResultPayload !== undefined ? JSON.stringify(result.ResultPayload) : null;
+        detail.ResultPayload = this.SerializeResultPayload(result.ResultPayload, result.DeliveryID ?? record.DeliveryID);
         detail.ErrorMessage = result.ErrorMessage ?? null;
         // Warnings are a succeeded record's non-fatal problems: their own JSON column, never ErrorMessage (failures only)
         detail.Warnings = result.Warnings && result.Warnings.length > 0 ? JSON.stringify(result.Warnings) : null;
@@ -168,5 +169,34 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
             return { Offset: run.LastProcessedOffset };
         }
         return undefined;
+    }
+
+    /** Flushes any queued Process Run Detail writes (used by QueueAwareProcessRunTracker before settling a queue delivery). */
+    public async FlushPendingDetails(): Promise<void> {
+        const flush = await this.detailQueue.Flush();
+        if (flush.failures > 0) {
+            LogError(`GenericProcessRunTracker: ${flush.failures} Process Run Detail write(s) failed during flush`);
+        }
+    }
+
+    /** Checks entity field metadata so 'Queue' persists natively as soon as S3 adds it to the CHECK constraint. */
+    private resolvePersistedSourceType(run: MJProcessRunEntity, sourceType: ProcessRunMeta['SourceType']): MJProcessRunEntity['SourceType'] {
+        if (sourceType !== 'Queue') {
+            return sourceType;
+        }
+        const sourceTypeField = run.EntityInfo?.Fields?.find((f) => f.Name === 'SourceType');
+        const supportsQueue = sourceTypeField?.EntityFieldValues?.some((v) => v.Value === 'Queue') === true;
+        return (supportsQueue ? 'Queue' : 'Array') as MJProcessRunEntity['SourceType'];
+    }
+
+    /** Serialize ResultPayload while preserving a plain DeliveryID audit reference for queue-scoped records. */
+    protected SerializeResultPayload(payload: unknown, deliveryID?: string): string | null {
+        if (!deliveryID) {
+            return payload !== undefined ? JSON.stringify(payload) : null;
+        }
+        if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+            return JSON.stringify({ ...(payload as Record<string, unknown>), DeliveryID: deliveryID });
+        }
+        return JSON.stringify(payload !== undefined ? { Result: payload, DeliveryID: deliveryID } : { DeliveryID: deliveryID });
     }
 }

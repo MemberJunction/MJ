@@ -617,7 +617,14 @@ export class UserNotificationsComponent extends BaseAngularComponent implements 
 
   public get NotificationsToShow(): MJUserNotificationEntity[] {
     const { all, baseKey } = this.computeAllNotificationsSignature();
-    const key = `${baseKey}|${this.RadioSelected}|${this.SelectedTypeFilter ?? ''}|${this.CurrentFilter}`;
+    return this.visibleNotifications(all, this.filterKey(baseKey));
+  }
+
+  private filterKey(baseKey: string): string {
+    return `${baseKey}|${this.RadioSelected}|${this.SelectedTypeFilter ?? ''}|${this.CurrentFilter}`;
+  }
+
+  private visibleNotifications(all: MJUserNotificationEntity[], key: string): MJUserNotificationEntity[] {
     if (key === this.notificationsToShowKey) {
       return this.notificationsToShowCache;
     }
@@ -655,19 +662,20 @@ export class UserNotificationsComponent extends BaseAngularComponent implements 
     return temp;
   }
 
-  /**
-   * The filtered notifications as render-ready day groups. Memoized on a composite
-   * key of the inputs BEFORE filtering `AllNotifications`, so the getter stays $O(1)$
-   * across change-detection passes and the (time-sensitive) VM snapshots never rebuild mid-pass.
-   */
-  public get Groups(): NotificationGroup[] {
-    const { baseKey } = this.computeAllNotificationsSignature();
-    const key = `${baseKey}|${this.RadioSelected}|${this.SelectedTypeFilter ?? ''}|${this.CurrentFilter}`;
+  /** One read of the current user's ordered list per Angular check. */
+  public get NotificationList(): { Total: number; Unread: number; Read: number; Visible: number; Groups: NotificationGroup[] } {
+    const { all, unreadCount, baseKey } = this.computeAllNotificationsSignature();
+    const key = this.filterKey(baseKey);
+    const visible = this.visibleNotifications(all, key);
     if (key !== this.groupsKey) {
-      this.groups = this.buildGroups(this.NotificationsToShow);
+      this.groups = this.buildGroups(visible);
       this.groupsKey = key;
     }
-    return this.groups;
+    return { Total: all.length, Unread: unreadCount, Read: all.length - unreadCount, Visible: visible.length, Groups: this.groups };
+  }
+
+  public get Groups(): NotificationGroup[] {
+    return this.NotificationList.Groups;
   }
 
   private buildGroups(list: MJUserNotificationEntity[]): NotificationGroup[] {
