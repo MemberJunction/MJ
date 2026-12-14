@@ -31,6 +31,7 @@ import {
   UUIDMap,
   UUIDsEqual,
 } from '@memberjunction/global';
+import { NotifyConsentBridges } from './ConsentService';
 import {
   ComputeEndpointHash,
   NormalizeEndpointAddress,
@@ -890,6 +891,22 @@ export class CommsActivityWorker {
         },
         contextUser,
       );
+      await NotifyConsentBridges(
+        {
+          Principal: event.Principal,
+          PreferenceID: null,
+          SenderID: senderID,
+          ChannelID: endpoint?.BaseMessageTypeID ?? null,
+          State: 'Opted Out',
+          ConsentAt: event.OccurredAt,
+          Source: event.Source ?? 'Provider Webhook',
+          CommunicationLogID: event.CommunicationLogID ?? null,
+          IPAddress: event.IPAddress ?? null,
+          UserAgent: event.UserAgent ?? null,
+        },
+        contextUser,
+        this.getProvider(),
+      );
       return;
     }
 
@@ -981,6 +998,22 @@ export class CommsActivityWorker {
         event,
       },
       contextUser,
+    );
+
+    await NotifyConsentBridges(
+      {
+        Principal: event.Principal,
+        PreferenceID: preferenceID,
+        SenderID: senderID,
+        State: 'Opted Out',
+        ConsentAt: event.OccurredAt,
+        Source: event.Source ?? 'Provider Webhook',
+        CommunicationLogID: event.CommunicationLogID ?? null,
+        IPAddress: event.IPAddress ?? null,
+        UserAgent: event.UserAgent ?? null,
+      },
+      contextUser,
+      md,
     );
   }
 

@@ -1,0 +1,382 @@
+/**
+ * Unit tests for BulkImportConsent, RecordPublicConsent, and AI Agent Endpoint
+ * (EndpointKind = 'Agent') opt-out/suppression inheritance & dual-format payload dispatch (REQ-2.2.4).
+ */
+import { beforeEach, describe, expect, it } from 'vitest';
+import { FakeCommsDb } from './helpers/FakeCommsDb';
+import {
+  ENTITY,
+  FakeSendProvider,
+  IDS,
+  InstallCommsEngine,
+  SeedEndpoint,
+  SeedSender,
+  SeedSuppression,
+  type InstalledEngine,
+} from './helpers/CommsDispatchHarness';
+import { CommunicationEngine } from '../Engine';
+import { CommunicationSendService } from '../CommunicationSendService';
+import { BulkImportConsent, RecordPublicConsent } from '../ConsentService';
+
+describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)', () => {
+  let db: FakeCommsDb;
+  let users: InstalledEngine;
+  let provider: FakeSendProvider;
+  let sendService: CommunicationSendService;
+
+  beforeEach(() => {
+    db = new FakeCommsDb();
+    users = InstallCommsEngine(db);
+    provider = new FakeSendProvider();
+    sendService = new CommunicationSendService();
+    SeedSender(db);
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'Newsletter',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted Out',
+      CommunicationSenderID: null,
+    });
+  });
+
+  describe('BulkImportConsent', () => {
+    it('ingests out-of-order historical consent in chronological ConsentAt order into CommunicationConsentAuditLog', async () => {
+      const t1 = new Date('2025-01-10T09:00:00Z');
+      const t2 = new Date('2025-06-15T14:30:00Z');
+      const t3 = new Date('2026-02-20T18:00:00Z');
+
+      // Supply intentionally out-of-order timestamps: t3, t1, t2
+      const result = await BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'hist-1' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: t3,
+              OptInMethod: 'Double',
+              ConfirmedAt: t3,
+              ConsentSource: 'Import',
+              ConsentText: 'Re-subscribed in 2026',
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'hist-1' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: t1,
+              OptInMethod: 'Single',
+              ConsentSource: 'Import',
+              ConsentText: 'Initial signup in 2025',
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'hist-1' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted Out',
+              ConsentAt: t2,
+              ConsentSource: 'Import',
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+
+      expect(result.Success).toBe(true);
+      expect(result.TotalProcessed).toBe(3);
+      expect(result.ImportedCount).toBe(3);
+      expect(result.AuditEntriesCreated).toBe(3);
+      expect(result.SkippedStaleCount).toBe(0);
+
+      // Final live state reflects the latest chronological entry (t3: Opted In / Double)
+      const prefs = db.Rows(ENTITY.PrincipalPreferences);
+      expect(prefs).toHaveLength(1);
+      expect(prefs[0].State).toBe('Opted In');
+      expect(prefs[0].OptInMethod).toBe('Double');
+      expect((prefs[0].ConsentAt as Date).toISOString()).toBe(t3.toISOString());
+
+      // CommunicationConsentAuditLog rows were written in exact chronological order t1 -> t2 -> t3
+      const audits = db.Rows('MJ: Communication Consent Audit Logs');
+      expect(audits).toHaveLength(3);
+      expect(audits.map((a) => (a.ChangedAt as Date).toISOString())).toEqual([
+        t1.toISOString(),
+        t2.toISOString(),
+        t3.toISOString(),
+      ]);
+      expect(audits.map((a) => a.Action)).toEqual(['Created', 'Updated', 'Updated']);
+    });
+
+    it('enforces recency so an older historical import never overwrites a newer live consent choice', async () => {
+      const liveTime = new Date('2026-10-01T00:00:00Z');
+      const oldTime = new Date('2024-05-01T00:00:00Z');
+
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'hist-2' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: liveTime,
+          ConsentSource: 'Preference Center',
+        },
+        users.CallerUser,
+      );
+
+      const res = await CommunicationEngine.Instance.BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'hist-2' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: oldTime,
+              ConsentSource: 'Import',
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+
+      expect(res.Success).toBe(true);
+      expect(res.ImportedCount).toBe(0);
+      expect(res.SkippedStaleCount).toBe(1);
+      expect(res.AuditEntriesCreated).toBe(1);
+
+      // Live state remains Opted Out from liveTime!
+      const prefs = db.Rows(ENTITY.PrincipalPreferences);
+      expect(prefs).toHaveLength(1);
+      expect(prefs[0].State).toBe('Opted Out');
+      expect((prefs[0].ConsentAt as Date).toISOString()).toBe(liveTime.toISOString());
+    });
+  });
+
+  describe('RecordPublicConsent', () => {
+    it('records public opt-in and subsequent opt-out cleanly with audit trail', async () => {
+      const optInTime = new Date('2026-11-01T10:00:00Z');
+      const optOutTime = new Date('2026-11-05T10:00:00Z');
+
+      const optIn = await CommunicationEngine.Instance.RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentSource: 'Signup Form',
+          ConsentText: 'Subscribe me to product updates',
+          ConsentAt: optInTime,
+          IPAddress: '198.51.100.5',
+          UserAgent: 'Mozilla/5.0',
+        },
+        users.CallerUser,
+      );
+      expect(optIn.Success).toBe(true);
+      expect(optIn.State).toBe('Opted In');
+      expect(optIn.AuditLogID).toBeTruthy();
+
+      const optOut = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentSource: 'Preference Center',
+          ConsentAt: optOutTime,
+          IPAddress: '198.51.100.5',
+        },
+        users.CallerUser,
+      );
+      expect(optOut.Success).toBe(true);
+      expect(optOut.State).toBe('Opted Out');
+
+      const prefs = db.Rows(ENTITY.PrincipalPreferences);
+      expect(prefs).toHaveLength(1);
+      expect(prefs[0].State).toBe('Opted Out');
+
+      const audits = db.Rows('MJ: Communication Consent Audit Logs');
+      expect(audits).toHaveLength(2);
+      expect(audits.map((a) => a.Action)).toEqual(['Created', 'Updated']);
+    });
+
+    it('delegates to InitiateDoubleOptIn when RequireDoubleOptIn is true on Opted In', async () => {
+      const res = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-doi' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          RequireDoubleOptIn: true,
+          ConfirmationBaseURL: 'https://public.example.test',
+        },
+        users.CallerUser,
+      );
+
+      expect(res.Success).toBe(true);
+      expect(res.State).toBe('Pending');
+      expect(res.ConfirmationToken).toBeTruthy();
+      expect(res.ConfirmationURL).toBe(`https://public.example.test/comms/confirm/${res.ConfirmationToken}`);
+    });
+  });
+
+  describe("Agent Endpoints (EndpointKind = 'Agent') opt-out inheritance & dual-format dispatch", () => {
+    it("blocks an EndpointKind = 'Agent' endpoint when its OwnerPrincipal has opted out of the preference", async () => {
+      // Owner human opted out of Newsletter
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-human-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+        },
+        users.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(db, 'assistant@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'Email',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-human-1',
+        AgentMetadataJSON: JSON.stringify({
+          AgentCardURL: 'https://agent.example.test/.well-known/agent.json',
+          PreferDualFormat: true,
+        }),
+      });
+
+      const eligibility = await sendService.EvaluateEligibility(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(agentEp.ID) } }],
+        },
+        users.CallerUser,
+      );
+
+      expect(eligibility.Sendable).toHaveLength(0);
+      expect(eligibility.Blocked).toHaveLength(1);
+      expect(eligibility.Blocked[0].Reason).toBe('OptedOut');
+      expect(eligibility.Blocked[0].Detail).toContain('owner principal');
+    });
+
+    it("blocks an EndpointKind = 'Agent' endpoint when its OwnerPrincipal has an active suppression", async () => {
+      SeedSuppression(db, {
+        CommunicationEndpointID: null,
+        EntityID: IDS.ContactsEntity,
+        RecordID: 'owner-suppressed-2',
+        CommunicationSenderID: IDS.Sender,
+        Reason: 'Admin Block',
+        Source: 'Admin',
+        Status: 'Active',
+      });
+
+      const agentEp = SeedEndpoint(db, 'bot2@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-suppressed-2',
+      });
+
+      const eligibility = await sendService.EvaluateEligibility(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Operational',
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(agentEp.ID) } }],
+        },
+        users.CallerUser,
+      );
+
+      expect(eligibility.Sendable).toHaveLength(0);
+      expect(eligibility.Blocked).toHaveLength(1);
+      expect(eligibility.Blocked[0].Reason).toBe('Admin Block');
+    });
+
+    it("dispatches dual-format human HTML + structured JSON-LD agent payload and headers for EndpointKind = 'Agent'", async () => {
+      // Owner human is opted in
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-opted-in' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+        },
+        users.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(db, 'concierge@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-opted-in',
+        AgentMetadataJSON: JSON.stringify({
+          AgentCardURL: 'https://agent.example.test/.well-known/agent.json',
+          SupportedSchemas: ['https://example.test/schemas/offer/v1'],
+          PreferDualFormat: true,
+        }),
+      });
+
+      const sendResult = await sendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+            CorrelationData: { CampaignID: 'camp-agent-1' },
+          },
+          Payload: {
+            Subject: 'New Renewal Offer',
+            Body: 'Human plain text summary.',
+            HTMLBody: '<html><body><p>Human HTML offer</p></body></html>',
+            AgentPayload: {
+              Action: 'evaluate-renewal-offer',
+              Data: { OfferCode: 'RENEW2026', DiscountPct: 15 },
+            },
+          },
+          Recipients: [
+            {
+              Endpoint: { CommunicationEndpointID: String(agentEp.ID) },
+              CorrelationData: { Arm: 'AgentDualFormat' },
+            },
+          ],
+        },
+        users.CallerUser,
+        () => provider.AsProvider(),
+      );
+
+      expect(sendResult.Success).toBe(true);
+      expect(sendResult.QueuedCount).toBe(1);
+      expect(provider.Delivered).toHaveLength(1);
+
+      const delivered = provider.Delivered[0];
+      expect(delivered.Headers?.['X-MJ-Endpoint-Kind']).toBe('Agent');
+      expect(delivered.Headers?.['X-MJ-Agent-Protocol']).toBe('A2A');
+      expect(delivered.Headers?.['X-MJ-Agent-Schema']).toBe('https://example.test/schemas/offer/v1');
+
+      // Dual-format: human HTML preserved AND structured JSON-LD embedded
+      expect(delivered.ProcessedHTMLBody).toContain('<p>Human HTML offer</p>');
+      expect(delivered.ProcessedHTMLBody).toContain('application/ld+json');
+      expect(delivered.ProcessedHTMLBody).toContain('data-mj-agent-payload="true"');
+      expect(delivered.ProcessedHTMLBody).toContain('"action":"evaluate-renewal-offer"');
+      expect(delivered.ProcessedHTMLBody).toContain('"OfferCode":"RENEW2026"');
+
+      // Structured agent envelope attached on ContextData for direct A2A/MCP/Webhook providers
+      const ctxData = delivered.ContextData as {
+        AgentEndpoint?: { EndpointKind: string; AgentProtocol: string };
+        AgentPayload?: { action: string; data: { OfferCode: string }; agentCardUrl: string };
+      };
+      expect(ctxData?.AgentEndpoint?.EndpointKind).toBe('Agent');
+      expect(ctxData?.AgentPayload?.action).toBe('evaluate-renewal-offer');
+      expect(ctxData?.AgentPayload?.data?.OfferCode).toBe('RENEW2026');
+      expect(ctxData?.AgentPayload?.agentCardUrl).toBe('https://agent.example.test/.well-known/agent.json');
+    });
+  });
+});

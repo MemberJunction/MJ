@@ -26,11 +26,13 @@ import {
   RunChunkPosition,
   SendToPrincipalsParams,
   SendRecipientOutcome,
+  StructuredAgentPayload,
   CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import { AuthorizationEvaluator, EntityInfo, EntityPermissionType, HasRegisteredVisibilityRule, IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser, ResolveVisibility, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
+  MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata,
   MJCommunicationLogEntity,
   MJCommunicationPreferenceEntity,
   MJCommunicationPrincipalEntity,
@@ -60,6 +62,7 @@ import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUI
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
 import { ComplianceGate } from './compliance/ComplianceGate';
+import { EvaluateConsentBridges } from './ConsentService';
 import { JurisdictionResolver } from './compliance/JurisdictionResolver';
 import {
   ComputeEndpointHash,
@@ -469,15 +472,25 @@ export class CommunicationSendService {
     const endpointIds = this.collectEndpointIds(resolvedMap, params.Recipients);
     const endpointIdSet = new UUIDSet(endpointIds);
     const adHocEndpointMap = await this.batchLoadAdHocEndpoints(params.Recipients, params.Envelope.ChannelID, contextUser);
+    const allEndpointEntities: MJCommunicationEndpointEntity[] = [];
+    for (const list of resolvedMap.values()) {
+      for (const ep of list) {
+        if (ep.EndpointEntity) allEndpointEntities.push(ep.EndpointEntity);
+      }
+    }
     for (const ep of adHocEndpointMap.values()) {
+      allEndpointEntities.push(ep);
       if (!endpointIdSet.Has(ep.ID)) {
         endpointIdSet.Add(ep.ID);
         endpointIds.push(ep.ID);
       }
     }
-    const suppressions = await this.loadSuppressions(endpointIds, principalRefs, contextUser);
+
+    // Collect owning principals of Agent endpoints so owner opt-outs and suppressions are inherited.
+    const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities);
+    const suppressions = await this.loadSuppressions(endpointIds, compliancePrincipals, contextUser);
     const prefMap = preference
-      ? await this.loadPrincipalPreferences(principalRefs, preference.ID, senderChain, contextUser)
+      ? await this.loadPrincipalPreferences(compliancePrincipals, preference.ID, senderChain, contextUser)
       : new Map<string, MJCommunicationPrincipalPreferenceEntity>();
 
     const gate = new ComplianceGate(new JurisdictionResolver());
@@ -516,6 +529,27 @@ export class CommunicationSendService {
         continue;
       }
 
+      const ownerPrincipal: PrincipalRecordRef | undefined =
+        endpointEntity.EndpointKind === 'Agent' &&
+        endpointEntity.OwnerPrincipalEntityID &&
+        endpointEntity.OwnerPrincipalRecordID
+          ? {
+              EntityID: endpointEntity.OwnerPrincipalEntityID,
+              RecordID: endpointEntity.OwnerPrincipalRecordID,
+            }
+          : undefined;
+      const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal)) : undefined;
+
+      const externalBridgeDecisions = await this.evaluateBridgesForRecipient(
+        rec.Principal,
+        ownerPrincipal,
+        params.Envelope,
+        sender.ID,
+        now,
+        metadataProvider,
+        contextUser,
+      );
+
       const gateResult = gate.Evaluate(
         {
           Sender: sender,
@@ -526,6 +560,8 @@ export class CommunicationSendService {
           MessageClass: params.Envelope.MessageClass,
           ChannelID: params.Envelope.ChannelID,
           PrincipalPreference: pp,
+          OwnerPrincipal: ownerPrincipal,
+          OwnerPrincipalPreference: ownerPref,
           PrincipalAttributes: attrs,
           Now: now,
         },
@@ -534,6 +570,7 @@ export class CommunicationSendService {
           RecipientJurisdiction: jur,
           SenderJurisdiction: sender.JurisdictionID,
           InstanceEnforcementMode: this.config.InstanceEnforcementMode,
+          ExternalBridgeDecisions: externalBridgeDecisions,
         },
       );
 
@@ -1195,10 +1232,18 @@ export class CommunicationSendService {
         baseUrl,
       );
 
+      const agentFormatResult = applyAgentEndpointDualFormat(
+        finalPayload,
+        target.Endpoint.EndpointEntity,
+        payload.AgentPayload,
+        parseCorrelationData(log.CorrelationData),
+      );
+      const dispatchPayload = agentFormatResult.Payload;
+
       const enforcementMode =
         sender.EnforcementMode ?? this.config.InstanceEnforcementMode ?? 'Enforce';
       if (enforcementMode === 'Enforce') {
-        const obligationError = this.validateBodyObligations(finalPayload, obligations);
+        const obligationError = this.validateBodyObligations(dispatchPayload, obligations);
         if (obligationError) {
           log.Status = 'Failed';
           log.ErrorMessage = obligationError;
@@ -1216,17 +1261,17 @@ export class CommunicationSendService {
         }
       }
 
-      this.assertProtectedElementsIntact(finalPayload, snapshot);
+      this.assertProtectedElementsIntact(dispatchPayload, snapshot);
 
       const msg = new Message();
       msg.MessageType = pmt as NonNullable<typeof pmt>;
       msg.From = snapshot.From;
       msg.FromName = delegatedContext?.FromName ?? sender.FromName ?? sender.Name;
       msg.To = snapshot.To;
-      msg.Subject = finalPayload.Subject;
-      msg.Body = finalPayload.Body;
-      msg.HTMLBody = finalPayload.HTMLBody;
-      msg.Headers = finalPayload.Headers;
+      msg.Subject = dispatchPayload.Subject;
+      msg.Body = dispatchPayload.Body;
+      msg.HTMLBody = dispatchPayload.HTMLBody;
+      msg.Headers = dispatchPayload.Headers;
       msg.DryRun = params.Envelope.DryRun;
       msg.CorrelationLogID = log.ID;
       msg.DisableProviderTracking = true;
@@ -1236,11 +1281,17 @@ export class CommunicationSendService {
           saveToSentItems: delegatedContext.SaveToSentItems,
         };
       }
+      if (agentFormatResult.AgentContext) {
+        msg.ContextData = {
+          ...(msg.ContextData ?? {}),
+          ...agentFormatResult.AgentContext,
+        };
+      }
 
       const processed = new ProcessedMessageServer(msg);
-      processed.ProcessedSubject = finalPayload.Subject ?? '';
-      processed.ProcessedBody = finalPayload.Body ?? '';
-      processed.ProcessedHTMLBody = finalPayload.HTMLBody ?? '';
+      processed.ProcessedSubject = dispatchPayload.Subject ?? '';
+      processed.ProcessedBody = dispatchPayload.Body ?? '';
+      processed.ProcessedHTMLBody = dispatchPayload.HTMLBody ?? '';
 
       const sendRes = await provider.SendSingleMessage(processed, senderCredentials);
       const isDryRun = Boolean(params.Envelope.DryRun) && sendRes.Success;
@@ -2290,6 +2341,42 @@ export class CommunicationSendService {
       caches.preferenceCache.set(cacheKey, { value: res.Results[0], expiresAt: Date.now() + CACHE_TTL_MS });
     }
     return res.Results[0];
+  }
+
+  private async evaluateBridgesForRecipient(
+    principal: PrincipalRecordRef | undefined,
+    ownerPrincipal: PrincipalRecordRef | undefined,
+    envelope: SendingEnvelope,
+    senderID: string,
+    now: Date,
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+  ) {
+    const targets: PrincipalRecordRef[] = [];
+    if (principal) targets.push(principal);
+    if (
+      ownerPrincipal &&
+      (!principal || PrincipalRecordKey(ownerPrincipal) !== PrincipalRecordKey(principal))
+    ) {
+      targets.push(ownerPrincipal);
+    }
+    const decisions = [];
+    for (const ref of targets) {
+      const res = await EvaluateConsentBridges(
+        {
+          Principal: ref,
+          ChannelID: envelope.ChannelID,
+          PreferenceID: envelope.PreferenceID,
+          SenderID: senderID,
+          MessageClass: envelope.MessageClass,
+          Now: now,
+          Provider: provider,
+        },
+        contextUser,
+      );
+      decisions.push(...res);
+    }
+    return decisions;
   }
 
   private async resolveAllAttributes(
@@ -3802,6 +3889,125 @@ function parseDeferredPayload(raw: string | null | undefined): MessagePayload | 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Collects all direct principals plus any owning principals of AI Agent endpoints (`EndpointKind === 'Agent'`),
+ * deduplicated by `PrincipalRecordKey`, so owner opt-outs and suppressions are preloaded alongside direct ones.
+ */
+function collectPrincipalsWithAgentOwners(
+  directPrincipals: ReadonlyArray<PrincipalRecordRef>,
+  endpoints: ReadonlyArray<MJCommunicationEndpointEntity>,
+): PrincipalRecordRef[] {
+  const byKey = new Map<string, PrincipalRecordRef>();
+  for (const p of directPrincipals) {
+    byKey.set(PrincipalRecordKey(p), p);
+  }
+  for (const ep of endpoints) {
+    if (ep.EndpointKind === 'Agent' && ep.OwnerPrincipalEntityID && ep.OwnerPrincipalRecordID) {
+      const owner: PrincipalRecordRef = {
+        EntityID: ep.OwnerPrincipalEntityID,
+        RecordID: ep.OwnerPrincipalRecordID,
+      };
+      const key = PrincipalRecordKey(owner);
+      if (!byKey.has(key)) {
+        byKey.set(key, owner);
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function parseAgentEndpointMetadata(
+  endpoint: MJCommunicationEndpointEntity,
+): MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null {
+  if (!endpoint.AgentMetadataJSON) return null;
+  try {
+    const parsed: unknown = JSON.parse(endpoint.AgentMetadataJSON);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formats an outgoing payload for an AI Agent endpoint (`EndpointKind === 'Agent'`).
+ * Produces dual-format human HTML/text + embedded JSON-LD structured agent payload (`PreferDualFormat !== false`)
+ * along with standard `X-MJ-Endpoint-Kind` / `X-MJ-Agent-Protocol` headers and `ContextData.AgentPayload`.
+ */
+function applyAgentEndpointDualFormat(
+  payload: MessagePayload,
+  endpoint: MJCommunicationEndpointEntity | undefined,
+  agentPayload: StructuredAgentPayload | undefined,
+  correlationData: Record<string, unknown> | undefined,
+): { Payload: MessagePayload; AgentContext?: Record<string, unknown> } {
+  if (!endpoint || endpoint.EndpointKind !== 'Agent') {
+    return { Payload: payload };
+  }
+
+  const metadata = parseAgentEndpointMetadata(endpoint);
+  const protocol = agentPayload?.Protocol ?? endpoint.AgentProtocol ?? 'Email';
+  const schema =
+    agentPayload?.Schema ??
+    metadata?.SupportedSchemas?.[0] ??
+    'https://memberjunction.org/schemas/agent-message/v1';
+
+  const structuredEnvelope: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Message',
+    protocol,
+    schema,
+    action: agentPayload?.Action ?? 'notify',
+    subject: payload.Subject ?? '',
+    text: payload.Body ?? '',
+    data: agentPayload?.Data ?? {},
+    ...(agentPayload?.CorrelationData ?? correlationData
+      ? { correlationData: agentPayload?.CorrelationData ?? correlationData }
+      : {}),
+    ...(metadata?.AgentCardURL ? { agentCardUrl: metadata.AgentCardURL } : {}),
+  };
+
+  const headers: Record<string, string> = {
+    ...(payload.Headers ?? {}),
+    'X-MJ-Endpoint-Kind': 'Agent',
+    'X-MJ-Agent-Protocol': protocol,
+    'X-MJ-Agent-Schema': schema,
+  };
+
+  let htmlBody = payload.HTMLBody;
+  let textBody = payload.Body;
+  const preferDualFormat = metadata?.PreferDualFormat !== false;
+
+  if (htmlBody && preferDualFormat) {
+    const safeJsonLd = JSON.stringify(structuredEnvelope).replace(/</g, '\\u003c');
+    const scriptTag = `<script type="application/ld+json" data-mj-agent-payload="true">${safeJsonLd}</script>`;
+    htmlBody = /<\/body>/i.test(htmlBody)
+      ? htmlBody.replace(/<\/body>/i, () => `${scriptTag}</body>`)
+      : `${htmlBody}${scriptTag}`;
+  } else if (!htmlBody && (!textBody || !preferDualFormat)) {
+    textBody = JSON.stringify(structuredEnvelope);
+  }
+
+  return {
+    Payload: {
+      ...payload,
+      Body: textBody,
+      HTMLBody: htmlBody,
+      Headers: headers,
+    },
+    AgentContext: {
+      AgentEndpoint: {
+        EndpointKind: endpoint.EndpointKind,
+        AgentProtocol: protocol,
+        OwnerPrincipalEntityID: endpoint.OwnerPrincipalEntityID ?? null,
+        OwnerPrincipalRecordID: endpoint.OwnerPrincipalRecordID ?? null,
+        Metadata: metadata,
+      },
+      AgentPayload: structuredEnvelope,
+    },
+  };
 }
 
 /**
