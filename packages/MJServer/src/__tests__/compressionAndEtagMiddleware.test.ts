@@ -74,6 +74,10 @@ describe('Response compression over HTTP', () => {
     });
 
     async function listen(settings: Settings = {}): Promise<void> {
+        // Client reads can finish before Node calls end/close callbacks on the server.
+        // Keep late notifications on their own listener, even after the next beforeEach.
+        const completedResponses = callbacks;
+        const closedResponses = closed;
         const app = express();
         app.use((req, res, next) => RunWithServerTiming(() => {
             const writeHead = res.writeHead.bind(res);
@@ -88,7 +92,7 @@ describe('Response compression over HTTP', () => {
         app.get(/.*/, (req, res) => {
             const path = req.path;
             received.push(path);
-            res.once('close', () => closed.push(path));
+            res.once('close', () => closedResponses.push(path));
             res.setHeader('Content-Type', 'application/json');
             if (path.startsWith('/custom')) res.setHeader('ETag', 'W/"route-local-revision"');
             const body = path === '/small' ? JSON.stringify({ data: large.slice(0, 2048) }) : payload(path);
@@ -97,8 +101,8 @@ describe('Response compression over HTTP', () => {
                 delayed = res;
                 return;
             }
-            res.end(body.slice(10), () => callbacks.push(path));
-            if (path === '/twice') res.end(() => callbacks.push('second'));
+            res.end(body.slice(10), () => completedResponses.push(path));
+            if (path === '/twice') res.end(() => completedResponses.push('second'));
         });
         server = app.listen(0, '127.0.0.1');
         await once(server, 'listening');
@@ -206,6 +210,7 @@ describe('Response compression over HTTP', () => {
         expect((await buffer(response)).byteLength).toBe(result.length);
         expect(cache.Size).toBe(0);
         expect(copy).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(callbacks).toEqual(['/small']));
     });
 
     it('shares exact bodies and preserves independent callbacks, gzip and conditional reads', async () => {
