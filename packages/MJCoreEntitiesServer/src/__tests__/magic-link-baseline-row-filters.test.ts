@@ -1,0 +1,129 @@
+/**
+ * The Magic Link Baseline role's grants on MJ: Workspaces, MJ: Workspace Items and MJ: User
+ * Favorites carry a row filter on each granted operation. This test reads the shipped permission
+ * metadata and the line's migrations: every filter a grant names must be seeded by a migration
+ * (SQL Server and PostgreSQL), and the line metadata-sync migration must set the same links.
+ * Caching is off for MJ: Workspace Items and MJ: User Favorites, in metadata and in that migration.
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const permissionsPath = join(repoRoot, 'metadata/entity-permissions/.entity-permissions.json');
+const cachingPath = join(repoRoot, 'metadata/entities/.agent-notes-and-user-metadata-rls-caching.json');
+const CACHING_OFF = ['MJ: Workspace Items', 'MJ: User Favorites'];
+const LINE_SYNC_FILE = 'V202611161601__v6.3.x__Line_Metadata_Sync_Magic_Link_Workspace_Row_Filters';
+
+const ROLE_LOOKUP = '@lookup:MJ: Roles.Name=Magic Link Baseline';
+const FILTER_LOOKUP_PREFIX = '@lookup:MJ: Row Level Security Filters.Name=';
+const OPERATIONS = ['Read', 'Create', 'Update', 'Delete'] as const;
+
+/** Permission record ID → entity it grants. */
+const GRANTS: Record<string, string> = {
+    '677F4E7E-9EB6-4335-A2D6-01D759AD79DD': 'MJ: Workspaces',
+    '68F43C79-53AF-43D5-9434-47CBE82C2276': 'MJ: Workspace Items',
+    'BFD5321D-B170-432F-945B-223A92EA35E2': 'MJ: User Favorites',
+};
+
+type PermissionFields = Record<string, string | boolean | undefined>;
+
+interface PermissionRecord {
+    fields: PermissionFields;
+    primaryKey: { ID: string };
+}
+
+function loadGrant(id: string): PermissionFields {
+    const records = JSON.parse(readFileSync(permissionsPath, 'utf8')) as PermissionRecord[];
+    const record = records.find((r) => r.primaryKey.ID === id);
+    expect(record, `permission record ${id}`).toBeDefined();
+    return record!.fields;
+}
+
+function filterName(lookup: unknown): string | undefined {
+    return typeof lookup === 'string' && lookup.startsWith(FILTER_LOOKUP_PREFIX)
+        ? lookup.slice(FILTER_LOOKUP_PREFIX.length)
+        : undefined;
+}
+
+/** Every versioned migration under `root` (all version folders), keyed by file name. */
+function migrations(root: string): Map<string, string> {
+    const out = new Map<string, string>();
+    const base = join(repoRoot, root);
+    for (const folder of readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+        const dir = join(base, folder.name);
+        for (const file of readdirSync(dir).filter((f) => f.startsWith('V') && f.endsWith('.sql'))) {
+            out.set(file, readFileSync(join(dir, file), 'utf8'));
+        }
+    }
+    return out;
+}
+
+/** `true` when a migration other than a line metadata sync contains the quoted filter name. */
+function seeds(all: Map<string, string>, name: string): boolean {
+    const quoted = `'${name.replace(/'/g, "''")}'`;
+    return [...all.entries()].some(([file, text]) => !file.includes('Line_Metadata_Sync') && text.includes(quoted));
+}
+
+describe('Magic Link Baseline grants on workspace entities', () => {
+    it.each(Object.entries(GRANTS))('sets a row filter on every granted operation of %s (%s)', (id, entity) => {
+        const grant = loadGrant(id);
+        expect(grant.RoleID).toBe(ROLE_LOOKUP);
+        expect(grant.EntityID).toBe(`@lookup:MJ: Entities.Name=${entity}`);
+        const unfiltered = OPERATIONS.filter((op) => grant[`Can${op}`] === true && !filterName(grant[`${op}RLSFilterID`]));
+        expect(unfiltered).toEqual([]);
+    });
+
+    it('names only filters that a SQL Server and a PostgreSQL migration seed', () => {
+        const names = new Set<string>();
+        for (const id of Object.keys(GRANTS)) {
+            const grant = loadGrant(id);
+            for (const op of OPERATIONS) {
+                const name = filterName(grant[`${op}RLSFilterID`]);
+                if (name) names.add(name);
+            }
+        }
+        const sqlServer = migrations('migrations');
+        const postgres = migrations('migrations-pg');
+        const missing = [...names].filter((n) => !seeds(sqlServer, n) || !seeds(postgres, n));
+        expect(missing).toEqual([]);
+    });
+
+    it.each(['migrations', 'migrations-pg'])('sets the same links in the line metadata-sync migration (%s)', (root) => {
+        const all = migrations(root);
+        const file = [...all.keys()].find((f) => f.startsWith(LINE_SYNC_FILE));
+        expect(file, `${LINE_SYNC_FILE} in ${root}`).toBeDefined();
+        const blocks = all.get(file!)!.split('-- Save MJ: Entity Permissions').slice(1);
+        for (const id of Object.keys(GRANTS)) {
+            const grant = loadGrant(id);
+            const block = blocks.find((b) => b.includes(`'${id}'`));
+            expect(block, `update of ${id}`).toBeDefined();
+            for (const op of OPERATIONS) {
+                expect(block).toMatch(new RegExp(`${op}RLSFilterID`));
+            }
+            const name = filterName(grant.ReadRLSFilterID)!;
+            const lookups = block!.split(`LOWER(${root === 'migrations' ? 'N' : ''}'${name}')`).length - 1;
+            expect(lookups).toBe(OPERATIONS.length);
+        }
+    });
+
+    it('turns caching off for MJ: Workspace Items and MJ: User Favorites', () => {
+        const records = JSON.parse(readFileSync(cachingPath, 'utf8')) as Array<{ fields: { Name: string; AllowCaching?: boolean } }>;
+        const off = records.filter((r) => r.fields.AllowCaching === false).map((r) => r.fields.Name);
+        expect(off).toEqual(expect.arrayContaining(CACHING_OFF));
+    });
+
+    it.each(['migrations', 'migrations-pg'])('sets AllowCaching off in the line metadata-sync migration (%s)', (root) => {
+        const all = migrations(root);
+        const file = [...all.keys()].find((f) => f.startsWith(LINE_SYNC_FILE));
+        expect(file, `${LINE_SYNC_FILE} in ${root}`).toBeDefined();
+        const blocks = all.get(file!)!.split('-- Save MJ: Entities').slice(1);
+        for (const name of CACHING_OFF) {
+            const block = blocks.find((b) => b.includes(`'${name}')`));
+            expect(block, `update of ${name}`).toBeDefined();
+            expect(block).toMatch(/AllowCaching_\w+ (=|:=) (0|FALSE)/);
+            expect(block).toMatch(/spUpdateEntity/);
+        }
+    });
+});
