@@ -584,4 +584,68 @@ describe('SplitTestEngine.CreateAndPartition', () => {
     // 2 active variant lists + 1 holdout list = 3 lists total
     expect(provider.GetTableRows('MJ: Lists')).toHaveLength(3);
   });
+
+  it('stages CreateAndPartition in Draft until all assignment chunks commit and keeps test in Draft on mid-sequence chunk failure', async () => {
+    let assignmentSavesSeen = 0;
+    const observedStatusesDuringChunks: string[] = [];
+    const provider = CreateInMemorySplitTestProvider({
+      BeforeSaveHook(entityName) {
+        if (entityName === 'MJ: Split Test Assignments') {
+          assignmentSavesSeen += 1;
+          const testRow = provider.GetTableRows('MJ: Split Tests')[0];
+          if (testRow && assignmentSavesSeen === 1) {
+            observedStatusesDuringChunks.push(String(testRow['Status']));
+          }
+          // Fail mid-way through chunk 2 of 3 (after chunk 1's 100 assignments committed)
+          if (assignmentSavesSeen === 150) {
+            throw new Error('Simulated mid-sequence assignment chunk failure');
+          }
+        }
+      },
+    });
+    const contextUser = CreateTestContextUser();
+    const audienceIds = Array.from(
+      { length: 240 },
+      (_, i) => `23000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`,
+    );
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Chunk Failure Staging Test',
+          Slug: 'chunk-failure-staging-test',
+          TargetKind: 'Email',
+          Status: 'Running',
+          AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: audienceIds },
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/chunk 2\/3.*committed 100\/240.*'Draft' status/i);
+
+    // During chunk 1, the test was staged in Draft (not yet Running)
+    expect(observedStatusesDuringChunks).toEqual(['Draft']);
+
+    // After chunk 2 failed and rolled back, the test MUST remain in Draft with only chunk 1's 100 assignments committed
+    const savedTest = provider.GetTableRows('MJ: Split Tests')[0];
+    expect(savedTest?.['Status']).toBe('Draft');
+    expect(savedTest?.['StartedAt']).toBeNull();
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(100);
+
+    // Live Assign against the failed test must treat it as Draft (non-serving) and not persist new assignments
+    const assignAttempt = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: String(savedTest['ID']),
+        Subject: { SubjectKind: 'Visitor', VisitorID: '55000000-0000-0000-0000-000000000001' },
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    expect(assignAttempt.SplitTestStatus).toBe('Draft');
+    expect(assignAttempt.LifecycleOverridden).toBe(true);
+    expect(assignAttempt.VariantKey).toBe('control');
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(100);
+  });
 });

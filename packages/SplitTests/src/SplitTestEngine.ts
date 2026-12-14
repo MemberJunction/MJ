@@ -255,11 +255,24 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     // 1. Pre-allocate unsaved entities, invoke external Predictive Studio scorer, and resolve/stratify
     // read-only audience data BEFORE opening any database transaction so locks are never held across external I/O.
-    const splitTest = await this.prepareSplitTestEntity(md, input, options, now);
+    const requestedStatus: MJSplitTestEntity['Status'] = input.Status ?? 'Running';
+    const splitTest = await this.prepareSplitTestEntity(md, input, options, now, requestedStatus);
     const preparedVariants = await this.prepareVariantEntitiesAndScores(md, splitTest, input, options);
     const preparedPartition = input.AudienceSource
       ? await this.prepareAudiencePartition(md, splitTest, preparedVariants, input, options)
       : null;
+
+    // When pre-partitioned assignments will be written in chunks after the metadata+lists transaction,
+    // stage the test in 'Draft' (non-serving) and activate to requestedStatus atomically inside the final chunk.
+    const pendingPartitionCount = preparedPartition
+      ? preparedPartition.Partition.HoldoutRecordIDs.length +
+        Object.values(preparedPartition.Partition.VariantRecordIDs).reduce((sum, ids) => sum + ids.length, 0)
+      : 0;
+    const stageInDraftDuringChunks = pendingPartitionCount > 0 && requestedStatus !== 'Draft';
+    if (stageInDraftDuringChunks) {
+      splitTest.Status = 'Draft';
+      splitTest.StartedAt = null;
+    }
 
     // 2. Persist core test metadata (SplitTest, Variants, Goals) and materialize MJ: Lists atomically.
     const txProvider = this.asTransactionalProvider(md);
@@ -308,7 +321,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       };
     });
 
-    // 3. Persist pre-partitioned sticky assignments in bounded per-chunk transactions.
+    // 3. Persist pre-partitioned sticky assignments in bounded per-chunk transactions,
+    // flipping the test from 'Draft' to requestedStatus atomically inside the final chunk.
     if (preparedPartition && metadataOutcome.PendingAssignments.length > 0) {
       await this.persistPartitionAssignmentsInChunks(
         md,
@@ -316,8 +330,15 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         preparedPartition.EntityInfo.ID,
         metadataOutcome.PendingAssignments,
         now,
+        stageInDraftDuringChunks ? requestedStatus : null,
         options,
       );
+    } else if (stageInDraftDuringChunks) {
+      splitTest.Status = requestedStatus;
+      if (requestedStatus === 'Running') {
+        splitTest.StartedAt = now;
+      }
+      await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
     }
 
     return {
@@ -1239,6 +1260,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     input: CreateAndPartitionInput,
     options: SplitTestExecutionOptions,
     now: Date,
+    initialStatus: MJSplitTestEntity['Status'] = input.Status ?? 'Running',
   ): Promise<MJSplitTestEntity> {
     const splitTest = await md.GetEntityObject<MJSplitTestEntity>('MJ: Split Tests', options.ContextUser);
     splitTest.NewRecord();
@@ -1262,7 +1284,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     splitTest.MinSampleSizePerVariant = input.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE;
     splitTest.ConfidenceThreshold = input.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
     splitTest.Configuration = input.Configuration ? JSON.stringify(input.Configuration) : null;
-    splitTest.Status = input.Status ?? 'Running';
+    splitTest.Status = initialStatus;
     if (splitTest.Status === 'Running') {
       splitTest.StartedAt = now;
     }
@@ -1619,38 +1641,65 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     entityId: string,
     items: ReadonlyArray<{ Variant: MJSplitTestVariantEntity; RecordID: string }>,
     now: Date,
+    activateToStatus: MJSplitTestEntity['Status'] | null,
     options: SplitTestExecutionOptions,
   ): Promise<void> {
     const txProvider = this.asTransactionalProvider(md);
-    for (let offset = 0; offset < items.length; offset += ASSIGNMENT_WRITE_CHUNK_SIZE) {
+    const totalChunks = Math.ceil(items.length / ASSIGNMENT_WRITE_CHUNK_SIZE);
+    let committedCount = 0;
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const offset = chunkIndex * ASSIGNMENT_WRITE_CHUNK_SIZE;
       const chunk = items.slice(offset, offset + ASSIGNMENT_WRITE_CHUNK_SIZE);
-      await RunInEntityTransaction(txProvider, async () => {
-        for (const item of chunk) {
-          const subjectKey = FormatCanonicalSubjectKey({
-            SubjectKind: 'Principal',
-            EntityID: entityId,
-            RecordID: item.RecordID,
-          });
-          const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
-            'MJ: Split Test Assignments',
-            options.ContextUser,
-          );
-          assignment.NewRecord();
-          assignment.SplitTestID = splitTest.ID;
-          assignment.SplitTestVariantID = item.Variant.ID;
-          assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
-          assignment.SubjectKind = 'Principal';
-          assignment.EntityID = entityId;
-          assignment.RecordID = item.RecordID;
-          assignment.VisitorID = null;
-          assignment.SubjectKey = subjectKey;
-          assignment.AssignmentSource = 'Audience Partition';
-          assignment.PromotedFromVisitorID = null;
-          assignment.AssignedAt = now;
-          assignment.ExposureCount = 0;
-          await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
+      const isLastChunk = chunkIndex === totalChunks - 1;
+
+      try {
+        await RunInEntityTransaction(txProvider, async () => {
+          for (const item of chunk) {
+            const subjectKey = FormatCanonicalSubjectKey({
+              SubjectKind: 'Principal',
+              EntityID: entityId,
+              RecordID: item.RecordID,
+            });
+            const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
+              'MJ: Split Test Assignments',
+              options.ContextUser,
+            );
+            assignment.NewRecord();
+            assignment.SplitTestID = splitTest.ID;
+            assignment.SplitTestVariantID = item.Variant.ID;
+            assignment.SplitTestGroupID = splitTest.SplitTestGroupID ?? null;
+            assignment.SubjectKind = 'Principal';
+            assignment.EntityID = entityId;
+            assignment.RecordID = item.RecordID;
+            assignment.VisitorID = null;
+            assignment.SubjectKey = subjectKey;
+            assignment.AssignmentSource = 'Audience Partition';
+            assignment.PromotedFromVisitorID = null;
+            assignment.AssignedAt = now;
+            assignment.ExposureCount = 0;
+            await this.saveEntityOrThrow(assignment, 'MJ: Split Test Assignments');
+          }
+
+          if (isLastChunk && activateToStatus && activateToStatus !== splitTest.Status) {
+            splitTest.Status = activateToStatus;
+            if (activateToStatus === 'Running') {
+              splitTest.StartedAt = now;
+            }
+            await this.saveEntityOrThrow(splitTest, 'MJ: Split Tests');
+          }
+        });
+        committedCount += chunk.length;
+      } catch (err) {
+        if (activateToStatus) {
+          splitTest.Status = 'Draft';
+          splitTest.StartedAt = null;
         }
-      });
+        const cause = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Failed to persist pre-partitioned assignment chunk ${chunkIndex + 1}/${totalChunks} for split test '${splitTest.Slug}' (ID: ${splitTest.ID}); committed ${committedCount}/${items.length} assignments and left test in '${splitTest.Status}' status: ${cause}`,
+        );
+      }
     }
   }
 
