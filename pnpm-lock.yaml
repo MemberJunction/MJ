@@ -17184,49 +17184,6 @@ importers:
         specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
-  packages/SplitTests:
-    dependencies:
-      '@memberjunction/actions':
-        specifier: 6.3.0-edge.4
-        version: link:../Actions/Engine
-      '@memberjunction/actions-base':
-        specifier: 6.3.0-edge.4
-        version: link:../Actions/Base
-      '@memberjunction/core':
-        specifier: 6.3.0-edge.4
-        version: link:../MJCore
-      '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.4
-        version: link:../MJCoreEntities
-      '@memberjunction/global':
-        specifier: 6.3.0-edge.4
-        version: link:../MJGlobal
-      '@memberjunction/lists':
-        specifier: 6.3.0-edge.4
-        version: link:../Lists/server
-      '@memberjunction/lists-base':
-        specifier: 6.3.0-edge.4
-        version: link:../Lists/base
-      '@memberjunction/split-tests-client':
-        specifier: 6.3.0-edge.4
-        version: link:../SplitTestsClient
-    devDependencies:
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-      vitest:
-        specifier: ^4.0.18
-        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
-
-  packages/SplitTestsClient:
-    devDependencies:
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-      vitest:
-        specifier: ^4.0.18
-        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
-
   packages/Standards:
     devDependencies:
       tsc-alias:
