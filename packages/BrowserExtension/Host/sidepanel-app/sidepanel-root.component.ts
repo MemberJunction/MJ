@@ -1967,6 +1967,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private allConfiguredPlaybooks: DynamicPlaybookEntry[] = [];
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
+  private activeScanSeq = 0;
 
   public get AgentTabLabel(): string {
     return this.BrandProfile.AgentTabLabel || 'Agent';
@@ -2174,6 +2175,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       });
       this.persistDomainPreferences({ Exposure: clamped });
       if (clamped === 'none') {
+        this.activeScanSeq += 1;
         this.PageSnapshot = null;
         this.PageDossier = null;
         this.browserChannel.ClearPageSnapshot();
@@ -2319,6 +2321,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.AvailablePlaybooks = [];
     this.SelectedPlaybook = null;
     this.AuthDrawerOpen = true;
+    this.activeScanSeq += 1;
+    this.PageSnapshot = null;
+    this.PageDossier = null;
+    this.MatchedEntityId = null;
+    this.browserChannel.ClearPageSnapshot();
     const chromeApi = this.getChromeApi();
     chromeApi?.storage?.local?.remove('mj_ext_auth_session');
     this.rebuildAgentAppContext();
@@ -2657,6 +2664,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async ScanActiveTab(): Promise<void> {
+    const scanSeq = ++this.activeScanSeq;
     if (this.ExposureMode === 'none') {
       this.PageSnapshot = null;
       this.PageDossier = null;
@@ -2667,6 +2675,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+      return;
+    }
     if (!snap || !snap.Url) {
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
@@ -2681,13 +2692,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabUrl = snap.Url;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
 
-    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
     if (isInitialOrHostChange) {
       this.applyMdmPolicyPrecedence();
+      if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+        return;
+      }
+    }
+
+    await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
+    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+      return;
     }
 
     const baseDossier = this.extractLivePageSignals(snap);
-    this.PageDossier = await this.resolveLiveMjBraiding(baseDossier);
+    const resolvedDossier = await this.resolveLiveMjBraiding(baseDossier);
+    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+      return;
+    }
+
+    this.PageDossier = resolvedDossier;
     this.rebuildAgentAppContext();
     this.cdr.markForCheck();
   }
@@ -2989,7 +3012,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
       GetPageState: async () => {
+        if (this.ExposureMode === 'none') {
+          return {
+            Success: false,
+            ErrorCode: 'exposure_restricted',
+            ErrorMessage: 'Browser tab perception is paused (Exposure: none).',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
+        const scanSeq = this.activeScanSeq;
         const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        if (this.ExposureMode === 'none' || scanSeq !== this.activeScanSeq) {
+          return {
+            Success: false,
+            ErrorCode: 'exposure_restricted',
+            ErrorMessage: 'Browser tab perception was paused or superseded while reading page state.',
+            BackendUsed: activeConcreteBackend(),
+            EscalatedToDebugger: false,
+          };
+        }
         if (snap) {
           this.PageSnapshot = snap;
           void this.browserChannel.UpdatePageSnapshot(snap);
@@ -3160,6 +3202,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.browserChannel.ApplyExposure({
       User: this.ExposureMode,
     });
+    if (this.ExposureMode === 'none') {
+      this.activeScanSeq += 1;
+      this.PageSnapshot = null;
+      this.PageDossier = null;
+      this.browserChannel.ClearPageSnapshot();
+    }
     this.browserChannel.SetSupportPermissionPolicy({
       UserRequestedLevel: this.SupportPermissionLevel,
       OrgCeilingLevel: this.SupportPermissionCeiling,
