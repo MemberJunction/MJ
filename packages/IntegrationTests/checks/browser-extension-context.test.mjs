@@ -133,6 +133,40 @@ function createInMemoryBrowserExtensionWorldDb(platform) {
                 return entityPermissions;
             }
 
+            if (sqlText.startsWith('SELECT') && sqlText.includes('Company')) {
+                const likeMatch = sqlText.match(/LIKE\s+'%([^%']+)%'/i);
+                const idMatch = sqlText.match(/=\s*'([^']+)'/i);
+                return [...companies.values()].filter((c) => {
+                    if (likeMatch) return String(c.Website ?? '').includes(likeMatch[1]);
+                    if (idMatch) return c.ID === idMatch[1];
+                    return true;
+                });
+            }
+
+            if (sqlText.startsWith('UPDATE') && sqlText.includes('Company')) {
+                const setMatch = sqlText.match(/=\s*'((?:[^']|'')*)'\s+WHERE/i);
+                const idMatch = sqlText.match(/WHERE\s+.*=\s*'([^']+)'/i);
+                if (setMatch && idMatch && companies.has(idMatch[1])) {
+                    companies.get(idMatch[1]).Description = setMatch[1].replace(/''/g, "'");
+                }
+                return [];
+            }
+
+            if (sqlText.startsWith('SELECT') && (sqlText.includes('"User"') || sqlText.includes('[User]'))) {
+                const emailMatch = sqlText.match(/Email.*=\s*'([^']+)'/i);
+                return [...users.values()].filter((u) => (!emailMatch ? true : u.Email === emailMatch[1]));
+            }
+
+            if (sqlText.startsWith('SELECT') && sqlText.includes('UserSetting')) {
+                const userIdMatch = sqlText.match(/UserID.*=\s*'([^']+)'/i);
+                return [...userSettings.values()].filter((s) => (!userIdMatch ? true : s.UserID === userIdMatch[1]));
+            }
+
+            if (sqlText.startsWith('SELECT') && sqlText.includes('UserRole')) {
+                const userIdMatch = sqlText.match(/UserID.*=\s*'([^']+)'/i);
+                return userRoles.filter((ur) => (!userIdMatch ? true : ur.UserID === userIdMatch[1]));
+            }
+
             return [];
         },
         async close() {

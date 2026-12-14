@@ -116,6 +116,9 @@ export async function runBrowserExtensionContextCheck(dbOverride = null) {
     const assertions = [];
     const recordAssertion = (name) => assertions.push(name);
 
+    const originalRules = [...BrowserContextEngine.Instance.GetContextRules()];
+    const originalFacets = [...BrowserContextEngine.Instance.GetEntityFacets()];
+
     const cleanup = async () => {
         const settingIds = BROWSER_EXTENSION_WORLD.userSettings.map((s) => sqlLit(s.ID)).join(',');
         const userIds = BROWSER_EXTENSION_WORLD.users.map((u) => sqlLit(u.ID)).join(',');
@@ -232,58 +235,251 @@ export async function runBrowserExtensionContextCheck(dbOverride = null) {
         assert.equal(noAccessPerm.CanRead, false, 'NoAccess role must remain fail-closed');
         recordAssertion('entity-permission-boundary-verified');
 
-        // 5. Verify BrowserContextEngine 2-stage batched RunViews braiding against seeded People + Facets
-        const runViewsBatches = [];
-        const engine = BrowserContextEngine.Instance;
-        engine.Configure({
-            ViewRunner: {
-                RunViews: async (params) => {
-                    runViewsBatches.push(params.length);
-                    return params.map((req) => {
-                        if (req.EntityName === 'People') {
-                            return { Success: true, TotalRowCount: 1, Results: [BROWSER_EXTENSION_WORLD.people[0]] };
+        // 5. Verify BrowserContextEngine 2-stage batched RunViews braiding & DB-backed persistence
+        //    against real seeded DB tables (Company, User, UserSetting, UserRole) & permissions
+        const dbRunViewsBatches = [];
+        const extractQuotedValue = (filter, regex) => {
+            const match = typeof filter === 'string' ? filter.match(regex) : null;
+            return match ? match[1] : '';
+        };
+        const createDbBackedViewRunner = (companyPerm) => ({
+            RunViews: async (params) => {
+                dbRunViewsBatches.push(params.length);
+                const results = [];
+                for (const req of params) {
+                    if (req.EntityName === 'MJ: Companies') {
+                        if (!companyPerm.CanRead) {
+                            results.push({
+                                Success: false,
+                                TotalRowCount: 0,
+                                Results: [],
+                                ErrorMessage: 'Read permission denied for MJ: Companies',
+                            });
+                            continue;
                         }
-                        if (req.EntityName === 'Job Applications') {
-                            return { Success: true, TotalRowCount: 1, Results: BROWSER_EXTENSION_WORLD.facets.jobApplications };
-                        }
-                        if (req.EntityName === 'Assessments') {
-                            return { Success: true, TotalRowCount: 1, Results: BROWSER_EXTENSION_WORLD.facets.assessments };
-                        }
-                        if (req.EntityName === 'Memberships') {
-                            return { Success: true, TotalRowCount: 1, Results: BROWSER_EXTENSION_WORLD.facets.memberships };
-                        }
-                        return { Success: true, TotalRowCount: 0, Results: [] };
-                    });
-                },
+                        const likeVal = extractQuotedValue(req.ExtraFilter, /Website\s+LIKE\s+'%([^%']+)%'/i);
+                        const rows = await db.query(
+                            `SELECT ${col(p, 'ID')} AS "ID", ${col(p, 'Name')} AS "Name", ` +
+                                `${col(p, 'Description')} AS "Description", ${col(p, 'Website')} AS "Website" ` +
+                                `FROM ${tbl(p, 'Company')} WHERE ${col(p, 'Website')} LIKE ${sqlLit(`%${likeVal}%`)}`
+                        );
+                        results.push({ Success: true, TotalRowCount: rows.length, Results: rows });
+                        continue;
+                    }
+                    if (req.EntityName === 'MJ: Users') {
+                        const emailVal = extractQuotedValue(req.ExtraFilter, /Email\s*=\s*'([^']+)'/i);
+                        const rows = await db.query(
+                            `SELECT ${col(p, 'ID')} AS "ID", ${col(p, 'Name')} AS "Name", ` +
+                                `${col(p, 'FirstName')} AS "FirstName", ${col(p, 'LastName')} AS "LastName", ` +
+                                `${col(p, 'Email')} AS "Email" ` +
+                                `FROM ${tbl(p, 'User')} WHERE ${col(p, 'Email')} = ${sqlLit(emailVal)}`
+                        );
+                        results.push({ Success: true, TotalRowCount: rows.length, Results: rows });
+                        continue;
+                    }
+                    if (req.EntityName === 'MJ: User Settings') {
+                        const userIdVal = extractQuotedValue(req.ExtraFilter, /UserID\s*=\s*'([^']+)'/i);
+                        const rows = await db.query(
+                            `SELECT ${col(p, 'ID')} AS "ID", ${col(p, 'UserID')} AS "UserID", ` +
+                                `${col(p, 'Setting')} AS "Setting", ${col(p, 'Value')} AS "Value" ` +
+                                `FROM ${tbl(p, 'UserSetting')} WHERE ${col(p, 'UserID')} = ${sqlLit(userIdVal)}`
+                        );
+                        results.push({ Success: true, TotalRowCount: rows.length, Results: rows });
+                        continue;
+                    }
+                    if (req.EntityName === 'MJ: User Roles') {
+                        const userIdVal = extractQuotedValue(req.ExtraFilter, /UserID\s*=\s*'([^']+)'/i);
+                        const rows = await db.query(
+                            `SELECT ${col(p, 'UserID')} AS "UserID", ${col(p, 'RoleID')} AS "RoleID" ` +
+                                `FROM ${tbl(p, 'UserRole')} WHERE ${col(p, 'UserID')} = ${sqlLit(userIdVal)}`
+                        );
+                        results.push({ Success: true, TotalRowCount: rows.length, Results: rows });
+                        continue;
+                    }
+                    results.push({ Success: true, TotalRowCount: 0, Results: [] });
+                }
+                return results;
             },
-            PersistenceAdapter: {
-                CreateRecord: async () => ({ Success: true, RecordID: 'new-bx-record' }),
-                UpdateRecord: async () => ({ Success: true }),
+        });
+        const createDbBackedPersistenceAdapter = (companyPerm) => ({
+            CreateRecord: async () => ({
+                Success: false,
+                ErrorMessage: 'Unexpected record creation during seeded integration verification',
+            }),
+            UpdateRecord: async (entityName, recordId, fields) => {
+                if (entityName !== 'MJ: Companies' || !companyPerm.CanUpdate) {
+                    return {
+                        Success: false,
+                        ErrorMessage: `Update permission denied on ${entityName}`,
+                    };
+                }
+                if (typeof fields.Description === 'string') {
+                    await db.query(
+                        `UPDATE ${tbl(p, 'Company')} SET ${col(p, 'Description')} = ${sqlLit(fields.Description)} ` +
+                            `WHERE ${col(p, 'ID')} = ${sqlLit(recordId)}`
+                    );
+                }
+                return { Success: true };
             },
         });
 
-        const braided = await engine.ResolveBraidedContext({
-            Url: 'https://www.linkedin.com/in/Jane-Doe-BX-Seed/?trk=nav',
-            Title: 'Jane Doe - SVP of Platform Engineering - Acme Robotics Corp | LinkedIn',
-            Hostname: 'www.linkedin.com',
+        const acmeSnapshot = {
+            Url: 'https://acme-robotics.example.com/platform/robotics-overview',
+            Title: 'Acme Robotics Corp - Autonomous Logistics Platform',
+            Hostname: 'acme-robotics.example.com',
             ViewportWidth: 1440,
             ViewportHeight: 900,
             InteractiveElements: [],
-            VisibleTextExcerpt: 'Jane Doe SVP of Platform Engineering at Acme Robotics Corp',
-            OpenGraph: { 'og:title': 'Jane Doe - SVP of Platform Engineering - Acme Robotics Corp | LinkedIn' },
+            VisibleTextExcerpt: 'Acme Robotics Corp autonomous logistics and fleet telemetry platform.',
+            OpenGraph: {
+                'og:site_name': 'Acme Robotics Corp (BX Seed)',
+                'og:description': 'Enriched live site description for Acme Robotics Corp (BX Seed).',
+            },
             SchemaOrgEntities: [],
             MetaTags: {},
-            CapturedSignals: { location: 'Chicago, IL' },
+            CapturedSignals: {},
             IsAuthOrMfaScreen: false,
             ActiveBackend: 'content-script',
             CapturedAtIso: new Date().toISOString(),
+        };
+
+        const engine = BrowserContextEngine.Instance;
+        const dbRules = [
+            {
+                Name: 'DB Company Website -> MJ: Companies',
+                UrlPattern: '*://*.example.com/*',
+                Signals: [{ Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                TargetEntityName: 'MJ: Companies',
+                LookupFilterTemplate: "Website LIKE '%{{HostnameRoot}}%'",
+                CustomExtractorClass: 'StandardPageExtractor',
+                AllowCreateIfUnmatched: false,
+                Priority: 10,
+            },
+            {
+                Name: 'DB Active Portal User -> MJ: Users',
+                UrlPattern: '*://acme-robotics.example.com/*',
+                Signals: [{ Source: 'FullUrl', Normalize: 'Trim' }],
+                TargetEntityName: 'MJ: Users',
+                LookupFilterTemplate: "Email = 'bx.jane.doe@example.com'",
+                CustomExtractorClass: 'StandardPageExtractor',
+                AllowCreateIfUnmatched: false,
+                Priority: 20,
+            },
+        ];
+        const dbFacets = [
+            {
+                AnchorEntityName: 'MJ: Users',
+                FacetEntityName: 'MJ: User Settings',
+                ForeignKeyField: 'UserID',
+                MaxRecords: 5,
+                CardTemplate: {
+                    HeaderTitle: 'Domain Policy Preferences',
+                    Icon: 'fa-solid fa-sliders',
+                    TitleField: 'Setting',
+                    SubtitleField: 'Value',
+                    SummaryFields: ['Setting'],
+                },
+            },
+            {
+                AnchorEntityName: 'MJ: Users',
+                FacetEntityName: 'MJ: User Roles',
+                ForeignKeyField: 'UserID',
+                MaxRecords: 5,
+                CardTemplate: {
+                    HeaderTitle: 'Assigned Security Roles',
+                    Icon: 'fa-solid fa-shield',
+                    TitleField: 'RoleID',
+                    SummaryFields: ['RoleID'],
+                },
+            },
+        ];
+
+        // 5a. Fail-closed NoAccess boundary against real DB queries
+        engine.Configure({
+            ContextRules: dbRules,
+            EntityFacets: dbFacets,
+            ViewRunner: createDbBackedViewRunner(noAccessPerm),
+            PersistenceAdapter: createDbBackedPersistenceAdapter(noAccessPerm),
         });
-        assert.equal(runViewsBatches.length, 2, 'Context braiding must batch into exactly 2 RunViews calls');
-        assert.equal(braided.Matches.length, 1);
-        assert.equal(braided.Matches[0].Anchor.RecordDisplayName, 'Jane Doe');
-        assert.ok(braided.Matches[0].Facets.some((f) => f.HeaderTitle === 'ATS Job Applications'));
-        assert.ok(braided.Matches[0].Facets.some((f) => f.HeaderTitle === 'Caliber Assessments'));
-        assert.ok(braided.Matches[0].Facets.some((f) => f.HeaderTitle === 'Association Memberships'));
+        const noAccessBraided = await engine.ResolveBraidedContext(acmeSnapshot);
+        assert.equal(
+            noAccessBraided.Matches.some((m) => m.Anchor.EntityName === 'MJ: Companies'),
+            false,
+            'NoAccess principal must not receive MJ: Companies rows from DB'
+        );
+
+        // 5b. Reader role reads MJ: Companies from DB, but write enrichment must be rejected
+        const readerRolePerm = permsByRole.get(BROWSER_EXTENSION_WORLD.roles[1].ID.toUpperCase());
+        const readerPerm = new EntityUserPermissionInfo();
+        readerPerm.EntityID = companiesEntityId;
+        readerPerm.CanRead = Boolean(readerRolePerm?.CanRead);
+        readerPerm.CanCreate = Boolean(readerRolePerm?.CanCreate);
+        readerPerm.CanUpdate = Boolean(readerRolePerm?.CanUpdate);
+        readerPerm.CanDelete = Boolean(readerRolePerm?.CanDelete);
+        assert.equal(readerPerm.CanRead, true);
+        assert.equal(readerPerm.CanUpdate, false);
+
+        engine.Configure({
+            ViewRunner: createDbBackedViewRunner(readerPerm),
+            PersistenceAdapter: createDbBackedPersistenceAdapter(readerPerm),
+        });
+        const readerDeniedWrite = await engine.ApplyCaptureOrEnrichment({
+            EntityName: 'MJ: Companies',
+            RecordID: BROWSER_EXTENSION_WORLD.companies[0].ID,
+            Diffs: [
+                {
+                    FieldName: 'Description',
+                    FieldLabel: 'Description',
+                    CurrentEntityValue: BROWSER_EXTENSION_WORLD.companies[0].Description,
+                    ExtractedPageValue: 'Unauthorized overwrite attempt',
+                    Status: 'update',
+                    SelectedForApply: true,
+                },
+            ],
+        });
+        assert.equal(readerDeniedWrite.Success, false, 'Read-only principal must be denied Company UPDATE');
+
+        // 5c. PowerUser runs 2-stage batched braiding against real DB tables & persists Description enrichment
+        dbRunViewsBatches.length = 0;
+        engine.Configure({
+            ViewRunner: createDbBackedViewRunner(powerPerm),
+            PersistenceAdapter: createDbBackedPersistenceAdapter(powerPerm),
+        });
+        const braided = await engine.ResolveBraidedContext(acmeSnapshot);
+        assert.equal(dbRunViewsBatches.length, 2, 'DB context braiding must batch into exactly 2 RunViews calls');
+        const companyMatch = braided.Matches.find((m) => m.Anchor.EntityName === 'MJ: Companies');
+        const userMatch = braided.Matches.find((m) => m.Anchor.EntityName === 'MJ: Users');
+        assert.ok(companyMatch, 'MJ: Companies match must come from seeded DB row');
+        assert.equal(companyMatch.Anchor.RecordDisplayName, 'Acme Robotics Corp (BX Seed)');
+        assert.ok(userMatch, 'MJ: Users match must come from seeded DB row');
+        assert.equal(userMatch.Anchor.RecordDisplayName, 'Jane Doe (BX PowerUser)');
+        assert.ok(
+            userMatch.Facets.some((f) => f.HeaderTitle === 'Domain Policy Preferences' && f.Items.length === 1),
+            'Seeded UserSetting facet must resolve from DB'
+        );
+        assert.ok(
+            userMatch.Facets.some((f) => f.HeaderTitle === 'Assigned Security Roles' && f.Items.length === 1),
+            'Seeded UserRole facet must resolve from DB'
+        );
+
+        const descDiff = companyMatch.FieldDiffs.find((d) => d.FieldName === 'Description');
+        assert.ok(descDiff && descDiff.Status === 'update', 'Expected Description diff against seeded DB row');
+        const enrichRes = await engine.ApplyCaptureOrEnrichment({
+            EntityName: 'MJ: Companies',
+            RecordID: companyMatch.Anchor.RecordID,
+            Diffs: [descDiff],
+        });
+        assert.equal(enrichRes.Success, true, 'PowerUser must persist Company enrichment to DB');
+
+        const updatedRows = await db.query(
+            `SELECT ${col(p, 'Description')} AS "Description" FROM ${tbl(p, 'Company')} ` +
+                `WHERE ${col(p, 'ID')} = ${sqlLit(companyMatch.Anchor.RecordID)}`
+        );
+        assert.equal(
+            updatedRows[0]?.Description,
+            'Enriched live site description for Acme Robotics Corp (BX Seed).',
+            'Company Description update must persist in DB'
+        );
         recordAssertion('context-engine-2stage-braiding-verified');
 
         // 6. Verify ControlModeCascade enterprise ceiling, SensitivePageGuard, and Handoff Coordinator
@@ -494,6 +690,10 @@ export async function runBrowserExtensionContextCheck(dbOverride = null) {
             assertions,
         };
     } finally {
+        BrowserContextEngine.Instance.Configure({
+            ContextRules: originalRules,
+            EntityFacets: originalFacets,
+        });
         await cleanup();
         if (!dbOverride) {
             await db.close();
