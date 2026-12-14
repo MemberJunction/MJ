@@ -1,4 +1,4 @@
-import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { RunView } from '@memberjunction/core';
 import { MJAPIKeyEntity, MJAPIScopeEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, GraphQLEncryptionClient } from '@memberjunction/graphql-dataprovider';
@@ -88,6 +88,9 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
         color: 'var(--mj-text-muted)'
     };
 
+    /** Explorer has no zone-driven change detection: every state change after an await asks for a render. */
+    private readonly cdr = inject(ChangeDetectorRef);
+
     async ngOnChanges(changes: SimpleChanges): Promise<void> {
         if (changes['KeyId'] && this.KeyId) {
             await this.loadKey();
@@ -130,6 +133,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
             this.ErrorMessage = 'Failed to load API key details';
         } finally {
             this.IsLoading = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -139,6 +143,8 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
     private async loadScopes(): Promise<void> {
         this.IsLoadingScopes = true;
         try {
+            // The engine loads in the background after sign-in in the browser; wait for it before reading its cache.
+            await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const base = APIKeysEngineBase.Instance;
 
@@ -198,6 +204,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
             console.error('Error loading scopes:', error);
         } finally {
             this.IsLoadingScopes = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -230,6 +237,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
             console.error('Error loading usage logs:', error);
         } finally {
             this.IsLoadingLogs = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -283,7 +291,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
                 this.IsEditing = false;
                 this.SuccessMessage = 'API key updated successfully';
                 this.Updated.emit(this.APIKey);
-                setTimeout(() => this.SuccessMessage = '', 3000);
+                setTimeout(() => { this.SuccessMessage = ''; this.cdr.markForCheck(); }, 3000);
             } else {
                 this.ErrorMessage = 'Failed to save changes';
             }
@@ -292,6 +300,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
             this.ErrorMessage = 'An error occurred while saving';
         } finally {
             this.IsSaving = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -356,12 +365,13 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
 
             this.HasScopeChanges = false;
             this.SuccessMessage = 'Permissions updated successfully';
-            setTimeout(() => this.SuccessMessage = '', 3000);
+            setTimeout(() => { this.SuccessMessage = ''; this.cdr.markForCheck(); }, 3000);
         } catch (error) {
             console.error('Error saving scopes:', error);
             this.ErrorMessage = 'Failed to update permissions';
         } finally {
             this.IsSaving = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -478,6 +488,7 @@ export class APIKeyEditPanelComponent extends BaseAngularComponent implements On
             this.ErrorMessage = 'An error occurred while revoking';
         } finally {
             this.IsRevoking = false;
+            this.cdr.markForCheck();
         }
     }
 
