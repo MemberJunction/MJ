@@ -640,4 +640,40 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect(promotedDbRes.VariantKey).toBe('champ');
     expect(promotedDbRes.CarryoverTokenStatus).toBe('IgnoredLifecycle');
   });
+
+  it('degrades CarryoverToken to null without throwing when group CohesionKey contains colon characters', async () => {
+    SetCarryoverTokenSecret(TEST_SECRET);
+    const groupId = '77777777-0000-0000-0000-000000000053';
+    const provider = CreateInMemorySplitTestProvider();
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Colon Cohesion Group',
+      CohesionKey: 'campaign:q4',
+      Status: 'Active',
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Colon Cohesion Test',
+        Slug: 'colon-cohesion-test',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+
+    const assigned = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000001-0000-0000-0000-000000000053' },
+      },
+      opts,
+    );
+    expect(assigned.VariantKey).toBe('control');
+    expect(assigned.CarryoverToken).toBeNull();
+  });
 });

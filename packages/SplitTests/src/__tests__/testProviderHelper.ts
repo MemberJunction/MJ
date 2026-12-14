@@ -4,6 +4,7 @@ import {
   BaseEntity,
   CompositeKey,
   EntityInfo,
+  type EntityTransactionScope,
   type IMetadataProvider,
   type IRunViewProvider,
   type RunViewParams,
@@ -24,10 +25,21 @@ export interface InMemorySplitTestProviderOptions {
   }>;
   /** Optional hook to simulate a RunView SQL filter that fails to filter IsMachineEvent. */
   IgnoreMachineEventSqlFilter?: boolean;
+  /** When true, enforces unique (SplitTestID, SubjectKey) on MJ: Split Test Assignments saves. */
+  EnforceUniqueAssignments?: boolean;
+  /** Optional async hook invoked right before persisting a row (useful for deterministic race tests). */
+  BeforeSaveHook?: (entityName: string, state: RowRecord) => Promise<void> | void;
+  /** Optional entity names whose RunView calls should fail with Success: false. */
+  FailRunViewOnEntities?: string[];
+  /** Optional entity names whose Save calls should fail with false. */
+  FailSaveOnEntities?: string[];
 }
 
 export interface InMemorySplitTestProvider extends IMetadataProvider, IRunViewProvider {
   Tables: Map<string, RowRecord[]>;
+  SupportsEntityTransactions: boolean;
+  RecordedRunViews: RunViewParams[];
+  BeginEntityTransaction(): Promise<EntityTransactionScope>;
   GetTableRows(entityName: string): RowRecord[];
   InsertRow(entityName: string, row: RowRecord): RowRecord;
 }
@@ -152,6 +164,12 @@ function parseSqlLiteral(raw: string): string | number | boolean {
   return Number.isFinite(num) ? num : trimmed;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuidString(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
 function valuesEqualLoose(actual: unknown, expected: string | number | boolean): boolean {
   if (actual === null || actual === undefined) return false;
   if (typeof actual === 'boolean') {
@@ -161,7 +179,24 @@ function valuesEqualLoose(actual: unknown, expected: string | number | boolean):
   if (typeof actual === 'number' && typeof expected === 'number') {
     return actual === expected;
   }
-  return String(actual).toLowerCase() === String(expected).toLowerCase();
+  const actualStr = String(actual);
+  const expectedStr = String(expected);
+  if (isUuidString(actualStr) && isUuidString(expectedStr)) {
+    return actualStr.toLowerCase() === expectedStr.toLowerCase();
+  }
+  return actualStr === expectedStr;
+}
+
+function toComparableNumberOrDate(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const asNum = Number(value);
+    if (Number.isFinite(asNum) && value.trim() !== '') return asNum;
+    const asDate = Date.parse(value);
+    if (Number.isFinite(asDate)) return asDate;
+  }
+  return null;
 }
 
 function evaluateSqlFilter(
@@ -189,6 +224,20 @@ function evaluateSqlFilter(
     return rawItems.some((item) => valuesEqualLoose(row[field], item));
   }
 
+  const cmpMatch = cleaned.match(/^(\[?[A-Za-z0-9_]+\]?)\s*(>=|<=|>|<)\s*(.+)$/);
+  if (cmpMatch) {
+    const field = normalizeSqlIdentifier(cmpMatch[1]);
+    const op = cmpMatch[2];
+    const expected = parseSqlLiteral(cmpMatch[3]);
+    const actualVal = toComparableNumberOrDate(row[field]);
+    const expectedVal = toComparableNumberOrDate(expected);
+    if (actualVal === null || expectedVal === null) return false;
+    if (op === '>') return actualVal > expectedVal;
+    if (op === '>=') return actualVal >= expectedVal;
+    if (op === '<') return actualVal < expectedVal;
+    return actualVal <= expectedVal;
+  }
+
   const eqMatch = cleaned.match(/^(\[?[A-Za-z0-9_]+\]?)\s*=\s*(.+)$/);
   if (eqMatch) {
     const field = normalizeSqlIdentifier(eqMatch[1]);
@@ -206,6 +255,7 @@ function createEntityProxy(
   entityName: string,
   tables: Map<string, RowRecord[]>,
   initialRow: RowRecord,
+  options: InMemorySplitTestProviderOptions,
 ): BaseEntity {
   const state: RowRecord = { ...initialRow };
   const recordObj: RowRecord = {
@@ -235,6 +285,13 @@ function createEntityProxy(
       return true;
     },
     async Save(): Promise<boolean> {
+      if (options.BeforeSaveHook) {
+        await options.BeforeSaveHook(entityName, state);
+      }
+      if (options.FailSaveOnEntities?.includes(entityName)) {
+        recordObj['LatestResult'] = { CompleteMessage: `Simulated save failure on ${entityName}` };
+        return false;
+      }
       const rows = tables.get(entityName) ?? [];
       tables.set(entityName, rows);
       if (!state['ID']) {
@@ -243,6 +300,23 @@ function createEntityProxy(
       const idx = rows.findIndex(
         (r) => String(r['ID'] ?? '').toLowerCase() === String(state['ID']).toLowerCase(),
       );
+      if (
+        options.EnforceUniqueAssignments &&
+        entityName === 'MJ: Split Test Assignments'
+      ) {
+        const conflict = rows.find(
+          (r, rowIdx) =>
+            rowIdx !== idx &&
+            String(r['SplitTestID'] ?? '').toLowerCase() === String(state['SplitTestID'] ?? '').toLowerCase() &&
+            String(r['SubjectKey'] ?? '') === String(state['SubjectKey'] ?? ''),
+        );
+        if (conflict) {
+          recordObj['LatestResult'] = {
+            CompleteMessage: `Unique key violation on (SplitTestID, SubjectKey) for '${String(state['SubjectKey'] ?? '')}'`,
+          };
+          return false;
+        }
+      }
       if (idx >= 0) {
         rows[idx] = { ...state };
       } else {
@@ -329,8 +403,44 @@ export function CreateInMemorySplitTestProvider(
     );
   }
 
+  const recordedRunViews: RunViewParams[] = [];
+  let txDepth = 0;
+
+  const cloneTablesSnapshot = (): Map<string, RowRecord[]> => {
+    const snap = new Map<string, RowRecord[]>();
+    for (const [key, list] of tables.entries()) {
+      snap.set(
+        key,
+        list.map((r) => ({ ...r })),
+      );
+    }
+    return snap;
+  };
+
+  const restoreTablesSnapshot = (snap: Map<string, RowRecord[]>): void => {
+    tables.clear();
+    for (const [key, list] of snap.entries()) {
+      tables.set(
+        key,
+        list.map((r) => ({ ...r })),
+      );
+    }
+  };
+
   const runViewSingle = async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+    recordedRunViews.push({ ...params });
     const entityName = params.EntityName ?? '';
+    if (options.FailRunViewOnEntities?.includes(entityName)) {
+      return {
+        Success: false,
+        Results: [] as T[],
+        UserViewObject: null,
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 1,
+        ErrorMessage: `Simulated RunView failure on ${entityName}`,
+      };
+    }
     const rows = tables.get(entityName) ?? [];
     let matched = rows.filter((row) =>
       evaluateSqlFilter(row, params.ExtraFilter, options.IgnoreMachineEventSqlFilter === true),
@@ -369,7 +479,7 @@ export function CreateInMemorySplitTestProvider(
     }
 
     const results = params.ResultType === 'entity_object'
-      ? matched.map((row) => createEntityProxy(entityName, tables, row) as T)
+      ? matched.map((row) => createEntityProxy(entityName, tables, row, options) as T)
       : matched.map((row) => ({ ...row }) as T);
 
     return {
@@ -385,6 +495,28 @@ export function CreateInMemorySplitTestProvider(
 
   const provider = {
     Tables: tables,
+    SupportsEntityTransactions: true,
+    RecordedRunViews: recordedRunViews,
+    async BeginEntityTransaction(): Promise<EntityTransactionScope> {
+      const isNested = txDepth > 0;
+      txDepth += 1;
+      const snapshot = cloneTablesSnapshot();
+      let settled = false;
+      return {
+        IsNested: isNested,
+        async Commit(): Promise<void> {
+          if (settled) return;
+          settled = true;
+          txDepth = Math.max(0, txDepth - 1);
+        },
+        async Rollback(): Promise<void> {
+          if (settled) return;
+          settled = true;
+          txDepth = Math.max(0, txDepth - 1);
+          restoreTablesSnapshot(snapshot);
+        },
+      };
+    },
     Entities: entities,
     Applications: [],
     Roles: [],
@@ -421,7 +553,7 @@ export function CreateInMemorySplitTestProvider(
       return entities.find((e) => e.ID.toLowerCase() === id.toLowerCase());
     },
     async GetEntityObject<T extends BaseEntity>(entityName: string): Promise<T> {
-      return createEntityProxy(entityName, tables, {}) as T;
+      return createEntityProxy(entityName, tables, {}, options) as T;
     },
     async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
       return runViewSingle<T>(params);

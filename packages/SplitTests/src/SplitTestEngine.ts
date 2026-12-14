@@ -1,9 +1,11 @@
 import {
   CompositeKey,
   EntityInfo,
+  type EntityTransactionScope,
   IMetadataProvider,
   type IRunViewProvider,
   Metadata,
+  RunInEntityTransaction,
   RunView,
 } from '@memberjunction/core';
 import {
@@ -94,6 +96,15 @@ const DEFAULT_HOLDOUT_VARIANT_NAME = 'Holdout';
 const LIST_NAME_MAX_LENGTH = 100; // SQL nvarchar(100) column width on MJ: Lists.Name
 const STRATA_BATCH_SIZE = 200; // Batch size for IN(...) predicates when loading stratification fields
 const MS_PER_HOUR = 60 * 60 * 1000; // Milliseconds per hour for attribution window comparisons
+const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
+  'Comms Activity',
+  'Engagement Event',
+  'Entity Condition',
+  'Manual',
+];
+const ALLOWED_GOAL_ROLES: readonly MJSplitTestGoalEntity['GoalRole'][] = ['Guardrail', 'Primary', 'Secondary'];
+const ALLOWED_GOAL_DIRECTIONS: readonly MJSplitTestGoalEntity['Direction'][] = ['Maximize', 'Minimize'];
+const ALLOWED_AUDIENCE_KINDS: readonly MJSplitTestEntity_ISplitTestAudienceSource['Kind'][] = ['adhoc', 'list', 'view'];
 
 /**
  * Core server-side engine for MemberJunction Split Tests.
@@ -140,59 +151,61 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const now = options.Now ?? new Date();
 
-    const splitTest = await this.createSplitTestRecord(md, input, options, now);
-    const variants = await this.createVariantRecords(md, splitTest, input, options);
-    const goals = await this.createGoalRecords(md, splitTest.ID, input, options);
+    return RunInEntityTransaction(this.asTransactionalProvider(md), async () => {
+      const splitTest = await this.createSplitTestRecord(md, input, options, now);
+      const variants = await this.createVariantRecords(md, splitTest, input, options);
+      const goals = await this.createGoalRecords(md, splitTest.ID, input, options);
 
-    const variantIdsByKey: Record<string, string> = {};
-    for (const v of variants) {
-      variantIdsByKey[v.VariantKey] = v.ID;
-    }
-    const goalIdsByName: Record<string, string> = {};
-    for (const g of goals) {
-      goalIdsByName[g.Name] = g.ID;
-    }
+      const variantIdsByKey: Record<string, string> = {};
+      for (const v of variants) {
+        variantIdsByKey[v.VariantKey] = v.ID;
+      }
+      const goalIdsByName: Record<string, string> = {};
+      for (const g of goals) {
+        goalIdsByName[g.Name] = g.ID;
+      }
 
-    const variantListIds: Record<string, string> = {};
-    let holdoutListId: string | null = null;
-    let totalAudienceCount = 0;
-    const partitionCounts: Record<string, number> = {};
-    let holdoutCount = 0;
-    let unassignedCount = 0;
-    let strataBreakdown: Record<string, Record<string, number>> = {};
+      const variantListIds: Record<string, string> = {};
+      let holdoutListId: string | null = null;
+      let totalAudienceCount = 0;
+      const partitionCounts: Record<string, number> = {};
+      let holdoutCount = 0;
+      let unassignedCount = 0;
+      let strataBreakdown: Record<string, Record<string, number>> = {};
 
-    if (input.AudienceSource) {
-      const partitionOutcome = await this.executeAudiencePartitioning(
-        md,
-        splitTest,
-        variants,
-        input,
-        options,
-        now,
-      );
-      Object.assign(variantListIds, partitionOutcome.VariantListIDs);
-      holdoutListId = partitionOutcome.HoldoutListID;
-      totalAudienceCount = partitionOutcome.TotalAudienceCount;
-      Object.assign(partitionCounts, partitionOutcome.PartitionCounts);
-      holdoutCount = partitionOutcome.HoldoutCount;
-      unassignedCount = partitionOutcome.UnassignedCount;
-      strataBreakdown = partitionOutcome.StrataBreakdown;
-    }
+      if (input.AudienceSource) {
+        const partitionOutcome = await this.executeAudiencePartitioning(
+          md,
+          splitTest,
+          variants,
+          input,
+          options,
+          now,
+        );
+        Object.assign(variantListIds, partitionOutcome.VariantListIDs);
+        holdoutListId = partitionOutcome.HoldoutListID;
+        totalAudienceCount = partitionOutcome.TotalAudienceCount;
+        Object.assign(partitionCounts, partitionOutcome.PartitionCounts);
+        holdoutCount = partitionOutcome.HoldoutCount;
+        unassignedCount = partitionOutcome.UnassignedCount;
+        strataBreakdown = partitionOutcome.StrataBreakdown;
+      }
 
-    return {
-      SplitTestID: splitTest.ID,
-      Slug: splitTest.Slug,
-      Status: splitTest.Status,
-      VariantListIDs: variantListIds,
-      HoldoutListID: holdoutListId,
-      VariantIDsByKey: variantIdsByKey,
-      GoalIDsByName: goalIdsByName,
-      TotalAudienceCount: totalAudienceCount,
-      PartitionCounts: partitionCounts,
-      HoldoutCount: holdoutCount,
-      UnassignedCount: unassignedCount,
-      StrataBreakdown: strataBreakdown,
-    };
+      return {
+        SplitTestID: splitTest.ID,
+        Slug: splitTest.Slug,
+        Status: splitTest.Status,
+        VariantListIDs: variantListIds,
+        HoldoutListID: holdoutListId,
+        VariantIDsByKey: variantIdsByKey,
+        GoalIDsByName: goalIdsByName,
+        TotalAudienceCount: totalAudienceCount,
+        PartitionCounts: partitionCounts,
+        HoldoutCount: holdoutCount,
+        UnassignedCount: unassignedCount,
+        StrataBreakdown: strataBreakdown,
+      };
+    });
   }
 
   /**
@@ -848,6 +861,24 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return typeof Reflect.get(provider, 'RunView') === 'function';
   }
 
+  private isTransactionalProvider(
+    provider: IMetadataProvider,
+  ): provider is IMetadataProvider & {
+    SupportsEntityTransactions: boolean;
+    BeginEntityTransaction(): Promise<EntityTransactionScope>;
+  } {
+    return (
+      Reflect.get(provider, 'SupportsEntityTransactions') === true &&
+      typeof Reflect.get(provider, 'BeginEntityTransaction') === 'function'
+    );
+  }
+
+  private asTransactionalProvider(
+    provider: IMetadataProvider,
+  ): { SupportsEntityTransactions?: boolean; BeginEntityTransaction?(): Promise<EntityTransactionScope> } | null {
+    return this.isTransactionalProvider(provider) ? provider : null;
+  }
+
   private validateCreateInput(input: CreateAndPartitionInput): void {
     if (!input.Name || input.Name.trim().length === 0) {
       throw new Error('Split test Name is required.');
@@ -855,33 +886,146 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!input.Slug || input.Slug.trim().length === 0) {
       throw new Error('Split test Slug is required.');
     }
+    const holdoutPct = input.HoldoutPct ?? 0;
+    if (!Number.isFinite(holdoutPct) || holdoutPct < 0 || holdoutPct >= 100) {
+      throw new Error('HoldoutPct must be a finite number >= 0 and < 100.');
+    }
+    if (input.HoldoutCount != null && (!Number.isFinite(input.HoldoutCount) || input.HoldoutCount < 0)) {
+      throw new Error('HoldoutCount must be a non-negative finite number.');
+    }
+    if (
+      input.AttributionWindowHours != null &&
+      (!Number.isFinite(input.AttributionWindowHours) || input.AttributionWindowHours <= 0)
+    ) {
+      throw new Error('AttributionWindowHours must be a positive finite number.');
+    }
+    if (
+      input.MinSampleSizePerVariant != null &&
+      (!Number.isFinite(input.MinSampleSizePerVariant) || input.MinSampleSizePerVariant < 0)
+    ) {
+      throw new Error('MinSampleSizePerVariant must be a non-negative finite number.');
+    }
+    if (
+      input.ConfidenceThreshold != null &&
+      (!Number.isFinite(input.ConfidenceThreshold) || input.ConfidenceThreshold <= 0 || input.ConfidenceThreshold >= 1)
+    ) {
+      throw new Error('ConfidenceThreshold must be a finite number strictly between 0 and 1.');
+    }
+
+    this.validateVariantInputs(input, holdoutPct);
+    this.validateGoalInputs(input);
+    if (input.AudienceSource) {
+      this.validateAudienceSourceInput(input.AudienceSource);
+    }
+  }
+
+  private validateVariantInputs(input: CreateAndPartitionInput, holdoutPct: number): void {
     if (!Array.isArray(input.Variants) || input.Variants.length === 0) {
       throw new Error('At least one variant is required.');
     }
-    const holdoutPct = input.HoldoutPct ?? 0;
-    if (holdoutPct < 0 || holdoutPct >= 100) {
-      throw new Error('HoldoutPct must be >= 0 and < 100.');
-    }
     const seenKeys = new Set<string>();
     for (const v of input.Variants) {
-      const key = v.VariantKey?.trim();
+      const key = typeof v.VariantKey === 'string' ? v.VariantKey.trim() : '';
       if (!key) {
         throw new Error('Every variant must have a non-empty VariantKey.');
+      }
+      if (key.includes(':')) {
+        throw new Error(`VariantKey '${key}' must not contain ':' characters.`);
       }
       if (seenKeys.has(key.toLowerCase())) {
         throw new Error(`Duplicate VariantKey '${key}' in split test '${input.Slug}'.`);
       }
       seenKeys.add(key.toLowerCase());
+
+      const variantName = typeof v.Name === 'string' ? v.Name.trim() : '';
+      if (!variantName) {
+        throw new Error(`Variant '${key}' must have a non-empty Name.`);
+      }
       if (v.IsControl && v.IsHoldout) {
         throw new Error(`Variant '${key}' cannot have both IsControl and IsHoldout set to true.`);
       }
+      if (v.TrafficWeight != null && (!Number.isFinite(v.TrafficWeight) || v.TrafficWeight < 0)) {
+        throw new Error(`Variant '${key}' TrafficWeight must be a non-negative finite number.`);
+      }
+      if (v.FixedCount != null && (!Number.isFinite(v.FixedCount) || v.FixedCount < 0)) {
+        throw new Error(`Variant '${key}' FixedCount must be a non-negative finite number.`);
+      }
+      if (v.PredictedScore != null && (!Number.isFinite(v.PredictedScore) || v.PredictedScore < 0 || v.PredictedScore > 1)) {
+        throw new Error(`Variant '${key}' PredictedScore must be a finite number in [0, 1].`);
+      }
+      if (v.AlphaPrior != null && (!Number.isFinite(v.AlphaPrior) || v.AlphaPrior <= 0)) {
+        throw new Error(`Variant '${key}' AlphaPrior must be a positive finite number.`);
+      }
+      if (v.BetaPrior != null && (!Number.isFinite(v.BetaPrior) || v.BetaPrior <= 0)) {
+        throw new Error(`Variant '${key}' BetaPrior must be a positive finite number.`);
+      }
     }
+
     const hasExplicitHoldout = input.Variants.some((v) => v.IsHoldout === true);
     const needsAutoHoldout = !hasExplicitHoldout && (holdoutPct > 0 || (input.HoldoutCount ?? 0) > 0);
     if (needsAutoHoldout && seenKeys.has(DEFAULT_HOLDOUT_VARIANT_KEY)) {
       throw new Error(
         `VariantKey '${DEFAULT_HOLDOUT_VARIANT_KEY}' is reserved when auto-creating a holdout arm. Set IsHoldout: true on that variant or choose a different VariantKey.`,
       );
+    }
+  }
+
+  private validateGoalInputs(input: CreateAndPartitionInput): void {
+    if (input.Goals === undefined) {
+      return;
+    }
+    if (!Array.isArray(input.Goals)) {
+      throw new Error('Goals must be an array when provided.');
+    }
+    const seenNames = new Set<string>();
+    for (const g of input.Goals) {
+      const name = typeof g.Name === 'string' ? g.Name.trim() : '';
+      if (!name) {
+        throw new Error('Every goal must have a non-empty Name.');
+      }
+      if (seenNames.has(name.toLowerCase())) {
+        throw new Error(`Duplicate goal Name '${name}' in split test '${input.Slug}'.`);
+      }
+      seenNames.add(name.toLowerCase());
+
+      if (!ALLOWED_GOAL_KINDS.includes(g.GoalKind)) {
+        throw new Error(
+          `Goal '${name}' has invalid GoalKind '${String(g.GoalKind)}'. Allowed values: ${ALLOWED_GOAL_KINDS.join(', ')}.`,
+        );
+      }
+      if (g.GoalRole !== undefined && !ALLOWED_GOAL_ROLES.includes(g.GoalRole)) {
+        throw new Error(
+          `Goal '${name}' has invalid GoalRole '${String(g.GoalRole)}'. Allowed values: ${ALLOWED_GOAL_ROLES.join(', ')}.`,
+        );
+      }
+      if (g.Direction !== undefined && !ALLOWED_GOAL_DIRECTIONS.includes(g.Direction)) {
+        throw new Error(
+          `Goal '${name}' has invalid Direction '${String(g.Direction)}'. Allowed values: ${ALLOWED_GOAL_DIRECTIONS.join(', ')}.`,
+        );
+      }
+      if (
+        g.GuardrailKillThreshold != null &&
+        (!Number.isFinite(g.GuardrailKillThreshold) || g.GuardrailKillThreshold < 0 || g.GuardrailKillThreshold > 1)
+      ) {
+        throw new Error(`Goal '${name}' GuardrailKillThreshold must be a finite number in [0, 1].`);
+      }
+    }
+  }
+
+  private validateAudienceSourceInput(source: MJSplitTestEntity_ISplitTestAudienceSource): void {
+    if (!ALLOWED_AUDIENCE_KINDS.includes(source.Kind)) {
+      throw new Error(
+        `Invalid AudienceSource.Kind '${String(source.Kind)}'. Allowed values: ${ALLOWED_AUDIENCE_KINDS.join(', ')}.`,
+      );
+    }
+    if (!source.EntityName || source.EntityName.trim().length === 0) {
+      throw new Error('AudienceSource.EntityName is required.');
+    }
+    if (source.Kind === 'list' && (!source.ListID || source.ListID.trim().length === 0)) {
+      throw new Error("AudienceSource with Kind 'list' requires ListID.");
+    }
+    if (source.Kind === 'view' && (!source.ViewID || source.ViewID.trim().length === 0)) {
+      throw new Error("AudienceSource with Kind 'view' requires ViewID.");
     }
   }
 
@@ -1617,13 +1761,21 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   ): AssignSubjectResult {
     let carryoverToken: string | null = null;
     if (splitTest.SplitTestGroupID && ResolveCarryoverTokenSecret(meta.Options.CarryoverSecret)) {
-      const groupIdentifier = group?.CohesionKey || splitTest.SplitTestGroupID;
-      const ttlHours = this.parseGroupConfig(group)?.CarryoverTokenTTLHours ?? null;
-      carryoverToken = GenerateCarryoverToken(groupIdentifier, variant.VariantKey, {
-        Secret: meta.Options.CarryoverSecret,
-        TTLHours: ttlHours,
-        NowMs: meta.Options.Now?.getTime(),
-      });
+      const groupIdentifier = (group?.CohesionKey?.trim() || splitTest.SplitTestGroupID).trim();
+      const safeVariantKey = variant.VariantKey.trim();
+      if (
+        groupIdentifier.length > 0 &&
+        !groupIdentifier.includes(':') &&
+        safeVariantKey.length > 0 &&
+        !safeVariantKey.includes(':')
+      ) {
+        const ttlHours = this.parseGroupConfig(group)?.CarryoverTokenTTLHours ?? null;
+        carryoverToken = GenerateCarryoverToken(groupIdentifier, safeVariantKey, {
+          Secret: meta.Options.CarryoverSecret,
+          TTLHours: ttlHours,
+          NowMs: meta.Options.Now?.getTime(),
+        });
+      }
     }
 
     return {

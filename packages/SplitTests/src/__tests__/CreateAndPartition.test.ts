@@ -293,5 +293,108 @@ describe('SplitTestEngine.CreateAndPartition', () => {
         { ContextUser: contextUser, Provider: provider },
       ),
     ).rejects.toThrow(/reserved when auto-creating a holdout arm/);
+
+    // Rejects VariantKey containing ':' and whitespace-only VariantKey / empty variant Name / negative weight / invalid GoalKind
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Colon Key Test',
+          Slug: 'colon-key-test',
+          TargetKind: 'Page',
+          Variants: [{ VariantKey: 'tier:pro', Name: 'Pro', TrafficWeight: 100 }],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/must not contain ':'/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Whitespace Key Test',
+          Slug: 'ws-key-test',
+          TargetKind: 'Page',
+          Variants: [{ VariantKey: '   ', Name: 'Blank', TrafficWeight: 100 }],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/non-empty VariantKey/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Empty Variant Name Test',
+          Slug: 'empty-vname-test',
+          TargetKind: 'Page',
+          Variants: [{ VariantKey: 'control', Name: '   ', TrafficWeight: 50 }],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/non-empty Name/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Negative Weight Test',
+          Slug: 'neg-weight-test',
+          TargetKind: 'Page',
+          Variants: [{ VariantKey: 'control', Name: 'Control', TrafficWeight: -10 }],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/TrafficWeight/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Invalid Goal Test',
+          Slug: 'invalid-goal-test',
+          TargetKind: 'Page',
+          Variants: [{ VariantKey: 'control', Name: 'Control', TrafficWeight: 100 }],
+          Goals: [
+            {
+              Name: '   ',
+              GoalKind: 'Engagement Event',
+            },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/non-empty Name/);
+
+    // Zero rows must be persisted after any rejected create
+    expect(provider.GetTableRows('MJ: Split Tests')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Variants')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Goals')).toHaveLength(0);
+  });
+
+  it('rolls back parent test, variants, goals, lists, and assignments atomically when a mid-create save fails', async () => {
+    const provider = CreateInMemorySplitTestProvider({
+      FailSaveOnEntities: ['MJ: Split Test Goals'],
+    });
+    const contextUser = CreateTestContextUser();
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Atomic Rollback Test',
+          Slug: 'atomic-rollback-test',
+          TargetKind: 'Page',
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 50 },
+          ],
+          Goals: [
+            { Name: 'Primary Goal', GoalRole: 'Primary', GoalKind: 'Manual', Direction: 'Maximize' },
+          ],
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/Simulated save failure on MJ: Split Test Goals/);
+
+    expect(provider.GetTableRows('MJ: Split Tests')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Variants')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Goals')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Lists')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(0);
   });
 });
