@@ -76,6 +76,8 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
       );
 
       this.AddOutputParam(params, 'AssignmentID', result.AssignmentID);
+      this.AddOutputParam(params, 'SplitTestStatus', result.SplitTestStatus);
+      this.AddOutputParam(params, 'LifecycleOverridden', result.LifecycleOverridden);
       this.AddOutputParam(params, 'VariantID', result.VariantID);
       this.AddOutputParam(params, 'VariantKey', result.VariantKey);
       this.AddOutputParam(params, 'CarryoverToken', result.CarryoverToken);

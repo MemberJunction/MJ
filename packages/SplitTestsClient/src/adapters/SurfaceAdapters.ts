@@ -130,6 +130,8 @@ export class PagesSurfaceAdapter implements ISplitTestSurfaceAdapter<PageSurface
       RequestURL: context.RequestURL ?? null,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 }
@@ -219,6 +221,8 @@ export class CommsSurfaceAdapter implements ISplitTestSurfaceAdapter<CommsSurfac
       SuppressSend: assignment.IsHoldout,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 }
@@ -299,6 +303,8 @@ export class PromptsSurfaceAdapter implements ISplitTestSurfaceAdapter<PromptSur
       EffectivePromptID: assignment.Configuration?.PromptID ?? context.DefaultPromptID,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 }
@@ -381,6 +387,8 @@ export class AgentsSurfaceAdapter implements ISplitTestSurfaceAdapter<AgentSurfa
       DefaultAgentID: context.DefaultAgentID,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 }
@@ -462,6 +470,8 @@ export class CheckoutSurfaceAdapter
       CheckoutSessionID: context.CheckoutSessionID,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 }
@@ -589,6 +599,8 @@ export class GuidedToursSurfaceAdapter
       SuppressTour: assignment.IsHoldout,
       VariantKey: assignment.VariantKey,
       AssignmentSource: assignment.AssignmentSource,
+      SplitTestStatus: assignment.SplitTestStatus ?? null,
+      LifecycleOverridden: assignment.LifecycleOverridden === true,
     };
   }
 

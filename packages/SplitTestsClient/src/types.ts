@@ -33,6 +33,18 @@ export type SplitTestAssignmentSource =
   | 'Hash';
 
 /**
+ * Lifecycle status of a split test, aligned with `MJ: Split Tests.Status`.
+ */
+export type SplitTestStatus =
+  | 'Completed'
+  | 'Draft'
+  | 'Killed'
+  | 'Paused'
+  | 'Promoted'
+  | 'Running'
+  | 'Scheduled';
+
+/**
  * Reference identifying a subject (anonymous visitor, authenticated user, or entity principal).
  */
 export interface SplitTestSubjectRef {
@@ -116,6 +128,19 @@ export interface SplitTestAssignmentSummary {
   PromotedFromVisitorID?: string | null;
   /** Optional HMAC-signed `?mj_stg=<groupId>:<variantKey>:<sig>` token for cross-channel links. */
   CarryoverToken?: string | null;
+  /** Lifecycle status of the split test when this assignment was evaluated. */
+  SplitTestStatus?: SplitTestStatus;
+  /**
+   * True when the effective serving variant was overridden by a non-`Running`
+   * split test lifecycle status (e.g. `Killed`/`Paused`/`Draft`/`Scheduled` -> control,
+   * `Promoted`/`Completed` -> winner or control).
+   */
+  LifecycleOverridden?: boolean;
+  /**
+   * Original persisted variant key preserved for analysis when {@link LifecycleOverridden}
+   * overrides a pre-existing sticky assignment.
+   */
+  PersistedVariantKey?: string | null;
   /** Parsed surface-specific variant configuration payload. */
   Configuration?: SplitTestVariantConfigPayload | null;
 }

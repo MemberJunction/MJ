@@ -219,39 +219,55 @@ export interface AssignSubjectInput {
 
 /** Result returned by {@link SplitTestEngine.Assign}. */
 export interface AssignSubjectResult {
-  /** Persisted `MJ: Split Test Assignments` ID. */
+  /** Persisted `MJ: Split Test Assignments` ID, or empty string when served ephemerally without persisting. */
   AssignmentID: string;
   /** Split test ID. */
   SplitTestID: string;
   /** Split test slug. */
   SplitTestSlug: string;
+  /** Current lifecycle status of the split test (`Draft`, `Scheduled`, `Running`, `Paused`, `Killed`, `Completed`, `Promoted`). */
+  SplitTestStatus: MJSplitTestEntity['Status'];
   /** Parent `MJ: Split Test Groups` ID, if configured. */
   SplitTestGroupID: string | null;
-  /** Assigned `MJ: Split Test Variants` ID. */
+  /** Effective serving `MJ: Split Test Variants` ID. */
   VariantID: string;
-  /** Assigned variant key. */
+  /** Effective serving variant key. */
   VariantKey: string;
-  /** Assigned variant display name. */
+  /** Effective serving variant display name. */
   VariantName: string;
-  /** True when assigned to the baseline control variant. */
+  /** True when serving the baseline control variant. */
   IsControl: boolean;
-  /** True when assigned to an unexposed holdout variant. */
+  /** True when serving an unexposed holdout variant. */
   IsHoldout: boolean;
-  /** Canonical deduplication key persisted on the assignment. */
+  /** Canonical deduplication key for the subject. */
   SubjectKey: string;
   /** Origin of the assignment decision. */
   AssignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'];
   /** Original Visitor ID when promoted from an anonymous assignment. */
   PromotedFromVisitorID: string | null;
-  /** True when an existing sticky assignment was returned unchanged. */
+  /** True when an existing sticky assignment was found. */
   WasExisting: boolean;
   /** True when an anonymous visitor assignment was promoted to a principal/user during this call. */
   WasPromoted: boolean;
-  /** Newly generated HMAC-signed `?mj_stg=<groupId>:<variantKey>:<sig>` token when test belongs to a group and secret is available. */
+  /**
+   * True when the effective serving variant was overridden by a non-`Running` lifecycle status
+   * (`Killed`/`Paused`/`Draft`/`Scheduled`/unknown -> control; `Promoted`/`Completed` -> winner or control).
+   */
+  LifecycleOverridden: boolean;
+  /**
+   * Persisted `SplitTestVariantID` from the stored assignment row (preserved intact for analysis
+   * even when {@link LifecycleOverridden} routes traffic to control or winner), or `null` when ephemeral.
+   */
+  PersistedVariantID: string | null;
+  /**
+   * Persisted variant key from the stored assignment row, or `null` when served ephemerally.
+   */
+  PersistedVariantKey: string | null;
+  /** Newly generated HMAC-signed `?mj_stg=<groupId>:<variantKey>:<sig>` token when active test belongs to a group and secret is available. */
   CarryoverToken: string | null;
   /** Outcome of evaluating any inbound `CarryoverToken`. */
   CarryoverTokenStatus: CarryoverTokenResolutionStatus;
-  /** Parsed variant configuration payload. */
+  /** Parsed effective variant configuration payload. */
   Configuration: MJSplitTestEntity_ISplitTestVariantConfiguration | null;
 }
 

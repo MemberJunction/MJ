@@ -123,6 +123,12 @@ interface CommsSendLinkageScope {
   EventTypes: string[];
   AllGoalsSpecifyRunScope: boolean;
 }
+
+interface LifecycleServingPolicy {
+  IsActive: boolean;
+  EffectiveVariant: MJSplitTestVariantEntity | null;
+  AllowCarryoverToken: boolean;
+}
 const MS_PER_HOUR = 60 * 60 * 1000; // Milliseconds per hour for attribution window comparisons
 const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
   'Comms Activity',
@@ -260,6 +266,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const group = splitTest.SplitTestGroupID
       ? await this.loadSplitTestGroup(md, splitTest.SplitTestGroupID, options)
       : null;
+    const lifecyclePolicy = this.resolveLifecycleServingPolicy(splitTest, variants);
 
     // 1. Sticky lookup for (SplitTestID, SubjectKey)
     const existing = await this.findAssignmentBySubjectKey(rv, splitTest.ID, subjectKey, options);
@@ -267,6 +274,19 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       const existingVariant = variantsById.Get(existing.SplitTestVariantID);
       if (!existingVariant) {
         throw new Error(`Existing assignment '${existing.ID}' references missing variant '${existing.SplitTestVariantID}'.`);
+      }
+      if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
+        // Keep the persisted assignment row intact for post-hoc analysis, but serve the lifecycle-governed variant.
+        const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
+        return this.buildAssignResult(splitTest, existing, lifecyclePolicy.EffectiveVariant, group, {
+          WasExisting: true,
+          WasPromoted: false,
+          LifecycleOverridden: true,
+          PersistedVariant: existingVariant,
+          AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
+          CarryoverTokenStatus: carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided',
+          Options: options,
+        });
       }
       if (input.RecordExposureImmediately) {
         await this.RecordExposure(
@@ -281,12 +301,29 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return this.buildAssignResult(splitTest, existing, existingVariant, group, {
         WasExisting: true,
         WasPromoted: false,
+        LifecycleOverridden: false,
+        PersistedVariant: existingVariant,
+        AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
         CarryoverTokenStatus: 'NotProvided',
         Options: options,
       });
     }
 
-    // 2. Promote anonymous visitor assignment if AnonymousVisitorID or Subject.VisitorID is present
+    // 2. Non-Running lifecycle gating for subjects without an existing assignment:
+    // serve the effective variant (winner for Promoted/Completed, control for Killed/Paused/Draft/Scheduled/unknown)
+    // without persisting new assignments or recording exposures.
+    if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
+      const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
+      const carryoverStatus: CarryoverTokenResolutionStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
+      return this.buildEphemeralLifecycleAssignResult(
+        splitTest,
+        subjectKey,
+        lifecyclePolicy.EffectiveVariant,
+        carryoverStatus,
+      );
+    }
+
+    // 3. Promote anonymous visitor assignment if AnonymousVisitorID or Subject.VisitorID is present
     const visitorIdToPromote = input.Subject.SubjectKind !== 'Visitor'
       ? (input.AnonymousVisitorID ?? input.Subject.VisitorID ?? null)
       : null;
@@ -318,41 +355,36 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         return this.buildAssignResult(splitTest, promoted, promotedVariant, group, {
           WasExisting: false,
           WasPromoted: true,
+          LifecycleOverridden: false,
+          PersistedVariant: promotedVariant,
+          AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
           CarryoverTokenStatus: 'NotProvided',
           Options: options,
         });
       }
     }
 
-    // 3. Lifecycle gating before carryover resolution (Killed/Paused -> control; Promoted with winner -> winner)
-    let chosenVariant = this.resolveLifecycleOverrideVariant(splitTest, variants);
+    // 4. Cross-channel carryover (HMAC token first, then O(1) SplitTestGroupID DB lookup)
+    let chosenVariant: MJSplitTestVariantEntity;
     let assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] = 'Hash';
-    let carryoverStatus: CarryoverTokenResolutionStatus = 'NotProvided';
-
-    if (chosenVariant) {
-      const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
-      carryoverStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
+    const carryover = await this.resolveGroupCarryover(
+      rv,
+      splitTest,
+      group,
+      variants,
+      subjectKey,
+      input,
+      options,
+    );
+    const carryoverStatus = carryover.Status;
+    if (carryover.Variant) {
+      chosenVariant = carryover.Variant;
+      assignmentSource = 'Group Carryover';
     } else {
-      // 4. Cross-channel carryover (HMAC token first, then O(1) SplitTestGroupID DB lookup)
-      const carryover = await this.resolveGroupCarryover(
-        rv,
-        splitTest,
-        group,
-        variants,
-        subjectKey,
-        input,
-        options,
-      );
-      carryoverStatus = carryover.Status;
-      if (carryover.Variant) {
-        chosenVariant = carryover.Variant;
-        assignmentSource = 'Group Carryover';
-      } else {
-        // 5. Fresh assignment via bandit allocator or deterministic hash
-        const fresh = await this.selectFreshVariant(rv, splitTest, variants, subjectKey, options);
-        chosenVariant = fresh.Variant;
-        assignmentSource = fresh.AssignmentSource;
-      }
+      // 5. Fresh assignment via bandit allocator or deterministic hash
+      const fresh = await this.selectFreshVariant(rv, splitTest, variants, subjectKey, options);
+      chosenVariant = fresh.Variant;
+      assignmentSource = fresh.AssignmentSource;
     }
 
     const assignment = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
@@ -399,6 +431,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return this.buildAssignResult(splitTest, persisted.Assignment, persisted.Variant, group, {
       WasExisting: persisted.WasExisting,
       WasPromoted: false,
+      LifecycleOverridden: false,
+      PersistedVariant: persisted.Variant,
+      AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
       CarryoverTokenStatus: carryoverStatus,
       Options: options,
     });
@@ -868,6 +903,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       SplitTestID: assignment.SplitTestID,
       SplitTestSlug: assignment.SplitTestSlug,
       SplitTestGroupID: assignment.SplitTestGroupID,
+      SplitTestStatus: assignment.SplitTestStatus,
+      LifecycleOverridden: assignment.LifecycleOverridden,
+      PersistedVariantKey: assignment.PersistedVariantKey,
       VariantID: assignment.VariantID,
       VariantKey: assignment.VariantKey,
       VariantName: assignment.VariantName,
@@ -1685,20 +1723,51 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return null;
   }
 
-  private resolveLifecycleOverrideVariant(
+  private resolveControlVariant(variants: readonly MJSplitTestVariantEntity[]): MJSplitTestVariantEntity {
+    return variants.find((v) => v.IsControl) ?? variants.find((v) => !v.IsHoldout) ?? variants[0];
+  }
+
+  private resolveLifecycleServingPolicy(
     splitTest: MJSplitTestEntity,
     variants: readonly MJSplitTestVariantEntity[],
-  ): MJSplitTestVariantEntity | null {
-    if (splitTest.Status === 'Promoted' && splitTest.WinnerVariantID) {
-      const winner = variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''));
-      if (winner) {
-        return winner;
+  ): LifecycleServingPolicy {
+    const status: MJSplitTestEntity['Status'] = splitTest.Status;
+    const control = this.resolveControlVariant(variants);
+    switch (status) {
+      case 'Running':
+        return {
+          IsActive: true,
+          EffectiveVariant: null,
+          AllowCarryoverToken: true,
+        };
+      case 'Promoted':
+      case 'Completed': {
+        const winner = splitTest.WinnerVariantID
+          ? variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''))
+          : undefined;
+        return {
+          IsActive: false,
+          EffectiveVariant: winner ?? control,
+          AllowCarryoverToken: false,
+        };
       }
+      case 'Killed':
+      case 'Paused':
+      case 'Draft':
+      case 'Scheduled':
+        return {
+          IsActive: false,
+          EffectiveVariant: control,
+          AllowCarryoverToken: false,
+        };
+      default:
+        // Fail safe to control without persisting assignment/exposure if CodeGen adds a future status.
+        return {
+          IsActive: false,
+          EffectiveVariant: control,
+          AllowCarryoverToken: false,
+        };
     }
-    if (splitTest.Status === 'Killed' || splitTest.Status === 'Paused') {
-      return variants.find((v) => v.IsControl) ?? variants.find((v) => !v.IsHoldout) ?? variants[0];
-    }
-    return null;
   }
 
   private async selectFreshVariant(
@@ -1708,9 +1777,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<{ Variant: MJSplitTestVariantEntity; AssignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'] }> {
-    const lifecycleOverride = this.resolveLifecycleOverrideVariant(splitTest, variants);
-    if (lifecycleOverride) {
-      return { Variant: lifecycleOverride, AssignmentSource: 'Hash' };
+    const lifecyclePolicy = this.resolveLifecycleServingPolicy(splitTest, variants);
+    if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
+      return { Variant: lifecyclePolicy.EffectiveVariant, AssignmentSource: 'Hash' };
     }
 
     if (
@@ -1876,12 +1945,19 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     meta: {
       WasExisting: boolean;
       WasPromoted: boolean;
+      LifecycleOverridden: boolean;
+      PersistedVariant: MJSplitTestVariantEntity;
+      AllowCarryoverToken: boolean;
       CarryoverTokenStatus: CarryoverTokenResolutionStatus;
       Options: SplitTestExecutionOptions;
     },
   ): AssignSubjectResult {
     let carryoverToken: string | null = null;
-    if (splitTest.SplitTestGroupID && ResolveCarryoverTokenSecret(meta.Options.CarryoverSecret)) {
+    if (
+      meta.AllowCarryoverToken &&
+      splitTest.SplitTestGroupID &&
+      ResolveCarryoverTokenSecret(meta.Options.CarryoverSecret)
+    ) {
       const groupIdentifier = (group?.CohesionKey?.trim() || splitTest.SplitTestGroupID).trim();
       const safeVariantKey = variant.VariantKey.trim();
       if (
@@ -1903,6 +1979,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       AssignmentID: assignment.ID,
       SplitTestID: splitTest.ID,
       SplitTestSlug: splitTest.Slug,
+      SplitTestStatus: splitTest.Status,
       SplitTestGroupID: splitTest.SplitTestGroupID ?? null,
       VariantID: variant.ID,
       VariantKey: variant.VariantKey,
@@ -1914,9 +1991,43 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       PromotedFromVisitorID: assignment.PromotedFromVisitorID ?? null,
       WasExisting: meta.WasExisting,
       WasPromoted: meta.WasPromoted,
+      LifecycleOverridden: meta.LifecycleOverridden,
+      PersistedVariantID: meta.PersistedVariant.ID,
+      PersistedVariantKey: meta.PersistedVariant.VariantKey,
       CarryoverToken: carryoverToken,
       CarryoverTokenStatus: meta.CarryoverTokenStatus,
       Configuration: this.parseVariantConfig(variant),
+    };
+  }
+
+  private buildEphemeralLifecycleAssignResult(
+    splitTest: MJSplitTestEntity,
+    subjectKey: string,
+    effectiveVariant: MJSplitTestVariantEntity,
+    carryoverStatus: CarryoverTokenResolutionStatus,
+  ): AssignSubjectResult {
+    return {
+      AssignmentID: '',
+      SplitTestID: splitTest.ID,
+      SplitTestSlug: splitTest.Slug,
+      SplitTestStatus: splitTest.Status,
+      SplitTestGroupID: splitTest.SplitTestGroupID ?? null,
+      VariantID: effectiveVariant.ID,
+      VariantKey: effectiveVariant.VariantKey,
+      VariantName: effectiveVariant.Name,
+      IsControl: effectiveVariant.IsControl,
+      IsHoldout: effectiveVariant.IsHoldout,
+      SubjectKey: subjectKey,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      WasExisting: false,
+      WasPromoted: false,
+      LifecycleOverridden: true,
+      PersistedVariantID: null,
+      PersistedVariantKey: null,
+      CarryoverToken: null,
+      CarryoverTokenStatus: carryoverStatus,
+      Configuration: this.parseVariantConfig(effectiveVariant),
     };
   }
 

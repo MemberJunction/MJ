@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { PagesSurfaceAdapter } from '@memberjunction/split-tests-client';
 
 import {
   BuildCarryoverURL,
@@ -777,5 +778,272 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect(second.AssignmentID).toBe(first.AssignmentID);
     expect(second.VariantID).toBe(first.VariantID);
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
+  });
+
+  it('overrides pre-partitioned treatment subjects to control after guardrail kill while preserving persisted assignment for analysis', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:15:00.000Z');
+
+    const contactIds = Array.from({ length: 12 }, (_, i) => `20000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+    for (const id of contactIds) {
+      provider.InsertRow('Contacts', { ID: id, Name: `Person ${id}`, Region: 'NA', Tier: 'Enterprise' });
+    }
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Pre-Partition Kill Switch Test',
+        Slug: 'pre-partition-kill-switch',
+        TargetKind: 'Page',
+        AudienceSource: {
+          Kind: 'adhoc',
+          EntityName: 'Contacts',
+          RecordIDs: contactIds,
+        },
+        PartitionStrategy: 'Stratified',
+        StratifyByFields: ['Region'],
+        MinSampleSizePerVariant: 2,
+        Variants: [
+          {
+            VariantKey: 'control',
+            Name: 'Control',
+            IsControl: true,
+            TrafficWeight: 50,
+            Configuration: { PageVersionID: 'pv-control' },
+          },
+          {
+            VariantKey: 'treatment',
+            Name: 'Risky Treatment',
+            TrafficWeight: 50,
+            Configuration: { PageVersionID: 'pv-risky-treatment' },
+          },
+        ],
+        Goals: [
+          {
+            Name: 'Error Rate Guardrail',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.2,
+            Configuration: { EventType: 'Custom' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const treatmentId = created.VariantIDsByKey['treatment'];
+    const controlId = created.VariantIDsByKey['control'];
+    const treatmentAssignments = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((a) => a['SplitTestVariantID'] === treatmentId);
+    expect(treatmentAssignments.length).toBeGreaterThanOrEqual(3);
+
+    // Expose 3 treatment subjects and breach the 20% error guardrail (2/3 = 66.7%)
+    for (let i = 0; i < 3; i++) {
+      await SplitTestEngine.Instance.RecordExposure(
+        { AssignmentID: String(treatmentAssignments[i]['ID']), Channel: 'Web' },
+        { ContextUser: contextUser, Provider: provider, Now: t0 },
+      );
+    }
+    for (let i = 0; i < 2; i++) {
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: treatmentId,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: String(treatmentAssignments[i]['RecordID']),
+        EventType: 'Custom',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 7 },
+    );
+    expect(snap.Killed).toBe(true);
+    expect(snap.Status).toBe('Killed');
+
+    // Now Assign a pre-partitioned treatment subject after the kill-switch fired
+    const targetAssignment = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === treatmentAssignments[0]['ID'])!;
+    const exposureCountBefore = Number(targetAssignment['ExposureCount']);
+    expect(exposureCountBefore).toBe(1);
+    const afterKill = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: String(targetAssignment['RecordID']),
+        },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+
+    expect(afterKill.WasExisting).toBe(true);
+    expect(afterKill.SplitTestStatus).toBe('Killed');
+    expect(afterKill.LifecycleOverridden).toBe(true);
+    expect(afterKill.VariantKey).toBe('control');
+    expect(afterKill.VariantID).toBe(controlId);
+    expect(afterKill.IsControl).toBe(true);
+    expect(afterKill.PersistedVariantKey).toBe('treatment');
+    expect(afterKill.PersistedVariantID).toBe(treatmentId);
+    expect(afterKill.CarryoverToken).toBeNull();
+
+    // Persisted DB row MUST remain treatment with unchanged ExposureCount for post-hoc analysis
+    const persistedRow = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === targetAssignment['ID'])!;
+    expect(persistedRow['SplitTestVariantID']).toBe(treatmentId);
+    expect(persistedRow['ExposureCount']).toBe(exposureCountBefore);
+
+    // Surface adapter receives the effective control variant and override metadata, suppressing the killed treatment
+    const pagesEval = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      new PagesSurfaceAdapter(),
+      {
+        PageID: 'page-checkout',
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: String(targetAssignment['RecordID']),
+      },
+      { SplitTestID: created.SplitTestID, RecordExposureImmediately: true },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(pagesEval.Applied.VariantKey).toBe('control');
+    expect(pagesEval.Applied.PageVersionID).toBe('pv-control');
+    expect(pagesEval.ExposureMetadata['SplitTestStatus']).toBe('Killed');
+    expect(pagesEval.ExposureMetadata['LifecycleOverridden']).toBe(true);
+
+    // Also verify Promoted override for an already-assigned control subject
+    const testRow = provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === created.SplitTestID)!;
+    testRow['Status'] = 'Promoted';
+    testRow['WinnerVariantID'] = treatmentId;
+
+    const controlAssignment = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['SplitTestVariantID'] === controlId)!;
+    const afterPromote = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: String(controlAssignment['RecordID']),
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(afterPromote.WasExisting).toBe(true);
+    expect(afterPromote.SplitTestStatus).toBe('Promoted');
+    expect(afterPromote.LifecycleOverridden).toBe(true);
+    expect(afterPromote.VariantKey).toBe('treatment');
+    expect(afterPromote.PersistedVariantKey).toBe('control');
+    const persistedControlRow = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === controlAssignment['ID'])!;
+    expect(persistedControlRow['SplitTestVariantID']).toBe(controlId);
+  });
+
+  it('handles every non-Running lifecycle status explicitly (Draft, Scheduled, Completed, Paused, Killed, Promoted, and unknown default) without persisting new assignments or exposures', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const createTestWithStatus = async (slug: string, status: 'Draft' | 'Scheduled' | 'Completed' | 'Paused' | 'Killed' | 'Promoted') =>
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: `Lifecycle ${slug}`,
+          Slug: slug,
+          TargetKind: 'Page',
+          Status: status,
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 0 },
+            { VariantKey: 'winner', Name: 'Winner', TrafficWeight: 100 },
+          ],
+        },
+        opts,
+      );
+
+    const draftTest = await createTestWithStatus('status-draft', 'Draft');
+    const scheduledTest = await createTestWithStatus('status-scheduled', 'Scheduled');
+    const completedNoWinner = await createTestWithStatus('status-completed-no-winner', 'Completed');
+    const completedWithWinner = await createTestWithStatus('status-completed-winner', 'Completed');
+    const promotedNoWinner = await createTestWithStatus('status-promoted-no-winner', 'Promoted');
+    const futureStatusTest = await createTestWithStatus('status-future-unknown', 'Draft');
+
+    provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === completedWithWinner.SplitTestID)!['WinnerVariantID'] =
+      completedWithWinner.VariantIDsByKey['winner'];
+    // Simulate a future CodeGen-added Status literal to verify the default branch fails safe to control
+    provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === futureStatusTest.SplitTestID)!['Status'] =
+      'Archived';
+
+    const cases: Array<{
+      SplitTestID: string;
+      ExpectedVariantKey: string;
+      ExpectedStatus: string;
+      VisitorID: string;
+    }> = [
+      {
+        SplitTestID: draftTest.SplitTestID,
+        ExpectedVariantKey: 'control',
+        ExpectedStatus: 'Draft',
+        VisitorID: '53000001-0000-0000-0000-000000000001',
+      },
+      {
+        SplitTestID: scheduledTest.SplitTestID,
+        ExpectedVariantKey: 'control',
+        ExpectedStatus: 'Scheduled',
+        VisitorID: '53000001-0000-0000-0000-000000000002',
+      },
+      {
+        SplitTestID: completedNoWinner.SplitTestID,
+        ExpectedVariantKey: 'control',
+        ExpectedStatus: 'Completed',
+        VisitorID: '53000001-0000-0000-0000-000000000003',
+      },
+      {
+        SplitTestID: completedWithWinner.SplitTestID,
+        ExpectedVariantKey: 'winner',
+        ExpectedStatus: 'Completed',
+        VisitorID: '53000001-0000-0000-0000-000000000004',
+      },
+      {
+        SplitTestID: promotedNoWinner.SplitTestID,
+        ExpectedVariantKey: 'control',
+        ExpectedStatus: 'Promoted',
+        VisitorID: '53000001-0000-0000-0000-000000000005',
+      },
+      {
+        SplitTestID: futureStatusTest.SplitTestID,
+        ExpectedVariantKey: 'control',
+        ExpectedStatus: 'Archived',
+        VisitorID: '53000001-0000-0000-0000-000000000006',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const assigned = await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: testCase.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: testCase.VisitorID },
+          RecordExposureImmediately: true,
+        },
+        opts,
+      );
+      expect(assigned.VariantKey).toBe(testCase.ExpectedVariantKey);
+      expect(assigned.SplitTestStatus).toBe(testCase.ExpectedStatus);
+      expect(assigned.LifecycleOverridden).toBe(true);
+      expect(assigned.WasExisting).toBe(false);
+      expect(assigned.PersistedVariantID).toBeNull();
+      expect(assigned.CarryoverToken).toBeNull();
+    }
+
+    // None of the non-Running tests may persist assignments or exposure engagement events
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(0);
+    expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(0);
   });
 });
