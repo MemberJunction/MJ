@@ -3,14 +3,19 @@
 -- The view backs the MJ/AI/AIUsage* saved queries and CalculateRunCost (AI > Analytics). Its first
 -- version (V202609291625) read AIPromptRun, AIAgentRunStep and AIAgentRun directly. Row-level
 -- security's default 'sensitive' rollout protects all three entities, and a base table skips what
--- an entity's base view applies: the filtering view wrapper in View enforcement and the column
--- DENYs of field-level security. So the saved-query relation gate refused the view for every
--- non-Owner, and AI Analytics showed nothing for them.
+-- an entity's base view applies: the filtering view wrapper in View enforcement. So the saved-query
+-- relation gate refused the view for every non-Owner, and AI Analytics showed nothing for them.
 --
 -- Reading vwAIPromptRuns, vwAIAgentRunSteps and vwAIAgentRuns makes each read go through the same
--- security a RunView on those entities gets. At startup the server reads this view's direct
+-- row-level security a RunView on those entities gets. At startup the server reads this view's direct
 -- references from sys.sql_expression_dependencies and admits it only while they are entity base
 -- views (GenericDatabaseProvider.RefreshDeclaredQueryRelationReferences).
+--
+-- Field-level security is not what makes this safe. The column DENYs CodeGen puts on the base views
+-- do not reach through vwAIUsageFacts: it shares their schema and owner, so ownership chaining checks
+-- SELECT on vwAIUsageFacts alone, and the view renames columns (Cost -> OwnCost). The server
+-- enforces it instead: a saved query over a declared view runs only for a user denied no field on
+-- the entities the view reads (FieldSecuritySQLGate, AllowDeclaredRelations).
 --
 -- Only the FROM sources change. Columns, joins and the agent-run resolution are as before:
 -- s0 (self), s1 (parent) and s2 (grandparent) resolve the agent run through the step whose
@@ -121,7 +126,7 @@ GO
 
 EXEC sp_updateextendedproperty
     @name = N'MS_Description',
-    @value = N'Normalized fact view: one row per AI prompt run, with standardized time buckets, attribution dimensions, usage measures, and accounting flags. Reads the AI Prompt Runs, AI Agent Run Steps and AI Agent Runs base views, so their row-level and field-level security applies. The agent run is resolved through the step whose TargetLogID names the prompt run (self, then ParentID ancestry). Not an entity base view.',
+    @value = N'Normalized fact view: one row per AI prompt run, with standardized time buckets, attribution dimensions, usage measures, and accounting flags. Reads the AI Prompt Runs, AI Agent Run Steps and AI Agent Runs base views, so their row-level security applies; field-level security is enforced by the server, because column DENYs on those views do not reach through this one. The agent run is resolved through the step whose TargetLogID names the prompt run (self, then ParentID ancestry). Not an entity base view.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'VIEW',   @level1name = N'vwAIUsageFacts';
 GO
