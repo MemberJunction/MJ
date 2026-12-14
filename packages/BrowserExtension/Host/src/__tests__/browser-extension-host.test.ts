@@ -292,10 +292,22 @@ describe('@memberjunction/browser-extension-host', () => {
                     ConversationID: 'conv-ent-1',
                     AgentID: 'agent-ent',
                     HostOrigin: 'https://portal.enterprise.example.com',
-                    RunPrivacyMode: 'EphemeralPayload',
                 },
             });
             expect('RunPrivacyMode' in ack && ack.RunPrivacyMode).toBe('EphemeralPayload');
+
+            const ackExplicitStandard = await sw.HandleExternalMessage({
+                Type: 'MJ_EXT_SESSION_HANDOFF',
+                Payload: {
+                    Topology: 'topology-a-shared-daemon',
+                    SessionID: 'sess-ent-2',
+                    ConversationID: 'conv-ent-2',
+                    AgentID: 'agent-ent',
+                    HostOrigin: 'https://portal.enterprise.example.com',
+                    RunPrivacyMode: 'Standard',
+                },
+            });
+            expect('RunPrivacyMode' in ackExplicitStandard && ackExplicitStandard.RunPrivacyMode).toBe('Standard');
 
             const brandProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] as ExtensionBrandProfile;
             const controller = new ExtensionSidePanelController(brandProfile);

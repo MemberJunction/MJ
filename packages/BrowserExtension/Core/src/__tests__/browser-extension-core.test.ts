@@ -32,6 +32,7 @@ import {
     type BrowserPageStateSnapshot,
     type EnterpriseManagedPolicy,
     type ExtensionBrandProfile,
+    type ExtensionSessionHandoffPayload,
     type IBrowserEntityPersistenceAdapter,
     type IBrowserEntityViewRunner,
     type IChromeDebuggerTransport,
@@ -1107,6 +1108,57 @@ describe('@memberjunction/browser-extension-core', () => {
             } finally {
                 getSettingSpy.mockRestore();
                 store.ClearCache();
+            }
+        });
+
+        it('normalizes RunPrivacyMode across Topology B continuity callbacks and state defaults (ADV-9)', async () => {
+            const globalObj = globalThis as Record<string, object | undefined>;
+            const prevProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'];
+            try {
+                globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = { RunPrivacyMode: 'EphemeralPayload' };
+                const coord = ExtensionSessionHandoffCoordinator.Instance;
+                coord.Reset();
+                const receivedPayloads: ExtensionSessionHandoffPayload[] = [];
+                coord.Configure({
+                    DefaultRunPrivacyMode: 'EphemeralPayload',
+                    SidePanelOpener: {
+                        OpenSidePanel: async () => true,
+                        ResumeSessionWithContinuity: async (payload) => {
+                            receivedPayloads.push(payload);
+                            return { NewSessionID: 'resumed-sess-1' };
+                        },
+                    },
+                });
+
+                const defaultAck = await coord.HandleExternalHandoffRequest({
+                    Topology: 'topology-b-warm-resume',
+                    SessionID: 'sess-omit-1',
+                    ConversationID: 'conv-omit-1',
+                    AgentID: 'agent-1',
+                    HostOrigin: 'https://portal.example.com',
+                });
+                expect(defaultAck.RunPrivacyMode).toBe('EphemeralPayload');
+                expect(receivedPayloads[0]?.RunPrivacyMode).toBe('EphemeralPayload');
+                expect(coord.CurrentState.RunPrivacyMode).toBe('EphemeralPayload');
+
+                const explicitAck = await coord.HandleExternalHandoffRequest({
+                    Topology: 'topology-b-warm-resume',
+                    SessionID: 'sess-std-2',
+                    ConversationID: 'conv-std-2',
+                    AgentID: 'agent-1',
+                    HostOrigin: 'https://portal.example.com',
+                    RunPrivacyMode: 'Standard',
+                });
+                expect(explicitAck.RunPrivacyMode).toBe('Standard');
+                expect(receivedPayloads[1]?.RunPrivacyMode).toBe('Standard');
+                expect(coord.CurrentState.RunPrivacyMode).toBe('Standard');
+                coord.Reset();
+            } finally {
+                if (prevProfile === undefined) {
+                    delete globalObj['__MJ_EXTENSION_BRAND_PROFILE__'];
+                } else {
+                    globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = prevProfile;
+                }
             }
         });
     });

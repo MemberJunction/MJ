@@ -197,24 +197,28 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         const effectiveBrandSlug = this.brandSlug || runtimeConfig.BrandSlug || '';
         const effectiveVersion = this.extensionVersion || runtimeConfig.Version || '';
         const privacyMode: ExtensionRunPrivacyMode = payload.RunPrivacyMode ?? this.defaultRunPrivacyMode;
+        const normalizedPayload: ExtensionSessionHandoffPayload = {
+            ...payload,
+            RunPrivacyMode: privacyMode,
+        };
 
         // Case 1: Topology A (0ms Zero-Blip Transition)
         // If the session is already running in the extension's shared daemon (or requested as Topology A),
         // keep the existing WebRTC/WebSocket voice stream alive without reconnecting!
         if (
-            payload.Topology === 'topology-a-shared-daemon' ||
-            (current.VoiceTransportLive && current.SessionID === payload.SessionID)
+            normalizedPayload.Topology === 'topology-a-shared-daemon' ||
+            (current.VoiceTransportLive && current.SessionID === normalizedPayload.SessionID)
         ) {
             const nextState: ExtensionDaemonSessionState = {
                 Topology: 'topology-a-shared-daemon',
-                SessionID: payload.SessionID,
+                SessionID: normalizedPayload.SessionID,
                 ResumedFromSessionID: null,
-                ConversationID: payload.ConversationID,
-                AgentID: payload.AgentID,
+                ConversationID: normalizedPayload.ConversationID,
+                AgentID: normalizedPayload.AgentID,
                 VoiceTransportLive: true,
-                AttachedHostOrigin: payload.HostOrigin,
+                AttachedHostOrigin: normalizedPayload.HostOrigin,
                 RunPrivacyMode: privacyMode,
-                ActivePlaybook: payload.ActivePlaybook ?? current.ActivePlaybook,
+                ActivePlaybook: normalizedPayload.ActivePlaybook ?? current.ActivePlaybook,
                 UpdatedAtIso: new Date().toISOString(),
             };
             this.stateSubject.next(nextState);
@@ -230,22 +234,22 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         }
 
         // Case 2: Topology B (Warm Session Continuity Handoff via LastSessionID)
-        let resumedSessionId = payload.SessionID;
+        let resumedSessionId = normalizedPayload.SessionID;
         if (this.sidePanelOpener?.ResumeSessionWithContinuity) {
-            const resumed = await this.sidePanelOpener.ResumeSessionWithContinuity(payload);
+            const resumed = await this.sidePanelOpener.ResumeSessionWithContinuity(normalizedPayload);
             resumedSessionId = resumed.NewSessionID;
         }
 
         const nextState: ExtensionDaemonSessionState = {
             Topology: 'topology-b-warm-resume',
             SessionID: resumedSessionId,
-            ResumedFromSessionID: payload.SessionID,
-            ConversationID: payload.ConversationID,
-            AgentID: payload.AgentID,
+            ResumedFromSessionID: normalizedPayload.SessionID,
+            ConversationID: normalizedPayload.ConversationID,
+            AgentID: normalizedPayload.AgentID,
             VoiceTransportLive: true,
-            AttachedHostOrigin: payload.HostOrigin,
+            AttachedHostOrigin: normalizedPayload.HostOrigin,
             RunPrivacyMode: privacyMode,
-            ActivePlaybook: payload.ActivePlaybook ?? null,
+            ActivePlaybook: normalizedPayload.ActivePlaybook ?? null,
             UpdatedAtIso: new Date().toISOString(),
         };
         this.stateSubject.next(nextState);

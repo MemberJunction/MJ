@@ -1588,18 +1588,24 @@ export class ExtensionBrandBuilder {
           BrandSlug: BRAND_SLUG,
           ActiveTopology: 'topology-a-shared-daemon'
         };
-      case 'MJ_EXT_SESSION_HANDOFF':
+      case 'MJ_EXT_SESSION_HANDOFF': {
+        const defaultPrivacyMode = ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')};
+        const resolvedPrivacyMode = (p && (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload'))
+          ? p.RunPrivacyMode
+          : defaultPrivacyMode;
+        const normalizedHandoff = Object.assign({}, p || {}, { RunPrivacyMode: resolvedPrivacyMode });
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-          chrome.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: p }).catch(() => {});
+          chrome.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedHandoff }).catch(() => {});
         }
         return {
           Accepted: true,
-          ActiveTopology: (p && p.Topology) || 'topology-a-shared-daemon',
+          ActiveTopology: normalizedHandoff.Topology || 'topology-a-shared-daemon',
           ZeroBlipGuaranteed: true,
           ExtensionVersion: EXTENSION_VERSION,
           BrandSlug: BRAND_SLUG,
-          RunPrivacyMode: (p && p.RunPrivacyMode) || ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')}
+          RunPrivacyMode: resolvedPrivacyMode
         };
+      }
       default:
         return { Success: false, ErrorMessage: 'Unknown command: ' + cmd.Type };
     }
@@ -1618,6 +1624,10 @@ export class ExtensionBrandBuilder {
   document.addEventListener('mj-ext-host-sync', (ev) => {
     const detail = (ev && ev.detail) || {};
     const hostSession = extractMjHostSession();
+    const defaultPrivacyMode = ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')};
+    const resolvedPrivacyMode = (detail.RunPrivacyMode === 'Standard' || detail.RunPrivacyMode === 'EphemeralPayload')
+      ? detail.RunPrivacyMode
+      : defaultPrivacyMode;
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({
         Type: 'MJ_EXT_HOST_SYNC',
@@ -1626,7 +1636,8 @@ export class ExtensionBrandBuilder {
           LastSessionID: detail.LastSessionID || hostSession.LastSessionID,
           IdToken: hostSession.IdToken,
           GraphQLUrl: hostSession.GraphQLUrl,
-          Origin: hostSession.Origin
+          Origin: hostSession.Origin,
+          RunPrivacyMode: resolvedPrivacyMode
         }
       }).catch(() => {});
     }
@@ -1760,11 +1771,20 @@ async function forwardCommandToActiveWebTab(commandType, commandPayload) {
   return { Success: false, ErrorMessage: 'Failed to reach content script' };
 }
 
+function normalizeHandoffPayload(payload) {
+  const defaultPrivacyMode = hydratedBrandConfig.RunPrivacyMode || 'EphemeralPayload';
+  const resolvedPrivacyMode =
+    payload && (payload.RunPrivacyMode === 'Standard' || payload.RunPrivacyMode === 'EphemeralPayload')
+      ? payload.RunPrivacyMode
+      : defaultPrivacyMode;
+  return Object.assign({}, payload || {}, { RunPrivacyMode: resolvedPrivacyMode });
+}
+
 if (extApi && extApi.runtime && extApi.runtime.onMessage) {
   extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
       if (extApi.storage && extApi.storage.local) {
-        extApi.storage.local.set({ mj_ext_handoff_session: msg.Payload }).catch(() => {});
+        extApi.storage.local.set({ mj_ext_handoff_session: normalizeHandoffPayload(msg.Payload) }).catch(() => {});
       }
       return false;
     }
@@ -1817,16 +1837,17 @@ if (extApi && extApi.runtime && extApi.runtime.onMessageExternal) {
       return true;
     }
     if (msg && msg.Type === 'MJ_EXT_SESSION_HANDOFF') {
+      const normalizedPayload = normalizeHandoffPayload(msg.Payload);
       if (extApi.storage && extApi.storage.local && msg.Payload) {
-        extApi.storage.local.set({ mj_ext_handoff_session: msg.Payload }).catch(() => {});
+        extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload }).catch(() => {});
       }
       sendResponse({
         Accepted: true,
-        ActiveTopology: (msg.Payload && msg.Payload.Topology) || 'topology-a-shared-daemon',
+        ActiveTopology: normalizedPayload.Topology || 'topology-a-shared-daemon',
         ZeroBlipGuaranteed: true,
         ExtensionVersion: EXTENSION_VERSION,
         BrandSlug: BRAND_SLUG,
-        RunPrivacyMode: (msg.Payload && msg.Payload.RunPrivacyMode) || hydratedBrandConfig.RunPrivacyMode || 'EphemeralPayload'
+        RunPrivacyMode: normalizedPayload.RunPrivacyMode
       });
       return true;
     }

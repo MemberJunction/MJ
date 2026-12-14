@@ -769,7 +769,9 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
 
             // Launch Auth0 via native chrome.identity.launchWebAuthFlow against local stub -> completes PKCE sign-in
             await sidePanelPage.click('[data-discovered-provider="auth0"]');
-            await sidePanelPage.waitForSelector('#mj-signed-in-user-label', { timeout: 15000 });
+            await sidePanelPage.waitForSelector('#mj-btn-toggle-auth.connected', { timeout: 15000 });
+            await sidePanelPage.click('#mj-btn-toggle-auth');
+            await sidePanelPage.waitForSelector('#mj-signed-in-user-label', { timeout: 5000 });
             const auth0OAuthUrl = await sidePanelPage.getAttribute(
                 '#mj-extension-sidepanel-root',
                 'data-last-oauth-url'
@@ -780,6 +782,9 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
                 `redirect_uri=${encodeURIComponent(`https://${extensionId}.chromiumapp.org/oauth-callback`)}`
             );
             expect(auth0OAuthUrl).toContain('code_challenge_method=S256');
+            // Cleanly sign out before subsequent tests in shared persistent browser context
+            await sidePanelPage.click('#mj-btn-sign-out');
+            await sidePanelPage.waitForSelector('#mj-btn-toggle-auth:not(.connected)', { timeout: 5000 });
 
             // Part B: Configured non-identity fallback (UseChromeIdentityRedirect: false) omits 'identity' and uses popup window
             fallbackOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-non-identity-e2e-'));
@@ -840,12 +845,13 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
             await fbPage.waitForSelector('[data-discovered-provider="auth0"]', { timeout: 10000 });
 
             const popupPromise = fallbackContext.waitForEvent('page', { timeout: 15000 });
-            await fbPage.click('[data-discovered-provider="auth0"]');
+            await fbPage.click('[data-oauth-provider="msal"]');
             const popup = await popupPromise;
             await popup.waitForLoadState('domcontentloaded', { timeout: 15000 });
             const fbOAuthUrl = await fbPage.getAttribute('#mj-extension-sidepanel-root', 'data-last-oauth-url');
-            expect(fbOAuthUrl).toContain(`${localAuthBase}/authorize`);
+            expect(fbOAuthUrl).toContain('login.microsoftonline.com/common/oauth2/v2.0/authorize');
             expect(fbOAuthUrl).toContain(`redirect_uri=${encodeURIComponent(`${localAuthBase}/oauth-callback`)}`);
+            expect(fbOAuthUrl).not.toContain('.chromiumapp.org');
             await popup.close();
             await fbPage.close();
         } finally {

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as vm from 'node:vm';
 import {
     ExtensionBrandBuilder,
     RunMjExtBuildCli,
@@ -441,8 +442,83 @@ describe('@memberjunction/browser-extension-builder', () => {
             });
             const swJs = fs.readFileSync(path.join(built.UnpackedDir, 'service-worker.js'), 'utf8');
             const csJs = fs.readFileSync(path.join(built.UnpackedDir, 'content-script.js'), 'utf8');
+            const brandConfigJs = fs.readFileSync(path.join(built.UnpackedDir, 'brand-config.js'), 'utf8');
             expect(swJs).toContain('RunPrivacyMode');
             expect(csJs).toContain('RunPrivacyMode');
+
+            // Execute stamped service-worker.js in vm to prove omitted & explicit RunPrivacyMode normalization
+            const storedUpdates: Array<Record<string, object>> = [];
+            type ExtMessageListener = (
+                msg: { Type: string; Payload?: Record<string, string> },
+                sender: object,
+                sendResponse: (res: Record<string, string | boolean>) => void
+            ) => boolean;
+            const externalListeners: ExtMessageListener[] = [];
+            const runtimeListeners: ExtMessageListener[] = [];
+            const vmContext = vm.createContext({
+                globalThis: {},
+                console,
+                chrome: {
+                    runtime: {
+                        getManifest: () => ({ version: '1.0.0' }),
+                        onMessage: { addListener: (fn: ExtMessageListener) => runtimeListeners.push(fn) },
+                        onMessageExternal: { addListener: (fn: ExtMessageListener) => externalListeners.push(fn) },
+                    },
+                    storage: {
+                        local: {
+                            set: async (items: Record<string, object>) => {
+                                storedUpdates.push(items);
+                            },
+                        },
+                    },
+                },
+            });
+            vm.runInContext('Object.assign(globalThis, { chrome, console });', vmContext);
+            vm.runInContext(brandConfigJs, vmContext);
+            vm.runInContext(swJs.replace(/^\s*import\s+['"]\.\/brand-config\.js['"];?\s*$/m, ''), vmContext);
+
+            let ackDefault: Record<string, string | boolean> | null = null;
+            externalListeners[0](
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's1', ConversationID: 'c1', Topology: 'topology-a-shared-daemon' },
+                },
+                {},
+                (res) => {
+                    ackDefault = res;
+                }
+            );
+            expect(ackDefault?.['RunPrivacyMode']).toBe('EphemeralPayload');
+            expect((storedUpdates[0]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
+                'EphemeralPayload'
+            );
+
+            let ackExplicit: Record<string, string | boolean> | null = null;
+            runtimeListeners[0](
+                {
+                    Type: 'MJ_EXT_HOST_SYNC',
+                    Payload: { ConversationID: 'c2', RunPrivacyMode: 'Standard' },
+                },
+                {},
+                () => {}
+            );
+            externalListeners[0](
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's2', ConversationID: 'c2', RunPrivacyMode: 'Standard' },
+                },
+                {},
+                (res) => {
+                    ackExplicit = res;
+                }
+            );
+            expect(ackExplicit?.['RunPrivacyMode']).toBe('Standard');
+            expect((storedUpdates[1]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
+                'Standard'
+            );
+            expect((storedUpdates[2]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
+                'Standard'
+            );
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }

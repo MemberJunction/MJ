@@ -82,6 +82,7 @@ import {
 import type {
   ChromeExtensionNamespace,
   ChromeWindowCreateResult,
+  PersistedHandoffSession,
   SidePanelWindowGlobals,
 } from './chrome-extension-ambient';
 import type {
@@ -2355,7 +2356,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.clearPagePerceptionState({ keepDomainHostname: false });
     this.ActiveTabId = null;
     const chromeApi = this.getChromeApi();
-    chromeApi?.storage?.local?.remove('mj_ext_auth_session');
+    chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+    const defaultPrivacyMode: ExtensionRunPrivacyMode =
+      this.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload';
+    this.RunPrivacyMode = defaultPrivacyMode;
+    this.browserChannel.SetRunPrivacyMode(defaultPrivacyMode);
     this.rebuildAgentAppContext();
     void this.ScanActiveTab();
     this.showToast(`Signed out of ${this.PlatformDisplayName}.`);
@@ -3844,7 +3849,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!chromeApi) {
       return;
     }
-    chromeApi.storage?.onChanged?.addListener((_changes, areaName) => {
+    chromeApi.storage?.onChanged?.addListener((changes, areaName) => {
       if (areaName === 'managed') {
         const prevSuppressed = this.isPerceptionSuppressed();
         void this.loadManagedPolicyFromChromeStorage().then(() => {
@@ -3853,6 +3858,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             void this.ScanActiveTab();
           }
         });
+      } else if (areaName === 'local') {
+        const handoffChange = changes?.['mj_ext_handoff_session'];
+        if (handoffChange?.newValue) {
+          void this.applyHandoffSessionPayload(handoffChange.newValue);
+        }
       }
     });
     chromeApi.tabs?.onActivated?.addListener(() => {
@@ -3876,64 +3886,66 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         (message?.Type === 'MJ_EXT_SESSION_HANDOFF' || message?.Type === 'MJ_EXT_HOST_SYNC') &&
         message.Payload
       ) {
-        const p = message.Payload;
-        let runPrivacyUpdated = false;
-        if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
-          if (this.RunPrivacyMode !== p.RunPrivacyMode) {
-            runPrivacyUpdated = true;
-          }
-          this.RunPrivacyMode = p.RunPrivacyMode;
-          this.browserChannel.SetRunPrivacyMode(p.RunPrivacyMode);
-        }
-        if (p.Origin || p.HostOrigin) {
-          this.ExplorerOrigin = p.Origin || p.HostOrigin || this.ExplorerOrigin;
-        }
-        const shouldAcceptToken =
-          Boolean(p.IdToken) &&
-          !this.isJwtExpired(p.IdToken!) &&
-          (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
-        if (shouldAcceptToken && p.IdToken) {
-          const claims = this.decodeJwtClaims(p.IdToken);
-          void this.applyAuthenticatedSession({
-            Provider: this.PortalDisplayName,
-            IdToken: p.IdToken,
-            UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
-            Email: claims.email || claims.preferred_username || '',
-            GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
-            ExplorerOrigin: this.ExplorerOrigin,
-            ActiveConversationId: p.ConversationID,
-          });
-          sendResponse({ Received: true, RunPrivacyMode: this.RunPrivacyMode });
-          return;
-        }
-        if (p.ConversationID && !UUIDsEqual(p.ConversationID, this.ActiveConversationId)) {
-          this.ActiveConversationId = p.ConversationID;
-          this.IsNewConversation = false;
-          if (this.IsProviderReady) {
-            void ConversationEngine.Instance.Config(true).then(() => {
-              const found = ConversationEngine.Instance.Conversations.find((c) =>
-                UUIDsEqual(c.ID, p.ConversationID)
-              );
-              if (found) {
-                this.ActiveConversation = found;
-                this.ActiveConversationName = found.Name;
-              }
-              this.cdr.markForCheck();
-            });
-          } else if (this.IsSignedIn) {
-            void this.loadLightweightConversationMessages(p.ConversationID).then(() => {
-              this.cdr.markForCheck();
-            });
-          }
-          this.cdr.markForCheck();
-        }
-        if (runPrivacyUpdated) {
-          this.rebuildAgentAppContext();
-          this.cdr.markForCheck();
-        }
+        void this.applyHandoffSessionPayload(message.Payload);
         sendResponse({ Received: true, RunPrivacyMode: this.RunPrivacyMode });
       }
     });
+  }
+
+  private async applyHandoffSessionPayload(p: PersistedHandoffSession): Promise<void> {
+    let runPrivacyUpdated = false;
+    if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
+      if (this.RunPrivacyMode !== p.RunPrivacyMode) {
+        runPrivacyUpdated = true;
+      }
+      this.RunPrivacyMode = p.RunPrivacyMode;
+      this.browserChannel.SetRunPrivacyMode(p.RunPrivacyMode);
+    }
+    if (p.Origin || p.HostOrigin) {
+      this.ExplorerOrigin = p.Origin || p.HostOrigin || this.ExplorerOrigin;
+    }
+    const shouldAcceptToken =
+      Boolean(p.IdToken) &&
+      !this.isJwtExpired(p.IdToken!) &&
+      (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
+    if (shouldAcceptToken && p.IdToken) {
+      const claims = this.decodeJwtClaims(p.IdToken);
+      await this.applyAuthenticatedSession({
+        Provider: this.PortalDisplayName,
+        IdToken: p.IdToken,
+        UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
+        Email: claims.email || claims.preferred_username || '',
+        GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
+        ExplorerOrigin: this.ExplorerOrigin,
+        ActiveConversationId: p.ConversationID,
+      });
+      return;
+    }
+    if (p.ConversationID && !UUIDsEqual(p.ConversationID, this.ActiveConversationId)) {
+      this.ActiveConversationId = p.ConversationID;
+      this.IsNewConversation = false;
+      if (this.IsProviderReady) {
+        void ConversationEngine.Instance.Config(true).then(() => {
+          const found = ConversationEngine.Instance.Conversations.find((c) =>
+            UUIDsEqual(c.ID, p.ConversationID)
+          );
+          if (found) {
+            this.ActiveConversation = found;
+            this.ActiveConversationName = found.Name;
+          }
+          this.cdr.markForCheck();
+        });
+      } else if (this.IsSignedIn) {
+        void this.loadLightweightConversationMessages(p.ConversationID).then(() => {
+          this.cdr.markForCheck();
+        });
+      }
+      this.cdr.markForCheck();
+    }
+    if (runPrivacyUpdated) {
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+    }
   }
 
   private async initializeSessionAndScan(): Promise<void> {
@@ -3943,22 +3955,33 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       //    and never sees a stale expired cached token or a redundant sign-in prompt.
       const syncedFromLiveTab = await this.syncWithOpenMjExplorerTab(true);
 
-      // 2. If no open MJ Explorer tab provided a live session, fall back to persisted storage
-      //    only when the stored JWT has not expired.
-      if (!syncedFromLiveTab) {
-        const chromeApi = this.getChromeApi();
-        if (chromeApi?.storage?.local) {
-          const stored = await new Promise<PersistedAuthSession | undefined>((resolve) => {
-            chromeApi.storage!.local!.get(['mj_ext_auth_session'], (items) => {
-              resolve(items?.mj_ext_auth_session);
+      const chromeApi = this.getChromeApi();
+      if (chromeApi?.storage?.local) {
+        const storedItems = await new Promise<{
+          auth?: PersistedAuthSession;
+          handoff?: PersistedHandoffSession;
+        }>((resolve) => {
+          chromeApi.storage!.local!.get(['mj_ext_auth_session', 'mj_ext_handoff_session'], (items) => {
+            resolve({
+              auth: items?.mj_ext_auth_session,
+              handoff: items?.mj_ext_handoff_session,
             });
           });
-          if (stored?.IdToken) {
-            if (!this.isJwtExpired(stored.IdToken)) {
-              await this.applyAuthenticatedSession(stored);
-            } else {
-              chromeApi.storage.local.remove('mj_ext_auth_session');
-            }
+        });
+
+        // Apply any persisted handoff metadata (such as RunPrivacyMode or ConversationID)
+        // even when a live MJ Explorer tab already synced the auth token.
+        if (storedItems.handoff) {
+          await this.applyHandoffSessionPayload(storedItems.handoff);
+        }
+
+        // 2. If no open MJ Explorer tab provided a live session, fall back to persisted storage
+        //    only when the stored JWT has not expired.
+        if (!syncedFromLiveTab && storedItems.auth?.IdToken) {
+          if (!this.isJwtExpired(storedItems.auth.IdToken)) {
+            await this.applyAuthenticatedSession(storedItems.auth);
+          } else {
+            chromeApi.storage.local.remove('mj_ext_auth_session');
           }
         }
       }

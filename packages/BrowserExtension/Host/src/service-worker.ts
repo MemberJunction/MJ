@@ -259,28 +259,32 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
             };
         }
 
+        const resolvedPrivacyMode = payload.RunPrivacyMode ?? this.runPrivacyMode;
+        const normalizedPayload = {
+            ...payload,
+            RunPrivacyMode: resolvedPrivacyMode,
+        };
+
         if (
             message.Type === 'MJ_EXT_START_SHARED_DAEMON' ||
-            payload.Topology === 'topology-a-shared-daemon'
+            normalizedPayload.Topology === 'topology-a-shared-daemon'
         ) {
             await WebExtensionBrowserBridge.EnsureAudioDaemonHost();
             ExtensionOffscreenAudioDaemon.Instance.StartOrAttachSession({
-                SessionID: payload.SessionID,
-                ConversationID: payload.ConversationID,
-                AgentID: payload.AgentID,
+                SessionID: normalizedPayload.SessionID,
+                ConversationID: normalizedPayload.ConversationID,
+                AgentID: normalizedPayload.AgentID,
             });
             coordinator.StartTopologyASharedDaemon({
-                SessionID: payload.SessionID,
-                ConversationID: payload.ConversationID,
-                AgentID: payload.AgentID,
-                HostOrigin: payload.HostOrigin,
+                SessionID: normalizedPayload.SessionID,
+                ConversationID: normalizedPayload.ConversationID,
+                AgentID: normalizedPayload.AgentID,
+                HostOrigin: normalizedPayload.HostOrigin,
+                RunPrivacyMode: resolvedPrivacyMode,
             });
         }
 
-        return coordinator.HandleExternalHandoffRequest({
-            ...payload,
-            RunPrivacyMode: payload.RunPrivacyMode ?? this.runPrivacyMode,
-        });
+        return coordinator.HandleExternalHandoffRequest(normalizedPayload);
     }
 
     private configureSidePanelBehavior(): void {

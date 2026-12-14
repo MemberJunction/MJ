@@ -833,4 +833,92 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             panel.ngOnDestroy();
         }
     });
+
+    it('hydrates and clears RunPrivacyMode from mj_ext_handoff_session on bootstrap, storage updates, and sign-out (ADV-9)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const storageListeners: Array<
+            (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
+        > = [];
+        const removedKeys: string[] = [];
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => []),
+            },
+            storage: {
+                onChanged: {
+                    addListener: vi.fn((cb) => storageListeners.push(cb)),
+                },
+                local: {
+                    get: vi.fn(
+                        (
+                            _keys: string[],
+                            cb: (items: Record<string, object>) => void
+                        ) => {
+                            cb({
+                                mj_ext_handoff_session: {
+                                    SessionID: 'handoff-1',
+                                    ConversationID: 'conv-handoff-1',
+                                    Origin: 'https://portal.handoff.example.com',
+                                    RunPrivacyMode: 'Standard',
+                                },
+                            });
+                        }
+                    ),
+                    remove: vi.fn((keys: string | string[]) => {
+                        if (Array.isArray(keys)) {
+                            removedKeys.push(...keys);
+                        } else {
+                            removedKeys.push(keys);
+                        }
+                    }),
+                },
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            await (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+
+            const channel = Reflect.get(panel, 'browserChannel') as { GetRunPrivacyMode: () => string };
+            expect(panel.RunPrivacyMode).toBe('Standard');
+            expect(channel.GetRunPrivacyMode()).toBe('Standard');
+            expect(panel.ActiveConversationId).toBe('conv-handoff-1');
+            expect(panel.ExplorerOrigin).toBe('https://portal.handoff.example.com');
+
+            // Local storage update flips RunPrivacyMode to EphemeralPayload live
+            expect(storageListeners.length).toBeGreaterThan(0);
+            storageListeners[0](
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            RunPrivacyMode: 'EphemeralPayload',
+                        },
+                    },
+                },
+                'local'
+            );
+            await Promise.resolve();
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(channel.GetRunPrivacyMode()).toBe('EphemeralPayload');
+
+            // Sign-out removes both mj_ext_auth_session and mj_ext_handoff_session and resets RunPrivacyMode
+            panel.RunPrivacyMode = 'Standard';
+            panel.OnSignOut();
+            expect(removedKeys).toContain('mj_ext_auth_session');
+            expect(removedKeys).toContain('mj_ext_handoff_session');
+            expect(panel.RunPrivacyMode).toBe(panel.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload');
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
 });
