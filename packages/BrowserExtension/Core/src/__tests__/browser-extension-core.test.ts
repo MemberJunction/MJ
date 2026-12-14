@@ -22,6 +22,8 @@ import {
     LinkedInPageExtractor,
     LoadLocalBrowserChannel,
     LocalBrowserChannel,
+    MJMetadataPersistenceAdapter,
+    MJRunViewBatchAdapter,
     ModelBlindSecretVaultPipe,
     REDACTED_SENTINEL,
     RuntimeBrandKitHydrator,
@@ -40,6 +42,14 @@ import {
     type SupportPermissionLevel,
 } from '../index.js';
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import {
+    Metadata,
+    type ProviderConfigDataBase,
+    RunView,
+    type RunViewParams,
+    type RunViewResult,
+    UserInfo,
+} from '@memberjunction/core';
 
 describe('@memberjunction/browser-extension-core', () => {
     beforeEach(() => {
@@ -1159,6 +1169,57 @@ describe('@memberjunction/browser-extension-core', () => {
                 } else {
                     globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = prevProfile;
                 }
+            }
+        });
+
+        it('forwards explicit provider and contextUser through MJRunViewBatchAdapter and MJMetadataPersistenceAdapter (ADV-10)', async () => {
+            const viewProvider: IRunViewProvider = {
+                Config: async (_configData: ProviderConfigDataBase) => true,
+                RunView: async <T>(_params: RunViewParams, _contextUser?: UserInfo): Promise<RunViewResult<T>> => ({
+                    Success: true,
+                    Results: [],
+                    TotalRowCount: 0,
+                    UserViewGridState: undefined,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                }),
+                RunViews: async <T>(params: RunViewParams[], _contextUser?: UserInfo): Promise<RunViewResult<T>[]> =>
+                    params.map(() => ({
+                        Success: true,
+                        Results: [],
+                        TotalRowCount: 0,
+                        UserViewGridState: undefined,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    })),
+            };
+            const contextUser = new UserInfo(null, {
+                ID: 'user-ctx-1',
+                Name: 'Context Reader',
+                Email: 'reader@example.com',
+                IsActive: true,
+            });
+            const rvSpy = vi.spyOn(viewProvider, 'RunViews');
+            const mdSpy = vi
+                .spyOn(Metadata.prototype, 'GetEntityObject')
+                .mockRejectedValueOnce(new Error('Permission denied'));
+
+            try {
+                const viewAdapter = new MJRunViewBatchAdapter(viewProvider, contextUser);
+                const results = await viewAdapter.RunViews([{ EntityName: 'MJ: Companies', ResultType: 'simple' }]);
+                expect(results[0].Success).toBe(true);
+                expect(rvSpy).toHaveBeenCalledWith(
+                    [{ EntityName: 'MJ: Companies', ResultType: 'simple' }],
+                    contextUser
+                );
+
+                const persistAdapter = new MJMetadataPersistenceAdapter(undefined, contextUser);
+                const saveRes = await persistAdapter.CreateRecord('MJ: Companies', { Name: 'Acme Robotics' });
+                expect(saveRes).toEqual({ Success: false, ErrorMessage: 'Permission denied' });
+                expect(mdSpy).toHaveBeenCalledWith('MJ: Companies', contextUser);
+            } finally {
+                rvSpy.mockRestore();
+                mdSpy.mockRestore();
             }
         });
     });

@@ -4,50 +4,69 @@
  * enterprise CDP security ceiling, and brand stamping).
  *
  * Spans organizations (`Company`), roles, entity permissions, users, user roles,
- * AI agent channels (`LocalBrowser`, `ArtifactWorkspace`, `Cards`), applications
- * (`AgentSettings.BrowserExtension`), and user domain-policy settings.
+ * user domain-policy settings, tasks (`Task`), linked conversations (`Conversation`),
+ * artifacts (`Artifact` / `RecordArtifact`), AI agent channels (`LocalBrowser`,
+ * `ArtifactWorkspace`, `Cards`), MDM policies, and white-label brand profiles.
+ * Every record counted by {@link countSeededBrowserExtensionWorldRecords} is inserted
+ * into and cleaned up from the target database.
  */
 
 export const BROWSER_EXTENSION_WORLD = {
-    seedRunTag: 'browser-extension-world-v1',
+    seedRunTag: 'browser-extension-world-v2',
     companies: [
         {
             ID: '11000009-7001-4001-8001-000000000001',
             Name: 'Acme Robotics Corp (BX Seed)',
             Description: 'Industrial robotics and autonomous warehouse automation.',
-            Website: 'https://acme-robotics.example.com',
+            Website: 'https://acme-robotics.com',
         },
         {
             ID: '11000009-7001-4001-8001-000000000002',
             Name: 'Vanguard BioSystems (BX Seed)',
             Description: 'Clinical diagnostics and genomics platform.',
-            Website: 'https://vanguard-bio.example.com',
+            Website: 'https://vanguard-bio.org',
         },
         {
             ID: '11000009-7001-4001-8001-000000000003',
             Name: 'Meridian Financial Partners (BX Seed)',
             Description: 'Institutional advisory and treasury services.',
-            Website: 'https://meridian-fin.example.com',
+            Website: 'https://meridian-fin.net',
         },
     ],
     roles: [
         {
             ID: '22000009-7001-4001-8001-000000000001',
             Name: 'BX_Extension_PowerUser',
-            Description: 'Read + Update permission on MJ: Companies for extension context braiding.',
+            Description: 'Read + Update permission on MJ: Companies and cross-app facets for extension context braiding.',
             CanRead: true,
             CanCreate: true,
             CanUpdate: true,
             CanDelete: false,
+            FacetEntities: [
+                'MJ: Users',
+                'MJ: User Settings',
+                'MJ: User Roles',
+                'MJ: Tasks',
+                'MJ: Conversations',
+                'MJ: Record Artifacts',
+            ],
         },
         {
             ID: '22000009-7001-4001-8001-000000000002',
             Name: 'BX_Extension_Reader',
-            Description: 'Read-only permission on MJ: Companies for extension context viewing.',
+            Description: 'Read-only permission on MJ: Companies and cross-app facets for extension context viewing.',
             CanRead: true,
             CanCreate: false,
             CanUpdate: false,
             CanDelete: false,
+            FacetEntities: [
+                'MJ: Users',
+                'MJ: User Settings',
+                'MJ: User Roles',
+                'MJ: Tasks',
+                'MJ: Conversations',
+                'MJ: Record Artifacts',
+            ],
         },
         {
             ID: '22000009-7001-4001-8001-000000000003',
@@ -57,6 +76,7 @@ export const BROWSER_EXTENSION_WORLD = {
             CanCreate: false,
             CanUpdate: false,
             CanDelete: false,
+            FacetEntities: [],
         },
     ],
     users: [
@@ -85,82 +105,94 @@ export const BROWSER_EXTENSION_WORLD = {
             RoleID: '22000009-7001-4001-8001-000000000003',
         },
     ],
-    people: [
+    userSettings: [
         {
-            ID: '44000009-7001-4001-8001-000000000001',
-            Name: 'Jane Doe',
-            Title: 'Director of Engineering',
-            Organization: 'Acme Robotics Corp (BX Seed)',
-            LinkedInURL: 'https://www.linkedin.com/in/jane-doe-bx-seed',
+            ID: '88000009-7001-4001-8001-000000000001',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Setting: 'mj.browserExtension.domainPolicy.v1',
+            Value: JSON.stringify({
+                'acme-robotics.com': { ControlBackend: 'auto', Exposure: 'pixels', SupportPermissionLevel: 'ActSupervised' },
+            }),
+        },
+        {
+            ID: '88000009-7001-4001-8001-000000000002',
+            UserID: '33000009-7001-4001-8001-000000000002',
+            Setting: 'mj.browserExtension.domainPolicy.v1',
+            Value: JSON.stringify({
+                'acme-robotics.com': { ControlBackend: 'content-script', Exposure: 'state', SupportPermissionLevel: 'SeeOnly' },
+            }),
+        },
+    ],
+    tasks: [
+        {
+            ID: '99000009-7001-4001-8001-000000000001',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Name: 'Review Acme Robotics Fleet SLA (BX Seed)',
+            Description: 'Verify quarterly telemetry SLA terms with Acme Robotics.',
+            Status: 'In Progress',
+            PercentComplete: 50,
+        },
+        {
+            ID: '99000009-7001-4001-8001-000000000002',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Name: 'Approve Acme Security Questionnaire (BX Seed)',
+            Description: 'Complete SOC2 vendor review checklist.',
+            Status: 'Pending',
+            PercentComplete: 0,
+        },
+    ],
+    conversations: [
+        {
+            ID: 'aa000009-7001-4001-8001-000000000001',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Name: 'Acme Robotics Account Briefing (BX Seed)',
+            Description: 'Executive context summary linked to Acme Robotics Corp.',
             CompanyID: '11000009-7001-4001-8001-000000000001',
         },
         {
-            ID: '44000009-7001-4001-8001-000000000002',
-            Name: 'Marcus Vance',
-            Title: 'VP of Clinical Operations',
-            Organization: 'Vanguard BioSystems (BX Seed)',
-            LinkedInURL: 'https://www.linkedin.com/in/marcus-vance-bx-seed',
-            CompanyID: '11000009-7001-4001-8001-000000000002',
+            ID: 'aa000009-7001-4001-8001-000000000002',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Name: 'Acme Integration Rollout Plan (BX Seed)',
+            Description: 'Technical rollout checklist for Acme Robotics Corp.',
+            CompanyID: '11000009-7001-4001-8001-000000000001',
         },
     ],
-    facets: {
-        jobApplications: [
-            {
-                ID: '55000009-7001-4001-8001-000000000001',
-                PersonID: '44000009-7001-4001-8001-000000000001',
-                RequisitionTitle: 'SVP of Platform Engineering',
-                Stage: 'Executive Panel',
-                Status: 'Active',
-            },
-        ],
-        assessments: [
-            {
-                ID: '66000009-7001-4001-8001-000000000001',
-                PersonID: '44000009-7001-4001-8001-000000000001',
-                AssessmentType: 'Systems Architecture Profile',
-                SummaryLevel: 'High Readiness',
-                OverallScore: '96',
-            },
-        ],
-        memberships: [
-            {
-                ID: '77000009-7001-4001-8001-000000000001',
-                PersonID: '44000009-7001-4001-8001-000000000001',
-                MembershipTier: 'Fellow Member',
-                ChapterName: 'Midwest Robotics Guild',
-                Status: 'Current',
-            },
-        ],
-    },
+    artifacts: [
+        {
+            ID: 'bb000009-7001-4001-8001-000000000001',
+            UserID: '33000009-7001-4001-8001-000000000001',
+            Name: 'Acme Robotics Platform Brief (BX Seed)',
+            Description: 'Linked document artifact for Acme Robotics Corp.',
+        },
+    ],
+    recordArtifacts: [
+        {
+            ID: 'cc000009-7001-4001-8001-000000000001',
+            RecordID: '11000009-7001-4001-8001-000000000001',
+            ArtifactID: 'bb000009-7001-4001-8001-000000000001',
+            Sequence: 1,
+            ContextDescription: 'Primary technical dossier for Acme Robotics Corp.',
+            LinkedByUserID: '33000009-7001-4001-8001-000000000001',
+        },
+    ],
     expectedChannels: [
         { Name: 'LocalBrowser', ClientPluginClass: 'LocalBrowserChannel' },
         { Name: 'ArtifactWorkspace', ClientPluginClass: 'RealtimeArtifactWorkspaceChannel' },
         { Name: 'Cards', ClientPluginClass: 'CardsChannel' },
     ],
-    userSettings: [
-        {
-            ID: '88000009-7001-4001-8001-000000000001',
-            UserID: '33000009-7001-4001-8001-000000000001',
-            Setting: 'BrowserExtension.DomainPolicies',
-            Value: JSON.stringify({
-                'linkedin.com': { ControlMode: 'auto', Exposure: 'pixels' },
-                'portal.azure.com': { ControlMode: 'debugger-cdp', Exposure: 'state' },
-            }),
-        },
-    ],
     enterpriseManagedPolicies: [
         {
             TenantOrganizationID: 'org-acme-001',
-            LockedServerUrl: 'https://api.acme-robotics.example.com/graphql',
-            AllowedServerUrls: ['https://api.acme-robotics.example.com/graphql'],
+            LockedServerUrl: 'https://api.acme-robotics.com/graphql',
+            AllowedServerUrls: ['https://api.acme-robotics.com/graphql'],
             LockedSupportPermissionCeiling: 'CoBrowseHighlight',
             LockedExposureCeiling: 'state',
         },
         {
             TenantOrganizationID: 'org-vanguard-002',
             AllowedServerUrls: [
-                'https://api.vanguard-bio.example.com/graphql',
-                'https://staging-api.vanguard-bio.example.com/graphql',
+                'https://api.vanguard-bio.org/graphql',
+                'https://staging-api.vanguard-bio.org/graphql',
             ],
             LockedSupportPermissionCeiling: 'SeeOnly',
             LockedExposureCeiling: 'none',
@@ -177,8 +209,8 @@ export const BROWSER_EXTENSION_WORLD = {
             Tagline: 'Enterprise Robotics Operations',
             PortalDisplayName: 'Acme Operations Portal',
             PlatformDisplayName: 'Acme Cloud',
-            HeaderLogoUrl: 'https://acme-robotics.example.com/assets/mark.svg',
-            DefaultServerUrl: 'https://api.acme-robotics.example.com/graphql',
+            HeaderLogoUrl: 'https://acme-robotics.com/assets/mark.svg',
+            DefaultServerUrl: 'https://api.acme-robotics.com/graphql',
             DefaultAuthProvider: 'msal',
             UseChromeIdentityRedirect: true,
             OAuthProviders: [
@@ -190,15 +222,15 @@ export const BROWSER_EXTENSION_WORLD = {
                     Scopes: ['openid', 'profile', 'email'],
                 },
             ],
-            PrivacyPolicyURL: 'https://acme-robotics.example.com/privacy',
-            SupportURL: 'https://acme-robotics.example.com/support',
-            HomepageURL: 'https://acme-robotics.example.com',
+            PrivacyPolicyURL: 'https://acme-robotics.com/privacy',
+            SupportURL: 'https://acme-robotics.com/support',
+            HomepageURL: 'https://acme-robotics.com',
             MinimumChromeVersion: '122',
             RunPrivacyMode: 'EphemeralPayload',
             DefaultControlBackend: 'content-script',
             IncludeDebuggerPermission: false,
             HostPermissions: ['<all_urls>'],
-            ExternallyConnectableMatches: ['https://acme-robotics.example.com/*'],
+            ExternallyConnectableMatches: ['https://acme-robotics.com/*'],
             BlockedDomains: ['*.1password.com'],
             ThemeSeeds: { primary: '#0f766e', accent: '#14b8a6', tertiary: '#134e4a', radius: 8 },
             Icons: {
@@ -212,18 +244,20 @@ export const BROWSER_EXTENSION_WORLD = {
 };
 
 export function countSeededBrowserExtensionWorldRecords() {
+    const entityPermissionCount = BROWSER_EXTENSION_WORLD.roles.reduce(
+        (sum, role) => sum + 1 + role.FacetEntities.length,
+        0
+    );
     return (
         BROWSER_EXTENSION_WORLD.companies.length +
         BROWSER_EXTENSION_WORLD.roles.length +
-        BROWSER_EXTENSION_WORLD.roles.length + // EntityPermissions
+        entityPermissionCount +
         BROWSER_EXTENSION_WORLD.users.length +
         BROWSER_EXTENSION_WORLD.users.length + // UserRoles
-        BROWSER_EXTENSION_WORLD.people.length +
-        BROWSER_EXTENSION_WORLD.facets.jobApplications.length +
-        BROWSER_EXTENSION_WORLD.facets.assessments.length +
-        BROWSER_EXTENSION_WORLD.facets.memberships.length +
         BROWSER_EXTENSION_WORLD.userSettings.length +
-        BROWSER_EXTENSION_WORLD.enterpriseManagedPolicies.length +
-        BROWSER_EXTENSION_WORLD.whiteLabelBrandProfiles.length
+        BROWSER_EXTENSION_WORLD.tasks.length +
+        BROWSER_EXTENSION_WORLD.conversations.length +
+        BROWSER_EXTENSION_WORLD.artifacts.length +
+        BROWSER_EXTENSION_WORLD.recordArtifacts.length
     );
 }

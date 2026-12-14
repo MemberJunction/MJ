@@ -20,7 +20,16 @@
  * @module @memberjunction/browser-extension-core
  */
 
-import { BaseEntity, CompositeKey, type IMetadataProvider, Metadata, RunView, type RunViewParams } from '@memberjunction/core';
+import {
+    BaseEntity,
+    CompositeKey,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    Metadata,
+    RunView,
+    type RunViewParams,
+    type UserInfo,
+} from '@memberjunction/core';
 import { BaseSingleton, MJGlobal } from '@memberjunction/global';
 import type {
     BraidedEntityContextMatch,
@@ -89,12 +98,23 @@ export interface IBrowserEntityPersistenceAdapter {
  * Default `IBrowserEntityViewRunner` delegating to MemberJunction's `RunView.RunViews()`.
  */
 export class MJRunViewBatchAdapter implements IBrowserEntityViewRunner {
+    private readonly provider?: IRunViewProvider;
+    private readonly contextUser?: UserInfo;
+
+    /**
+     * Creates a batch view adapter bound to an optional provider and context user for server/client authorization.
+     */
+    public constructor(provider?: IRunViewProvider, contextUser?: UserInfo) {
+        this.provider = provider;
+        this.contextUser = contextUser;
+    }
+
     public async RunViews(params: RunViewParams[]): Promise<BrowserEntityViewResult[]> {
         if (params.length === 0) {
             return [];
         }
-        const rv = new RunView();
-        const rawResults = await rv.RunViews<BrowserEntityViewRow>(params);
+        const rv = new RunView(this.provider);
+        const rawResults = await rv.RunViews<BrowserEntityViewRow>(params, this.contextUser);
         return rawResults.map((r) => ({
             Success: r.Success,
             Results: r.Results ?? [],
@@ -110,9 +130,14 @@ export class MJRunViewBatchAdapter implements IBrowserEntityViewRunner {
  */
 export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAdapter {
     private readonly provider?: IMetadataProvider;
+    private readonly contextUser?: UserInfo;
 
-    public constructor(provider?: IMetadataProvider) {
+    /**
+     * Creates a metadata persistence adapter bound to an optional provider and context user for authorization.
+     */
+    public constructor(provider?: IMetadataProvider, contextUser?: UserInfo) {
         this.provider = provider;
+        this.contextUser = contextUser;
     }
 
     public async CreateRecord(
@@ -121,7 +146,7 @@ export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAd
     ): Promise<{ Success: boolean; RecordID?: string; ErrorMessage?: string }> {
         try {
             const md = this.provider ?? new Metadata();
-            const entity = await md.GetEntityObject<BaseEntity>(entityName);
+            const entity = await md.GetEntityObject<BaseEntity>(entityName, this.contextUser);
             entity.NewRecord();
             entity.SetMany(fields, true);
             const saved = await entity.Save();
@@ -153,7 +178,7 @@ export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAd
     ): Promise<{ Success: boolean; ErrorMessage?: string }> {
         try {
             const md = this.provider ?? new Metadata();
-            const entity = await md.GetEntityObject<BaseEntity>(entityName);
+            const entity = await md.GetEntityObject<BaseEntity>(entityName, this.contextUser);
             const key = CompositeKey.FromRecordID(entity.EntityInfo, recordId);
             const loaded = await entity.InnerLoad(key);
             if (!loaded) {
