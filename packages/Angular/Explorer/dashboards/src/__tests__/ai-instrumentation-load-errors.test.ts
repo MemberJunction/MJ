@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { firstValueFrom } from 'rxjs';
 import { filter, take } from 'rxjs/operators';
-import { RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { IMetadataProvider, IRunQueryProvider, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { AIInstrumentationService, AnalyticsLoadError } from '../AI/services/ai-instrumentation.service';
 
@@ -28,9 +28,17 @@ function refusedResult(params: RunQueryParams): RunQueryResult {
   };
 }
 
+/** The fake provider implements RunQuery, but CreateFakeProvider is typed as IMetadataProvider only. */
+function isRunQueryProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunQueryProvider {
+  return 'RunQuery' in provider && typeof provider.RunQuery === 'function';
+}
+
 /** A service over a fake provider whose RunQuery refuses the named queries. */
 function serviceRefusing(refused: Set<string>): { service: AIInstrumentationService; refused: Set<string> } {
   const provider = CreateFakeProvider();
+  if (!isRunQueryProvider(provider)) {
+    throw new Error('CreateFakeProvider no longer implements RunQuery; this test needs it to refuse queries');
+  }
   const succeed = provider.RunQuery.bind(provider);
   vi.spyOn(provider, 'RunQuery').mockImplementation((params: RunQueryParams) =>
     refused.has(params.QueryName ?? '') ? Promise.resolve(refusedResult(params)) : succeed(params));
