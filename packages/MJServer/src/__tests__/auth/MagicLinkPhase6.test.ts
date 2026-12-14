@@ -121,6 +121,28 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         },
         GetEntityObject: async <T>(entityName: string): Promise<T> => {
             if (entityName === 'MJ: Magic Link Invites') {
+                const copyInviteFields = (src: StoredInviteRow): Partial<StoredInviteRow> => ({
+                    ID: src.ID,
+                    Email: src.Email,
+                    TokenHash: src.TokenHash,
+                    Status: src.Status,
+                    IdentityMode: src.IdentityMode,
+                    Kind: src.Kind,
+                    ResourceTypeID: src.ResourceTypeID,
+                    ResourceID: src.ResourceID,
+                    RedirectPathTemplate: src.RedirectPathTemplate,
+                    ApplicationID: src.ApplicationID,
+                    RoleID: src.RoleID,
+                    InvitedByUserID: src.InvitedByUserID,
+                    CreatedByUserID: src.CreatedByUserID,
+                    ExpiresAt: src.ExpiresAt,
+                    MaxUses: src.MaxUses,
+                    UseCount: src.UseCount,
+                    ConsumedAt: src.ConsumedAt,
+                    RevokedAt: src.RevokedAt,
+                    RevokedByUserID: src.RevokedByUserID,
+                    Notes: src.Notes,
+                });
                 const row: StoredInviteRow = {
                     ID: `invite-${state.nextIdSeq++}`,
                     Email: null,
@@ -144,8 +166,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                         if (!existing) {
                             return false;
                         }
-                        const { Save: _s, Delete: _d, NewRecord: _n, Load: _l, ...dataFields } = existing;
-                        Object.assign(row, dataFields);
+                        Object.assign(row, copyInviteFields(existing));
                         return true;
                     },
                     Delete: async () => {
@@ -153,7 +174,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                         return true;
                     },
                     Save: async () => {
-                        const { Save: _s, Delete: _d, NewRecord: _n, Load: _l, ...dataFields } = row;
+                        const dataFields = copyInviteFields(row);
                         const idx = state.invites.findIndex((i) => i.ID === row.ID);
                         if (idx >= 0) {
                             Object.assign(state.invites[idx], dataFields);
@@ -292,25 +313,25 @@ function makeConfig(): MagicLinkConfig {
 }
 
 function makeOwnerUser(): UserInfo {
-    return {
+    return new UserInfo(null, {
         ID: 'owner-user-1',
         Email: 'owner@example.com',
         Name: 'Owner Admin',
         Type: 'Owner',
         IsActive: true,
-        UserRoles: [{ Role: 'Owner' }],
-    } as unknown as UserInfo;
+        UserRoles: [{ UserID: 'owner-user-1', RoleID: 'role-owner-id', Role: 'Owner' }],
+    });
 }
 
 function makeNonIssuerUser(): UserInfo {
-    return {
+    return new UserInfo(null, {
         ID: 'guest-user-2',
         Email: 'guest@example.com',
         Name: 'External Guest',
         Type: 'User',
         IsActive: true,
-        UserRoles: [{ Role: 'External Guest' }],
-    } as unknown as UserInfo;
+        UserRoles: [{ UserID: 'guest-user-2', RoleID: 'role-guest-id', Role: 'External Guest' }],
+    });
 }
 
 describe('MagicLink Phase 6 pure helpers (anonymous-embed, AllowedDomains, RedirectPathTemplate)', () => {
