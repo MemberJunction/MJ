@@ -2663,6 +2663,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private isScanStaleOrPaused(scanSeq: number): boolean {
+    return scanSeq !== this.activeScanSeq || this.ExposureMode === 'none';
+  }
+
   public async ScanActiveTab(): Promise<void> {
     const scanSeq = ++this.activeScanSeq;
     if (this.ExposureMode === 'none') {
@@ -2675,7 +2679,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
-    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+    if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
     if (!snap || !snap.Url) {
@@ -2694,19 +2698,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     if (isInitialOrHostChange) {
       this.applyMdmPolicyPrecedence();
-      if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+      if (this.isScanStaleOrPaused(scanSeq)) {
         return;
       }
     }
 
     await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
-    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+    if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
 
     const baseDossier = this.extractLivePageSignals(snap);
     const resolvedDossier = await this.resolveLiveMjBraiding(baseDossier);
-    if (scanSeq !== this.activeScanSeq || this.ExposureMode === 'none') {
+    if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
 
@@ -3023,7 +3027,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
         const scanSeq = this.activeScanSeq;
         const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
-        if (this.ExposureMode === 'none' || scanSeq !== this.activeScanSeq) {
+        if (this.isScanStaleOrPaused(scanSeq)) {
           return {
             Success: false,
             ErrorCode: 'exposure_restricted',
