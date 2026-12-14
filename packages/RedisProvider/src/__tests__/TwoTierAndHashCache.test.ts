@@ -949,6 +949,85 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             peer.Dispose();
         });
 
+        it('checks full identity on suffix collisions and falls back for non-ASCII case equivalents', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const changes = vi.spyOn(redis, 'OnCacheChanged');
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            const rows = ['one-1234', 'two-1234', 'K', 'last'].map(ID => ({ ID }));
+            await peer.SetItem('suffixes', { results: rows }, category);
+            for (const next of ['k', 'K']) {
+                const delta: CacheRowDeltaPayload = {
+                    primaryKeyFields: ['ID'], deletedPrimaryKeys: [],
+                    upsertedRows: [{ ID: ' ONE-1234 ', Name: next }, { ID: next, Name: next }],
+                    rowCount: rows.length, totalRowCount: rows.length, maxUpdatedAt: '',
+                };
+                changes.mock.calls[0][0]({
+                    Category: category, CacheKey: 'suffixes', Action: 'row_delta', SourceServerId: 'peer',
+                    Timestamp: Date.now(), Data: JSON.stringify(delta),
+                });
+                expect(peer.HasL1Key('suffixes', category)).toBe(true);
+                const snapshot = await peer.GetItem<CachedRunViewData>('suffixes', category);
+                expect(snapshot?.results).toEqual([delta.upsertedRows[0], rows[1], delta.upsertedRows[1], rows[3]]);
+            }
+            peer.Dispose();
+        });
+
+        it('retains untouched rows and applies removals before ordered writes on composite keys', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const changes = vi.spyOn(redis, 'OnCacheChanged');
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            const rows = [1, 2, 3, 4].map(index => ({ Org: 'ABC', Sequence: index, Name: 'old' }));
+            await peer.SetItem('ordered', { results: rows, maxUpdatedAt: 'before' }, category);
+            const delta: CacheRowDeltaPayload = {
+                primaryKeyFields: ['Org', 'Sequence'],
+                deletedPrimaryKeys: [{ Org: ' abc ', Sequence: '2' }, { Org: 'ABC', Sequence: 4 }],
+                upsertedRows: [
+                    { Org: 'abc', Sequence: 5, Name: 'first' },
+                    { Org: 'ABC', Sequence: 2, Name: 'back' },
+                    { Org: 'abc', Sequence: '3', Name: 'changed' },
+                    { Org: 'ABC', Sequence: 5, Name: 'last' },
+                ],
+                rowCount: 4, totalRowCount: 15, maxUpdatedAt: 'after',
+            };
+            changes.mock.calls[0][0]({
+                Category: category, CacheKey: 'ordered', Action: 'row_delta', SourceServerId: 'peer',
+                Timestamp: Date.now(), Data: JSON.stringify(delta),
+            });
+            const result = await peer.GetItem<CachedRunViewData>('ordered', category);
+            expect(result?.results).toEqual([rows[0], delta.upsertedRows[2], delta.upsertedRows[3], delta.upsertedRows[1]]);
+            expect(result?.results[0]).toBe(rows[0]);
+            expect(Object.isFrozen(result?.results)).toBe(true);
+            expect(result?.results.every(Object.isFrozen)).toBe(true);
+            expect(result?.maxUpdatedAt).toBe('after');
+            expect(result?.totalRowCount).toBe(15);
+            expect(rows.map(row => row.Name)).toEqual(['old', 'old', 'old', 'old']);
+            peer.Dispose();
+        });
+
+        it.each([
+            { fields: ['ID'], rows: [{ ID: 'a' }, { ID: ' A ' }], target: { ID: 'A' } },
+            { fields: ['ID'], rows: [{ ID: 1 }, { ID: 2 }], target: { ID: null } },
+            { fields: ['ID', 'B'], rows: [{ ID: 'A', B: 'b' }], target: { ID: 'A', B: 'b\u001fc' } },
+        ])('evicts an entire batch on a missing, ambiguous or unencodable key ($target)', async ({ rows, fields, target }) => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const changes = vi.spyOn(redis, 'OnCacheChanged');
+            const peer = new TwoTierCacheStorageProvider(redis);
+            await peer.SetItem('batch', { results: rows }, 'RunViewCache');
+            const delta: CacheRowDeltaPayload = {
+                primaryKeyFields: fields, deletedPrimaryKeys: [target], upsertedRows: [{ ID: 'added', B: 'valid' }],
+                rowCount: rows.length + 1, totalRowCount: rows.length + 1, maxUpdatedAt: '',
+            };
+            changes.mock.calls[0][0]({
+                Category: 'RunViewCache', CacheKey: 'batch', Action: 'row_delta', Timestamp: Date.now(),
+                SourceServerId: 'peer', Data: JSON.stringify(delta),
+            });
+            expect(peer.HasL1Key('batch', 'RunViewCache')).toBe(false);
+            expect(peer.CurrentL1Bytes).toBe(0);
+            peer.Dispose();
+        });
+
         it('drops stale delta hints when an incompatible slot requires a full rewrite', async () => {
             const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
             const peer = new TwoTierCacheStorageProvider(redis);

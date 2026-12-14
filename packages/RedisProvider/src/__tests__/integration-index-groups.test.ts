@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import Redis from 'ioredis';
-import type { CacheChangedEvent } from '@memberjunction/core';
+import type { CacheChangedEvent, CachedRunViewData, CacheRowDeltaPayload } from '@memberjunction/core';
 import { RedisLocalStorageProvider } from '../RedisLocalStorageProvider.js';
 import { TwoTierCacheStorageProvider } from '../TwoTierCacheStorageProvider.js';
 import { ClearSharedCacheCategories } from '../SharedCacheClear.js';
@@ -155,6 +155,48 @@ describeRedis('Integration: index groups and TTL', () => {
         } finally {
             await raw.del(redisKey);
             await tiered.Disconnect();
+        }
+    });
+
+    it.each([false, true])('applies a mixed delta in Redis order without a peer refill (composite=$0)', async composite => {
+        const options = { url: REDIS_URL, keyPrefix: prefix, useHashForRunViewSlots: true, enableLogging: false, enablePubSub: true };
+        const writer = new RedisLocalStorageProvider(options);
+        const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider(options));
+        const key = 'mixed-mutations';
+        const primaryKeyFields = composite ? ['Org', 'Sequence'] : ['Sequence'];
+        const rows = Array.from({ length: 100 }, (_, Sequence) => ({ Org: 'ABC', Sequence, Name: 'old' }));
+        // Share a suffix and sequence with a removed row in a different organization.
+        if (composite) rows.push({ Org: 'XYZ', Sequence: 2, Name: 'unrelated' });
+        const updated = rows.slice(10, 50).map(row => ({ ...row, Org: 'abc', Name: 'changed' }));
+        const append = [{ Org: 'ABC', Sequence: 102, Name: 'new' }, { ...rows[2], Name: 'back' }];
+        const results = [...updated, ...rows.slice(50), ...append];
+        const delta: CacheRowDeltaPayload = {
+            primaryKeyFields, deletedPrimaryKeys: rows.slice(0, 10).map(row => ({ Org: 'abc', Sequence: row.Sequence })),
+            upsertedRows: [...updated, ...append], maxUpdatedAt: 'after', rowCount: results.length, totalRowCount: results.length,
+        };
+        const write = { PrimaryKeyFields: primaryKeyFields, TTLSeconds: 60 };
+        try {
+            await writer.SetItem(key, { results: rows, maxUpdatedAt: 'before' }, CAT, write);
+            await peer.RedisProvider.StartListening();
+            const initial = await peer.GetItem<CachedRunViewData>(key, CAT);
+            const refill = vi.spyOn(peer.RedisProvider, 'GetItem');
+            // These two clients share a process ID. Change only the origin on the real message.
+            vi.spyOn(writer.Client, 'publish').mockImplementation((channel, message) => {
+                const event = JSON.parse(String(message)) as CacheChangedEvent;
+                return raw.publish(channel, JSON.stringify({ ...event, SourceServerId: 'remote-writer' }));
+            });
+            expect(await writer.ApplyRunViewRowDelta(key, JSON.stringify(delta), { results }, write)).toBe(true);
+            await vi.waitFor(async () => expect((await peer.GetItem<CachedRunViewData>(key, CAT))?.maxUpdatedAt).toBe('after'));
+            const local = await peer.GetItem<CachedRunViewData>(key, CAT);
+            const shared = await writer.GetItem<CachedRunViewData>(key, CAT);
+            expect(refill).not.toHaveBeenCalled();
+            expect(local?.results).toEqual(results);
+            expect(local?.results).toEqual(shared?.results);
+            expect(local?.results[40]).toBe(initial?.results[50]);
+            expect(local?.totalRowCount).toBe(shared?.totalRowCount);
+            expect(initial?.results).toEqual(rows);
+        } finally {
+            await Promise.all([peer.Disconnect(), writer.Disconnect()]);
         }
     });
 

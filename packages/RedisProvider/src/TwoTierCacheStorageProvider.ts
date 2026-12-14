@@ -17,7 +17,7 @@ import type {
     ILocalStorageProvider,
 } from '@memberjunction/core';
 import { LocalCacheManager, LogError } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     RedisLocalStorageProvider,
     ExtendedWriteOptions,
@@ -186,6 +186,113 @@ function uniqueRowIndex(
         match = i;
     }
     return match;
+}
+
+type DeltaRow = CacheRowDeltaPayload['upsertedRows'][number];
+
+/** Use the same identity as the single-row comparison and the Redis hash fields. */
+function normalizedDeltaKey(row: DeltaRow, fields: string[]): string | null {
+    if (fields.length === 1) {
+        const value = row[fields[0]];
+        return value == null ? null : NormalizeUUID(String(value));
+    }
+    let result = '';
+    for (let i = 0; i < fields.length; i++) {
+        const value = row[fields[i]];
+        if (value == null) return null;
+        const part = String(value);
+        if (part.includes('\u001f')) return null;
+        if (i) result += '\u001f';
+        result += NormalizeUUID(part);
+    }
+    return result;
+}
+
+/**
+ * Reject obvious misses before allocating a composite or lowercased key.
+ * Four trailing ASCII bytes fit in one integer. ASCII letter case is ignored.
+ * Non-ASCII suffixes disable the shortcut, and every hit still checks the full key.
+ */
+function deltaSuffix(value: DeltaRow[string]): number | null {
+    if (value == null) return null;
+    const text = String(value).trim();
+    let suffix = 0;
+    for (let i = Math.max(0, text.length - 4); i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code > 127) return null;
+        suffix = (suffix << 8) | (code | 32);
+    }
+    return suffix;
+}
+
+function indexPeerChanges(
+    fields: string[], writes: CacheRowDeltaPayload['upsertedRows'], removes: CacheRowDeltaPayload['deletedPrimaryKeys']
+) {
+    // Insert writes first so the map retains their first occurrence, including
+    // when a key is removed and inserted again in the same transaction.
+    const changes = new Map<string, { replacement?: DeltaRow; deleted: boolean; matched: boolean }>();
+    const suffixes = new Set<number | null>();
+    const last = fields[fields.length - 1];
+    for (const row of writes) {
+        const key = normalizedDeltaKey(row, fields);
+        if (key === null) return null;
+        suffixes.add(deltaSuffix(row[last]));
+        changes.set(key, { replacement: row, deleted: false, matched: false });
+    }
+    for (const row of removes) {
+        const key = normalizedDeltaKey(row, fields);
+        if (key === null) return null;
+        suffixes.add(deltaSuffix(row[last]));
+        const change = changes.get(key);
+        if (change) change.deleted = true;
+        else changes.set(key, { deleted: true, matched: false });
+    }
+
+    return { changes, suffixes, last };
+}
+
+/** Index only the changes. Leave unrelated duplicate identities untouched. */
+function mergePeerDelta(rows: DeltaRow[], delta: CacheRowDeltaPayload): DeltaRow[] | null {
+    const fields = delta.primaryKeyFields;
+    const removes = Array.isArray(delta.deletedPrimaryKeys) ? delta.deletedPrimaryKeys : [];
+    const writes = Array.isArray(delta.upsertedRows) ? delta.upsertedRows : [];
+    if (removes.length + writes.length <= 1) {
+        const result = rows.slice();
+        if (!removes.length && !writes.length) return result;
+        const index = uniqueRowIndex(rows, removes.length ? removes[0] : writes[0], fields);
+        if (index === null) return null;
+        if (removes.length) {
+            if (index >= 0) result.splice(index, 1);
+        } else if (index >= 0) result[index] = writes[0];
+        else result.push(writes[0]);
+        return result;
+    }
+
+    const pending = indexPeerChanges(fields, writes, removes);
+    if (!pending) return null;
+    const { changes, suffixes, last } = pending;
+    const filterSuffixes = !suffixes.has(null);
+    const result = rows.slice();
+    let destination = 0;
+    for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
+        const suffix = filterSuffixes ? deltaSuffix(row[last]) : null;
+        const key = suffix === null || suffixes.has(suffix) ? normalizedDeltaKey(row, fields) : null;
+        const change = key === null ? undefined : changes.get(key);
+        if (!change) {
+            if (destination !== index) result[destination] = row;
+            destination++;
+            continue;
+        }
+        if (change.matched) return null;
+        change.matched = true;
+        if (!change.deleted && change.replacement) result[destination++] = change.replacement;
+    }
+    result.length = destination;
+    for (const change of changes.values()) {
+        if (change.replacement && (!change.matched || change.deleted)) result.push(change.replacement);
+    }
+    return result;
 }
 
 /**
@@ -776,39 +883,14 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
                 return;
             }
 
-            // Copy-on-Write: shallow copy results array
-            const nextResults = (currentData.results as Array<Record<string, unknown>>).slice();
-
-            // 1. Process deletedPrimaryKeys
-            if (Array.isArray(delta.deletedPrimaryKeys)) {
-                for (const delPk of delta.deletedPrimaryKeys) {
-                    const idx = uniqueRowIndex(nextResults, delPk, pkFields);
-                    if (idx === null) return this.deleteL1Entry(l1Key);
-                    if (idx >= 0) nextResults.splice(idx, 1);
-                }
-            }
-
-            // 2. Process upsertedRows
-            if (Array.isArray(delta.upsertedRows)) {
-                for (const rawRow of delta.upsertedRows) {
-                    const idx = uniqueRowIndex(nextResults, rawRow, pkFields);
-                    if (idx === null) return this.deleteL1Entry(l1Key);
-                    if (idx >= 0) {
-                        nextResults[idx] = rawRow;
-                    } else {
-                        nextResults.push(rawRow);
-                    }
-                }
-            }
-
-            // 3. Invariant check: postRowCount must equal delta.rowCount
-            if (nextResults.length !== delta.rowCount) {
+            const nextResults = mergePeerDelta(currentData.results as DeltaRow[], delta);
+            if (!nextResults || nextResults.length !== delta.rowCount) {
                 // Drift detected; evict slot so next read re-hydrates from Redis L2
                 this.deleteL1Entry(l1Key);
                 return;
             }
 
-            // 4. A new array needs its own proof. The Core walk skips previously verified rows.
+            // A new array needs its own proof. The Core walk skips previously verified rows.
             const updatedData: Record<string, unknown> = {
                 ...currentData,
                 results: nextResults,
