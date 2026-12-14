@@ -4717,7 +4717,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.resetDomainRequestedPreferences(normalizedHostKey);
     }
     const savedDomain = hostname
-      ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
+      ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname, this.Provider, this.CurrentUser)
       : null;
     const effectiveSaved = hostname
       ? this.resolveEffectiveSavedDomainPreferences(hostname, savedDomain)
@@ -4941,7 +4941,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
 
-      DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
+      DomainPolicyPreferencesStore.Instance.SetDomainPolicy(
+        resolvedHostname,
+        filteredUpdate,
+        this.Provider,
+        this.CurrentUser
+      );
       if (
         fieldTokens.Exposure !== undefined &&
         this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure

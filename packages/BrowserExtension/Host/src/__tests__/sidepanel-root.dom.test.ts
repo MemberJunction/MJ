@@ -5984,3 +5984,54 @@ describe('Cross-site multi-step Guided Playbook progression', () => {
         }
     });
 });
+
+describe('DomainPolicyPreferencesStore provider and user scoping in ExtensionSidePanelRootComponent', () => {
+    it('scopes GetDomainPolicy and SetDomainPolicy by (Provider, CurrentUser) consistently with ReconcileFromEngine', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const providerA = createMockGraphQLProvider('sess-a', 'user-1', 'Alice', 'alice@example.org');
+        const providerB = createMockGraphQLProvider('sess-b', 'user-1', 'Alice', 'alice@example.org');
+        const store = DomainPolicyPreferencesStore.Instance;
+        store.InvalidateSession();
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [
+                    { id: 1, active: true, windowId: 10, url: 'https://scoped.example.org/dashboard' },
+                ],
+                sendMessage: async () => ({
+                    Url: 'https://scoped.example.org/dashboard',
+                    Hostname: 'scoped.example.org',
+                    Title: 'Scoped Portal',
+                    InteractiveElements: [],
+                    CapturedSignals: {},
+                }),
+            },
+        });
+
+        try {
+            panel.Provider = providerA;
+            panel.CurrentUser = providerA.CurrentUser;
+            store.SetDomainPolicy('scoped.example.org', { Exposure: 'pixels' }, providerB, providerB.CurrentUser);
+            store.SetDomainPolicy('scoped.example.org', { Exposure: 'state' }, providerA, providerA.CurrentUser);
+            store.ReconcileFromEngine(panel.ProviderToUse, panel.CurrentUser);
+
+            await panel.ScanActiveTab();
+            expect(panel.ExposureMode).toBe('state');
+
+            await panel['persistDomainPreferences']({ Exposure: 'none' });
+            expect(store.GetDomainPolicy('scoped.example.org', providerA, providerA.CurrentUser)?.Exposure).toBe('none');
+            expect(store.GetDomainPolicy('scoped.example.org', providerB, providerB.CurrentUser)?.Exposure).toBe('pixels');
+        } finally {
+            store.InvalidateSession();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+});
