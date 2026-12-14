@@ -101,3 +101,40 @@ if (pageState.Success && pageState.Data) {
     channel.UpdateBraidedContext(braided);
 }
 ```
+
+---
+
+## White-Label Brand Schema, Enterprise MDM, Permission Ladder & Pre-Act Supervision
+
+### `BrandProfileSchema` & Store / White-Label Metadata
+
+`ExtensionBrandProfile` and `BrandProfileSchema` define strongly typed white-label and browser-store metadata fields (with isomorphic runtime validation via `ValidateBrandProfileSchema`):
+
+- **Store Metadata**: `PrivacyPolicyURL`, `SupportURL`, `HomepageURL`, `MinimumChromeVersion`
+- **White-Label Branding & OAuth**: `PortalDisplayName`, `PlatformDisplayName`, `HeaderLogoUrl`, `UseChromeIdentityRedirect`, `OAuthProviders` (`ExtensionOAuthProviderConfig[]`)
+- **Privacy Mode**: `RunPrivacyMode` (`'Standard' | 'EphemeralPayload'`, defaulting to `'EphemeralPayload'`)
+
+### Enterprise MDM Policy Precedence (`ControlModeCascade`)
+
+`ControlModeCascade.Resolve()` enforces `EnterpriseManagedPolicy` settings sourced from Chromium `chrome.storage.managed` (`managed-schema.json`) above brand defaults and per-domain user preferences persisted via `DomainPolicyPreferencesStore` (`UserInfoEngine.Instance`, key `mj.browserExtension.domainPolicy.v1`):
+
+- `LockedServerUrl`: Overrides user and brand server URL defaults and rejects unapproved endpoints.
+- `AllowedServerUrls`: Allowlists permitted server URLs when `LockedServerUrl` is unset.
+- `LockedSupportPermissionCeiling`: Clamps `SupportPermissionLevel` so user toggles can never exceed organizational limits.
+- `LockedExposureCeiling`: Clamps Channels v2 exposure (`none | state | pixels`).
+- `TenantOrganizationID`: Binds enterprise tenant metadata to supervised channel operations.
+
+### Organization-Enforced `SupportPermissionLadder`
+
+`SupportPermissionLadder` enforces a 5-tier ascending permission model:
+
+1. `Disabled`: Refuses all verbs.
+2. `SeeOnly`: Permits read-only observation (`GetPageContext`, `GetPageText`, `DescribePage`); refuses highlights and all mutating verbs.
+3. `CoBrowseHighlight`: Permits read-only observation and non-mutating Coach-Mark highlights (`HighlightElement`, `ClearHighlights`, `WaitForUserAction`); **deterministically refuses all mutating verbs (`ClickElement`, `FillInput`, `Navigate`, `RunPlaybookStep`) regardless of any user toggle**.
+4. `ActWithApproval`: Permits mutating verbs when explicitly approved by the user (`ApprovedByUser: true`).
+5. `ActSupervised`: Permits supervised agent execution subject to `PreActSupervisorHook` evaluation.
+
+### Zero-DOM `PreActSupervisorHook` on `LocalBrowserChannel.ApplyVerb`
+
+Before executing any verb adapter, `LocalBrowserChannel.ApplyVerb()` constructs a strictly sanitized `PreActSupervisorContext` via `BuildPreActSupervisorContext()` containing only the verb name, actor (`user | agent`), target URL/hostname, boolean selector/index presence indicators, active `ControlBackend`, `EffectiveSupportPermission`, `RunPrivacyMode` (`'EphemeralPayload'`), `TenantOrganizationID`, and redaction markers for sensitive input fields (`FillInput` values are never forwarded). Raw DOM nodes, HTML excerpts, and screenshot pixel buffers never cross the supervisor boundary.
+

@@ -148,6 +148,67 @@ export const BROWSER_EXTENSION_WORLD = {
             }),
         },
     ],
+    enterpriseManagedPolicies: [
+        {
+            TenantOrganizationID: 'org-acme-001',
+            LockedServerUrl: 'https://api.acme-robotics.example.com/graphql',
+            AllowedServerUrls: ['https://api.acme-robotics.example.com/graphql'],
+            LockedSupportPermissionCeiling: 'CoBrowseHighlight',
+            LockedExposureCeiling: 'state',
+        },
+        {
+            TenantOrganizationID: 'org-vanguard-002',
+            AllowedServerUrls: [
+                'https://api.vanguard-bio.example.com/graphql',
+                'https://staging-api.vanguard-bio.example.com/graphql',
+            ],
+            LockedSupportPermissionCeiling: 'SeeOnly',
+            LockedExposureCeiling: 'none',
+        },
+    ],
+    whiteLabelBrandProfiles: [
+        {
+            BrandSlug: 'acme-robotics-assist',
+            BrandName: 'Acme Robotics Companion',
+            ShortName: 'Acme',
+            Version: '2.4.0',
+            Description: 'Enterprise robotics operations assistant',
+            AssistantDisplayName: 'Acme Assist',
+            Tagline: 'Enterprise Robotics Operations',
+            PortalDisplayName: 'Acme Operations Portal',
+            PlatformDisplayName: 'Acme Cloud',
+            HeaderLogoUrl: 'https://acme-robotics.example.com/assets/mark.svg',
+            DefaultServerUrl: 'https://api.acme-robotics.example.com/graphql',
+            DefaultAuthProvider: 'msal',
+            UseChromeIdentityRedirect: true,
+            OAuthProviders: [
+                {
+                    Type: 'msal',
+                    DisplayName: 'Acme Microsoft Entra ID',
+                    ClientId: '11111111-2222-4333-8444-555555555551',
+                    Authority: 'https://login.microsoftonline.com/common',
+                    Scopes: ['openid', 'profile', 'email'],
+                },
+            ],
+            PrivacyPolicyURL: 'https://acme-robotics.example.com/privacy',
+            SupportURL: 'https://acme-robotics.example.com/support',
+            HomepageURL: 'https://acme-robotics.example.com',
+            MinimumChromeVersion: '122',
+            RunPrivacyMode: 'EphemeralPayload',
+            DefaultControlBackend: 'content-script',
+            IncludeDebuggerPermission: false,
+            HostPermissions: ['<all_urls>'],
+            ExternallyConnectableMatches: ['https://acme-robotics.example.com/*'],
+            BlockedDomains: ['*.1password.com'],
+            ThemeSeeds: { primary: '#0f766e', accent: '#14b8a6', tertiary: '#134e4a', radius: 8 },
+            Icons: {
+                Icon16: 'icons/icon-16.png',
+                Icon32: 'icons/icon-32.png',
+                Icon48: 'icons/icon-48.png',
+                Icon128: 'icons/icon-128.png',
+            },
+        },
+    ],
 };
 
 export function countSeededBrowserExtensionWorldRecords() {
@@ -161,6 +222,8 @@ export function countSeededBrowserExtensionWorldRecords() {
         BROWSER_EXTENSION_WORLD.facets.jobApplications.length +
         BROWSER_EXTENSION_WORLD.facets.assessments.length +
         BROWSER_EXTENSION_WORLD.facets.memberships.length +
-        BROWSER_EXTENSION_WORLD.userSettings.length
+        BROWSER_EXTENSION_WORLD.userSettings.length +
+        BROWSER_EXTENSION_WORLD.enterpriseManagedPolicies.length +
+        BROWSER_EXTENSION_WORLD.whiteLabelBrandProfiles.length
     );
 }

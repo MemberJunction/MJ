@@ -78,3 +78,13 @@ export class SidePanelHostComponent {
     }
 }
 ```
+
+---
+
+## White-Label UI, Permission Ladder & Ephemeral Payload Bridge
+
+- **Brand Logo & Parameterized Copy**: `MJExtensionSidePanelComponent` (`<mj-extension-side-panel>`) renders `HeaderLogoUrl` inside `.mj-brand-mark` with an automatic uppercase initials fallback on error, while `PortalDisplayName` and `PlatformDisplayName` parameterize portal and workspace copy across header, context drawer (`<mj-braided-context-drawer>`), and playbook stepper (`<mj-extension-playbook-stepper>`) templates.
+- **Enterprise MDM & Support Permission Ladder**: `MJExtensionTrustBarComponent` (`<mj-extension-trust-bar>`) renders the 5-tier `SupportPermissionLadder` controls (`Disabled`, `SeeOnly`, `CoBrowseHighlight`, `ActWithApproval`, `ActSupervised`), displays an active `MDM Enforced` indicator when `ManagedPolicyActive` is `true`, and clamps/disables selections above `SupportPermissionCeiling` and `ExposureCeiling`.
+- **Ephemeral Privacy Propagation**: `MJExtensionBridgeService` defaults `RunPrivacyMode` to `'EphemeralPayload'` on `RequestSessionHandoff()` and `LaunchGuidedPlaybook()` handoff requests.
+- **Design Tokens**: All component styles use `--mj-*` CSS custom properties exclusively with zero hardcoded color literals.
+

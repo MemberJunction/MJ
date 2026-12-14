@@ -170,3 +170,21 @@ npx mj-ext-build \
 | **`safari`** | `action: { default_popup: "sidepanel.html", ... }` + emits `safari-extension-metadata.json` (`xcrun safari-web-extension-converter .`) | `background: { service_worker: "service-worker.js", type: "module" }` | `RuntimeSupportsDebuggerCDP: false` locks `ControlModeCascade` to `'content-script'`; inline audio fallback |
 
 At runtime, `WebExtensionBrowserBridge` (`@memberjunction/browser-extension-host`) normalizes `globalThis.browser ?? globalThis.chrome`, and `RuntimeBrandKitHydrator` hydrates tenant-specific `MJ: Brand Kits` records via `@memberjunction/theme-engine` (`Derive` + `EmitOverlayCss`), updating `--mj-*` CSS design tokens dynamically without rebuilding the extension binary.
+
+---
+
+## 7. White-Label Brandability, Enterprise MDM, Permission Ladder & Pre-Act Supervision
+
+### White-Label Store Metadata, Icon Rasterization & OAuth Discovery
+- `BrandProfileSchema` and `ExtensionBrandProfile` support white-label branding (`PortalDisplayName`, `PlatformDisplayName`, `HeaderLogoUrl`), browser-store compliance fields (`PrivacyPolicyURL`, `SupportURL`, `HomepageURL`, `MinimumChromeVersion`), and typed PKCE OAuth (`OAuthProviders`, `UseChromeIdentityRedirect` via `chrome.identity.getRedirectURL()`, and runtime `/auth/providers` discovery).
+- `ExtensionBrandBuilder` rasterizes real `16x16`, `32x32`, `48x48`, and `128x128` RGBA PNG icons via `RasterizeBrandIconPng` and emits `brand-config.js` imported by `service-worker.js` so runtime metadata and package versions are hydrated without hardcoded slugs.
+
+### Chromium Enterprise MDM (`managed-schema.json`) & `SupportPermissionLadder`
+- For Chromium targets (`chrome`, `edge`), `ExtensionBrandBuilder` emits `managed-schema.json` (wired via `manifest.storage.managed_schema`) declaring `LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`, `LockedExposureCeiling`, and `TenantOrganizationID`.
+- `ControlModeCascade` and the Side Panel host read `chrome.storage.managed` and override user/brand defaults while persisting per-domain user preferences through `DomainPolicyPreferencesStore` (`UserInfoEngine.Instance`).
+- `SupportPermissionLadder` enforces five ascending tiers (`Disabled` < `SeeOnly` < `CoBrowseHighlight` < `ActWithApproval` < `ActSupervised`) and deterministically blocks all mutating verbs (`ClickElement`, `FillInput`, `Navigate`, `RunPlaybookStep`) in `SeeOnly` and `CoBrowseHighlight` modes regardless of user toggles.
+
+### Zero-DOM `PreActSupervisorHook` & `EphemeralPayload` Privacy Mode
+- Before dispatching any verb on `LocalBrowserChannel.ApplyVerb()`, `BuildPreActSupervisorContext()` constructs a strictly sanitized `PreActSupervisorContext` containing only verb, actor, target URL/hostname, boolean selector/index flags, active permission/control metadata, redaction markers for inputs, `RunPrivacyMode`, and `TenantOrganizationID` — zero raw DOM nodes, HTML excerpts, or screenshot pixels ever cross the supervisor hook.
+- Session handoffs (`MJExtensionBridgeService` and `ExtensionSessionHandoffCoordinator`) and Side Panel agent contexts propagate `RunPrivacyMode: 'EphemeralPayload'` by default.
+

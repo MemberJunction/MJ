@@ -17,11 +17,15 @@ import {
     TraceTarget,
 } from '../../AI/ComputerUse/dist/browser-probe/index.js';
 import {
+    BrandProfileSchema,
     BrowserContextEngine,
     ControlModeCascade,
     ExtensionSessionHandoffCoordinator,
+    LocalBrowserChannel,
     REDACTED_SENTINEL,
     SensitivePageGuard,
+    SupportPermissionLadder,
+    ValidateBrandProfileSchema,
 } from '../../BrowserExtension/Core/dist/index.js';
 
 const require = createRequire(import.meta.url);
@@ -309,10 +313,103 @@ export async function runBrowserExtensionContextCheck(dbOverride = null) {
             AgentID: 'agent-sage',
             HostOrigin: 'https://central.example.com',
             Topology: 'topology-a-shared-daemon',
+            RunPrivacyMode: 'EphemeralPayload',
         });
         assert.equal(ack.Accepted, true);
         assert.equal(ack.ZeroBlipGuaranteed, true);
+        assert.equal(ack.RunPrivacyMode, 'EphemeralPayload');
         recordAssertion('security-ceiling-and-handoff-verified');
+
+        // 6b. Multi-tenant MDM policy precedence, SupportPermissionLadder mutating-verb block, zero-DOM PreActSupervisorHook, and BrandProfileSchema
+        assert.ok(BrandProfileSchema.PrivacyPolicyURL.Name === 'PrivacyPolicyURL');
+        for (const bp of BROWSER_EXTENSION_WORLD.whiteLabelBrandProfiles) {
+            const validated = ValidateBrandProfileSchema(bp);
+            assert.equal(validated.BrandSlug, bp.BrandSlug, `White-label BrandProfile ${bp.BrandSlug} must validate`);
+        }
+
+        const acmePolicy = BROWSER_EXTENSION_WORLD.enterpriseManagedPolicies[0];
+        const mdmResolved = cascade.Resolve({
+            BrandDefaultBackend: 'debugger-cdp',
+            UserRuntimeOverride: 'debugger-cdp',
+            UserRequestedExposure: 'pixels',
+            UserRequestedSupportPermission: 'ActSupervised',
+            RequestedServerUrl: 'https://untrusted.example.com/graphql',
+            BrandDefaultServerUrl: BROWSER_EXTENSION_WORLD.whiteLabelBrandProfiles[0].DefaultServerUrl,
+            ManagedPolicy: acmePolicy,
+        });
+        assert.equal(mdmResolved.ManagedPolicyActive, true);
+        assert.equal(mdmResolved.EffectiveSupportPermission, 'CoBrowseHighlight');
+        assert.equal(mdmResolved.EffectiveExposure, 'state');
+        assert.equal(mdmResolved.EffectiveServerUrl, acmePolicy.LockedServerUrl);
+        assert.equal(mdmResolved.ServerUrlAllowed, false);
+        assert.equal(mdmResolved.TenantOrganizationID, 'org-acme-001');
+
+        // SupportPermissionLadder + LocalBrowserChannel.ApplyVerb deterministic mutating-verb block & zero-DOM PreActSupervisorHook
+        const supervisedContexts = [];
+        const channel = new LocalBrowserChannel();
+        channel.SetManagedPolicy(acmePolicy);
+        channel.SetRunPrivacyMode('EphemeralPayload');
+        channel.SetAdapter({
+            BackendMode: 'content-script',
+            Navigate: async (url) => ({ Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            GetPageState: async () => ({
+                Success: true,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                Data: {
+                    Url: 'https://acme-robotics.example.com/orders',
+                    Title: 'Acme Robotics Orders <div>raw-html</div>',
+                    Hostname: 'acme-robotics.example.com',
+                    ViewportWidth: 1280,
+                    ViewportHeight: 720,
+                    InteractiveElements: [],
+                    VisibleTextExcerpt: 'SENSITIVE DOM CONTENT SHOULD NOT LEAK',
+                    OpenGraph: {},
+                    SchemaOrgEntities: [],
+                    MetaTags: {},
+                    CapturedSignals: {},
+                    IsAuthOrMfaScreen: false,
+                    ActiveBackend: 'content-script',
+                    CapturedAtIso: new Date().toISOString(),
+                },
+            }),
+            ClickElement: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            FillInput: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            Scroll: async () => ({ Success: true, Data: { ScrollX: 0, ScrollY: 0 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            HighlightElement: async () => ({ Success: true, Data: { HighlightId: 'h1' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            ClearHighlights: async () => ({ Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            WaitForUserAction: async () => ({ Success: true, Data: { Completed: true, TriggeredBy: 'user' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            CaptureScreenshot: async () => ({ Success: true, Data: { Base64Jpeg: 'SECRET_PIXEL_BYTES' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+            DetachDebugger: async () => {},
+        });
+        channel.SetPreActSupervisorHook((ctx) => {
+            supervisedContexts.push(ctx);
+            return { Allow: true };
+        });
+
+        // Under CoBrowseHighlight ceiling, HighlightElement passes supervisor (zero DOM/pixel), while ClickElement is refused
+        const highlightRes = await channel.ApplyVerb(
+            'HighlightElement',
+            { selector: '#approve-btn', label: 'Review Order' },
+            'agent'
+        );
+        assert.equal(highlightRes.Success, true);
+        assert.equal(supervisedContexts.length, 1);
+        const supSerialized = JSON.stringify(supervisedContexts[0]);
+        assert.equal(supSerialized.includes('SENSITIVE DOM CONTENT'), false);
+        assert.equal(supSerialized.includes('SECRET_PIXEL_BYTES'), false);
+        assert.equal(supervisedContexts[0].Policy.RunPrivacyMode, 'EphemeralPayload');
+        assert.equal(supervisedContexts[0].Policy.TenantOrganizationID, 'org-acme-001');
+
+        const refusedClick = await channel.ApplyVerb(
+            'ClickElement',
+            { selector: '#approve-btn', approvedByUser: true },
+            'user'
+        );
+        assert.equal(refusedClick.Success, false);
+        assert.equal(refusedClick.ErrorCode, 'support_permission_mutating_blocked');
+        assert.equal(SupportPermissionLadder.EvaluateVerb('FillInput', 'SeeOnly', { ApprovedByUser: true }).Allowed, false);
+        recordAssertion('mdm-ladder-supervisor-and-brand-schema-verified');
 
         // 7. Verify Playwright-free @memberjunction/computer-use/browser-probe exports after merge
         assert.equal(typeof INTERACTIVITYPROBE, 'function');

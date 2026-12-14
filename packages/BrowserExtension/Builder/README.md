@@ -50,3 +50,28 @@ const result = builder.BuildFromMetadata({
 console.log('Primary Unpacked MV3 Extension:', result.PrimaryResult.UnpackedDir);
 console.log('Safari Metadata:', result.BrowserResults.safari?.SafariMetadataPath);
 ```
+
+---
+
+## Icon Rasterization, Chromium MDM Schema & White-Label Brand Stamping
+
+### Multi-Size PNG Icon Rasterizer (`PngIconRasterizer.ts`)
+
+`ExtensionBrandBuilder` rasterizes real uncompressed RGBA PNG assets at `16x16`, `32x32`, `48x48`, and `128x128` dimensions tinted with each brand's `ThemeSeeds.primary` palette (`icons/icon-{16,32,48,128}.png`) rather than writing minimal 1x1 stubs.
+
+### Chromium Enterprise MDM Schema (`managed-schema.json`)
+
+For Chromium targets (`chrome`, `edge`), `ExtensionBrandBuilder` emits a valid `managed-schema.json` and wires `"storage": { "managed_schema": "managed-schema.json" }` into `manifest.json`. The schema declares five managed enterprise policy properties:
+
+- `LockedServerUrl` (`string`)
+- `AllowedServerUrls` (`array` of `string`)
+- `LockedSupportPermissionCeiling` (`Disabled | SeeOnly | CoBrowseHighlight | ActWithApproval | ActSupervised`)
+- `LockedExposureCeiling` (`none | state | pixels`)
+- `TenantOrganizationID` (`string`)
+
+### Store Metadata, White-Label OAuth & `brand-config.js`
+
+- Validates `PrivacyPolicyURL`, `SupportURL`, `HomepageURL`, `MinimumChromeVersion`, `HeaderLogoUrl`, `PortalDisplayName`, `PlatformDisplayName`, `OAuthProviders`, and `UseChromeIdentityRedirect` via Zod `ExtensionBrandProfileSchema`.
+- Stamps `homepage_url` and `minimum_chrome_version` directly into `manifest.json` when configured.
+- Emits `brand-config.js` setting `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and imports `./brand-config.js` from `service-worker.js` so runtime metadata and version values stay brand-agnostic.
+

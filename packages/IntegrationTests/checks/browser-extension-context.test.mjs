@@ -150,7 +150,8 @@ describe('browser-extension-context integration check', () => {
             assert.equal(result.passed, true);
             assert.equal(result.platform, platform);
             assert.equal(result.seedRunTag, BROWSER_EXTENSION_WORLD.seedRunTag);
-            assert.equal(result.assertionsCount, 7);
+            assert.equal(result.assertionsCount, 8);
+            assert.ok(result.assertions.includes('mdm-ladder-supervisor-and-brand-schema-verified'));
         }
     });
 });

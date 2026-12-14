@@ -40,4 +40,25 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 | `src/content-script.ts` | `ExtensionContentScriptRuntime`, `BootstrapContentScript` | Bootstraps `InPageContentScriptExecutor` + `CoachMarkOverlayRenderer` + `SensitivePageGuard` in active tabs and watches SPA URL transitions |
 | `src/service-worker.ts` | `ExtensionServiceWorkerRuntime`, `ChromeDebuggerServiceWorkerTransport` | Handles `externally_connectable` handoffs, Side Panel opening, Offscreen Audio lifecycle, and CDP 1.3 attachment |
 | `src/offscreen-audio.ts` | `ExtensionOffscreenAudioDaemon` | Persistent Offscreen Document daemon for Topology A 0ms zero-blip voice & text transitions across tab navigations |
-| `src/sidepanel-bootstrap.ts` | `ExtensionSidePanelController` | Hydrates brand theme (`mj-copilot`, `betty`, `sidecar`) and connects `LocalBrowserChannel` & `BrowserContextEngine` |
+| `src/sidepanel-bootstrap.ts` | `ExtensionSidePanelController` | Hydrates brand theme (`mj-copilot`, `betty`, `sidecar`) and connects `LocalBrowserChannel`, MDM policy precedence, `SupportPermissionLadder`, `PreActSupervisorHook`, and `BrowserContextEngine` |
+
+---
+
+## White-Label Side Panel, OAuth Discovery & MDM Enforcement
+
+### White-Label OAuth PKCE & MJAPI Discovery (`sidepanel-root.component.ts`)
+
+- Authenticates using `BrandProfile.OAuthProviders`, `UseChromeIdentityRedirect` (`chrome.identity.getRedirectURL()` + `chrome.identity.launchWebAuthFlow()`), and runtime `/auth/providers` discovery against the active server URL with zero hardcoded development tenant domains or localhost client IDs.
+- Renders `BrandProfile.HeaderLogoUrl` inside `.mj-brand-mark` with an automatic uppercase initials fallback styled with `--mj-*` CSS design tokens.
+- Parameterizes all UI portal and workspace references using `BrandProfile.PortalDisplayName` and `BrandProfile.PlatformDisplayName`.
+- Persists per-domain control backend, exposure, and support permission preferences via `DomainPolicyPreferencesStore` (`UserInfoEngine.Instance`) without using `localStorage`.
+
+### Dynamic Brand Hydration (`service-worker.ts`)
+
+`ExtensionServiceWorkerRuntime` imports `brand-config.js` (`HydrateFromBrandConfig()`) and reads `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` and `chrome.runtime.getManifest().version`, ensuring zero hardcoded brand slugs or version constants. External session handoffs propagate `RunPrivacyMode: 'EphemeralPayload'`.
+
+### Enterprise MDM, Permission Ladder & Pre-Act Supervisor (`sidepanel-bootstrap.ts`)
+
+- Reads Chromium `chrome.storage.managed` policies (`LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`, `LockedExposureCeiling`, `TenantOrganizationID`) and monitors `chrome.storage.onChanged` for policy updates.
+- Enforces `ControlModeCascade`, `SupportPermissionLadder`, and zero-DOM `PreActSupervisorHook` across all interactive tool bridges and playbook executions on `LocalBrowserChannel.ApplyVerb()`.
+
