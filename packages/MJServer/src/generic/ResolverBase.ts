@@ -79,6 +79,13 @@ import { Subscription } from 'rxjs';
  *
  * `mj: artifact permissions`, `mj: collection permissions` and `mj: dashboard permissions` check updates and
  * deletes against the stored grantor, grantee and resource, so the baseline must be the stored row.
+ *
+ * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+ * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+ * the baseline must be the stored row.
+ *
+ * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+ * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -93,6 +100,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact permissions',
   'mj: collection permissions',
   'mj: dashboard permissions',
+  'mj: resource permissions',
+  'mj: user routines',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
