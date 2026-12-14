@@ -399,6 +399,18 @@ describe('MjKanbanBoardComponent (DOM)', () => {
         expect(queryAll(f, '.mj-kanban-card-checkbox')).toHaveLength(4);
     });
 
+    it('skips sparse card slots and supports IsCardSelected as a callback', () => {
+        const cards = new Array<KanbanCardData>(2);
+        cards[1] = { ID: 'c1', Title: 'First', ColumnKey: 'todo', SwimlaneKey: 'one' };
+        const f = render({
+            Columns: COLUMNS, Cards: cards, SelectedIDs: ['C1', 'other'],
+            Swimlanes: [{ Key: 'one', Label: 'One' }],
+        });
+        expect(queryAll(f, '.mj-kanban-card.is-selected')).toHaveLength(1);
+        const board = f.componentInstance;
+        expect(['c2', 'c1'].filter(board.IsCardSelected, board)).toEqual(['c1']);
+    });
+
     it('supports checkbox multi-select and Shift+click range selection', () => {
         const threeCards: KanbanCardData[] = [
             { ID: 'c1', Title: 'Card 1', ColumnKey: 'todo' },

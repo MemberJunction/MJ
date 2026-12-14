@@ -262,7 +262,7 @@ interface SwimlaneCards<T> {
 
                     <div class="column-body">
                         @for (card of colCards; track card.ID) {
-                            @let cardSelected = IsCardSelected(card.ID, selection);
+                            @let cardSelected = selection && card.ID != null ? selection.Has(card.ID) : IsCardSelected(card.ID);
                             <div
                                 class="mj-kanban-card"
                                 [class.dragging]="IsDragging(card.ID)"
@@ -1356,7 +1356,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
             lanes.set(lane.Key, { Count: 0, Columns: this.IsSwimlaneCollapsed(lane) ? undefined : new Map() });
         }
         for (const card of this.Cards) {
-            if (card.SwimlaneKey == null) continue;
+            if (card?.SwimlaneKey == null) continue;
             const lane = lanes.get(card.SwimlaneKey);
             if (!lane) continue;
             lane.Count++;
@@ -1369,8 +1369,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
     }
 
     /** Returns true if a card ID is currently selected. */
-    public IsCardSelected(cardID: string, selection?: UUIDSet): boolean {
-        if (selection && cardID != null) return selection.Has(cardID);
+    public IsCardSelected(cardID: string): boolean {
         return this.SelectedIDs.some((id) => UUIDsEqual(id, cardID));
     }
 
