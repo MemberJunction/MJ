@@ -6676,14 +6676,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
         // Once per view, not once per cell. Each entry lists the row keys one field can appear
         // under: the batch transport keys rows by Name, the singular transport adds CodeName.
-        const dateKeys = this.normalizationKeys(entity, EntityFieldTSType.Date);
-        const numberKeys = this.normalizationKeys(entity, EntityFieldTSType.Number);
+        const rows: Array<Record<string, unknown>> = result.Results;
+        const canReuse = param.ReadOnlyColumnarResult && LocalCacheManager.IsFullyFrozenResultArray(rows);
+        // A subset built by the projector has identical immutable columns on
+        // every row. Arbitrary frozen arrays can still have later-only fields.
+        const subset = canReuse && FrozenViewProjection.IsUniformSubset(rows) ? rows[0] : undefined;
+        const { dateKeys, numberKeys } = this.normalizationKeys(entity, subset);
         if (!dateKeys.length && !numberKeys.length) {
             return;
         }
 
-        const rows: Array<Record<string, unknown>> = result.Results;
-        const canReuse = param.ReadOnlyColumnarResult && LocalCacheManager.IsFullyFrozenResultArray(rows);
         if (canReuse) {
             const cached = FrozenViewNormalization.Find(rows, dateKeys, numberKeys);
             if (cached) {
@@ -6732,10 +6734,22 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     /**
      * The row keys each field of the given TSType can appear under, one entry per field.
      */
-    private normalizationKeys(entity: EntityInfo, tsType: EntityFieldTSType): string[][] {
-        return entity.Fields
-            .filter(f => f.TSType === tsType)
-            .map(f => (f.CodeName && f.CodeName !== f.Name ? [f.Name, f.CodeName] : [f.Name]));
+    private normalizationKeys(entity: EntityInfo, subset?: Record<string, unknown>): { dateKeys: string[][]; numberKeys: string[][] } {
+        const dateKeys: string[][] = [];
+        const numberKeys: string[][] = [];
+        for (const field of entity.Fields) {
+            const type = field.TSType;
+            if (type !== EntityFieldTSType.Date && type !== EntityFieldTSType.Number) continue;
+
+            const { Name, CodeName } = field;
+            const includeName = !subset || Name in subset;
+            const includeCode = CodeName && CodeName !== Name && (!subset || CodeName in subset);
+            if (!includeName && !includeCode) continue;
+            const keys = type === EntityFieldTSType.Date ? dateKeys : numberKeys;
+            if (includeName) keys.push(includeCode ? [Name, CodeName] : [Name]);
+            else keys.push([CodeName]);
+        }
+        return { dateKeys, numberKeys };
     }
 
     /**

@@ -15,13 +15,20 @@ interface Subset {
 export class FrozenViewProjection {
     private static arrays = new WeakMap<Rows, Rows | false>();
     private static subsets = new WeakMap<Rows, Subset | 'seen' | 'bypass'>();
+    private static compactRows = new WeakSet<Rows>();
     private static budget?: NativeViewBudget;
 
     /** Rotate with the encoder so any array copies stop consuming its allowance. */
     public static Configure(budget?: NativeViewBudget): void {
         this.arrays = new WeakMap();
         this.subsets = new WeakMap();
+        this.compactRows = new WeakSet();
         this.budget = budget;
+    }
+
+    /** Only rows built from the same fixed list of keys pass this check. */
+    public static IsUniformSubset(rows: Rows): boolean {
+        return this.compactRows.has(rows);
     }
 
     /** Call after both caller-specific projections. Always recheck field coverage. */
@@ -83,6 +90,7 @@ export class FrozenViewProjection {
             copy.push(Object.fromEntries(pairs));
         }
         LocalCacheManager.FreezeSharedCachePayload({ results: copy });
+        this.compactRows.add(copy);
         this.subsets.set(rows, { Fields: included, Rows: copy });
         return copy;
     }

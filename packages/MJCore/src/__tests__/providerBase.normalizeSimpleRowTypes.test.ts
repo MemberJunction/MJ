@@ -12,7 +12,9 @@
  * IDENTITY (the server fast path costs nothing), and rows that convert are COPIES (cache-hit rows
  * can be the cache's own objects; writing Dates into them would corrupt the entry).
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { FrozenViewProjection } from '../generic/frozenViewProjection';
+import { FrozenViewNormalization } from '../generic/frozenViewNormalization';
 import { LocalCacheManager } from '../generic/localCacheManager';
 import { StripServerOnlyRunViewParams } from '../views/runView';
 import { ProviderBase } from '../generic/providerBase';
@@ -234,6 +236,64 @@ describe('Read-only columnar normalization', () => {
         provider.Normalize(input, result);
         return result.Results;
     }
+
+    it('limits conversion to proven columns and rechecks current field types', () => {
+        const source = [
+            { ID: 'a', ShipDate: timestamp, Balance: '3', DueDate: timestamp },
+            { ID: 'b', ShipDate: null, Balance: '0', DueDate: null },
+        ];
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => false, TryReserveNativeShape: () => true,
+        });
+        const fields = ['ID', 'ShipDate', 'Balance'];
+        FrozenViewProjection.Find(source, fields);
+        const selected = FrozenViewProjection.Find(source, fields)!;
+        const lookup = vi.spyOn(FrozenViewNormalization, 'Find');
+        try {
+            const converted = read(selected);
+            expect(converted).toEqual([
+                { ID: 'a', ShipDate: new Date(timestamp), Balance: 3 },
+                { ID: 'b', ShipDate: null, Balance: 0 },
+            ]);
+            expect(lookup).toHaveBeenCalledWith(selected, [['ShipDate']], [['Balance']]);
+            const admitted = read(selected);
+            expect(read(selected)).toBe(admitted);
+            const metadata = makeEntityInfo();
+            Object.defineProperty(metadata, 'Fields', { value: [
+                { Name: 'ShipDate', TSType: EntityFieldTSType.String },
+                { Name: 'DueDate', TSType: EntityFieldTSType.Date },
+            ] });
+            Object.defineProperty(provider, 'Entities', { value: [metadata] });
+            expect(read(selected)).toBe(selected);
+            expect(lookup).toHaveBeenCalledTimes(3);
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
+    it('reserves the native shape of a uniform subset just once with only the code alias present', () => {
+        const source = [{ ID: 'a', ShipDate: new Date(timestamp), Balance: 3, DueDate: null }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: source });
+        const reserve = vi.fn(() => true);
+        ProviderBase.ConfigureColumnarNormalization(() => true, {
+            HasEncodedView: () => true, TryReserveNativeShape: reserve,
+        });
+        const fields = ['ID', 'ShipDate', 'Balance'];
+        FrozenViewProjection.Find(source, fields);
+        const selected = FrozenViewProjection.Find(source, fields)!;
+        expect(selected).toBeDefined();
+        reserve.mockClear();
+        expect(read(selected)).toBe(selected);
+        expect(read(selected)).toBe(selected);
+        expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not infer a uniform projection from the first row of ordinary frozen input', () => {
+        const rows = [{ ID: 'a' }, { ID: 'b', 'Ship Date': timestamp, Balance: '42' }];
+        LocalCacheManager.FreezeSharedCachePayload({ results: rows });
+        expect(read(rows)[1]).toEqual({ ID: 'b', 'Ship Date': new Date(timestamp), Balance: 42 });
+    });
 
     it('rechecks a previously native batch when metadata changes a numeric field to a date', () => {
         let charges = 0;

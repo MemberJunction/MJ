@@ -29,9 +29,66 @@ export function PrepareMappedView(
     // The wire resolver invokes this after its provider timer stops, so cache
     // admission and encoding belong to the same serialization stage as a miss.
     return () => memo.GetOrEncode(rows, () => {
+        const uniform = encodeUniformMappedRows(rows);
+        if (uniform) return uniform;
         const copies = rows.map(row => fieldMapper.MapFields({ ...row }));
         return encodeRows(copies, false);
     }, true);
+}
+
+/**
+ * For a regular frozen recordset, run the actual mapper on source positions
+ * once. Renaming via delete and insert moves keys to the end, so mapping the
+ * list of names alone would give a different wire order.
+ */
+function encodeUniformMappedRows(rows: readonly ViewRow[]): EncodedRows | undefined {
+    if (!rows.length || Object.getPrototypeOf(rows) !== Array.prototype ||
+        Object.hasOwn(rows, 'map') || Object.hasOwn(rows, 'constructor')) return;
+    const slot = Object.getOwnPropertyDescriptor(rows, 0);
+    if (!slot || !('value' in slot) || !rows[0]) return;
+    const keys = Object.keys(rows[0]);
+    // Small unchanged projections already copy cheaply. Only pursue this when
+    // the original loop would rename and delete a property on each row.
+    if (!keys.some(key => fieldMapper.MapFieldName(key) !== key)) return;
+    const sourceIndex = Object.fromEntries(keys.map((key, i): [string, number] => [key, i]));
+    fieldMapper.MapFields(sourceIndex);
+    const columns = Object.keys(sourceIndex);
+    // Alias collisions keep the mapper's original per-row overwrite semantics.
+    if (columns.length !== keys.length || !haveSameMappedShape(rows, keys)) return;
+
+    const positions = new Array<number>(columns.length);
+    for (let i = 0; i < columns.length; i++) positions[sourceIndex[columns[i]]] = i;
+    const tuples = new Array<unknown[]>(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const tuple = new Array<unknown>(keys.length);
+        // Read in source order, exactly once, just as object spread does.
+        for (let j = 0; j < keys.length; j++) {
+            const value = row[keys[j]];
+            tuple[positions[j]] = value === undefined ? COLUMNAR_OMITTED_SENTINEL : value;
+        }
+        tuples[i] = tuple;
+    }
+    return { Columns: columns, RowsJSON: JSON.stringify(tuples) };
+}
+
+/** Check every shape before any cell read. A late fallback must never invoke
+ * earlier getters twice. Symbols are copied by object spread even though they
+ * do not become columns, so preserve that behavior via the general path. */
+function haveSameMappedShape(rows: readonly ViewRow[], keys: string[]): boolean {
+    for (let i = 0; i < rows.length; i++) {
+        const slot = Object.getOwnPropertyDescriptor(rows, i);
+        if (!slot || !('value' in slot)) return false;
+        const row = rows[i];
+        if (!row || Object.getPrototypeOf(row) !== Object.prototype || !Object.isFrozen(row) ||
+            Object.getOwnPropertySymbols(row).length) return false;
+        const current = Object.keys(row);
+        if (current.length !== keys.length) return false;
+        for (let j = 0; j < keys.length; j++) {
+            if (keys[j] !== current[j]) return false;
+        }
+    }
+    return true;
 }
 
 const datasetItemKeys = ['EntityID', 'EntityName', 'Code', 'Results', 'LatestUpdateDate', 'Success'] as const;

@@ -65,3 +65,7 @@ Refresh the chat window once for a successful loaded completion and merge delega
 Share one verified narrow projection per immutable source on repeated read-only requests within the existing server memory budget.
 
 Index TypeGraphQL input definitions per schema build. Retire cached conversion trees after changes, isolate resolver selection by schema and honor the first matching registration in both module formats.
+
+Check only the fields present in verified compact projections during type normalization. Map reserved GraphQL column names once per uniform frozen recordset and preserve per-row handling when the mapping is ambiguous.
+
+Reduce the memory used by wide dense GraphQL results in Explorer by creating records with a common field layout. Keep omitted fields absent on every row.

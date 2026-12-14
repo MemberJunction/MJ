@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, InMemoryLocalStorageProvider, LocalCacheManager, ProjectEntityValueRowsForUser, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { RedisLocalStorageProvider, TwoTierCacheStorageProvider } from '@memberjunction/redis-provider';
 import { ColumnarMemo } from '../generic/columnarMemo.js';
 import { BindColumnarMetadata, COLUMNAR_OMITTED_SENTINEL, ConfigureColumnarMemo, SerializeRowsColumnar, PrepareMappedView } from '../generic/columnarWireFormat.js';
@@ -255,6 +256,58 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         expect(encode).toHaveBeenCalledTimes(4);
         bounded.GetOrEncode(first, encode);
         expect(encode).toHaveBeenCalledTimes(5);
+    });
+
+    it('maps positions once and reads values in original order without changing the raw view', async () => {
+        const reads: string[] = [];
+        const rows = await cacheRows([1, 2].map(id => ({
+            get __mj_Start() { reads.push('start'); return id; },
+            get ID() { reads.push('id'); return id; },
+            Label: '',
+            get __mj_End() { reads.push('end'); return null; },
+            Empty: undefined,
+        })));
+        reads.length = 0;
+        const mapper = vi.spyOn(FieldMapper.prototype, 'MapFields');
+        try {
+            const body = PrepareMappedView(rows, entity('ID'))!();
+            expect(mapper).toHaveBeenCalledTimes(1);
+            expect(reads).toEqual(['start', 'id', 'end', 'start', 'id', 'end']);
+            expect(body.Columns).toEqual(['ID', 'Label', 'Empty', '_mj__Start', '_mj__End']);
+            expect(JSON.parse(body.RowsJSON)).toEqual([1, 2].map(id => [id, '', COLUMNAR_OMITTED_SENTINEL, id, null]));
+            expect(Object.keys(rows[0])).toEqual(['__mj_Start', 'ID', 'Label', '__mj_End', 'Empty']);
+        } finally {
+            mapper.mockRestore();
+        }
+    });
+
+    it('falls back before reading any getter when the last row has different keys or order', async () => {
+        for (const last of [{ ID: 2, __mj_End: true }, { __mj_Start: 7, ID: 2 }]) {
+            let calls = 0;
+            const rows = await cacheRows([{ ID: 1, get __mj_Start() { return ++calls; } }, last]);
+            calls = 0;
+            const body = PrepareMappedView(rows, entity('ID'))!();
+            expect(calls).toBe(1);
+            expect(JSON.parse(body.RowsJSON)).toEqual('__mj_End' in last
+                ? [[1, 1, COLUMNAR_OMITTED_SENTINEL], [2, COLUMNAR_OMITTED_SENTINEL, true]]
+                : [[1, 1], [2, 7]]);
+        }
+    });
+
+    it('preserves overwrite order on collisions, symbol access and sparse row slots', async () => {
+        for (const row of [{ __mj_A: 2, _mj__A: 1 }, { _mj__A: 1, __mj_A: 2 }]) {
+            const rows = await cacheRows([row]);
+            expect(PrepareMappedView(rows, entity('ID'))!()).toEqual({ Columns: ['_mj__A'], RowsJSON: '[[2]]' });
+        }
+        let calls = 0;
+        const rows = await cacheRows([{ __mj_A: 4, get [Symbol('extra')]() { return ++calls; } }]);
+        calls = 0;
+        expect(PrepareMappedView(rows, entity('ID'))!().RowsJSON).toBe('[[4]]');
+        expect(calls).toBe(1);
+        const sparse = [{ __mj_A: 3 }];
+        sparse.length = 2;
+        LocalCacheManager.FreezeSharedCachePayload({ results: sparse });
+        expect(JSON.parse(PrepareMappedView(sparse, entity('ID'))!().RowsJSON)).toEqual([[3], [COLUMNAR_OMITTED_SENTINEL]]);
     });
 
     it('keeps mapped views and raw cache checks separate for the same frozen array', async () => {
