@@ -838,10 +838,11 @@ export class ExtensionBrandBuilder {
                   ? profile.SupportedBrowsers
                   : ['chrome', 'edge', 'firefox', 'safari'];
 
-        const brandSourceDir =
-            typeof options.BrandSource === 'string'
-                ? path.dirname(path.resolve(options.BrandSource))
-                : undefined;
+        const brandSourceDir = options.BrandSourceDir
+            ? path.resolve(options.BrandSourceDir)
+            : typeof options.BrandSource === 'string'
+              ? path.dirname(path.resolve(options.BrandSource))
+              : undefined;
 
         const results = {} as Record<BrowserTarget, BuildBrandedExtensionResult>;
         for (const browser of browsers) {
