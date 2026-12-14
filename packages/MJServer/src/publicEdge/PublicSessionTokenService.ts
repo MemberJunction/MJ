@@ -39,8 +39,17 @@ export const DEFAULT_PUBLIC_SESSION_AUDIENCE = 'mj-public-edge';
 /** Default anonymous attribution email attached to scoped public session claims. */
 export const DEFAULT_PUBLIC_ANONYMOUS_EMAIL = 'anonymous@magic-link.local';
 
-/** Privileged role/user-type names that may NEVER be granted to a public session token. */
-const PRIVILEGED_ROLE_NAMES = new Set<string>([
+/** Default safe public/guest role names permitted on scope-confined public session tokens. */
+export const DEFAULT_ALLOWED_PUBLIC_ROLE_NAMES: readonly string[] = Object.freeze([
+    'Public Guest',
+    'External Guest',
+    'Magic Link Baseline',
+    'Anonymous',
+    'Guest',
+]);
+
+/** Hard safety floor of privileged role names that may NEVER be allowed even if listed in configuration. */
+const HARD_FORBIDDEN_ROLE_NAMES = new Set<string>([
     'owner',
     'system',
     'administrator',
@@ -92,10 +101,24 @@ export interface PublicSessionTokenServiceOptions {
     PublicKeyPem?: string;
     /** Default restricted role name bound to minted public sessions (defaults to `'Public Guest'`). */
     DefaultRoleName?: string;
+    /**
+     * Explicit allowlist of safe public/guest role names permitted on public session tokens.
+     * Defaults to {@link DEFAULT_ALLOWED_PUBLIC_ROLE_NAMES}. Any unlisted role (including `'UI'`,
+     * `'Developer'`, `'Administrator'`, and custom privileged roles) is rejected fail-closed.
+     */
+    AllowedPublicRoleNames?: readonly string[];
+    /**
+     * Optional explicit fallback role name used ONLY when `claims.mj_role` is absent from
+     * metadata during {@link PublicSessionTokenService.ResolveScopedPrincipal}. Must itself be
+     * present in `AllowedPublicRoleNames` AND exist in metadata; otherwise resolution fails closed.
+     */
+    FallbackRoleName?: string;
     /** Default fallback application ID bound into `mj_app_id` when not supplied per mint. */
     DefaultApplicationId?: string;
     /** Email address of the shared Anonymous principal (defaults to `'anonymous@magic-link.local'`). */
     AnonymousEmail?: string;
+    /** Process environment used to detect `NODE_ENV=production` when initializing fallback keys (defaults to `process.env`). */
+    Env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -152,6 +175,8 @@ export interface ResolveScopedPrincipalOptions {
     Provider?: IMetadataProvider;
     /** Optional explicit role catalog override for isolated unit tests. */
     Roles?: readonly RoleInfo[];
+    /** Optional safe fallback role name (must be allowlisted and present in metadata; never synthesizes empty roles). */
+    FallbackRoleName?: string;
 }
 
 /**
@@ -177,8 +202,11 @@ export class PublicSessionTokenService {
     private readonly issuer: string;
     private readonly audience: string;
     private readonly defaultRoleName: string;
+    private readonly allowedPublicRoleNames: ReadonlySet<string>;
+    private readonly fallbackRoleName?: string;
     private readonly defaultApplicationId: string;
     private readonly anonymousEmail: string;
+    private readonly env: NodeJS.ProcessEnv;
     private readonly explicitPrivateKeyPem?: string;
     private readonly explicitPublicKey?: KeyObject;
 
@@ -186,8 +214,16 @@ export class PublicSessionTokenService {
         this.issuer = options.Issuer?.trim() || 'https://public-edge.local';
         this.audience = options.Audience?.trim() || DEFAULT_PUBLIC_SESSION_AUDIENCE;
         this.defaultRoleName = options.DefaultRoleName?.trim() || 'Public Guest';
+        const configuredAllowlist = options.AllowedPublicRoleNames ?? DEFAULT_ALLOWED_PUBLIC_ROLE_NAMES;
+        this.allowedPublicRoleNames = new Set(
+            configuredAllowlist
+                .map((role) => role.trim().toLowerCase())
+                .filter((role) => role.length > 0 && !HARD_FORBIDDEN_ROLE_NAMES.has(role)),
+        );
+        this.fallbackRoleName = options.FallbackRoleName?.trim() || undefined;
         this.defaultApplicationId = options.DefaultApplicationId?.trim() || '00000000-0000-0000-0000-000000000000';
         this.anonymousEmail = options.AnonymousEmail?.trim() || DEFAULT_PUBLIC_ANONYMOUS_EMAIL;
+        this.env = options.Env ?? process.env;
 
         if (options.PrivateKeyPem?.trim()) {
             const priv = createPrivateKey(options.PrivateKeyPem.trim());
@@ -198,6 +234,15 @@ export class PublicSessionTokenService {
         } else if (options.PublicKeyPem?.trim()) {
             this.explicitPublicKey = createPublicKey(options.PublicKeyPem.trim());
         }
+    }
+
+    /** Returns `true` only when `roleName` is explicitly listed in the safe public role allowlist. */
+    public IsAllowedPublicRole(roleName: string | null | undefined): boolean {
+        const normalized = roleName?.trim().toLowerCase();
+        if (!normalized || HARD_FORBIDDEN_ROLE_NAMES.has(normalized)) {
+            return false;
+        }
+        return this.allowedPublicRoleNames.has(normalized);
     }
 
     /**
@@ -214,7 +259,7 @@ export class PublicSessionTokenService {
         }
 
         const roleName = (input.RoleName ?? this.defaultRoleName).trim();
-        if (!roleName || PRIVILEGED_ROLE_NAMES.has(roleName.toLowerCase())) {
+        if (!this.IsAllowedPublicRole(roleName)) {
             return {
                 Success: false,
                 Error: `Role '${roleName}' is not permitted on scope-confined public session tokens.`,
@@ -305,7 +350,7 @@ export class PublicSessionTokenService {
                 typeof claims.mj_resource_id !== 'string' ||
                 claims.mj_resource_id.trim().length === 0 ||
                 typeof claims.mj_role !== 'string' ||
-                PRIVILEGED_ROLE_NAMES.has(claims.mj_role.trim().toLowerCase()) ||
+                !this.IsAllowedPublicRole(claims.mj_role) ||
                 !Array.isArray(claims.mj_allowed_scopes) ||
                 claims.mj_allowed_scopes.length === 0 ||
                 claims.mj_allowed_scopes.some((s) => typeof s !== 'string' || FORBIDDEN_PUBLIC_SCOPES.has(s.trim().toLowerCase()))
@@ -316,7 +361,7 @@ export class PublicSessionTokenService {
             if (options?.ExpectedEndpointKey && claims.mj_endpoint_key !== options.ExpectedEndpointKey) {
                 return null;
             }
-            if (options?.ExpectedResourceId && claims.mj_resource_id !== options.ExpectedResourceId) {
+            if (options?.ExpectedResourceId && !UUIDsEqual(claims.mj_resource_id, options.ExpectedResourceId)) {
                 return null;
             }
             if (options?.RequiredScope && !claims.mj_allowed_scopes.includes(options.RequiredScope)) {
@@ -352,16 +397,19 @@ export class PublicSessionTokenService {
         AssertNonSystemPublicPrincipal(anonBase);
 
         const roleName = claims.mj_role?.trim();
-        if (!roleName || PRIVILEGED_ROLE_NAMES.has(roleName.toLowerCase())) {
+        if (!roleName || !this.IsAllowedPublicRole(roleName)) {
             return null;
         }
 
         const md = options?.Provider ?? Metadata.Provider; // global-provider-ok: pre-auth fallback when caller supplies no per-request provider
         const roles = options?.Roles ?? md?.Roles ?? [];
-        const matchedRole = roles.find((r) => r.Name?.trim().toLowerCase() === roleName.toLowerCase());
-        const synthesizedRoles = matchedRole
-            ? [{ UserID: anonBase.ID, RoleID: matchedRole.ID, Role: matchedRole.Name }]
-            : [];
+        const matchedRole = this.resolveAllowedRoleRecord(roleName, roles, options?.FallbackRoleName ?? this.fallbackRoleName);
+        if (!matchedRole) {
+            // Fail closed when the requested role (and optional safe fallback role) cannot be resolved in metadata
+            return null;
+        }
+
+        const synthesizedRoles = [{ UserID: anonBase.ID, RoleID: matchedRole.ID, Role: matchedRole.Name }];
 
         const scopedUser = new UserInfo(md, {
             ...anonBase,
@@ -379,13 +427,33 @@ export class PublicSessionTokenService {
         return scopedUser;
     }
 
+    private resolveAllowedRoleRecord(
+        requestedRoleName: string,
+        roles: readonly RoleInfo[],
+        fallbackRoleName?: string,
+    ): RoleInfo | undefined {
+        const direct = roles.find((r) => r.Name?.trim().toLowerCase() === requestedRoleName.toLowerCase());
+        if (direct) {
+            return direct;
+        }
+        const trimmedFallback = fallbackRoleName?.trim();
+        if (!trimmedFallback || !this.IsAllowedPublicRole(trimmedFallback)) {
+            return undefined;
+        }
+        return roles.find((r) => r.Name?.trim().toLowerCase() === trimmedFallback.toLowerCase());
+    }
+
+    private isProductionEnvironment(): boolean {
+        return this.env.NODE_ENV?.trim().toLowerCase() === 'production';
+    }
+
     private signClaims(claims: PublicSessionClaims): string {
         if (this.explicitPrivateKeyPem) {
             return jwt.sign(claims, this.explicitPrivateKeyPem, { algorithm: 'RS256' });
         }
-        if (!MagicLinkKeyManager.Instance.IsInitialized) {
-            MagicLinkKeyManager.Instance.Initialize();
-        }
+        MagicLinkKeyManager.Instance.Initialize(undefined, this.env, {
+            requireExplicitKeyInProduction: this.isProductionEnvironment(),
+        });
         return MagicLinkKeyManager.Instance.Sign(claims);
     }
 
@@ -400,6 +468,9 @@ export class PublicSessionTokenService {
         }
         if (!MagicLinkKeyManager.Instance.IsInitialized) {
             throw new Error('MagicLinkKeyManager not initialized');
+        }
+        if (this.isProductionEnvironment() && MagicLinkKeyManager.Instance.IsEphemeral) {
+            throw new Error('Refusing to verify public session token against an ephemeral RSA key in production.');
         }
         const jwks = MagicLinkKeyManager.Instance.GetJWKS();
         if (!jwks.keys.length) {

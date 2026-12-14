@@ -278,6 +278,12 @@ export function buildSessionClaims(args: {
 /** Maximum permitted length for `MagicLinkInvite.RedirectPathTemplate` (matches NVARCHAR(500)). */
 const MAX_REDIRECT_PATH_TEMPLATE_LENGTH = 500; // ProtocolLimit: matches SQL column RedirectPathTemplate NVARCHAR(500)
 
+/** Maximum percent-decoding passes used to detect multi-encoded path traversal (`%252e%252e`). */
+const MAX_REDIRECT_DECODE_PASSES = 3; // Tuning: bounds iterative percent-decoding passes to detect double-encoded traversal
+
+/** Minimum non-wildcard DNS labels required after `*.` in embed framing domains (rejects `https://*.com`). */
+const MIN_EMBED_WILDCARD_DOMAIN_LABELS = 2; // ProtocolLimit: wildcard subdomain requires at least two labels (rejects TLD wildcards)
+
 const ALLOWED_REDIRECT_TEMPLATE_PLACEHOLDERS = new Set<string>([
   'resourceType',
   'resourceId',
@@ -314,7 +320,12 @@ export function NormalizeEmbedAllowedDomain(raw: string | null | undefined): str
     }
     try {
       const parsed = new URL(`${scheme}://${rest}`);
-      if (!parsed.hostname || parsed.username || parsed.password) {
+      if (
+        !parsed.hostname ||
+        parsed.username ||
+        parsed.password ||
+        parsed.hostname.split('.').filter(Boolean).length < MIN_EMBED_WILDCARD_DOMAIN_LABELS
+      ) {
         return null;
       }
       const portPart = parsed.port ? `:${parsed.port}` : '';
@@ -431,9 +442,10 @@ export function BuildEmbedFrameAncestorsCsp(allowedDomains: readonly string[]): 
 }
 
 /**
- * Validates `RedirectPathTemplate`: must be a relative path starting with `/` (never `//` or
- * an absolute URL/scheme), contain no traversal (`..`) or control chars, and use only
- * supported placeholders (`{resourceType}`, `{resourceId}`, `{inviteId}`, `{appPath}`).
+ * Validates `RedirectPathTemplate`: must be a relative path starting with `/` (never `//`, `/\`,
+ * or an absolute URL/scheme), contain no backslashes, traversal (`..` or percent-encoded `%2e%2e`),
+ * or control chars, and use only supported placeholders (`{resourceType}`, `{resourceId}`,
+ * `{inviteId}`, `{appPath}`).
  */
 export function ValidateRedirectPathTemplate(
   template: string | null | undefined,
@@ -448,15 +460,9 @@ export function ValidateRedirectPathTemplate(
   if (trimmed.length > MAX_REDIRECT_PATH_TEMPLATE_LENGTH) {
     return { Ok: false, Error: `RedirectPathTemplate exceeds maximum length of ${MAX_REDIRECT_PATH_TEMPLATE_LENGTH} characters.` };
   }
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
-    return { Ok: false, Error: "RedirectPathTemplate must be a relative path starting with a single '/'." };
-  }
-  if (/[\r\n\0\s]/.test(trimmed)) {
-    return { Ok: false, Error: 'RedirectPathTemplate cannot contain whitespace or control characters.' };
-  }
-  const pathPart = trimmed.split('?')[0]?.split('#')[0] ?? trimmed;
-  if (pathPart.split('/').some((seg) => seg === '..')) {
-    return { Ok: false, Error: "RedirectPathTemplate cannot contain '..' path traversal segments." };
+  const unsafeError = validateRelativeRedirectPathSafety(trimmed);
+  if (unsafeError) {
+    return { Ok: false, Error: unsafeError };
   }
   const placeholderMatches = trimmed.matchAll(/\{([^}]+)\}/g);
   for (const match of placeholderMatches) {
@@ -472,7 +478,8 @@ export function ValidateRedirectPathTemplate(
 
 /**
  * Substitutes URL-encoded template variables into a validated `RedirectPathTemplate`
- * and verifies the resolved relative path remains safe.
+ * and verifies the resolved relative path remains safe against open redirects,
+ * backslashes, control characters, and raw or percent-encoded path traversal.
  */
 export function ResolveRedirectPathTemplate(
   template: string | null | undefined,
@@ -494,8 +501,51 @@ export function ResolveRedirectPathTemplate(
     appPath: encodeURIComponent(vars.appPath ?? ''),
   };
   const resolved = checked.Template.replace(/\{([a-zA-Z]+)\}/g, (_full, key: string) => replacements[key] ?? '');
-  if (!resolved.startsWith('/') || resolved.startsWith('//')) {
+  if (validateRelativeRedirectPathSafety(resolved) !== null) {
     return null;
   }
   return resolved;
+}
+
+function validateRelativeRedirectPathSafety(candidate: string): string | null {
+  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.startsWith('/\\')) {
+    return "RedirectPathTemplate must be a relative path starting with a single '/'.";
+  }
+  if (candidate.includes('\\') || /%5c/i.test(candidate)) {
+    return 'RedirectPathTemplate cannot contain backslashes.';
+  }
+  if (/[\x00-\x1F\x7F\s]/.test(candidate) || /%0(?:0|a|d)/i.test(candidate)) {
+    return 'RedirectPathTemplate cannot contain whitespace or control characters.';
+  }
+
+  const pathPart = candidate.split('?')[0]?.split('#')[0] ?? candidate;
+  if (pathPart.split('/').some((seg) => seg === '..')) {
+    return "RedirectPathTemplate cannot contain '..' path traversal segments.";
+  }
+
+  // Iteratively percent-decode to block %2e%2e, %252e%252e, %5c, and encoded control chars
+  let decoded = pathPart;
+  for (let pass = 0; pass < MAX_REDIRECT_DECODE_PASSES; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return 'RedirectPathTemplate contains malformed percent-encoding.';
+    }
+    if (next.includes('\\') || next.startsWith('//') || next.startsWith('/\\')) {
+      return 'RedirectPathTemplate cannot contain encoded backslashes or protocol-relative paths.';
+    }
+    if (/[\x00-\x1F\x7F]/.test(next)) {
+      return 'RedirectPathTemplate cannot contain encoded control characters.';
+    }
+    if (next.split('/').some((seg) => seg === '..')) {
+      return "RedirectPathTemplate cannot contain encoded '..' path traversal segments.";
+    }
+    if (next === decoded) {
+      break;
+    }
+    decoded = next;
+  }
+
+  return null;
 }

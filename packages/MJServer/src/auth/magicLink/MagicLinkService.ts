@@ -478,7 +478,18 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         const domainPersistOk = await this.writeInviteAllowedDomainRows(invite.ID, shape.AllowedDomains, persistenceUser, md);
         if (!domainPersistOk && shape.Kind === 'anonymous-embed') {
           invite.Status = 'Revoked';
-          await invite.Save();
+          const rollbackSaved = await invite.Save();
+          if (!rollbackSaved) {
+            const detail = invite.LatestResult?.CompleteMessage ?? 'unknown error';
+            LogError(
+              `[MagicLink] CRITICAL: Failed to revoke anonymous-embed invite ${invite.ID} after allowed-domain persistence failure: ${detail}`,
+            );
+            return {
+              success: false,
+              errorCode: 'invalid_allowed_domain',
+              error: `Failed to persist allowed framing domains for anonymous-embed invite, and rollback revocation also failed (${detail}).`,
+            };
+          }
           return {
             success: false,
             errorCode: 'invalid_allowed_domain',
@@ -699,28 +710,68 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
   }
 
   /**
+   * Mints a short-lived HMAC-signed framing nonce bound to `rawToken` for the `GET /magic-link/redeem`
+   * HTML landing page so framed `POST /magic-link/redeem` form submissions from the MJAPI same-origin
+   * landing page can be authenticated after `Content-Security-Policy: frame-ancestors` was enforced.
+   */
+  public SignEmbedFrameNonce(rawToken: string, ttlSeconds?: number): string | undefined {
+    if (!rawToken || !rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX)) {
+      return undefined;
+    }
+    if (!MagicLinkKeyManager.Instance.IsInitialized) {
+      MagicLinkKeyManager.Instance.Initialize(this.config.rsaPrivateKey, process.env, {
+        requireExplicitKeyInProduction: Boolean(this.config.enabled || this.config.artifactGuestSharing?.enabled),
+      });
+    }
+    return MagicLinkKeyManager.Instance.SignEmbedFrameNonce(HashToken(rawToken), ttlSeconds);
+  }
+
+  /**
+   * Verifies a short-lived HMAC-signed framing nonce produced by {@link SignEmbedFrameNonce}.
+   */
+  public VerifyEmbedFrameNonce(rawToken: string, nonceToken: string | undefined): boolean {
+    if (!rawToken || !rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX) || !nonceToken) {
+      return false;
+    }
+    if (!MagicLinkKeyManager.Instance.IsInitialized) {
+      return false;
+    }
+    return MagicLinkKeyManager.Instance.VerifyEmbedFrameNonce(nonceToken, HashToken(rawToken));
+  }
+
+  /**
    * Resolves the CSP `frame-ancestors` policy and allowed framing domains for a raw invite token
    * without consuming a use (used on `GET /magic-link/redeem` to guard iframe framing before render).
+   * Always fails closed (`frame-ancestors 'none'`, `IsAnonymousEmbed: false`) when the token is
+   * missing, malformed, not found, revoked, expired, consumed, or inactive.
    */
   public async GetEmbedFramePolicyForToken(
     rawToken: string,
     provider?: IMetadataProvider,
-  ): Promise<{ IsAnonymousEmbed: boolean; AllowedDomains: string[]; CspHeader: string } | null> {
+  ): Promise<{ IsAnonymousEmbed: boolean; AllowedDomains: string[]; CspHeader: string }> {
+    const failClosed = { IsAnonymousEmbed: false, AllowedDomains: [] as string[], CspHeader: "frame-ancestors 'none'" };
     if (!rawToken || !rawToken.startsWith(MAGIC_LINK_TOKEN_PREFIX)) {
-      return null;
+      return failClosed;
     }
     const ctxUser = this.resolveProvisioningContextUser();
     if (!ctxUser) {
-      return null;
+      return failClosed;
     }
     const md = provider ?? Metadata.Provider; // global-provider-ok: pre-auth redeem landing policy lookup
     const tokenHash = HashToken(rawToken);
     const rv = createRunViewForProvider(md);
-    const found = await rv.RunView<{ ID: string; Kind: MJMagicLinkInviteEntity['Kind'] }>(
+    const found = await rv.RunView<{
+      ID: string;
+      Kind: MJMagicLinkInviteEntity['Kind'];
+      Status: string;
+      ExpiresAt: Date | string;
+      MaxUses: number;
+      UseCount: number;
+    }>(
       {
         EntityName: INVITE_ENTITY,
         ExtraFilter: `TokenHash = '${EscapeSQLString(tokenHash)}'`,
-        Fields: ['ID', 'Kind'],
+        Fields: ['ID', 'Kind', 'Status', 'ExpiresAt', 'MaxUses', 'UseCount'],
         MaxRows: 1,
         ResultType: 'simple',
       },
@@ -728,7 +779,11 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     );
     const row = found.Success ? found.Results?.[0] : undefined;
     if (!row || row.Kind !== 'anonymous-embed') {
-      return { IsAnonymousEmbed: false, AllowedDomains: [], CspHeader: "frame-ancestors 'none'" };
+      return failClosed;
+    }
+    // Fail closed for revoked, expired, consumed, or non-Active invites — NEVER emit AllowedDomains
+    if (!EvaluateInvite(row, Date.now()).ok) {
+      return failClosed;
     }
     const allowedDomains = await this.loadAllowedDomainsForInvite(row.ID, ctxUser, md);
     return {
@@ -863,7 +918,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         }
         const candidateOrigin = audit?.origin?.trim() ? audit.origin : audit?.referer;
         const originAllowed = DoesEmbedOriginMatchAllowedDomains(candidateOrigin, allowedFrameDomains);
-        if (!originAllowed) {
+        const isVerifiedLandingPost = Boolean(
+          !originAllowed &&
+            audit?.embedFrameNonce &&
+            this.isSameOriginAsPublicUrl(audit.origin, audit.referer) &&
+            this.VerifyEmbedFrameNonce(rawToken, audit.embedFrameNonce),
+        );
+        if (!originAllowed && !isVerifiedLandingPost) {
           LogError(`[MagicLink] Anonymous-embed invite ${invite.ID} rejected: origin/referer '${audit?.origin ?? audit?.referer ?? '(none)'}' is not in MagicLinkInviteAllowedDomain.`);
           return done({
             success: false,
@@ -1107,6 +1168,36 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     const name = this.config.restrictedRoleName.trim().toLowerCase();
     const role: RoleInfo | undefined = md.Roles.find((r) => r.Name.trim().toLowerCase() === name);
     return role?.ID;
+  }
+
+  /**
+   * Returns true when the request's `Origin` (or `Referer` if `Origin` is absent) exactly matches
+   * this service's `publicUrl` origin (i.e., a same-origin HTML landing-page form submission).
+   */
+  private isSameOriginAsPublicUrl(origin: string | undefined, referer: string | undefined): boolean {
+    let publicOrigin: string;
+    try {
+      const parsedPublic = new URL(this.publicUrl);
+      if (parsedPublic.protocol !== 'http:' && parsedPublic.protocol !== 'https:') {
+        return false;
+      }
+      publicOrigin = parsedPublic.origin.toLowerCase();
+    } catch {
+      return false;
+    }
+    const candidate = origin?.trim() ? origin.trim() : referer?.trim();
+    if (!candidate) {
+      return false;
+    }
+    try {
+      const parsedCandidate = new URL(candidate);
+      if (parsedCandidate.protocol !== 'http:' && parsedCandidate.protocol !== 'https:') {
+        return false;
+      }
+      return parsedCandidate.origin.toLowerCase() === publicOrigin;
+    } catch {
+      return false;
+    }
   }
 
   /** Builds the shareable redemption URL (including `&rt=...` when a per-invite RedirectUrl was signed). */

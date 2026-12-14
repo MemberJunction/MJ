@@ -57,7 +57,7 @@ export interface PublicClientIdentityConfig {
      * Defaults to `0` (trust no forwarded headers unless `TrustedProxyCIDRs` matches).
      */
     TrustedProxyCount?: number;
-    /** Whether to honor `CF-Connecting-IP` when the peer is a trusted proxy. Defaults to `true`. */
+    /** Whether to honor `CF-Connecting-IP` when the peer is a trusted proxy. Defaults to `false` (explicit opt-in only when terminating traffic behind Cloudflare). */
     TrustCloudflareHeaders?: boolean;
     /** Maximum User-Agent length preserved in resolved identity. */
     MaxUserAgentLength?: number;
@@ -71,6 +71,7 @@ const BITS_PER_OCTET = 8; // ProtocolLimit: bits per IPv4 octet
 const OCTET_MAX = 255; // ProtocolLimit: maximum unsigned byte value in an IPv4 octet
 const MAX_COOKIE_PAIRS = 128; // Tuning: upper bound on cookie pairs parsed from a single Cookie header
 const MAX_LOCAL_IP_PORT_LENGTH = 64; // ProtocolLimit: max length for IPv6/IPv4 literal strings before port stripping
+const MAX_VISITOR_KEY_LENGTH = 128; // ResourceGuard: bounds client-supplied visitorKey length for tracking and rate-limit buckets
 
 const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
 const CLICK_ID_KEYS = ['gclid', 'fbclid', 'msclkid', 'li_fat_id', 'ttclid', 'wbraid', 'gbraid'] as const;
@@ -264,7 +265,7 @@ export class PublicClientIdentityResolver {
     constructor(config: PublicClientIdentityConfig = {}) {
         this.trustedProxyCidrs = config.TrustedProxyCIDRs ?? [];
         this.trustedProxyCount = Math.max(0, Math.floor(config.TrustedProxyCount ?? 0));
-        this.trustCloudflareHeaders = config.TrustCloudflareHeaders ?? true;
+        this.trustCloudflareHeaders = config.TrustCloudflareHeaders ?? false;
         this.maxUserAgentLength = Math.max(32, Math.floor(config.MaxUserAgentLength ?? DEFAULT_MAX_USER_AGENT_LENGTH));
     }
 
@@ -338,9 +339,12 @@ export class PublicClientIdentityResolver {
         const origin = ReadRequestOrigin(ReadRequestHeader(req, 'origin'));
         const pageUrl = queryAndBodyStrings['pageUrl'] ?? (origin && req.path ? `${origin}${req.path}` : undefined);
 
+        const rawVisitorKey = queryAndBodyStrings['visitorKey'] ?? capturedCookies?.['mj_visitor_key'];
+        const sanitizedVisitorKey = sanitizeVisitorKey(rawVisitorKey);
+
         return {
             EndpointKey: endpointKey,
-            VisitorKey: queryAndBodyStrings['visitorKey'] ?? capturedCookies?.['mj_visitor_key'],
+            VisitorKey: sanitizedVisitorKey,
             PageUrl: pageUrl,
             Referrer: referrer,
             UtmSource: queryAndBodyStrings[UTM_KEYS[0]],
@@ -489,4 +493,15 @@ function decodeSafeHeaderValue(value: string): string {
     } catch {
         return value;
     }
+}
+
+function sanitizeVisitorKey(raw: string | undefined): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const cleaned = raw.trim().replace(/[\x00-\x1F\x7F\s]+/g, '');
+    if (!cleaned) {
+        return undefined;
+    }
+    return cleaned.slice(0, MAX_VISITOR_KEY_LENGTH);
 }

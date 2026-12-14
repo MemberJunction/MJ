@@ -23,6 +23,12 @@ export const DEFAULT_HONEYPOT_MAX_FUTURE_SKEW_MS = 5_000; // Tuning: 5s skew all
 /** Number of random nonce bytes embedded into each honeypot timestamp challenge. */
 const HONEYPOT_NONCE_BYTES = 12; // Security: 96-bit random nonce per challenge for single-use replay prevention
 
+/** Default maximum consumed nonces held in {@link InMemoryHoneypotReplayStore}. */
+export const DEFAULT_HONEYPOT_REPLAY_STORE_MAX_ENTRIES = 10_000; // ResourceGuard: bounds in-memory honeypot replay entries to prevent OOM
+
+/** Interval (in `TryConsume` calls) between lazy expired-nonce sweeps. */
+const HONEYPOT_REPLAY_SWEEP_INTERVAL = 256; // Tuning: amortizes expired nonce cleanup across TryConsume calls
+
 /**
  * Signed payload embedded inside a honeypot timestamp token.
  */
@@ -38,7 +44,97 @@ interface HoneypotTokenClaims {
  */
 export interface HoneypotReplayStore {
     /** Returns `true` when `nonce` has not been consumed yet and records it for `ttlMs`. */
-    TryConsume(nonce: string, ttlMs: number): Promise<boolean> | boolean;
+    TryConsume(nonce: string, ttlMs: number, nowMs?: number): Promise<boolean> | boolean;
+}
+
+/**
+ * Constructor options for {@link InMemoryHoneypotReplayStore}.
+ */
+export interface InMemoryHoneypotReplayStoreOptions {
+    /** Maximum consumed nonce entries tracked in process memory (defaults to `10_000`). */
+    MaxEntries?: number;
+}
+
+/**
+ * Bounded in-memory {@link HoneypotReplayStore} that prevents unlimited replay of
+ * signed honeypot timestamp tokens while evicting expired entries and capping memory.
+ */
+export class InMemoryHoneypotReplayStore implements HoneypotReplayStore {
+    private readonly consumed = new Map<string, number>();
+    private readonly maxEntries: number;
+    private callsSinceSweep = 0;
+
+    constructor(options: InMemoryHoneypotReplayStoreOptions = {}) {
+        this.maxEntries = Math.max(1, Math.floor(options.MaxEntries ?? DEFAULT_HONEYPOT_REPLAY_STORE_MAX_ENTRIES));
+    }
+
+    /** Number of nonce entries currently tracked in memory. */
+    public get Size(): number {
+        return this.consumed.size;
+    }
+
+    /** Records `nonce` for `ttlMs` and returns `true` only on first consumption. */
+    public TryConsume(nonce: string, ttlMs: number, nowMs: number = Date.now()): boolean {
+        this.callsSinceSweep++;
+        if (this.callsSinceSweep >= HONEYPOT_REPLAY_SWEEP_INTERVAL) {
+            this.callsSinceSweep = 0;
+            this.pruneExpired(nowMs);
+        }
+
+        const existingExpiry = this.consumed.get(nonce);
+        if (existingExpiry !== undefined) {
+            if (nowMs < existingExpiry) {
+                return false;
+            }
+            this.consumed.delete(nonce);
+        }
+
+        if (this.consumed.size >= this.maxEntries) {
+            this.pruneExpired(nowMs);
+            while (this.consumed.size >= this.maxEntries) {
+                const oldest = this.consumed.keys().next().value;
+                if (oldest === undefined) {
+                    break;
+                }
+                this.consumed.delete(oldest);
+            }
+        }
+
+        const safeTtlMs = Math.max(1, Math.floor(ttlMs));
+        this.consumed.set(nonce, nowMs + safeTtlMs);
+        return true;
+    }
+
+    /** Clears all tracked nonces. */
+    public Clear(): void {
+        this.consumed.clear();
+        this.callsSinceSweep = 0;
+    }
+
+    private pruneExpired(nowMs: number): void {
+        for (const [key, expiresAtMs] of this.consumed.entries()) {
+            if (nowMs >= expiresAtMs) {
+                this.consumed.delete(key);
+            }
+        }
+    }
+}
+
+/**
+ * Returns `true` when a submitted honeypot trap value is populated (non-empty string,
+ * array containing any populated entry, or non-nullish non-string primitive/object).
+ */
+export function IsHoneypotTrapPopulated(value: unknown): boolean {
+    if (value === undefined || value === null) {
+        return false;
+    }
+    if (typeof value === 'string') {
+        return value.length > 0;
+    }
+    if (Array.isArray(value)) {
+        return value.some((item) => IsHoneypotTrapPopulated(item));
+    }
+    return true;
 }
 
 /**
@@ -148,7 +244,7 @@ export async function VerifyHoneypot(
     options: HoneypotVerifyOptions,
 ): Promise<HoneypotVerifyResult> {
     // 1. Filled trap check — any non-empty value indicates automated form filling
-    if (isTrapPopulated(input.TrapValue)) {
+    if (IsHoneypotTrapPopulated(input.TrapValue)) {
         return { Valid: false, Reason: 'trap_filled' };
     }
 
@@ -195,10 +291,12 @@ export async function VerifyHoneypot(
     }
 
     const expectedEndpoint = (options.ExpectedEndpointKey ?? input.EndpointKey)?.trim();
-    if (claims.ep && expectedEndpoint && claims.ep !== expectedEndpoint) {
-        return { Valid: false, Reason: 'endpoint_mismatch', IssuedAtMs: claims.ts };
-    }
-    if (claims.ep && !expectedEndpoint) {
+    if (expectedEndpoint) {
+        // When an expected endpoint key is required, reject both mismatched AND unbound (missing claims.ep) tokens
+        if (!claims.ep || claims.ep !== expectedEndpoint) {
+            return { Valid: false, Reason: 'endpoint_mismatch', IssuedAtMs: claims.ts };
+        }
+    } else if (claims.ep) {
         return { Valid: false, Reason: 'endpoint_mismatch', IssuedAtMs: claims.ts };
     }
 
@@ -220,7 +318,7 @@ export async function VerifyHoneypot(
     }
 
     if (options.ReplayStore) {
-        const consumed = await options.ReplayStore.TryConsume(claims.n, maxAgeMs);
+        const consumed = await options.ReplayStore.TryConsume(claims.n, maxAgeMs, nowMs);
         if (!consumed) {
             return { Valid: false, Reason: 'replayed_token', IssuedAtMs: claims.ts, ElapsedMs: elapsedMs };
         }
@@ -296,17 +394,4 @@ function constantTimeEquals(a: string, b: string): boolean {
         return false;
     }
     return timingSafeEqual(bufA, bufB);
-}
-
-function isTrapPopulated(value: unknown): boolean {
-    if (value === undefined || value === null) {
-        return false;
-    }
-    if (typeof value === 'string') {
-        return value.length > 0;
-    }
-    if (Array.isArray(value)) {
-        return value.some((item) => isTrapPopulated(item));
-    }
-    return true;
 }

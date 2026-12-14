@@ -10,6 +10,7 @@ import {
     AssertNonSystemPublicPrincipal,
     CreateHoneypotChallenge,
     DoesTurnstileHostnameMatch,
+    InMemoryHoneypotReplayStore,
     PUBLIC_ANONYMOUS_USER_ID,
     PublicEdgeGuard,
     PublicSessionTokenService,
@@ -19,6 +20,7 @@ import {
     type ResolvedPublicEndpoint,
     type TurnstileFetchFn,
 } from '../../publicEdge/index.js';
+import { MagicLinkKeyManager } from '../../auth/magicLink/MagicLinkKeys.js';
 
 const { privateKey: TEST_PRIVATE_PEM, publicKey: TEST_PUBLIC_PEM } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -234,6 +236,31 @@ describe('VerifyHoneypot (signed timestamp + trap + anti-replay)', () => {
         );
         expect(expired).toMatchObject({ Valid: false, Reason: 'expired_token' });
     });
+
+    it('Finding 5: rejects unbound honeypot tokens when ExpectedEndpointKey is specified and bounds InMemoryHoneypotReplayStore', async () => {
+        const unboundChallenge = CreateHoneypotChallenge({
+            Secret: HONEYPOT_SECRET,
+            NowMs: NOW_MS,
+        });
+
+        const unboundRejected = await VerifyHoneypot(
+            { TrapValue: '', TimestampToken: unboundChallenge.TimestampToken },
+            { Secret: HONEYPOT_SECRET, ExpectedEndpointKey: 'pk_live_sec_001', NowMs: NOW_MS + 5_000 },
+        );
+        expect(unboundRejected).toMatchObject({ Valid: false, Reason: 'endpoint_mismatch' });
+
+        // Bounded InMemoryHoneypotReplayStore rejects replay within TTL and evicts expired/oldest entries
+        const store = new InMemoryHoneypotReplayStore({ MaxEntries: 3 });
+        expect(store.TryConsume('n1', 10_000, NOW_MS)).toBe(true);
+        expect(store.TryConsume('n1', 10_000, NOW_MS + 1_000)).toBe(false);
+        expect(store.TryConsume('n2', 10_000, NOW_MS + 1_000)).toBe(true);
+        expect(store.TryConsume('n3', 10_000, NOW_MS + 1_000)).toBe(true);
+        expect(store.TryConsume('n4', 10_000, NOW_MS + 1_000)).toBe(true);
+        expect(store.Size).toBeLessThanOrEqual(3);
+        // After expiry, same nonce can be pruned and store stays clean
+        expect(store.TryConsume('n5', 10_000, NOW_MS + 20_000)).toBe(true);
+        expect(store.Size).toBe(1);
+    });
 });
 
 describe('PublicSessionTokenService & PublicEdgeGuard integration', () => {
@@ -368,5 +395,125 @@ describe('PublicSessionTokenService & PublicEdgeGuard integration', () => {
         );
         expect(admitted.Allowed).toBe(true);
         expect(admitted.StatusCode).toBe(200);
+
+        // Finding 5: Default in-memory replay store blocks reusing the exact same TimestampToken
+        const replayed = await guard.EvaluateRequest(
+            {
+                method: 'POST',
+                headers: { origin: 'https://forms.example.com' },
+                socket: { remoteAddress: '203.0.113.10' },
+                body: {
+                    'cf-turnstile-response': 'cf-ok',
+                    _hp_company: '',
+                    _mj_hp_ts: hpChallenge.TimestampToken,
+                },
+            },
+            { Endpoint: endpoint, NowMs: NOW_MS + 4_000 },
+        );
+        expect(replayed.Allowed).toBe(false);
+        expect(replayed.StatusCode).toBe(403);
+        expect(replayed.ErrorCode).toBe('honeypot_failed');
+
+        // Finding 5: Trap filled in body[fieldName] OR body.Payload[fieldName] trips even when body.Honeypot.Value is empty
+        const hpChallenge2 = CreateHoneypotChallenge({
+            Secret: HONEYPOT_SECRET,
+            NowMs: NOW_MS,
+            EndpointKey: endpoint.PublicKey,
+            FieldName: '_hp_company',
+        });
+        const topLevelTrap = await guard.EvaluateRequest(
+            {
+                method: 'POST',
+                headers: { origin: 'https://forms.example.com' },
+                socket: { remoteAddress: '203.0.113.11' },
+                body: {
+                    'cf-turnstile-response': 'cf-ok',
+                    Honeypot: { Value: '', TimestampToken: hpChallenge2.TimestampToken },
+                    _hp_company: 'bot-filled-top-level',
+                },
+            },
+            { Endpoint: endpoint, NowMs: NOW_MS + 3_000 },
+        );
+        expect(topLevelTrap.Allowed).toBe(false);
+        expect(topLevelTrap.ErrorCode).toBe('honeypot_failed');
+
+        const payloadTrap = await guard.EvaluateRequest(
+            {
+                method: 'POST',
+                headers: { origin: 'https://forms.example.com' },
+                socket: { remoteAddress: '203.0.113.12' },
+                body: {
+                    'cf-turnstile-response': 'cf-ok',
+                    Honeypot: { Value: '', TimestampToken: hpChallenge2.TimestampToken },
+                    Payload: { _hp_company: 'bot-filled-nested-payload' },
+                },
+            },
+            { Endpoint: endpoint, NowMs: NOW_MS + 3_000 },
+        );
+        expect(payloadTrap.Allowed).toBe(false);
+        expect(payloadTrap.ErrorCode).toBe('honeypot_failed');
+    });
+
+    it('Finding 6: enforces explicit safe public role allowlist, fails closed on missing metadata role, compares resource IDs with UUIDsEqual, and blocks ephemeral RSA keys in production', () => {
+        const service = new PublicSessionTokenService({
+            PrivateKeyPem: TEST_PRIVATE_PEM,
+            PublicKeyPem: TEST_PUBLIC_PEM,
+        });
+        const endpoint = makeEndpoint({
+            ResourceRecordID: 'CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC',
+        });
+
+        // Rejects UI, Developer, Administrator, and unlisted custom roles
+        expect(service.MintPublicSession({ Endpoint: endpoint, RoleName: 'UI' }).Success).toBe(false);
+        expect(service.MintPublicSession({ Endpoint: endpoint, RoleName: 'Developer' }).Success).toBe(false);
+        expect(service.MintPublicSession({ Endpoint: endpoint, RoleName: 'Administrator' }).Success).toBe(false);
+        expect(service.MintPublicSession({ Endpoint: endpoint, RoleName: 'Custom Internal Role' }).Success).toBe(false);
+
+        // Even explicit AllowedPublicRoleNames cannot unlock hardcoded privileged roles
+        const misconfigured = new PublicSessionTokenService({
+            PrivateKeyPem: TEST_PRIVATE_PEM,
+            PublicKeyPem: TEST_PUBLIC_PEM,
+            AllowedPublicRoleNames: ['Owner', 'Administrator', 'Custom Public Guest'],
+        });
+        expect(misconfigured.MintPublicSession({ Endpoint: endpoint, RoleName: 'Owner' }).Success).toBe(false);
+        expect(misconfigured.MintPublicSession({ Endpoint: endpoint, RoleName: 'Administrator' }).Success).toBe(false);
+        expect(misconfigured.MintPublicSession({ Endpoint: endpoint, RoleName: 'Custom Public Guest' }).Success).toBe(true);
+
+        // UUIDsEqual matches uppercase vs lowercase ExpectedResourceId cleanly
+        const minted = service.MintPublicSession({ Endpoint: endpoint, AllowedScopes: ['public:submit'] });
+        expect(minted.Success).toBe(true);
+        const verifiedCaseInsensitive = service.VerifyPublicSession(minted.Token, {
+            ExpectedEndpointKey: endpoint.PublicKey,
+            ExpectedResourceId: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+            RequiredScope: 'public:submit',
+        });
+        expect(verifiedCaseInsensitive).not.toBeNull();
+
+        // ResolveScopedPrincipal fails closed (returns null) when requested role does not exist in metadata
+        const anonUser = makeFakeUser(PUBLIC_ANONYMOUS_USER_ID, 'User', 'anonymous@magic-link.local');
+        const missingRolePrincipal = service.ResolveScopedPrincipal(verifiedCaseInsensitive!, {
+            Users: [anonUser],
+            Roles: [],
+        });
+        expect(missingRolePrincipal).toBeNull();
+
+        // Explicit safe fallback role resolves ONLY when verified allowlisted and present in metadata
+        const externalGuestRole = { ID: '88888888-8888-8888-8888-888888888888', Name: 'External Guest' } as RoleInfo;
+        const fallbackPrincipal = service.ResolveScopedPrincipal(verifiedCaseInsensitive!, {
+            Users: [anonUser],
+            Roles: [externalGuestRole],
+            FallbackRoleName: 'External Guest',
+        });
+        expect(fallbackPrincipal).not.toBeNull();
+        expect(fallbackPrincipal?.UserRoles.map((r) => r.Role)).toEqual(['External Guest']);
+
+        // Production RSA key guard refuses ephemeral MagicLinkKeyManager keypair when NODE_ENV=production
+        MagicLinkKeyManager.Instance.Initialize(undefined, {});
+        const prodService = new PublicSessionTokenService({
+            Env: { NODE_ENV: 'production' },
+        });
+        expect(() => prodService.MintPublicSession({ Endpoint: endpoint, AllowedScopes: ['public:submit'] })).toThrow(
+            /ephemeral RSA signing key in production/i,
+        );
     });
 });

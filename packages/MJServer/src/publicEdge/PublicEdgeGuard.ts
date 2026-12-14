@@ -25,11 +25,18 @@ import {
     type PublicHttpRequestLike,
 } from './PublicClientIdentityResolver.js';
 import {
+    IsValidPublicEndpointKey,
     PublicEndpointResolver,
     type ResolvedPublicEndpoint,
 } from './PublicEndpointResolver.js';
 import { TurnstileVerifier } from './TurnstileVerifier.js';
-import { VerifyHoneypot, DEFAULT_HONEYPOT_FIELD_NAME, type HoneypotReplayStore } from './HoneypotValidator.js';
+import {
+    VerifyHoneypot,
+    DEFAULT_HONEYPOT_FIELD_NAME,
+    InMemoryHoneypotReplayStore,
+    IsHoneypotTrapPopulated,
+    type HoneypotReplayStore,
+} from './HoneypotValidator.js';
 import {
     PublicSessionTokenService,
     type PublicSessionClaims,
@@ -38,6 +45,18 @@ import {
 const WRITE_METHODS = new Set<string>(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MS_PER_SECOND = 1_000; // Unit conversion: converts ResetAtEpochMs to integer seconds for RateLimit-Reset header
 const DEFAULT_PREFLIGHT_MAX_AGE_SECONDS = 86_400; // ProtocolLimit: 24h Access-Control-Max-Age CORS preflight cache duration
+const MAX_RATE_LIMIT_KEY_SEGMENT_LENGTH = 128; // ResourceGuard: caps client/proxy-supplied rate-limit bucket key segments
+const DEFAULT_CORS_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
+const BASE_CORS_ALLOW_HEADERS: readonly string[] = [
+    'Content-Type',
+    'Authorization',
+    'X-MJ-Public-Key',
+    'X-Public-Endpoint-Key',
+    'X-Turnstile-Token',
+    'CF-Turnstile-Response',
+    'X-MJ-Honeypot-Token',
+];
+const SAFE_HTTP_HEADER_NAME_PATTERN = /^[A-Za-z0-9-]+$/;
 
 const PROTECTED_SECURITY_HEADERS = new Set<string>([
     'content-security-policy',
@@ -53,6 +72,7 @@ const PROTECTED_SECURITY_HEADERS = new Set<string>([
  */
 export type PublicEdgeErrorCode =
     | 'endpoint_not_found'
+    | 'endpoint_lookup_unavailable'
     | 'endpoint_inactive'
     | 'cors_origin_denied'
     | 'payload_too_large'
@@ -66,7 +86,12 @@ export type PublicEdgeErrorCode =
  * Options passed to {@link PublicEdgeGuard.EvaluateRequest} and Express middleware.
  */
 export interface PublicEdgeGuardRequestOptions {
-    /** Publishable key (`pk_live_...`) if not read from route params/headers/body. */
+    /**
+     * Publishable key (`pk_live_...`) if not read from route params/headers/query/body.
+     * Prefer supplying this from a URL path segment or query parameter when cross-origin browser
+     * `OPTIONS` preflights must resolve per-endpoint CORS policies (browsers omit custom headers
+     * and request bodies during preflight).
+     */
     EndpointKey?: string;
     /** Optional pre-resolved `ResolvedPublicEndpoint` (skips `EndpointResolver`). */
     Endpoint?: ResolvedPublicEndpoint;
@@ -76,6 +101,16 @@ export interface PublicEdgeGuardRequestOptions {
     ServerOrigin?: string;
     /** Whether requests whose `Origin` exactly equals `ServerOrigin` are permitted when `AllowedOrigins` is empty. */
     AllowSameOrigin?: boolean;
+    /**
+     * Optional explicit route-level origin allowlist used ONLY to negotiate browser `OPTIONS`
+     * preflights when `EndpointKey` is carried in a custom header (`X-MJ-Public-Key` /
+     * `X-Public-Endpoint-Key`) and therefore absent from the preflight request. Non-allowed origins
+     * remain strictly denied fail-closed, and the follow-up request is still evaluated against the
+     * resolved endpoint's own `AllowedOrigins`.
+     */
+    PreflightAllowedOrigins?: readonly string[];
+    /** Optional explicit CORS `Access-Control-Allow-Methods` list (defaults to `GET, POST, PUT, PATCH, DELETE, OPTIONS`). */
+    AllowedMethods?: readonly string[];
     /** Require a valid `PublicSessionTokenService` Bearer/envelope token on the request. */
     RequireSessionToken?: boolean;
     /** Optional required scope inside the public session token (e.g. `'public:submit'`). */
@@ -106,12 +141,19 @@ export interface PublicEdgeGuardOptions {
     SessionTokenService?: PublicSessionTokenService;
     /** HMAC secret for signed-timestamp honeypot verification. */
     HoneypotSecret?: string;
-    /** Optional replay store for single-use honeypot nonces. */
+    /** Optional replay store for single-use honeypot nonces (defaults to a bounded in-memory store). */
     HoneypotReplayStore?: HoneypotReplayStore;
     /** Explicit canonical server origin for optional same-origin matching. */
     ServerOrigin?: string;
+    /** Default route-level origin allowlist for header-keyed `OPTIONS` preflight negotiation. */
+    PreflightAllowedOrigins?: readonly string[];
     /** Default rate-limit policy when an endpoint omits `Configuration.RateLimit`. */
     DefaultRateLimitPolicy?: Partial<PublicRateLimitPolicy>;
+    /**
+     * Explicit opt-in to trust `RateLimit.CustomHeaderName` even when the immediate peer was NOT
+     * resolved through a trusted proxy (`identity.ResolvedFromProxy !== true`). Defaults to `false`.
+     */
+    TrustUntrustedCustomRateLimitHeader?: boolean;
 }
 
 /**
@@ -144,13 +186,18 @@ export interface PublicEdgeGuardedRequest extends Request {
 
 /**
  * Builds the `Content-Security-Policy` `frame-ancestors` directive string from sanitized
- * `AllowedFrameDomains`. Emits `frame-ancestors 'none'` when empty (fail-closed).
+ * `AllowedFrameDomains`. Emits `frame-ancestors 'none'` when empty or whenever `'none'` is
+ * present alongside any other tokens (fail-closed).
  */
 export function BuildFrameAncestorsCsp(allowedFrameDomains: readonly string[]): string {
     if (!allowedFrameDomains || allowedFrameDomains.length === 0) {
         return "frame-ancestors 'none'";
     }
-    return `frame-ancestors ${allowedFrameDomains.join(' ')}`;
+    const normalized = allowedFrameDomains.map((d) => d.trim()).filter((d) => d.length > 0);
+    if (normalized.length === 0 || normalized.some((d) => d.toLowerCase() === "'none'")) {
+        return "frame-ancestors 'none'";
+    }
+    return `frame-ancestors ${normalized.join(' ')}`;
 }
 
 /**
@@ -165,9 +212,11 @@ export class PublicEdgeGuard {
     private readonly turnstileVerifier: TurnstileVerifier;
     private readonly sessionTokenService: PublicSessionTokenService;
     private readonly honeypotSecret: string;
-    private readonly honeypotReplayStore?: HoneypotReplayStore;
+    private readonly honeypotReplayStore: HoneypotReplayStore;
     private readonly serverOrigin?: string;
+    private readonly preflightAllowedOrigins: readonly string[];
     private readonly defaultRateLimitPolicy: PublicRateLimitPolicy;
+    private readonly trustUntrustedCustomRateLimitHeader: boolean;
 
     constructor(options: PublicEdgeGuardOptions = {}) {
         this.endpointResolver = options.EndpointResolver ?? new PublicEndpointResolver();
@@ -176,9 +225,11 @@ export class PublicEdgeGuard {
         this.turnstileVerifier = options.TurnstileVerifier ?? new TurnstileVerifier();
         this.sessionTokenService = options.SessionTokenService ?? new PublicSessionTokenService();
         this.honeypotSecret = (options.HoneypotSecret ?? process.env['MJ_PUBLIC_EDGE_HONEYPOT_SECRET'] ?? '').trim();
-        this.honeypotReplayStore = options.HoneypotReplayStore;
+        this.honeypotReplayStore = options.HoneypotReplayStore ?? new InMemoryHoneypotReplayStore();
         this.serverOrigin = options.ServerOrigin ? NormalizeOrigin(options.ServerOrigin) : undefined;
+        this.preflightAllowedOrigins = normalizeOriginAllowlist(options.PreflightAllowedOrigins);
         this.defaultRateLimitPolicy = NormalizePublicRateLimitPolicy(options.DefaultRateLimitPolicy);
+        this.trustUntrustedCustomRateLimitHeader = options.TrustUntrustedCustomRateLimitHeader ?? false;
     }
 
     /**
@@ -190,8 +241,28 @@ export class PublicEdgeGuard {
         options: PublicEdgeGuardRequestOptions = {},
     ): Promise<PublicEdgeGuardResult> {
         const headers: Record<string, string> = {};
-        const endpoint = await this.resolveEndpoint(req, options);
+        const method = (req.method ?? 'GET').trim().toUpperCase();
+
+        let endpoint: ResolvedPublicEndpoint | null;
+        try {
+            endpoint = await this.resolveEndpoint(req, options);
+        } catch {
+            return {
+                Allowed: false,
+                StatusCode: 503,
+                Headers: { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' },
+                ErrorCode: 'endpoint_lookup_unavailable',
+                ErrorMessage: 'Public endpoint policy lookup is temporarily unavailable.',
+            };
+        }
+
         if (!endpoint) {
+            if (method === 'OPTIONS') {
+                const routePreflight = this.evaluateUnresolvedKeyPreflight(req, options);
+                if (routePreflight) {
+                    return routePreflight;
+                }
+            }
             return {
                 Allowed: false,
                 StatusCode: 404,
@@ -204,7 +275,7 @@ export class PublicEdgeGuard {
         // Always emit CSP frame-ancestors policy immediately (even on 403 rejections)
         const csp = BuildFrameAncestorsCsp(endpoint.AllowedFrameDomains);
         headers['Content-Security-Policy'] = csp;
-        if (endpoint.AllowedFrameDomains.length === 0) {
+        if (csp === "frame-ancestors 'none'") {
             headers['X-Frame-Options'] = 'DENY';
         }
         this.applySafeCustomResponseHeaders(headers, endpoint);
@@ -245,7 +316,6 @@ export class PublicEdgeGuard {
         }
 
         // Preflight OPTIONS handled cleanly after CORS validation
-        const method = (req.method ?? 'GET').trim().toUpperCase();
         if (method === 'OPTIONS') {
             return {
                 Allowed: true,
@@ -290,8 +360,14 @@ export class PublicEdgeGuard {
 
         // Sliding-window rate limiting
         const rlPolicy = this.resolveRateLimitPolicy(endpoint);
-        const rlKey = this.buildRateLimitKey(req, endpoint, clientIdentity, trackingContext, rlPolicy);
-        const rlDecision = await this.rateLimiter.CheckAndConsume(rlKey, rlPolicy, options.NowMs);
+        const rlDecision = await this.evaluateRateLimits(
+            req,
+            endpoint,
+            clientIdentity,
+            trackingContext,
+            rlPolicy,
+            options.NowMs,
+        );
         if (rlPolicy.IncludeHeaders !== false) {
             headers['RateLimit-Limit'] = String(rlDecision.Limit);
             headers['RateLimit-Remaining'] = String(rlDecision.Remaining);
@@ -468,22 +544,71 @@ export class PublicEdgeGuard {
         }
         const keyFromOptions = options.EndpointKey?.trim();
         const keyFromHeader = ReadRequestHeader(req, 'x-mj-public-key') ?? ReadRequestHeader(req, 'x-public-endpoint-key');
+        const keyFromQuery = readStringProperty(req.query, 'endpointKey') ?? readStringProperty(req.query, 'publicKey');
         const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
             ? (req.body as Record<string, unknown>)
             : undefined;
-        const keyFromBody = typeof body?.EndpointKey === 'string'
-            ? body.EndpointKey.trim()
-            : typeof body?.publicKey === 'string'
-                ? body.publicKey.trim()
-                : undefined;
+        const keyFromBody = readStringProperty(body, 'EndpointKey') ?? readStringProperty(body, 'publicKey');
 
-        const endpointKey = keyFromOptions || keyFromHeader || keyFromBody;
-        if (!endpointKey) {
+        const endpointKey = keyFromOptions || keyFromHeader || keyFromQuery || keyFromBody;
+        if (!endpointKey || !IsValidPublicEndpointKey(endpointKey)) {
             return null;
         }
         return this.endpointResolver.ResolveByPublicKey(endpointKey, {
             Provider: options.Provider,
         });
+    }
+
+    private evaluateUnresolvedKeyPreflight(
+        req: PublicHttpRequestLike,
+        options: PublicEdgeGuardRequestOptions,
+    ): PublicEdgeGuardResult | null {
+        const requestedHeaders = (ReadRequestHeader(req, 'access-control-request-headers') ?? '')
+            .split(',')
+            .map((h) => h.trim().toLowerCase())
+            .filter((h) => h.length > 0);
+        const requestsPublicKeyHeader =
+            requestedHeaders.includes('x-mj-public-key') || requestedHeaders.includes('x-public-endpoint-key');
+        if (!requestsPublicKeyHeader) {
+            return null;
+        }
+
+        const routeOrigins = options.PreflightAllowedOrigins !== undefined
+            ? normalizeOriginAllowlist(options.PreflightAllowedOrigins)
+            : this.preflightAllowedOrigins;
+        if (routeOrigins.length === 0) {
+            return null;
+        }
+
+        const baseHeaders: Record<string, string> = {
+            'Content-Security-Policy': "frame-ancestors 'none'",
+            'X-Frame-Options': 'DENY',
+        };
+        const rawOrigin = ReadRequestHeader(req, 'origin');
+        const normalizedOrigin = ReadRequestOrigin(rawOrigin);
+        if (!normalizedOrigin || !routeOrigins.includes(normalizedOrigin)) {
+            return {
+                Allowed: false,
+                StatusCode: 403,
+                Headers: baseHeaders,
+                ErrorCode: 'cors_origin_denied',
+                ErrorMessage: 'Cross-origin preflight denied by route-level fail-closed CORS policy.',
+            };
+        }
+
+        return {
+            Allowed: true,
+            StatusCode: 204,
+            PreflightHandled: true,
+            Headers: {
+                ...baseHeaders,
+                'Access-Control-Allow-Origin': normalizedOrigin,
+                'Vary': 'Origin',
+                'Access-Control-Allow-Methods': buildCorsAllowMethods(options.AllowedMethods),
+                'Access-Control-Allow-Headers': buildCorsAllowHeaders(this.defaultRateLimitPolicy.CustomHeaderName),
+                'Access-Control-Max-Age': String(DEFAULT_PREFLIGHT_MAX_AGE_SECONDS),
+            },
+        };
     }
 
     private evaluateCors(
@@ -494,6 +619,7 @@ export class PublicEdgeGuard {
         const rawOrigin = ReadRequestHeader(req, 'origin');
         const corsHeaders: Record<string, string> = {};
         const method = (req.method ?? 'GET').trim().toUpperCase();
+        const rlPolicy = this.resolveRateLimitPolicy(endpoint);
 
         // Preflight OPTIONS always requires a valid origin decision
         if (!rawOrigin) {
@@ -522,8 +648,8 @@ export class PublicEdgeGuard {
         if (endpoint.AllowAnyOrigin) {
             corsHeaders['Access-Control-Allow-Origin'] = '*';
             if (method === 'OPTIONS') {
-                corsHeaders['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-                corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-MJ-Public-Key, X-Turnstile-Token';
+                corsHeaders['Access-Control-Allow-Methods'] = buildCorsAllowMethods(options.AllowedMethods);
+                corsHeaders['Access-Control-Allow-Headers'] = buildCorsAllowHeaders(rlPolicy.CustomHeaderName);
                 corsHeaders['Access-Control-Max-Age'] = String(DEFAULT_PREFLIGHT_MAX_AGE_SECONDS);
             }
             return { Allowed: true, Headers: corsHeaders };
@@ -549,8 +675,8 @@ export class PublicEdgeGuard {
         corsHeaders['Access-Control-Allow-Origin'] = normalizedOrigin;
         corsHeaders['Vary'] = 'Origin';
         if (method === 'OPTIONS') {
-            corsHeaders['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
-            corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-MJ-Public-Key, X-Turnstile-Token';
+            corsHeaders['Access-Control-Allow-Methods'] = buildCorsAllowMethods(options.AllowedMethods);
+            corsHeaders['Access-Control-Allow-Headers'] = buildCorsAllowHeaders(rlPolicy.CustomHeaderName);
             corsHeaders['Access-Control-Max-Age'] = String(DEFAULT_PREFLIGHT_MAX_AGE_SECONDS);
         }
         return { Allowed: true, Headers: corsHeaders };
@@ -615,6 +741,41 @@ export class PublicEdgeGuard {
         });
     }
 
+    private async evaluateRateLimits(
+        req: PublicHttpRequestLike,
+        endpoint: ResolvedPublicEndpoint,
+        identity: PublicClientIdentity,
+        tracking: PublicTrackingContext,
+        policy: PublicRateLimitPolicy,
+        nowMs: number | undefined,
+    ): Promise<PublicRateLimitDecision> {
+        if (policy.KeyStrategy === 'visitor') {
+            const sanitizedVisitor = sanitizeRateLimitSegment(tracking.VisitorKey);
+            const ipKey = `ep:${endpoint.PublicKey}:${identity.ClientIp}`;
+            if (!sanitizedVisitor) {
+                return this.rateLimiter.CheckAndConsume(ipKey, policy, nowMs);
+            }
+            // Enforce companion IP bucket FIRST so rotating unverified ?visitorKey=<random> cannot bypass IP limits or flood memory
+            const ipDecision = await this.rateLimiter.CheckAndConsume(ipKey, policy, nowMs);
+            if (!ipDecision.Allowed) {
+                return ipDecision;
+            }
+            const visitorKey = `vis:${endpoint.PublicKey}:${sanitizedVisitor}`;
+            const visitorDecision = await this.rateLimiter.CheckAndConsume(visitorKey, policy, nowMs);
+            if (!visitorDecision.Allowed) {
+                return visitorDecision;
+            }
+            return {
+                ...visitorDecision,
+                Remaining: Math.min(ipDecision.Remaining, visitorDecision.Remaining),
+                ResetAtEpochMs: Math.max(ipDecision.ResetAtEpochMs, visitorDecision.ResetAtEpochMs),
+            };
+        }
+
+        const rlKey = this.buildRateLimitKey(req, endpoint, identity, tracking, policy);
+        return this.rateLimiter.CheckAndConsume(rlKey, policy, nowMs);
+    }
+
     private buildRateLimitKey(
         req: PublicHttpRequestLike,
         endpoint: ResolvedPublicEndpoint,
@@ -625,11 +786,21 @@ export class PublicEdgeGuard {
         switch (policy.KeyStrategy) {
             case 'ip':
                 return `ip:${identity.ClientIp}`;
-            case 'visitor':
-                return `vis:${endpoint.PublicKey}:${tracking.VisitorKey || identity.ClientIp}`;
+            case 'visitor': {
+                const sanitizedVisitor = sanitizeRateLimitSegment(tracking.VisitorKey);
+                return sanitizedVisitor
+                    ? `vis:${endpoint.PublicKey}:${sanitizedVisitor}`
+                    : `ep:${endpoint.PublicKey}:${identity.ClientIp}`;
+            }
             case 'custom_header': {
-                const headerVal = policy.CustomHeaderName ? ReadRequestHeader(req, policy.CustomHeaderName) : undefined;
-                return `hdr:${endpoint.PublicKey}:${headerVal || identity.ClientIp}`;
+                const canTrustHeader = Boolean(identity.ResolvedFromProxy || this.trustUntrustedCustomRateLimitHeader);
+                const rawHeaderVal = canTrustHeader && policy.CustomHeaderName
+                    ? ReadRequestHeader(req, policy.CustomHeaderName)
+                    : undefined;
+                const sanitizedHeaderVal = sanitizeRateLimitSegment(rawHeaderVal);
+                return sanitizedHeaderVal
+                    ? `hdr:${endpoint.PublicKey}:${sanitizedHeaderVal}`
+                    : `ep:${endpoint.PublicKey}:${identity.ClientIp}`;
             }
             case 'ip_and_endpoint':
             default:
@@ -688,8 +859,18 @@ export class PublicEdgeGuard {
         const nestedHoneypot = body['Honeypot'] && typeof body['Honeypot'] === 'object' && !Array.isArray(body['Honeypot'])
             ? (body['Honeypot'] as Record<string, unknown>)
             : undefined;
+        const nestedPayload = body['Payload'] && typeof body['Payload'] === 'object' && !Array.isArray(body['Payload'])
+            ? (body['Payload'] as Record<string, unknown>)
+            : undefined;
 
-        const trapValue = nestedHoneypot ? nestedHoneypot['Value'] : body[fieldName];
+        // Inspect all trap locations — if ANY is populated, treat the trap as tripped
+        const trapCandidates: unknown[] = [
+            nestedHoneypot?.['Value'],
+            body[fieldName],
+            nestedPayload?.[fieldName],
+        ];
+        const trapValue = trapCandidates.find((candidate) => IsHoneypotTrapPopulated(candidate));
+
         const timestampToken = nestedHoneypot && typeof nestedHoneypot['TimestampToken'] === 'string'
             ? nestedHoneypot['TimestampToken']
             : typeof body['_mj_hp_ts'] === 'string'
@@ -718,4 +899,70 @@ export class PublicEdgeGuard {
         }
         return undefined;
     }
+}
+
+function readStringProperty(record: Record<string, unknown> | undefined, key: string): string | undefined {
+    if (!record) {
+        return undefined;
+    }
+    const value = record[key];
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeRateLimitSegment(raw: string | undefined): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const cleaned = raw.trim().replace(/[\x00-\x1F\x7F\s]+/g, '');
+    if (!cleaned) {
+        return undefined;
+    }
+    return cleaned.slice(0, MAX_RATE_LIMIT_KEY_SEGMENT_LENGTH);
+}
+
+function normalizeOriginAllowlist(origins: readonly string[] | undefined): string[] {
+    if (!origins || origins.length === 0) {
+        return [];
+    }
+    const normalized: string[] = [];
+    for (const raw of origins) {
+        const clean = NormalizeOrigin(raw);
+        if (clean && !normalized.includes(clean)) {
+            normalized.push(clean);
+        }
+    }
+    return normalized;
+}
+
+function buildCorsAllowMethods(customMethods?: readonly string[]): string {
+    if (!customMethods || customMethods.length === 0) {
+        return DEFAULT_CORS_ALLOW_METHODS;
+    }
+    const methods: string[] = [];
+    for (const raw of customMethods) {
+        const clean = raw.trim().toUpperCase();
+        if (clean && /^[A-Z]+$/.test(clean) && !methods.includes(clean)) {
+            methods.push(clean);
+        }
+    }
+    if (!methods.includes('OPTIONS')) {
+        methods.push('OPTIONS');
+    }
+    return methods.length > 0 ? methods.join(', ') : DEFAULT_CORS_ALLOW_METHODS;
+}
+
+function buildCorsAllowHeaders(customHeaderName?: string): string {
+    const headers = [...BASE_CORS_ALLOW_HEADERS];
+    const trimmedCustom = customHeaderName?.trim();
+    if (trimmedCustom && SAFE_HTTP_HEADER_NAME_PATTERN.test(trimmedCustom)) {
+        const lowerCustom = trimmedCustom.toLowerCase();
+        if (!headers.some((h) => h.toLowerCase() === lowerCustom)) {
+            headers.push(trimmedCustom);
+        }
+    }
+    return headers.join(', ');
 }

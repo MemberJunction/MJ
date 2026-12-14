@@ -62,6 +62,7 @@ const state = vi.hoisted(() => ({
     resourceTypes: [{ ID: 'rt-form-id', Name: 'Form' }],
     nextIdSeq: 1,
     failDomainSave: false,
+    failInviteRollbackSave: false,
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -174,6 +175,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                         return true;
                     },
                     Save: async () => {
+                        if (state.failInviteRollbackSave && row.Status === 'Revoked') {
+                            row.LatestResult = { CompleteMessage: 'simulated rollback save failure' };
+                            return false;
+                        }
                         const dataFields = copyInviteFields(row);
                         const idx = state.invites.findIndex((i) => i.ID === row.ID);
                         if (idx >= 0) {
@@ -269,10 +274,14 @@ vi.mock('../../isolatedProvider.js', () => ({
     },
 }));
 
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
 import { UserInfo, Metadata } from '@memberjunction/core';
 import type { IServerExtensionMagicLinkService } from '@memberjunction/server-extensions-core';
 import type { MagicLinkConfig } from '../../config.js';
 import { MagicLinkKeyManager } from '../../auth/magicLink/MagicLinkKeys.js';
+import { CreateMagicLinkHandler } from '../../auth/magicLink/MagicLinkRouter.js';
 import {
     BuildEmbedFrameAncestorsCsp,
     DoesEmbedOriginMatchAllowedDomains,
@@ -405,6 +414,20 @@ describe('MagicLink Phase 6 pure helpers (anonymous-embed, AllowedDomains, Redir
             resourceId: 'id/with slash',
         });
         expect(resolved).toBe('/embed/Form/id%2Fwith%20slash');
+
+        // Finding 7: Reject backslashes, /\, control chars, percent-encoded traversal (%2e%2e / %252e%252e / %5c), and substituted '..'
+        expect(ValidateRedirectPathTemplate('/\\evil.com').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed\\admin').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed/%5cevil').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed/%2e%2e/admin').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed/%252e%252e/admin').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed/\x07bell').Ok).toBe(false);
+        expect(ValidateRedirectPathTemplate('/embed/%0d%0aset-cookie').Ok).toBe(false);
+
+        expect(ResolveRedirectPathTemplate('/embed/{resourceType}/{resourceId}', { resourceType: 'Form', resourceId: '..' })).toBeNull();
+        expect(ResolveRedirectPathTemplate('/embed/{resourceType}/{resourceId}', { resourceType: 'Form', resourceId: '../admin' })).toBeNull();
+        expect(ResolveRedirectPathTemplate('/embed/{resourceType}/{resourceId}', { resourceType: 'Form', resourceId: '%2e%2e' })).toBeNull();
+        expect(ResolveRedirectPathTemplate('/embed/{resourceType}/{resourceId}', { resourceType: 'Form', resourceId: '\\evil' })).toBeNull();
     });
 });
 
@@ -414,6 +437,7 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         state.allowedDomainRows = [];
         state.redemptions = [];
         state.failDomainSave = false;
+        state.failInviteRollbackSave = false;
         state.cachedUsers = [
             {
                 ID: 'owner-user-1',
@@ -608,5 +632,156 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         const afterRevoke = await service.RedeemInvite(created.rawToken!, { origin: 'https://partner.example.com' });
         expect(afterRevoke.success).toBe(false);
         expect(afterRevoke.errorCode).toBe('revoked');
+
+        // Finding 7: GetEmbedFramePolicyForToken fails closed for revoked and expired invites (never emits AllowedDomains)
+        const revokedPolicy = await service.GetEmbedFramePolicyForToken(created.rawToken!, Metadata.Provider);
+        expect(revokedPolicy.IsAnonymousEmbed).toBe(false);
+        expect(revokedPolicy.AllowedDomains).toEqual([]);
+        expect(revokedPolicy.CspHeader).toBe("frame-ancestors 'none'");
+
+        // Expired invite also fails closed
+        const expInvite = await extService.MintAnonymousResourceInvite(
+            {
+                ApplicationId: APP_ID,
+                ResourceTypeID: RESOURCE_TYPE_ID,
+                ResourceID: RESOURCE_ID,
+                Kind: 'anonymous-embed',
+                AllowedDomains: ['https://partner.example.com'],
+            },
+            owner,
+            Metadata.Provider,
+        );
+        const storedExp = state.invites.find((i) => i.ID === expInvite.inviteId);
+        if (storedExp) {
+            storedExp.ExpiresAt = new Date(Date.now() - 60_000);
+        }
+        const expiredPolicy = await service.GetEmbedFramePolicyForToken(expInvite.rawToken!, Metadata.Provider);
+        expect(expiredPolicy.IsAnonymousEmbed).toBe(false);
+        expect(expiredPolicy.CspHeader).toBe("frame-ancestors 'none'");
+    });
+
+    it('Finding 7: reports explicit diagnostic when rollback revocation Save() fails after AllowedDomains persistence failure', async () => {
+        state.failDomainSave = true;
+        state.failInviteRollbackSave = true;
+        const service = new MagicLinkService('https://api.example.com', makeConfig());
+        const owner = makeOwnerUser();
+
+        const created = await service.MintAnonymousResourceInvite(
+            {
+                ApplicationId: APP_ID,
+                ResourceTypeID: RESOURCE_TYPE_ID,
+                ResourceID: RESOURCE_ID,
+                Kind: 'anonymous-embed',
+                AllowedDomains: ['https://partner.example.com'],
+            },
+            owner,
+            Metadata.Provider,
+        );
+        expect(created.success).toBe(false);
+        expect(created.errorCode).toBe('invalid_allowed_domain');
+        expect(created.error).toContain('rollback revocation also failed');
+        expect(created.error).toContain('simulated rollback save failure');
+    });
+
+    it('Finding 7: supports framed iframe GET -> POST form redemption via signed nonce while keeping GET fail-closed on missing/revoked/empty domains', async () => {
+        const publicUrl = 'https://api.example.com';
+        const { publicRouter, service } = CreateMagicLinkHandler(publicUrl, makeConfig());
+        const app = express();
+        app.use('/magic-link', publicRouter);
+        const server = createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+        try {
+            const addr = server.address() as AddressInfo;
+            const baseUrl = `http://127.0.0.1:${addr.port}`;
+            const owner = makeOwnerUser();
+
+            // 1. Missing or malformed token on GET /redeem ALWAYS emits frame-ancestors 'none'
+            const missingRes = await fetch(`${baseUrl}/magic-link/redeem`);
+            expect(missingRes.status).toBe(400);
+            expect(missingRes.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+
+            const malformedRes = await fetch(`${baseUrl}/magic-link/redeem?token=not-a-valid-token`);
+            expect(malformedRes.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+
+            // 2. Mint an active anonymous-embed invite
+            const created = await service.MintAnonymousResourceInvite(
+                {
+                    ApplicationId: APP_ID,
+                    ResourceTypeID: RESOURCE_TYPE_ID,
+                    ResourceID: RESOURCE_ID,
+                    Kind: 'anonymous-embed',
+                    AllowedDomains: ['https://partner.example.com'],
+                    RedirectPathTemplate: '/embed/{resourceType}/{resourceId}',
+                    MaxUses: 5,
+                },
+                owner,
+                Metadata.Provider,
+            );
+            expect(created.success).toBe(true);
+            const rawToken = created.rawToken!;
+
+            // 3. GET /redeem inside an allowed partner iframe emits frame-ancestors AllowedDomains and embeds hidden signed efn nonce
+            const getOk = await fetch(`${baseUrl}/magic-link/redeem?token=${encodeURIComponent(rawToken)}`, {
+                headers: { referer: 'https://partner.example.com/embed-host' },
+            });
+            expect(getOk.status).toBe(200);
+            expect(getOk.headers.get('content-security-policy')).toBe('frame-ancestors https://partner.example.com');
+            const html = await getOk.text();
+            const efnMatch = /name="efn"\s+value="([^"]+)"/.exec(html);
+            expect(efnMatch?.[1]).toBeTruthy();
+            const signedEfn = efnMatch![1];
+
+            // 4. POST /redeem from MJAPI same-origin landing page WITH signed efn succeeds (iframe form submit!)
+            const framedPost = await fetch(`${baseUrl}/magic-link/redeem?format=json`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/x-www-form-urlencoded',
+                    origin: publicUrl,
+                    referer: `${publicUrl}/magic-link/redeem?token=${encodeURIComponent(rawToken)}`,
+                },
+                body: new URLSearchParams({ token: rawToken, efn: signedEfn }).toString(),
+            });
+            expect(framedPost.status).toBe(200);
+            const framedJson = (await framedPost.json()) as { success: boolean; token?: string };
+            expect(framedJson.success).toBe(true);
+            expect(framedJson.token).toBeTruthy();
+
+            // 5. POST /redeem from MJAPI same-origin WITHOUT signed efn fails closed with 403 domain_not_allowed
+            const noNoncePost = await fetch(`${baseUrl}/magic-link/redeem?format=json`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/x-www-form-urlencoded',
+                    origin: publicUrl,
+                },
+                body: new URLSearchParams({ token: rawToken }).toString(),
+            });
+            expect(noNoncePost.status).toBe(403);
+
+            // 6. POST /redeem from rogue cross-origin EVEN WITH valid signed efn fails closed with 403 domain_not_allowed
+            const rogueCrossOriginPost = await fetch(`${baseUrl}/magic-link/redeem?format=json`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/x-www-form-urlencoded',
+                    origin: 'https://rogue.attacker.com',
+                },
+                body: new URLSearchParams({ token: rawToken, efn: signedEfn }).toString(),
+            });
+            expect(rogueCrossOriginPost.status).toBe(403);
+
+            // 7. GET /redeem fails closed with 403 + frame-ancestors 'none' when AllowedDomains is empty EVEN IF Origin and Referer are absent
+            state.allowedDomainRows = state.allowedDomainRows.filter((d) => d.InviteID !== created.inviteId);
+            const emptyDomainsGet = await fetch(`${baseUrl}/magic-link/redeem?token=${encodeURIComponent(rawToken)}`);
+            expect(emptyDomainsGet.status).toBe(403);
+            expect(emptyDomainsGet.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+
+            // 8. Revoked invite on GET /redeem emits frame-ancestors 'none' (never leaks AllowedDomains)
+            state.allowedDomainRows.push({ ID: 'dom-restored', InviteID: created.inviteId!, Domain: 'https://partner.example.com' });
+            await service.RevokeInvite(created.inviteId!, owner, Metadata.Provider);
+            const revokedGet = await fetch(`${baseUrl}/magic-link/redeem?token=${encodeURIComponent(rawToken)}`);
+            expect(revokedGet.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
     });
 });

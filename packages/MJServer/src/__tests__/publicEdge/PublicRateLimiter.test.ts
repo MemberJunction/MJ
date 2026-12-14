@@ -142,6 +142,22 @@ describe('InMemoryPublicRateLimiter', () => {
         const afterReset = await limiter.CheckAndConsume('reset-key', policy, BASE_EPOCH_MS + 20);
         expect(afterReset.Allowed).toBe(true);
     });
+
+    it('Finding 3: bounds total tracked buckets under rotating-key floods and opportunistically prunes expired entries', async () => {
+        const bounded = new InMemoryPublicRateLimiter({ MaxBuckets: 5 });
+        const policy: PublicRateLimitPolicy = { MaxRequests: 2, WindowMs: 10_000 };
+
+        for (let i = 0; i < 20; i++) {
+            const res = await bounded.CheckAndConsume(`rot-${i}`, policy, BASE_EPOCH_MS + i * 10);
+            expect(res.Allowed).toBe(true);
+        }
+        expect(bounded.BucketCount).toBeLessThanOrEqual(5);
+
+        // Once old buckets expire, opportunistic pruning reclaims them cleanly before adding new keys
+        const fresh = await bounded.CheckAndConsume('fresh-key', policy, BASE_EPOCH_MS + 30_000);
+        expect(fresh.Allowed).toBe(true);
+        expect(bounded.BucketCount).toBe(1);
+    });
 });
 
 describe('RedisPublicRateLimiter', () => {

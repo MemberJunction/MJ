@@ -36,7 +36,18 @@ export const DEFAULT_BURST_SUBWINDOW_MS = 1_000; // ProtocolLimit: 1-second sub-
 const MS_PER_SECOND = 1_000; // Unit conversion: milliseconds per second for Retry-After header calculation
 
 /** Interval (in `CheckAndConsume` calls) between lazy expired-bucket sweeps. */
-const EXPIRED_BUCKET_SWEEP_INTERVAL = 256; // Tuning: amortizes idle bucket GC across calls without an arbitrary key cap
+const EXPIRED_BUCKET_SWEEP_INTERVAL = 256; // Tuning: amortizes idle bucket GC across calls
+
+/** Default maximum tracked rate-limit buckets in memory to prevent unbounded growth under key-rotation floods. */
+export const DEFAULT_MAX_RATE_LIMIT_BUCKETS = 10_000; // ResourceGuard: bounds in-memory rate-limit buckets against OOM from rotating keys
+
+/**
+ * Constructor options for {@link InMemoryPublicRateLimiter}.
+ */
+export interface InMemoryPublicRateLimiterOptions {
+    /** Maximum tracked bucket keys in process memory (defaults to `10_000`). */
+    MaxBuckets?: number;
+}
 
 interface BucketEntry {
     Timestamps: number[];
@@ -45,12 +56,18 @@ interface BucketEntry {
 
 /**
  * Deterministic sliding-window log rate limiter backed by process memory.
- * Prunes expired timestamps on every check and sweeps idle buckets by TTL so
- * inactive keys are reclaimed without evicting active rate-limit state.
+ * Prunes expired timestamps on every check, sweeps idle buckets by TTL, and
+ * bounds total tracked bucket count so rotating keys cannot cause unbounded
+ * memory growth.
  */
 export class InMemoryPublicRateLimiter implements IPublicRateLimiter {
     private readonly buckets = new Map<string, BucketEntry>();
+    private readonly maxBuckets: number;
     private checksSinceSweep = 0;
+
+    constructor(options: InMemoryPublicRateLimiterOptions = {}) {
+        this.maxBuckets = Math.max(1, Math.floor(options.MaxBuckets ?? DEFAULT_MAX_RATE_LIMIT_BUCKETS));
+    }
 
     /**
      * Evaluates `key` against `policy` using a sliding-window timestamp log and
@@ -86,9 +103,13 @@ export class InMemoryPublicRateLimiter implements IPublicRateLimiter {
         const windowStart = nowMs - windowMs;
         let bucket = this.buckets.get(key);
         if (!bucket) {
+            this.ensureBucketCapacity(nowMs);
             bucket = { Timestamps: [], WindowMs: windowMs };
             this.buckets.set(key, bucket);
         } else {
+            // Refresh LRU recency so active buckets stay tracked ahead of idle ones
+            this.buckets.delete(key);
+            this.buckets.set(key, bucket);
             bucket.WindowMs = windowMs;
             // Remove entries at or before the sliding cutoff `(nowMs - windowMs, nowMs]`
             while (bucket.Timestamps.length > 0 && bucket.Timestamps[0] <= windowStart) {
@@ -173,6 +194,20 @@ export class InMemoryPublicRateLimiter implements IPublicRateLimiter {
      */
     public get BucketCount(): number {
         return this.buckets.size;
+    }
+
+    private ensureBucketCapacity(nowMs: number): void {
+        if (this.buckets.size < this.maxBuckets) {
+            return;
+        }
+        this.pruneExpiredBuckets(nowMs);
+        while (this.buckets.size >= this.maxBuckets) {
+            const oldestKey = this.buckets.keys().next().value;
+            if (oldestKey === undefined) {
+                break;
+            }
+            this.buckets.delete(oldestKey);
+        }
     }
 
     private pruneExpiredBuckets(nowMs: number): void {

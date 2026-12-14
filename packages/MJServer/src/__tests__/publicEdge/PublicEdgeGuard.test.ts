@@ -12,10 +12,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     BuildFrameAncestorsCsp,
     InMemoryPublicRateLimiter,
+    IsValidPublicEndpointKey,
+    ParseEndpointFrameDomains,
     ParsePublicEndpointRecord,
     PublicClientIdentityResolver,
     PublicEdgeGuard,
+    PublicEndpointLookupError,
     PublicEndpointResolver,
+    SanitizeFrameAncestorToken,
     type PublicEndpointRowProjection,
     type PublicHttpRequestLike,
     type ResolvedPublicEndpoint,
@@ -105,6 +109,31 @@ describe('PublicClientIdentityResolver', () => {
         expect(identity.City).toBe('San Francisco');
     });
 
+    it('Finding 1: ignores spoofed CF-Connecting-IP by default behind a reverse proxy and honors it only with explicit TrustCloudflareHeaders opt-in', () => {
+        const defaultResolver = new PublicClientIdentityResolver({
+            TrustedProxyCIDRs: ['10.0.0.0/8'],
+        });
+        const spoofedReq: PublicHttpRequestLike = {
+            headers: {
+                'cf-connecting-ip': '9.9.9.9',
+                'x-forwarded-for': '198.51.100.77, 10.1.2.3',
+            },
+            socket: { remoteAddress: '10.1.2.99' },
+        };
+
+        const defaultIdentity = defaultResolver.Resolve(spoofedReq);
+        expect(defaultIdentity.ClientIp).toBe('198.51.100.77');
+        expect(defaultIdentity.ResolvedFromProxy).toBe(true);
+
+        const cloudflareResolver = new PublicClientIdentityResolver({
+            TrustedProxyCIDRs: ['10.0.0.0/8'],
+            TrustCloudflareHeaders: true,
+        });
+        const cfIdentity = cloudflareResolver.Resolve(spoofedReq);
+        expect(cfIdentity.ClientIp).toBe('9.9.9.9');
+        expect(cfIdentity.ResolvedFromProxy).toBe(true);
+    });
+
     it('extracts allowlisted UTMs, click IDs, cookies, and hidden fields into PublicTrackingContext', () => {
         const resolver = new PublicClientIdentityResolver();
         const req = makeReq({
@@ -184,6 +213,111 @@ describe('PublicEndpointResolver', () => {
         resolver.InvalidateCache('pk_live_abc');
         await resolver.ResolveByPublicKey('pk_live_abc');
         expect(loadCount).toBe(2);
+    });
+
+    it('Finding 2: pre-validates publicKey before DB calls, bounds negative cache without evicting positive entries, and never caches transient DB errors', async () => {
+        const validRow: PublicEndpointRowProjection = {
+            ID: '11111111-1111-1111-1111-111111111111',
+            PublicKey: 'pk_live_valid',
+            Slug: 'valid',
+            ResourceType: 'Form',
+            ResourceTypeDetails: null,
+            ResourceEntityID: '22222222-2222-2222-2222-222222222222',
+            ResourceRecordID: '33333333-3333-3333-3333-333333333333',
+            Status: 'Active',
+            AllowAnyOrigin: false,
+            AllowedOrigins: '["https://app.example.com"]',
+            AllowedFrameDomains: '[]',
+            RequireTurnstile: false,
+            Configuration: '{}',
+        };
+
+        let loadCalls = 0;
+        let simulateDbOutage = false;
+        const resolver = new PublicEndpointResolver({
+            CacheTtlMs: 30_000,
+            MaxCacheEntries: 10,
+            MaxNegativeCacheEntries: 3,
+            LoadByPublicKey: async (key) => {
+                loadCalls++;
+                if (simulateDbOutage) {
+                    throw new PublicEndpointLookupError('Simulated DB blip');
+                }
+                return key === 'pk_live_valid' ? validRow : null;
+            },
+        });
+
+        // Pre-validation rejects oversized (>100 chars) and control-char/whitespace keys BEFORE hitting loader
+        expect(IsValidPublicEndpointKey('a'.repeat(101))).toBe(false);
+        expect(IsValidPublicEndpointKey('pk_live_\nnewline')).toBe(false);
+        expect(IsValidPublicEndpointKey('pk_live_\x00null')).toBe(false);
+        expect(await resolver.ResolveByPublicKey('a'.repeat(101))).toBeNull();
+        expect(await resolver.ResolveByPublicKey('pk_live_\r\ninject')).toBeNull();
+        expect(loadCalls).toBe(0);
+
+        // Positive cache entry survives negative-cache flood
+        const positive = await resolver.ResolveByPublicKey('pk_live_valid');
+        expect(positive?.PublicKey).toBe('pk_live_valid');
+        expect(resolver.CacheSize).toBeGreaterThanOrEqual(1);
+
+        // Flooding 20 nonexistent keys never exceeds MaxNegativeCacheEntries (3)
+        for (let i = 0; i < 20; i++) {
+            expect(await resolver.ResolveByPublicKey(`pk_missing_${i}`)).toBeNull();
+        }
+        expect(resolver.NegativeCacheSize).toBeLessThanOrEqual(3);
+
+        // Positive entry is still cached (zero extra DB calls)
+        const callsBeforePosCheck = loadCalls;
+        expect((await resolver.ResolveByPublicKey('pk_live_valid'))?.PublicKey).toBe('pk_live_valid');
+        expect(loadCalls).toBe(callsBeforePosCheck);
+
+        // Transient DB failure throws and is NEVER cached as null
+        resolver.InvalidateCache('pk_live_valid');
+        simulateDbOutage = true;
+        await expect(resolver.ResolveByPublicKey('pk_live_valid')).rejects.toThrow(PublicEndpointLookupError);
+        expect(resolver.NegativeCacheSize).toBeLessThanOrEqual(3);
+
+        // Guard translates transient lookup error into 503 (never cached 404)
+        const outageGuard = new PublicEdgeGuard({ EndpointResolver: resolver });
+        const outageRes = await outageGuard.EvaluateRequest(
+            makeReq({ headers: { origin: 'https://app.example.com', 'x-mj-public-key': 'pk_live_valid' } }),
+        );
+        expect(outageRes.Allowed).toBe(false);
+        expect(outageRes.StatusCode).toBe(503);
+        expect(outageRes.ErrorCode).toBe('endpoint_lookup_unavailable');
+
+        // Immediately after DB recovers, lookup succeeds (was not negative-cached)
+        simulateDbOutage = false;
+        const recovered = await resolver.ResolveByPublicKey('pk_live_valid');
+        expect(recovered?.PublicKey).toBe('pk_live_valid');
+    });
+
+    it('Finding 4: rejects CSP frame-ancestors wildcard bypasses and enforces strict none precedence', () => {
+        // Reject wildcard hosts, wildcard ports, single-label wildcards, and multi-wildcards
+        expect(SanitizeFrameAncestorToken('*')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://*')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://*:*')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://*:443')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://example.com:*')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://*.com')).toBeNull();
+        expect(SanitizeFrameAncestorToken('https://*.*.example.com')).toBeNull();
+        expect(SanitizeFrameAncestorToken('http://*.org')).toBeNull();
+        expect(SanitizeFrameAncestorToken('*.com')).toBeNull();
+        expect(SanitizeFrameAncestorToken('*.*.example.com')).toBeNull();
+        expect(SanitizeFrameAncestorToken('*:443')).toBeNull();
+        expect(SanitizeFrameAncestorToken('example.com:*')).toBeNull();
+
+        // Allow valid concrete origins and properly scoped multi-label subdomain wildcards
+        expect(SanitizeFrameAncestorToken('https://*.example.com')).toBe('https://*.example.com');
+        expect(SanitizeFrameAncestorToken('https://*.sub.example.com:8443')).toBe('https://*.sub.example.com:8443');
+        expect(SanitizeFrameAncestorToken('*.partner.example.com')).toBe('*.partner.example.com');
+        expect(SanitizeFrameAncestorToken("'self'")).toBe("'self'");
+        expect(SanitizeFrameAncestorToken("'none'")).toBe("'none'");
+
+        // When 'none' appears alongside other tokens, emit ONLY 'none'
+        expect(ParseEndpointFrameDomains('["\'none\'", "https://partner.example.com"]')).toEqual(["'none'"]);
+        expect(BuildFrameAncestorsCsp(["'none'", 'https://partner.example.com'])).toBe("frame-ancestors 'none'");
+        expect(BuildFrameAncestorsCsp(['https://partner.example.com', "'none'"])).toBe("frame-ancestors 'none'");
     });
 });
 
@@ -313,5 +447,174 @@ describe('PublicEdgeGuard (CORS, CSP frame-ancestors, body cap, bot filter, rate
         expect(sentStatus).toBe(403);
         expect(sentJson).toMatchObject({ success: false, errorCode: 'cors_origin_denied' });
         expect(responseHeaders.get('Content-Security-Policy')).toContain('frame-ancestors');
+    });
+
+    it('Finding 3: prevents rotating unverified visitorKey or untrusted custom_header from bypassing IP rate limits', async () => {
+        const visitorLimiter = new InMemoryPublicRateLimiter();
+        const visitorGuard = new PublicEdgeGuard({
+            RateLimiter: visitorLimiter,
+            IdentityResolver: new PublicClientIdentityResolver({ TrustedProxyCIDRs: ['10.0.0.0/8'] }),
+        });
+        const visitorEndpoint = makeEndpoint({
+            Configuration: {
+                RateLimit: { MaxRequests: 2, WindowMs: 60_000, KeyStrategy: 'visitor' },
+            },
+        });
+
+        // Rotating random ?visitorKey values from the same IP is stopped by the companion IP bucket
+        const v1 = await visitorGuard.EvaluateRequest(
+            makeReq({ query: { visitorKey: `rand_1_${'x'.repeat(300)}` } }),
+            { Endpoint: visitorEndpoint, NowMs: 1_700_000_000_000 },
+        );
+        expect(v1.Allowed).toBe(true);
+        expect(v1.TrackingContext?.VisitorKey?.length).toBeLessThanOrEqual(128);
+
+        const v2 = await visitorGuard.EvaluateRequest(
+            makeReq({ query: { visitorKey: 'rand_2' } }),
+            { Endpoint: visitorEndpoint, NowMs: 1_700_000_001_000 },
+        );
+        expect(v2.Allowed).toBe(true);
+
+        const v3 = await visitorGuard.EvaluateRequest(
+            makeReq({ query: { visitorKey: 'rand_3' } }),
+            { Endpoint: visitorEndpoint, NowMs: 1_700_000_002_000 },
+        );
+        expect(v3.Allowed).toBe(false);
+        expect(v3.StatusCode).toBe(429);
+        expect(v3.ErrorCode).toBe('rate_limited');
+
+        // custom_header is ignored when peer is NOT a trusted proxy (falls back to ClientIp)
+        const headerLimiter = new InMemoryPublicRateLimiter();
+        const headerGuard = new PublicEdgeGuard({
+            RateLimiter: headerLimiter,
+            IdentityResolver: new PublicClientIdentityResolver({ TrustedProxyCIDRs: ['10.0.0.0/8'] }),
+        });
+        const customHeaderEndpoint = makeEndpoint({
+            Configuration: {
+                RateLimit: { MaxRequests: 1, WindowMs: 60_000, KeyStrategy: 'custom_header', CustomHeaderName: 'X-Tenant-Id' },
+            },
+        });
+
+        // Direct untrusted client rotating X-Tenant-Id is still rate-limited by IP
+        const h1 = await headerGuard.EvaluateRequest(
+            makeReq({
+                headers: { origin: 'https://app.example.com', 'x-tenant-id': 'spoof-1' },
+                socket: { remoteAddress: '198.51.100.50' },
+            }),
+            { Endpoint: customHeaderEndpoint, NowMs: 1_700_000_000_000 },
+        );
+        expect(h1.Allowed).toBe(true);
+
+        const h2 = await headerGuard.EvaluateRequest(
+            makeReq({
+                headers: { origin: 'https://app.example.com', 'x-tenant-id': 'spoof-2' },
+                socket: { remoteAddress: '198.51.100.50' },
+            }),
+            { Endpoint: customHeaderEndpoint, NowMs: 1_700_000_001_000 },
+        );
+        expect(h2.Allowed).toBe(false);
+        expect(h2.StatusCode).toBe(429);
+
+        // Trusted proxy request honors CustomHeaderName (distinct tenants get distinct buckets, capped at 128 chars)
+        const proxyTenantA = await headerGuard.EvaluateRequest(
+            makeReq({
+                headers: {
+                    origin: 'https://app.example.com',
+                    'x-forwarded-for': '203.0.113.10',
+                    'x-tenant-id': `tenant_a_${'y'.repeat(200)}`,
+                },
+                socket: { remoteAddress: '10.0.0.5' },
+            }),
+            { Endpoint: customHeaderEndpoint, NowMs: 1_700_000_000_000 },
+        );
+        expect(proxyTenantA.Allowed).toBe(true);
+
+        const proxyTenantB = await headerGuard.EvaluateRequest(
+            makeReq({
+                headers: {
+                    origin: 'https://app.example.com',
+                    'x-forwarded-for': '203.0.113.10',
+                    'x-tenant-id': 'tenant_b',
+                },
+                socket: { remoteAddress: '10.0.0.5' },
+            }),
+            { Endpoint: customHeaderEndpoint, NowMs: 1_700_000_001_000 },
+        );
+        expect(proxyTenantB.Allowed).toBe(true);
+    });
+
+    it('Finding 8: emits full guard-consumed CORS preflight headers/methods and supports fail-closed route-level preflight for header-carried keys', async () => {
+        const endpoint = makeEndpoint({
+            AllowedOrigins: ['https://app.example.com'],
+            Configuration: {
+                RateLimit: { MaxRequests: 10, WindowMs: 60_000, KeyStrategy: 'custom_header', CustomHeaderName: 'X-Custom-Edge-Key' },
+            },
+        });
+
+        const preflight = await guard.EvaluateRequest(
+            makeReq({ method: 'OPTIONS', headers: { origin: 'https://app.example.com' } }),
+            { Endpoint: endpoint },
+        );
+        expect(preflight.Allowed).toBe(true);
+        expect(preflight.StatusCode).toBe(204);
+        expect(preflight.Headers['Access-Control-Allow-Methods']).toBe('GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        const allowHeaders = preflight.Headers['Access-Control-Allow-Headers'] ?? '';
+        for (const requiredHeader of [
+            'Content-Type',
+            'Authorization',
+            'X-MJ-Public-Key',
+            'X-Public-Endpoint-Key',
+            'X-Turnstile-Token',
+            'CF-Turnstile-Response',
+            'X-MJ-Honeypot-Token',
+            'X-Custom-Edge-Key',
+        ]) {
+            expect(allowHeaders).toContain(requiredHeader);
+        }
+
+        // OPTIONS without endpoint key fails closed when PreflightAllowedOrigins is not configured
+        const unconfiguredPreflight = await guard.EvaluateRequest(
+            {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://app.example.com',
+                    'access-control-request-headers': 'content-type, x-mj-public-key',
+                },
+                socket: { remoteAddress: '198.51.100.42' },
+            },
+        );
+        expect(unconfiguredPreflight.Allowed).toBe(false);
+        expect(unconfiguredPreflight.Headers['Access-Control-Allow-Origin']).toBeUndefined();
+
+        // When route-level PreflightAllowedOrigins is configured, allowed origin succeeds (204) and disallowed origin fails closed (403)
+        const routeGuard = new PublicEdgeGuard({
+            PreflightAllowedOrigins: ['https://app.example.com'],
+        });
+        const allowedRoutePreflight = await routeGuard.EvaluateRequest({
+            method: 'OPTIONS',
+            headers: {
+                origin: 'https://app.example.com',
+                'access-control-request-headers': 'content-type, x-mj-public-key',
+            },
+            socket: { remoteAddress: '198.51.100.42' },
+        });
+        expect(allowedRoutePreflight.Allowed).toBe(true);
+        expect(allowedRoutePreflight.StatusCode).toBe(204);
+        expect(allowedRoutePreflight.PreflightHandled).toBe(true);
+        expect(allowedRoutePreflight.Headers['Access-Control-Allow-Origin']).toBe('https://app.example.com');
+        expect(allowedRoutePreflight.Headers['Access-Control-Allow-Headers']).toContain('X-MJ-Public-Key');
+
+        const deniedRoutePreflight = await routeGuard.EvaluateRequest({
+            method: 'OPTIONS',
+            headers: {
+                origin: 'https://evil.example.com',
+                'access-control-request-headers': 'content-type, x-mj-public-key',
+            },
+            socket: { remoteAddress: '198.51.100.42' },
+        });
+        expect(deniedRoutePreflight.Allowed).toBe(false);
+        expect(deniedRoutePreflight.StatusCode).toBe(403);
+        expect(deniedRoutePreflight.ErrorCode).toBe('cors_origin_denied');
+        expect(deniedRoutePreflight.Headers['Access-Control-Allow-Origin']).toBeUndefined();
     });
 });

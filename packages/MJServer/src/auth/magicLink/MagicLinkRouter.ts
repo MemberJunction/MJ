@@ -131,6 +131,9 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
   // single-use token before the human clicks. So GET renders an interstitial and
   // the actual redemption happens only on POST (below), gated by a user click.
   publicRouter.get('/redeem', redeemLimiter, async (req: Request, res: Response) => {
+    // Always fail-closed on framing until an active anonymous-embed invite proves otherwise
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const rt = typeof req.query.rt === 'string' ? req.query.rt : undefined;
     if (!token) {
@@ -138,19 +141,32 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
       return;
     }
     const embedPolicy = await service.GetEmbedFramePolicyForToken(token);
-    if (embedPolicy) {
-      res.setHeader('Content-Security-Policy', embedPolicy.CspHeader);
-      if (embedPolicy.IsAnonymousEmbed) {
-        const originOrReferer = req.get('origin')?.trim() || req.get('referer')?.trim();
-        if (originOrReferer && !DoesEmbedOriginMatchAllowedDomains(originOrReferer, embedPolicy.AllowedDomains)) {
-          res.status(403).json({
-            success: false,
-            errorCode: 'domain_not_allowed',
-            error: 'Framing origin is not permitted for this anonymous-embed invite.',
-          });
-          return;
-        }
+    res.setHeader('Content-Security-Policy', embedPolicy.CspHeader);
+
+    let embedFrameNonce: string | undefined;
+    if (embedPolicy.IsAnonymousEmbed) {
+      // Fail closed when AllowedDomains is empty even if Origin and Referer are absent
+      if (embedPolicy.AllowedDomains.length === 0) {
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+        res.status(403).json({
+          success: false,
+          errorCode: 'domain_not_allowed',
+          error: 'No allowed framing domains configured for this anonymous-embed invite.',
+        });
+        return;
       }
+      const originOrReferer = req.get('origin')?.trim() || req.get('referer')?.trim();
+      if (originOrReferer && !DoesEmbedOriginMatchAllowedDomains(originOrReferer, embedPolicy.AllowedDomains)) {
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+        res.status(403).json({
+          success: false,
+          errorCode: 'domain_not_allowed',
+          error: 'Framing origin is not permitted for this anonymous-embed invite.',
+        });
+        return;
+      }
+      // Embed a short-lived HMAC-signed framing nonce proving GET enforced frame-ancestors
+      embedFrameNonce = service.SignEmbedFrameNonce(token);
     }
     // API callers must POST — GET never redeems.
     if (req.query.format === 'json') {
@@ -160,19 +176,22 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
     res
       .status(200)
       .type('html')
-      .send(BuildRedeemLandingHtml(token, ApiRoute(`${MAGIC_LINK_MOUNT_PATH}/redeem`), rt));
+      .send(BuildRedeemLandingHtml(token, ApiRoute(`${MAGIC_LINK_MOUNT_PATH}/redeem`), rt, embedFrameNonce));
   });
 
   // POST /redeem performs the actual (side-effectful) redemption. Token arrives
   // from the interstitial form body, an API client's JSON body, or the query.
   publicRouter.post('/redeem', redeemLimiter, urlencoded({ extended: false }), json(), async (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as { token?: string; rt?: string };
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+
+    const body = (req.body ?? {}) as { token?: string; rt?: string; efn?: string };
     const token =
       (typeof body.token === 'string' && body.token) ||
       (typeof req.query.token === 'string' ? req.query.token : '');
     const rt =
       (typeof body.rt === 'string' && body.rt) ||
       (typeof req.query.rt === 'string' ? req.query.rt : undefined);
+    const efn = typeof body.efn === 'string' && body.efn.trim() ? body.efn.trim() : undefined;
     const wantsJson = req.query.format === 'json' || req.is('application/json') === 'application/json';
 
     if (!token) {
@@ -189,9 +208,10 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
       userAgent: req.get('user-agent') ?? undefined,
       origin: req.get('origin') ?? undefined,
       referer: req.get('referer') ?? undefined,
+      embedFrameNonce: efn,
     });
-    if (result.kind === 'anonymous-embed' || result.allowedFrameDomains) {
-      res.setHeader('Content-Security-Policy', BuildEmbedFrameAncestorsCsp(result.allowedFrameDomains ?? []));
+    if (result.kind === 'anonymous-embed' && result.allowedFrameDomains && result.allowedFrameDomains.length > 0) {
+      res.setHeader('Content-Security-Policy', BuildEmbedFrameAncestorsCsp(result.allowedFrameDomains));
     }
     sendRedeemResult(res, result, wantsJson, verifiedRedirectUrl);
   });
