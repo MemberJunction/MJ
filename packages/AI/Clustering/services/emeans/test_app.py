@@ -216,3 +216,24 @@ def test_edge_cases_empty_dimension_mismatch_k_gt_n() -> None:
     assert bad_dim.status_code == 400
     client.delete(f"/v1/sessions/{sid}")
 
+
+def test_seed_normalization_negative_large_and_float() -> None:
+    """Negative, >= 2**32, and float seeds normalize to uint32 without HTTP 422/500."""
+    app = create_app(ServiceSettings())
+    client = TestClient(app)
+    vecs = [[1.0, 0.0], [0.0, 1.0], [1.0, 0.1], [0.1, 1.0]]
+
+    for raw_seed, expected in [(-42, (-42) & 0xFFFFFFFF), (5_000_000_000, 5_000_000_000 & 0xFFFFFFFF), (42.7, 42)]:
+        r_one = client.post("/v1/cluster", json={"vectors": vecs, "k": 2, "metric": "cosine", "seed": raw_seed})
+        assert r_one.status_code == 200
+        assert r_one.json()["seed"] == expected
+
+        s = client.post("/v1/sessions", json={"k": 2, "metric": "cosine", "seed": raw_seed})
+        assert s.status_code == 201
+        assert s.json()["seed"] == expected
+        sid = s.json()["session_id"]
+        client.post(f"/v1/sessions/{sid}/chunks", json={"vectors": vecs})
+        fin = client.post(f"/v1/sessions/{sid}/finalize", json={"seed": raw_seed})
+        assert fin.status_code == 200
+        assert fin.json()["seed"] == expected
+

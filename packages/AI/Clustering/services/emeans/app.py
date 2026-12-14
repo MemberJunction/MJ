@@ -230,7 +230,7 @@ class SessionStore:
                 session_id=sid,
                 k=req.k,
                 metric=req.metric,
-                seed=req.seed,
+                seed=_normalize_seed(req.seed),
                 nepochs=req.nepochs,
                 batch_law=req.batch_law,
                 dimensions=req.dimensions,
