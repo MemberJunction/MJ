@@ -355,6 +355,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     private lastExposureSettings: ChannelExposureSettings | null = null;
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
     private visualCaptureGeneration = 0;
+    private policyDowngradeEpoch = 0;
 
     private static readonly exposureRank: Readonly<Record<RealtimeChannelExposure, number>> = {
         none: 0,
@@ -423,6 +424,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         OrgCeilingLevel?: SupportPermissionLevel | null;
     }): void {
         const prevPermission = this.GetEffectiveSupportPermission();
+        const prevCeiling = this.getEffectiveEnterpriseSupportCeiling();
         if (policy.UserRequestedLevel !== undefined) {
             this.userRequestedSupportPermission = SupportPermissionLadder.NormalizeLevel(
                 policy.UserRequestedLevel,
@@ -436,11 +438,18 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                     : SupportPermissionLadder.NormalizeLevel(policy.OrgCeilingLevel, 'Disabled');
         }
         const nextPermission = this.GetEffectiveSupportPermission();
+        const nextCeiling = this.getEffectiveEnterpriseSupportCeiling();
+        const ceilingRestricted =
+            nextCeiling !== null &&
+            (prevCeiling === null ||
+                SupportPermissionLadder.RankOf(nextCeiling) < SupportPermissionLadder.RankOf(prevCeiling));
         if (
             nextPermission === 'Disabled' ||
-            SupportPermissionLadder.RankOf(nextPermission) < SupportPermissionLadder.RankOf(prevPermission)
+            SupportPermissionLadder.RankOf(nextPermission) < SupportPermissionLadder.RankOf(prevPermission) ||
+            ceilingRestricted
         ) {
             this.visualCaptureGeneration += 1;
+            this.policyDowngradeEpoch += 1;
         }
     }
 
@@ -479,6 +488,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             LocalBrowserChannel.exposureRank[nextExposure] < LocalBrowserChannel.exposureRank[prevExposure]
         ) {
             this.visualCaptureGeneration += 1;
+            this.policyDowngradeEpoch += 1;
         }
     }
 
@@ -491,6 +501,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
         const prevPermission = this.GetEffectiveSupportPermission();
         const prevExposure = this.Exposure;
+        const prevCeiling = this.getEffectiveEnterpriseSupportCeiling();
         if (policy) {
             const sanitized: EnterpriseManagedPolicy = { ...policy };
             if (policy.LockedSupportPermissionCeiling !== undefined && policy.LockedSupportPermissionCeiling !== null) {
@@ -527,13 +538,20 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         }
         const nextPermission = this.GetEffectiveSupportPermission();
         const nextExposure = this.Exposure;
+        const nextCeiling = this.getEffectiveEnterpriseSupportCeiling();
+        const ceilingRestricted =
+            nextCeiling !== null &&
+            (prevCeiling === null ||
+                SupportPermissionLadder.RankOf(nextCeiling) < SupportPermissionLadder.RankOf(prevCeiling));
         if (
             nextPermission === 'Disabled' ||
             SupportPermissionLadder.RankOf(nextPermission) < SupportPermissionLadder.RankOf(prevPermission) ||
+            ceilingRestricted ||
             nextExposure === 'none' ||
             LocalBrowserChannel.exposureRank[nextExposure] < LocalBrowserChannel.exposureRank[prevExposure]
         ) {
             this.visualCaptureGeneration += 1;
+            this.policyDowngradeEpoch += 1;
         }
     }
 
@@ -651,21 +669,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         args: JSONObject,
         actor: RealtimeChannelActor
     ): Promise<RealtimeChannelVerbResult | null> {
-        const effectiveSupportLevel = this.GetEffectiveSupportPermission();
-        const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
-            EnterpriseCeiling: this.getEffectiveEnterpriseSupportCeiling(),
-            // Only a direct 'user' actor may satisfy explicit approval in ActWithApproval mode;
-            // untrusted agent JSON args['approvedByUser'] must never self-approve.
-            ApprovedByUser: actor === 'user',
-        });
-        if (!ladderDecision.Allowed) {
-            return {
-                Success: false,
-                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
-                Error:
-                    ladderDecision.Reason ??
-                    `Verb "${verb}" blocked by SupportPermissionLadder (${effectiveSupportLevel}).`,
-            };
+        const startDowngradeEpoch = this.policyDowngradeEpoch;
+        const initialDenial = this.evaluateLadderDecision(verb, actor);
+        if (initialDenial) {
+            return initialDenial;
         }
 
         if (this.preActSupervisorHook) {
@@ -676,7 +683,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 Verb: verb,
                 Args: args,
                 Actor: actor,
-                SupportPermissionLevel: effectiveSupportLevel,
+                SupportPermissionLevel: this.GetEffectiveSupportPermission(),
                 Exposure: this.Exposure,
                 ActiveBackend: activeBackend,
                 IsAuthOrMfaScreen: Boolean(this.lastPageState?.IsAuthOrMfaScreen),
@@ -694,8 +701,59 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                         `Verb "${verb}" denied by PreActSupervisorHook.`,
                 };
             }
+
+            // Revalidate effective SupportPermissionLadder, exposure restrictions, and downgrade epoch immediately after async supervision
+            const postDenial = this.evaluateLadderDecision(verb, actor);
+            if (postDenial) {
+                return postDenial;
+            }
+            if (actor === 'agent') {
+                const declaredVerb = this.GetDescriptor().Verbs.find(
+                    (v) => v.Name.toLowerCase() === verb.trim().toLowerCase()
+                );
+                if (declaredVerb) {
+                    const exposureRefusal = this.RefuseVerbForExposure(declaredVerb);
+                    if (exposureRefusal) {
+                        return {
+                            Success: false,
+                            ErrorCode: 'exposure_restricted',
+                            Error: exposureRefusal,
+                        };
+                    }
+                }
+            }
+            if (startDowngradeEpoch !== this.policyDowngradeEpoch) {
+                return {
+                    Success: false,
+                    ErrorCode: 'authorization_superseded',
+                    Error: `Verb "${verb}" cancelled because permissions or exposure were downgraded during supervision.`,
+                };
+            }
         }
 
+        return null;
+    }
+
+    private evaluateLadderDecision(
+        verb: string,
+        actor: RealtimeChannelActor
+    ): RealtimeChannelVerbResult | null {
+        const effectiveSupportLevel = this.GetEffectiveSupportPermission();
+        const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
+            EnterpriseCeiling: this.getEffectiveEnterpriseSupportCeiling(),
+            // Only a direct 'user' actor may satisfy explicit approval in ActWithApproval mode;
+            // untrusted agent JSON args['approvedByUser'] must never self-approve.
+            ApprovedByUser: actor === 'user',
+        });
+        if (!ladderDecision.Allowed) {
+            return {
+                Success: false,
+                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                Error:
+                    ladderDecision.Reason ??
+                    `Verb "${verb}" blocked by SupportPermissionLadder (${effectiveSupportLevel}).`,
+            };
+        }
         return null;
     }
 
@@ -772,6 +830,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             };
         }
 
+        const startDowngradeEpoch = this.policyDowngradeEpoch;
         const declaredVerb = this.GetDescriptor().Verbs.find(
             (v) => v.Name.toLowerCase() === verb.trim().toLowerCase()
         );
@@ -796,6 +855,29 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 Success: false,
                 ErrorCode: 'operation_superseded',
                 Error: `Verb "${verb}" was superseded or cancelled before execution.`,
+            };
+        }
+
+        // Revalidate exposure restrictions and authorization epoch immediately prior to adapter dispatch
+        if (declaredVerb && actor === 'agent') {
+            const postRefusal = this.RefuseVerbForExposure(declaredVerb);
+            if (postRefusal) {
+                return {
+                    Success: false,
+                    ErrorCode: 'exposure_restricted',
+                    Error: postRefusal,
+                };
+            }
+        }
+        const postLadderDenial = this.evaluateLadderDecision(verb, actor);
+        if (postLadderDenial) {
+            return postLadderDenial;
+        }
+        if (startDowngradeEpoch !== this.policyDowngradeEpoch) {
+            return {
+                Success: false,
+                ErrorCode: 'authorization_superseded',
+                Error: `Verb "${verb}" cancelled because permissions or exposure were downgraded before dispatch.`,
             };
         }
 
