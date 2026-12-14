@@ -86,6 +86,7 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
         const md = this.ProviderToUse as unknown as IMetadataProvider;
         
         if (this.StepType === 'Prompt' && __promptRun) {
+            // prompt-run-writer-ok: hydrates a step's run for whoever reads the step, so that user's read filter applies
             this._promptRun = await md.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', this.ContextCurrentUser);
             await this._promptRun.LoadFromData(__promptRun);
         } else if (this.StepType === 'Actions' && __actionExecutionLog) {
@@ -128,6 +129,7 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
                         await this._subAgentRun.Load(this.TargetLogID);
                         break;
                     case "Prompt":
+                        // prompt-run-writer-ok: loads a step's run for whoever reads the step, so that user's read filter applies
                         this._promptRun = await md.GetEntityObject<MJAIPromptRunEntity>("MJ: AI Prompt Runs", this.ContextCurrentUser);
                         await this._promptRun.Load(this.TargetLogID);
                         break;

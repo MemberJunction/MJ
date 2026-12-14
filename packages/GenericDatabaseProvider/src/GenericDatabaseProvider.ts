@@ -119,6 +119,9 @@ import {
     CompositeFilter,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    RegisterDeclaredQueryRelation,
+    GetDeclaredQueryRelations,
+    type DeclaredQueryRelation,
     ListFilterError,
     ParseRuntimeCompiledUserViewFilter,
     RequiresRuntimeFilterCompilation,
@@ -140,7 +143,7 @@ import {
     MarkInternalRLSSessionStampSkip,
 } from '@memberjunction/core';
 
-import { BytesToBase64, EscapeSQLString, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { BytesToBase64, EscapeSQLString, GetGlobalObjectStore, GroupByUUID, IndexByUUID, IsByteArray, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, ScanSQLForScreening, SQLExpressionValidator, UnwrapPhraseQuotes, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { createHash, type Hash } from 'node:crypto';
@@ -195,7 +198,7 @@ import { ActionResult, BuildEntityChangeContext, DurableEntityActionRegistry } f
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
-import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -342,7 +345,12 @@ export interface RLSEnforcementHealthReport {
 export interface RLSStartupPolicyCheckConfig {
     readonly Mode: RLSEnforcementMode;
     readonly EnableRLSSessionStamping: boolean;
-    readonly StrictStartupCheck: boolean;
+    /**
+     * The configured `rlsEnforcement.strictStartupCheck`. Omitted means "not configured": strict
+     * when session stamping is on, and lenient otherwise except for an unreadable catalog with
+     * stamping off (see {@link AssertRLSEnforcementStartupHealth}).
+     */
+    readonly StrictStartupCheck?: boolean;
     readonly BypassRoleName: string;
 }
 
@@ -357,8 +365,14 @@ export interface RLSStartupPolicyCheckConfig {
  *    When RLS is active (`Mode !== 'off'` or `EnableRLSSessionStamping === true`), refuses startup when
  *    `StrictStartupCheck === true` and logs a loud error warning when `StrictStartupCheck === false`
  *    (explicit dev opt-out).
- * 3. **General RLS misconfiguration under strict startup:**
- *    Refuses startup when `report.Status === 'misconfigured' && config.StrictStartupCheck`.
+ * 3. **Unreadable policy catalog (`report.CatalogWarning`):** refuses startup under strict checks.
+ *    With stamping off it also refuses when `StrictStartupCheck` is omitted: the login cannot see
+ *    whether policies exist, so invariant 1 cannot be proven. Only an explicit `false` downgrades
+ *    that case to a warning.
+ * 4. **General RLS misconfiguration under strict startup:**
+ *    Refuses startup when `report.Status === 'misconfigured'` under strict checks.
+ *
+ * When `StrictStartupCheck` is omitted, strict checks apply whenever session stamping is on.
  */
 export function AssertRLSEnforcementStartupHealth(
     report: RLSEnforcementHealthReport,
@@ -366,6 +380,7 @@ export function AssertRLSEnforcementStartupHealth(
     logError: (message: string) => void = LogError
 ): void {
     const stampingOff = !config.EnableRLSSessionStamping;
+    const strict = config.StrictStartupCheck ?? config.EnableRLSSessionStamping;
     const activeCount = Math.max(report.ActivePolicyCount, report.UnexpectedPolicyTables.length);
     if (stampingOff && activeCount > 0) {
         const tableDetail =
@@ -388,28 +403,49 @@ export function AssertRLSEnforcementStartupHealth(
             `or can disable security policies. Configure MJAPI to connect with a dedicated non-exempt, ` +
             `non-owner service login (never db_owner, sysadmin, or SUPERUSER), or set ` +
             `\`rlsEnforcement.strictStartupCheck: false\` explicitly in dev-only environments.`;
-        if (config.StrictStartupCheck) {
+        if (strict) {
             throw new Error(`MJAPI startup refused: ${msg}`);
         }
         logError(`[RLS Startup Check CRITICAL WARNING] ${msg}`);
     }
 
     if (report.CatalogWarning) {
-        if (config.StrictStartupCheck) {
-            throw new Error(
-                `MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}` +
-                    (report.FixHint ? ` Fix: ${report.FixHint}` : '')
-            );
-        }
-        logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
+        assertReadableRLSCatalog(report, config, strict, logError);
     }
 
-    if (report.Status === 'misconfigured' && config.StrictStartupCheck) {
+    if (report.Status === 'misconfigured' && strict) {
         throw new Error(
             `MJAPI startup refused due to RLS enforcement misconfiguration: ${report.Errors.join(' | ')}` +
                 (report.FixHint ? ` Fix: ${report.FixHint}` : '')
         );
     }
+}
+
+/**
+ * Handles a policy catalog the login cannot read. With stamping off, an unreadable catalog
+ * reports zero policies whether or not any exist, so it refuses unless the operator explicitly
+ * set `strictStartupCheck: false`.
+ */
+function assertReadableRLSCatalog(
+    report: RLSEnforcementHealthReport,
+    config: RLSStartupPolicyCheckConfig,
+    strict: boolean,
+    logError: (message: string) => void
+): void {
+    const fix = report.FixHint ? ` Fix: ${report.FixHint}` : '';
+    if (strict) {
+        throw new Error(`MJAPI startup refused: RLS catalog inspection cannot verify database security policies: ${report.CatalogWarning}${fix}`);
+    }
+    const blindWithStampingOff = !config.EnableRLSSessionStamping && config.StrictStartupCheck !== false;
+    if (blindWithStampingOff) {
+        throw new Error(
+            `MJAPI startup refused: session identity stamping is off (rlsEnforcement.mode='${config.Mode}') and the login ` +
+                `cannot read the policy catalog, so MJAPI cannot confirm that no MJ RLS policies are active. ` +
+                `If any are, ordinary queries would silently return 0 rows. ${report.CatalogWarning}${fix} ` +
+                `If you are sure the database has no MJ RLS policies, set \`rlsEnforcement.strictStartupCheck: false\` explicitly.`
+        );
+    }
+    logError(`[RLS Startup Check CRITICAL WARNING] RLS catalog inspection is incomplete: ${report.CatalogWarning}`);
 }
 
 /**
@@ -1004,26 +1040,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** Compare the canonical records directly during provider setup. The full
+     * validation digest still consumes exactly this JSON plus its separator. */
     private rlsRolloutConfigSignature(cfg: RLSEnforcementRolloutConfig): string {
-        const hash = createHash('sha256');
-        this.feedRolloutConfigSignature(hash, cfg);
-        return hash.digest('hex');
-    }
-
-    private feedRolloutConfigSignature(hash: Hash, cfg: RLSEnforcementRolloutConfig): void {
         const overrides = Object.entries(cfg.EntityOverrides ?? {}).sort(([a], [b]) => a.localeCompare(b));
-        GenericDatabaseProvider.updateSha256Record(hash, [
-            this.PlatformKey,
-            cfg.Mode,
-            cfg.AllowBootstrapEntities ?? false,
-            overrides,
-        ]);
+        return JSON.stringify([this.PlatformKey, cfg.Mode, cfg.AllowBootstrapEntities ?? false, overrides]);
     }
 
     private computeRLSValidationSignature(): string {
         const hash = createHash('sha256');
         GenericDatabaseProvider.updateSha256Record(hash, ['rls-validation']);
-        this.feedRolloutConfigSignature(hash, this.RLSEnforcementRolloutConfig);
+        hash.update(this.rlsRolloutConfigSignature(this.RLSEnforcementRolloutConfig)).update('\u0000');
         const filterRecords = (this.RowLevelSecurityFilters ?? []).map(f =>
             JSON.stringify([
                 f.ID ? NormalizeUUID(f.ID) : '',
@@ -1551,6 +1578,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Schemas whose policy catalog the startup check must be able to read. With stamping on, those
+     * hosting entities RLS is expected to enforce. With stamping off, startup must confirm that no
+     * MJ policy remains anywhere, and a leftover policy can sit in any entity schema (for example
+     * one created by an earlier `entityOverrides` entry), so the schema of every entity stored in
+     * this database is inspected. Virtual and external-data-source entities have no table here.
+     */
+    private rlsCatalogTargetSchemas(expectedEnforcedEntities: readonly EntityInfo[], entities: readonly EntityInfo[]): string[] {
+        const source = this.EnableRLSSessionStamping
+            ? expectedEnforcedEntities
+            : entities.filter((e) => !e.VirtualEntity && !e.ExternalDataSourceID);
+        return [...new Set(source.map((e) => e.SchemaName?.trim()).filter((s): s is string => Boolean(s)))];
+    }
+
+    /**
      * Verifies live database RLS enforcement state against this server's configured `rlsEnforcement`
      * settings at startup (W1, W2, W5):
      * 1. Compares configured `mode` / `entityOverrides` against live DB policies (`sp_rls_*` / `pol_rls_*`):
@@ -1636,13 +1677,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             });
         }
 
-        const targetSchemas = [
-            ...new Set(
-                expectedEnforcedEntities
-                    .map((e) => e.SchemaName?.trim())
-                    .filter((s): s is string => Boolean(s))
-            ),
-        ];
+        const targetSchemas = this.rlsCatalogTargetSchemas(expectedEnforcedEntities, entities);
 
         let policyHashes = new Map<string, string | null>();
         let viewHashes = new Map<string, string | null>();
@@ -2172,10 +2207,141 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         const configured = await super.Config(data, providerToUse);
         if (configured && !providerToUse) {
+            GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
+            await this.RefreshDeclaredQueryRelationReferences();
             this.validateRLSEnforcementRolloutIfChanged();
             this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
+    }
+
+    /**
+     * Declares the non-entity objects MJ's own Approved saved queries read, so the saved-query
+     * relation gate resolves them to the entities they read instead of refusing them for every
+     * non-Owner user (#7624). Each list was read off the object's definition in both
+     * `migrations/` and `migrations-pg/`; when a migration changes what one of them reads, change
+     * its list here in the same PR.
+     *
+     * - `vwAIUsageFacts` — the AI usage fact view behind the `MJ/AI/AIUsage*` queries and
+     *   `CalculateRunCost` (AI > Analytics). RLS rollout's default `sensitive` mode protects all
+     *   three entities, so the gate admits the view only because it reads their base views, which
+     *   apply that security; {@link RefreshDeclaredQueryRelationReferences} confirms that from
+     *   the database catalog at startup.
+     * - `flyway_schema_history` — Flyway's own table, read by `Server Installed Version History` and
+     *   `Predictive Studio: Schema Column Fingerprint`; holds no entity data.
+     * - `sys.columns` — the SQL Server catalog the fingerprint query checksums; holds no entity data.
+     *   The PostgreSQL variant reads `pg_attribute` unqualified, which no declaration can match
+     *   (see `ClientClauseScreen`), and that query is SQL Server only (D-057).
+     *
+     * Called from {@link Config} once the core schema is known; repeat calls change nothing.
+     */
+    public static RegisterMJDeclaredQueryRelations(coreSchemaName: string): void {
+        RegisterDeclaredQueryRelation({
+            SchemaName: coreSchemaName,
+            ObjectName: 'vwAIUsageFacts',
+            ReadsEntities: ['MJ: AI Prompt Runs', 'MJ: AI Agent Run Steps', 'MJ: AI Agent Runs'],
+        });
+        RegisterDeclaredQueryRelation({ SchemaName: coreSchemaName, ObjectName: 'flyway_schema_history', ReadsEntities: [] });
+        RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    }
+
+    /** Global-object-store key for {@link GetDeclaredQueryRelationReferences}: one map per process, shared by every provider instance. */
+    private static readonly DECLARED_RELATION_REFERENCES_KEY = '___MJ_DeclaredQueryRelationReferences';
+
+    private static declaredRelationReferenceKey(schemaName: string, objectName: string): string {
+        return `${schemaName.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+    }
+
+    private static declaredRelationReferenceStore(): Map<string, readonly DeclaredRelationReference[]> {
+        const gos = GetGlobalObjectStore();
+        const existing = gos?.[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] as Map<string, readonly DeclaredRelationReference[]> | undefined;
+        if (existing) {
+            return existing;
+        }
+        const created = new Map<string, readonly DeclaredRelationReference[]>();
+        if (gos) {
+            gos[GenericDatabaseProvider.DECLARED_RELATION_REFERENCES_KEY] = created;
+        }
+        return created;
+    }
+
+    /**
+     * The objects the database catalog says the declared relation `schemaName.objectName` reads
+     * directly, as of the last {@link RefreshDeclaredQueryRelationReferences}; `undefined` when the
+     * catalog was not read for it. The saved-query relation gate needs this to admit a declared
+     * relation over a row-level-security-protected entity (#7624).
+     */
+    public static GetDeclaredQueryRelationReferences(schemaName: string, objectName: string): readonly DeclaredRelationReference[] | undefined {
+        return GenericDatabaseProvider.declaredRelationReferenceStore().get(GenericDatabaseProvider.declaredRelationReferenceKey(schemaName, objectName));
+    }
+
+    /**
+     * How a saved query's relations are resolved: views and table functions declared with
+     * `RegisterDeclaredQueryRelation` are allowed, and one over a row-level-security-protected entity
+     * is checked against the catalog reading ({@link GetDeclaredQueryRelationReferences}). The
+     * saved-query relation gate and the agent data-policy guard both use this, so they cannot
+     * disagree on what a saved query may read (#7624).
+     */
+    public static get SavedQueryRelationOptions(): ResolveStatementEntitiesOptions {
+        return {
+            AllowDeclaredRelations: true,
+            DeclaredRelationReferences: (schemaName, objectName) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schemaName, objectName),
+        };
+    }
+
+    /** Forgets every catalog reading taken by {@link RefreshDeclaredQueryRelationReferences}. For testing only. */
+    public static ClearDeclaredQueryRelationReferences(): void {
+        GenericDatabaseProvider.declaredRelationReferenceStore().clear();
+    }
+
+    /**
+     * Reads, from the database catalog, what each declared query relation that reads entity data
+     * reads directly, and keeps it for the saved-query relation gate
+     * ({@link GetDeclaredQueryRelationReferences}). {@link Config} calls it once declarations are
+     * registered; a relation declared later stays unread, so the gate keeps refusing it over a
+     * protected entity until this runs again.
+     *
+     * Never throws: a failed read is logged and leaves those relations unread (any earlier reading
+     * of them is forgotten), which fails closed.
+     */
+    public async RefreshDeclaredQueryRelationReferences(): Promise<void> {
+        const relations = GetDeclaredQueryRelations().filter((r) => r.ReadsEntities.length > 0);
+        if (relations.length === 0) {
+            return;
+        }
+        const store = GenericDatabaseProvider.declaredRelationReferenceStore();
+        try {
+            const loaded = await this.LoadDeclaredRelationReferences(relations);
+            for (const relation of relations) {
+                const key = GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName);
+                const references = loaded.get(key);
+                if (references) {
+                    store.set(key, references);
+                } else {
+                    store.delete(key);
+                }
+            }
+        } catch (e) {
+            // An earlier reading may no longer describe the objects, so forget it: unread fails closed.
+            for (const relation of relations) {
+                store.delete(GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName));
+            }
+            const names = relations.map((r) => `${r.SchemaName}.${r.ObjectName}`).join(', ');
+            LogError(
+                `Could not read what the declared query relations ${names} read from the database catalog: ` +
+                `${e instanceof Error ? e.message : String(e)}. Saved queries over them that read row-level-security-protected entities stay refused.`,
+            );
+        }
+    }
+
+    /**
+     * Platform hook for {@link RefreshDeclaredQueryRelationReferences}: the objects each of
+     * `relations` reads directly, per the database catalog, keyed `schema.object` lowercased. Leave a
+     * relation out when the catalog does not record what it reads. The base returns nothing, so a
+     * platform that does not override it admits no declared relation over a protected entity.
+     */
+    protected async LoadDeclaredRelationReferences(_relations: readonly DeclaredQueryRelation[]): Promise<Map<string, DeclaredRelationReference[]>> {
+        return new Map();
     }
 
     /**
@@ -6566,6 +6732,56 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** A subclass can supply its own scheduling or key rules. Preserve its per-probe hooks. */
+    private static canIndexBatchedViews(provider: GenericDatabaseProvider): boolean {
+        const standard = GenericDatabaseProvider.prototype;
+        return provider.hasInFlightSingleFlightView === standard.hasInFlightSingleFlightView
+            && provider.canCoalesceRunViewInFlight === standard.canCoalesceRunViewInFlight
+            && provider.buildSingleFlightRunViewKey === standard.buildSingleFlightRunViewKey
+            && provider.runBatchedView === standard.runBatchedView
+            && provider.InternalRunView === standard.InternalRunView
+            && provider.RunViewCore === standard.RunViewCore;
+    }
+
+    /** Keep only a batch-local index of misses. A key used to decide whether
+     * to schedule a join must never substitute for the live execution key. */
+    private indexQueuedViews(
+        params: RunViewParams[], contextUser: UserInfo | undefined,
+        fromIndex: number, started: readonly boolean[], join: (index: number) => void,
+    ): Map<string, number[]> {
+        const pending = new Map<string, number[]>();
+        for (let i = fromIndex; i < params.length; i++) {
+            if (started[i] || !this.canCoalesceRunViewInFlight(params[i])) continue;
+            const key = this.buildSingleFlightRunViewKey(params[i], contextUser);
+            if (!key) continue;
+            if (GenericDatabaseProvider._inFlightRunViews.has(key)) {
+                join(i);
+            } else {
+                const group = pending.get(key);
+                if (group) group.push(i);
+                else pending.set(key, [i]);
+            }
+        }
+        return pending;
+    }
+
+    /** Scan the smaller set. When several groups match, launch the joiners in input order. */
+    private static activeBatchCandidates(pending: Map<string, number[]>): number[] {
+        const active = GenericDatabaseProvider._inFlightRunViews;
+        const keys = active.size <= pending.size ? active.keys() : pending.keys();
+        const matches: number[] = [];
+        for (const key of keys) {
+            const group = pending.get(key);
+            if (group && active.has(key)) {
+                pending.delete(key);
+                for (const index of group) {
+                    matches.push(index);
+                }
+            }
+        }
+        return matches.sort((a, b) => a - b);
+    }
+
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
         if (IsCoalescibleCountBatch(params)) {
             return this.RunCoalescedCountBatch<T>(params, contextUser);
@@ -6584,19 +6800,49 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const joinerPromises: Promise<void>[] = [];
         let cursor = 0;
 
+        const join = (index: number): void => {
+            started[index] = true;
+            const joined = this.runBatchedView<T>(params[index], contextUser).then(res => {
+                results[index] = res;
+            });
+            // A worker failure can exit before Promise.all observes the joiners.
+            // Observe now, retaining the original promise to propagate failures.
+            void joined.catch(() => {});
+            joinerPromises.push(joined);
+        };
+
+        let pending: Map<string, number[]> | undefined;
         const attachInFlightDuplicates = (fromIndex: number): void => {
             if (typeof this.hasInFlightSingleFlightView !== 'function') {
                 return;
             }
-            for (let j = fromIndex; j < params.length; j++) {
+            if (!GenericDatabaseProvider.canIndexBatchedViews(this)) {
+                pending = undefined;
+                for (let j = fromIndex; j < params.length; j++) {
+                    if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
+                        join(j);
+                    }
+                }
+                return;
+            }
+
+            // A provider transaction may end between worker turns. Ineligible
+            // reads must not leave an empty index behind for the next turn.
+            if (this.IsCallerInAmbientTransaction() || this.CurrentTransactionDepth > 0 || this.HasPhysicalTransaction) {
+                pending = undefined;
+                return;
+            }
+
+            // The first scan already builds each queued key. Keep misses as hints for later
+            // turns. Never dispatch on a saved key alone. If a queued view changes, it can
+            // miss an early join but still runs through the bounded worker with its live inputs.
+            if (!pending) {
+                pending = this.indexQueuedViews(params, contextUser, fromIndex, started, join);
+                return;
+            }
+            for (const j of GenericDatabaseProvider.activeBatchCandidates(pending)) {
                 if (!started[j] && this.hasInFlightSingleFlightView(params[j], contextUser)) {
-                    started[j] = true;
-                    const joinIdx = j;
-                    joinerPromises.push(
-                        this.runBatchedView<T>(params[joinIdx], contextUser).then((res) => {
-                            results[joinIdx] = res;
-                        }),
-                    );
+                    join(j);
                 }
             }
         };
@@ -7686,10 +7932,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 fingerprint?: string;
             }> = [];
 
-            for (const { index, item, entityInfo } of itemsNeedingValidation) {
+            await this.readServerCacheSlots(itemsNeedingValidation, contextUser, ({ index, item, entityInfo }, slot) => {
                 const entityLabel = item.params.EntityName || 'unknown';
-                const resolved = await this.resolveFromServerCache(item, index, entityLabel, contextUser);
-                if (resolved) {
+                if (slot) {
+                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached);
+                    if (resolved.status === 'evict') {
+                        serverCacheMissItems.push({ index, item, entityInfo });
+                        return 'evict';
+                    }
                     if (resolved.status === 'current') {
                         currentResults.push(resolved.result);
                     } else if (resolved.status === 'needs_verification') {
@@ -7698,7 +7948,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             item,
                             entityInfo,
                             serverCached: resolved.serverCached,
-                            fingerprint: resolved.fingerprint,
+                            fingerprint: slot.fingerprint,
                         });
                     } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                         // PostRunView-protected entities bypass differential / cached delta transport and run full query + PostRunView.
@@ -7714,7 +7964,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 } else {
                     serverCacheMissItems.push({ index, item, entityInfo });
                 }
-            }
+            });
 
             // Phase 2: For server cache misses and TTL-expired server slots, validate against DB
             const differentialItems: Array<{
@@ -7832,34 +8082,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const noCacheStatusServedFromCache: Array<{ index: number; params: RunViewParams; serverCached: CachedRunViewResult }> = [];
             const noCacheStatusNeedsDB: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
 
-            for (const entry of itemsWithoutCacheCheck) {
-                // A param carrying BypassCache (or any cache-ineligible request such as an AlternateBaseView
-                // with CachePolicy === 'Bypass', an unknown/disabled AlternateBaseView, or a view-only request
-                // denied by the read-permission gate) lands here because it is ineligible for a cache status,
-                // NOT because the caller has nothing cached — and those two must not be treated alike.
-                if (
-                    entry.item.params.BypassCache ||
-                    !this.runViewCacheEligible(entry.item.params) ||
-                    this.cacheDeniedForViewOnlyRequest(entry.item.params, contextUser)
-                ) {
-                    LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${entry.item.params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+            // Phase 2 may have evicted a slot requested here, so read this group only now.
+            await this.readServerCacheSlots(itemsWithoutCacheCheck, user, (entry, slot) => {
+                if (slot) {
+                    const entityLabel = entry.item.params.EntityName || 'unknown';
+                    LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${slot.cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
+                    noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: slot.cached });
+                } else {
                     noCacheStatusNeedsDB.push(entry);
-                    continue;
                 }
-                // A saved-view request without an entity name had no Read check above; only the
-                // database leg resolves its entity and checks it, so it never reads the cache here.
-                if (LocalCacheManager.Instance.IsInitialized && !this.cacheDeniedForViewOnlyRequest(entry.item.params, user)) {
-                    const fingerprint = this.ComputeRunViewCacheFingerprint(entry.item.params, user);
-                    const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-                    if (cached) {
-                        const entityLabel = entry.item.params.EntityName || 'unknown';
-                        LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
-                        noCacheStatusServedFromCache.push({ index: entry.index, params: entry.item.params, serverCached: cached });
-                        continue;
-                    }
-                }
-                noCacheStatusNeedsDB.push(entry);
-            }
+            });
 
             // Phase 4: Run queries in parallel for items needing data.
             // Every leg that returns rows projects them down to the caller's requested
@@ -8450,34 +8682,60 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Checks the server's LocalCacheManager for cached data matching the client's request.
-     * Returns the resolution if found ('current', 'stale' when the server slot is newer than the client's copy, or
-     * 'needs_verification' when the server slot's freshness window has elapsed),
-     * or null if the server cache doesn't have this data (or was evicted due to client monotonicity).
+     * Read one phase in order, batching only distinct eligible keys. Repeated keys need
+     * independent reads: an earlier item may evict the slot, and a storage provider may
+     * return private mutable copies. Consume the batch synchronously until an eviction.
      */
-    private async resolveFromServerCache(
+    private async readServerCacheSlots<T extends { item: RunViewWithCacheCheckParams }>(
+        entries: T[],
+        user: UserInfo | undefined,
+        visit: (entry: T, slot: { fingerprint: string; cached: CachedRunViewResult } | null) => 'evict' | void,
+    ): Promise<void> {
+        if (!entries.length) return;
+        const cache = LocalCacheManager.Instance;
+        const keyFor = ({ item: { params } }: T): string | undefined => {
+            // A missing client status is not permission to read a bypassed or unresolved saved view.
+            if (params.BypassCache || !this.runViewCacheEligible(params) ||
+                this.cacheDeniedForViewOnlyRequest(params, user ?? this.CurrentUser) ||
+                (params.EntityName && this.IsPostRunViewProtectedEntity(params.EntityName))) {
+                LogStatusEx({ message: `    🚫 [SmartCache BYPASS] "${params.EntityName || 'unknown'}" — cache ineligible or BypassCache requested, going to the database`, verboseOnly: true });
+                return undefined;
+            }
+            if (!cache.IsInitialized) return undefined;
+            return this.ComputeRunViewCacheFingerprint(params, user);
+        };
+        const fingerprints = entries.map(keyFor);
+        const keys = fingerprints.filter((key): key is string => key !== undefined);
+        let hits = keys.length > 1 && new Set(keys).size === keys.length
+            ? await cache.GetRunViewResults(keys)
+            : undefined;
+        for (const [i, entry] of entries.entries()) {
+            // After a scalar read or invalidation, an earlier gate or key may no longer apply.
+            const fingerprint = hits || i === 0 ? fingerprints[i] : keyFor(entry);
+            if (fingerprint === undefined) {
+                visit(entry, null);
+                continue;
+            }
+            const cached = hits ? hits.get(fingerprint) : await cache.GetRunViewResult(fingerprint);
+            if (visit(entry, cached ? { fingerprint, cached } : null) === 'evict') {
+                await cache.InvalidateRunViewResult(fingerprint);
+                // Other slots could have changed during the await. Resume with fresh reads.
+                hits = undefined;
+            }
+        }
+    }
+
+    /** Classify one server-cache hit against the client's status. */
+    private resolveFromServerCache(
         item: RunViewWithCacheCheckParams,
         index: number,
         entityLabel: string,
-        contextUser?: UserInfo,
-    ): Promise<
+        cached: CachedRunViewResult,
+    ):
         | { status: 'current'; result: RunViewWithCacheCheckResult<never> }
         | { status: 'stale'; serverCached: CachedRunViewResult }
-        | { status: 'needs_verification'; serverCached: CachedRunViewResult; fingerprint: string }
-        | null
-    > {
-        if (!LocalCacheManager.Instance.IsInitialized) return null;
-        if (item.params.EntityName && this.IsPostRunViewProtectedEntity(item.params.EntityName)) {
-            return null;
-        }
-        if (!this.runViewCacheEligible(item.params) || this.cacheDeniedForViewOnlyRequest(item.params, contextUser)) {
-            return null;
-        }
-
-        const fingerprint = this.ComputeRunViewCacheFingerprint(item.params, contextUser);
-        const cached = await LocalCacheManager.Instance.GetRunViewResult(fingerprint);
-        if (!cached) return null;
-
+        | { status: 'needs_verification'; serverCached: CachedRunViewResult }
+        | { status: 'evict' } {
         // 1. Client Monotonicity Guard:
         // If the client's cacheStatus has a timestamp newer than the server's cached slot,
         // the server slot is provably stale (e.g., client received a newer write from another
@@ -8496,8 +8754,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 message: `    ⚠️ [SmartCache MONOTONICITY-EVICT] "${entityLabel}" — client timestamp (${item.cacheStatus!.maxUpdatedAt}) is newer than server cache (${cached.maxUpdatedAt}); evicting stale server slot`,
                 verboseOnly: true,
             });
-            await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
-            return null;
+            return { status: 'evict' };
         }
 
         // 2. Bounded Server-Slot Freshness Window:
@@ -8512,7 +8769,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot verification TTL expired, routing to batched DB status check`,
                 verboseOnly: true,
             });
-            return { status: 'needs_verification', serverCached: cached, fingerprint };
+            return { status: 'needs_verification', serverCached: cached };
         }
 
         const serverStatus = { maxUpdatedAt: cached.maxUpdatedAt, rowCount: serverCachedRowCount };
@@ -8584,6 +8841,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                 return await this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
             }
+
+            // A client cannot reconstruct a page boundary or an aggregate from a row delta,
+            // even if a defensive MaxRows happens to exceed the current count. Once we know
+            // the client is stale, take the full-refresh path before fetching changed rows
+            // and deleted IDs. Keep the earlier status check so current clients stay cheap.
+            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
+                || (params.StartRow != null && params.StartRow > 0);
+            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
+            if (isSubsetShape || hasAggregateShape) {
+                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
+                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
+            }
+
             const clientMaxUpdatedDate = this.parseClientTimestamp(clientMaxUpdatedAt);
             if (!clientMaxUpdatedDate) {
                 // Unparseable client timestamp — can't trust the differential math; fall
@@ -8627,31 +8897,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const projectedRows = callerFields
                 ? ProjectRowsToFields(updatedRows as Record<string, unknown>[], callerFields) as T[]
                 : updatedRows;
-
-            // Never OFFER a differential the client is structurally unable to merge.
-            //
-            // The client refuses a delta merge for MaxRows/StartRow (subset) and aggregate-bearing
-            // slots — the row window and the aggregate are not derivable from a row delta in JS.
-            // But its decline path THROWS, inside a Promise.all over the whole batch, with no
-            // refetch available (a differential reply carries only a delta). So one such slot
-            // fails the caller's entire RunViews call.
-            //
-            // Verified reachable, not theoretical: a CacheLocal slot with `Aggregates`, and one
-            // with a merely DEFENSIVE `MaxRows: 50` over 3 rows (a cap that does not even
-            // truncate), both threw after a single external change. A returning browser with a
-            // persistent IndexedDB slot is the ordinary path in.
-            //
-            // Deciding it HERE is the right seam: the server is the only party that can still
-            // produce full data at this point, and runFullQueryAndCacheResult is the same
-            // fallback the implied-deletes validation above already uses. The client then takes
-            // its 'stale' branch, which carries a complete result set.
-            const isSubsetShape = (params.MaxRows != null && params.MaxRows > 0)
-                || (params.StartRow != null && params.StartRow > 0);
-            const hasAggregateShape = !!params.Aggregates && params.Aggregates.length > 0;
-            if (isSubsetShape || hasAggregateShape) {
-                LogStatus(`Differential skipped for ${entityInfo.Name}: ${isSubsetShape ? 'subset (MaxRows/StartRow)' : 'aggregate-bearing'} params cannot be merged from a delta. Falling back to full refresh.`);
-                return this.runFullQueryAndCacheResult<T>(params, viewIndex, contextUser, callerFields);
-            }
 
             return {
                 viewIndex,
@@ -9192,6 +9437,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.Dialect,
                 `query '${query.Name}'`,
                 this.GetProtectedRLSBaseTables(),
+                GenericDatabaseProvider.SavedQueryRelationOptions,
             );
             return null;
         } catch (e) {
@@ -10873,7 +11119,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const readEntities = [...(FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey) ?? []), ...this.declaredQueryEntities(query)];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
 
@@ -13110,6 +13357,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         }
 
+        // Check before narrowing to a delta. A status entry has no item code,
+        // so even a single requested item can have an ambiguous status.
+        const repeated = GenericDatabaseProvider.RepeatedDatasetEntities(items, item => String(item['EntityID']));
         if (itemCodes && itemCodes.length > 0) {
             const wantedCodes = new Set(itemCodes.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
             const datasetIDForEmpty = String(items[0]['DatasetID'] ?? '');
@@ -13220,18 +13470,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             // The row filter keys the slot, so one user's filtered rows are never served to another.
             const rowFilterKey = scope.RowFilter || undefined;
-            const fingerprint = cacheAvailable
+            const fingerprint = cacheAvailable && !repeated.Has(entityID)
                 ? cache.GenerateRunViewFingerprint(
                     { EntityName: entityName, ExtraFilter: scope.Filter } as RunViewParams,
                     this.InstanceConnectionString,
                     rowFilterKey,
-                    this.datasetCacheSegment(datasetName, code)
+                    this.datasetDefinitionSegment(datasetName, code, item)
                 )
                 : '';
-            const cached = cacheAvailable && fingerprint
-                ? await cache.GetRunViewResult(fingerprint)
-                : null;
-
             preparedItems.push({
                 item,
                 entitySchemaName,
@@ -13243,8 +13489,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 scope,
                 rowFilterKey,
                 fingerprint,
-                cached,
+                cached: null,
             });
+        }
+
+        // Resolve every scope first. One storage read can then pipeline the
+        // eligible slots, returning misses independently in definition order.
+        if (cacheAvailable) {
+            const eligible = preparedItems.filter(p => !!p.fingerprint);
+            if (eligible.length === 1) {
+                eligible[0].cached = await cache.GetRunViewResult(eligible[0].fingerprint);
+            } else if (eligible.length > 1) {
+                const hits = await cache.GetRunViewResults(eligible.map(p => p.fingerprint));
+                for (const item of eligible) item.cached = hits.get(item.fingerprint) ?? null;
+            }
         }
 
         // Reconcile cached dataset slots against live SQL status (GetDatasetStatusByName)
@@ -13312,17 +13570,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         ?? statusByEntityName.get(entityName.trim().toLowerCase());
                     if (statusEntry) {
                         const rowCountMatches = cached.results.length === statusEntry.RowCount;
-                        const cachedMaxDate = this.parseClientTimestamp(cached.maxUpdatedAt);
-                        const effectiveCachedTime = Math.max(
-                            latestUpdateDate ? new Date(latestUpdateDate).getTime() : 0,
-                            cachedMaxDate ? cachedMaxDate.getTime() : 0
-                        );
+                        // Use the same item maximum we return on the wire. The slot's
+                        // maxUpdatedAt can be a fallback clock or refer to a different
+                        // field. A newer SQL stamp is significant even within one second.
                         const statusTime = statusEntry.UpdateDate ? new Date(statusEntry.UpdateDate).getTime() : 0;
-                        const timestampMatches =
-                            isNaN(statusTime) ||
-                            statusTime <= 0 ||
-                            effectiveCachedTime <= 0 ||
-                            Math.abs(statusTime - effectiveCachedTime) < 1000;
+                        const timestampMatches = !Number.isFinite(statusTime) || statusTime <= 0 ||
+                            statusTime === latestUpdateDate.getTime();
 
                         if (!rowCountMatches || !timestampMatches) {
                             LogStatusEx({
@@ -13540,8 +13793,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
 
-        // Fetch dataset items metadata (lightweight — just the dataset definition, not entity data)
-        const sSQL = `SELECT di.*, ` +
+        // Only status needs this projection. Keep the item and dataset timestamps as
+        // separate change floors, and read both the definition and aggregates live.
+        const statusFields = ['DatasetID', 'EntityID', 'Entity', 'Code', 'WhereClause', 'DateFieldToCheck']
+            .map(field => 'di.' + provider.QuoteIdentifier(field)).join(', ');
+        const sSQL = `SELECT ${statusFields}, ` +
             `e.${provider.QuoteIdentifier('BaseView')} AS ${provider.QuoteIdentifier('EntityBaseView')}, ` +
             `e.${provider.QuoteIdentifier('SchemaName')} AS ${provider.QuoteIdentifier('EntitySchemaName')}, ` +
             `d.${provider.QuoteIdentifier('__mj_UpdatedAt')} AS ${provider.QuoteIdentifier('DatasetUpdatedAt')}, ` +
@@ -13596,70 +13852,89 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         }
 
-        const itemMeta: Array<{ entityID: string; entityName: string }> = [];
-        const queries = items.map((item, index) => {
-            const entitySchemaName = String(item['EntitySchemaName'] ?? schema);
-            const entityBaseView = String(item['EntityBaseView']);
-            const dateFieldToCheck = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+        // Each aggregate is a separate result set. The aliases travel both in
+        // the batch text and again in every result header. Keep them private:
+        // callers still receive UpdateDate and RowCount below.
+        const dateAlias = 'd';
+        const countAlias = 'n';
+        const queries: string[] = [];
+        const itemMeta = items.map((item, index) => {
+            const field = String(item['DateFieldToCheck'] ?? '__mj_UpdatedAt');
+            const definition = GenericDatabaseProvider.datasetDefinitionTime(item);
+            if (!Number.isFinite(definition)) throw new RangeError('Invalid dataset definition timestamp');
+            const native = item['DatasetItemUpdatedAt'] instanceof Date || item['DatasetUpdatedAt'] instanceof Date;
+            const common = { definition, native };
+            // Scope checks have already succeeded for every item. Mirror the
+            // data path only for its exact empty filter, never for a substring.
+            const filter = itemFilters?.find(f => f?.ItemCode === item['Code'])?.Filter;
+            if (GenericDatabaseProvider.isNoRowItemFilter(filter)) {
+                return { ...common, query: -1 };
+            }
 
-            itemMeta.push({ entityID: String(item['EntityID']), entityName: String(item['Entity']) });
-
-            // The floor for the reported timestamp: an edit to the dataset DEFINITION itself
-            // (item added, filter changed) must read as a change even when no entity row moved.
-            const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-            const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-            const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime())).toISOString();
-
-            const whereSQL = this.datasetItemWhereClause(scopes[index]);
-            const filterSQL = whereSQL ? ' WHERE ' + whereSQL : '';
-
-            return `SELECT ` +
-                `CASE ` +
-                `WHEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) > '${datasetMaxUpdatedAt}' THEN MAX(${provider.QuoteIdentifier(dateFieldToCheck)}) ` +
-                `ELSE '${datasetMaxUpdatedAt}' ` +
-                `END AS ${provider.QuoteIdentifier('UpdateDate')}, ` +
-                `COUNT(*) AS ${provider.QuoteIdentifier('TheRowCount')} ` +
-                `FROM ${provider.QuoteSchemaAndView(entitySchemaName, entityBaseView)}${filterSQL}`;
+            // Compare the definition in the same precision as the data path.
+            // SQL CASE could round it to a custom column's coarser date type.
+            const expression = `MAX(${provider.QuoteIdentifier(field)})`;
+            const where = this.datasetItemWhereClause(scopes[index]);
+            const view = provider.QuoteSchemaAndView(String(item['EntitySchemaName'] ?? schema), String(item['EntityBaseView']));
+            const query = queries.length;
+            queries.push(`SELECT ${expression} AS ${provider.QuoteIdentifier(dateAlias)}, ` +
+                `COUNT(*) AS ${provider.QuoteIdentifier(countAlias)} FROM ${view}${where ? ' WHERE ' + where : ''}`);
+            return { ...common, query };
         });
 
         let batchResults: Record<string, unknown>[][] = [];
-        try {
-            batchResults = await provider.ExecuteSQLBatch(
-                queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
-            );
-        } catch (err) {
-            LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (queries.length > 0) {
+            try {
+                batchResults = await provider.ExecuteSQLBatch(
+                    queries, undefined, { ignoreAmbientTransaction: readOptions.ignoreAmbientTransaction }, contextUser,
+                );
+            } catch (err) {
+                LogError(`GetDatasetStatusByName: Batch execution failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
         }
 
         for (let i = 0; i < itemMeta.length; i++) {
             const meta = itemMeta[i];
-            const statusRows = batchResults[i];
-            if (statusRows && statusRows.length > 0) {
-                const updateDate = new Date(String(statusRows[0]['UpdateDate']));
-                updateDates.push({
-                    EntityID: meta.entityID,
-                    EntityName: meta.entityName,
-                    RowCount: Number(statusRows[0]['TheRowCount']),
-                    UpdateDate: updateDate,
-                });
-                if (updateDate > overallLatestDate) {
-                    overallLatestDate = updateDate;
-                }
+            const skipped = meta.query < 0;
+            const result = batchResults[meta.query];
+            if (!skipped && result?.length !== 1) break;
+            const row = result?.[0];
+            const rawDate = skipped ? null : row?.[dateAlias];
+            const rawCount = skipped ? 0 : row?.[countAlias];
+            // PostgreSQL returns COUNT(*) as a decimal string. Missing values
+            // cannot establish freshness. A SQL NULL maximum is valid.
+            const count = typeof rawCount === 'number' ? rawCount :
+                typeof rawCount === 'bigint' || (typeof rawCount === 'string' && /^\d+$/.test(rawCount))
+                    ? Number(rawCount) : NaN;
+            if (!Number.isSafeInteger(count) || count < 0) break;
+            const value = rawDate === null ? meta.definition : GenericDatabaseProvider.datasetTimestamp(rawDate);
+            if (!Number.isFinite(value)) break;
+            const updateDate = new Date(Math.max(value, meta.definition));
+            if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName &&
+                (rawDate instanceof Date || (rawDate == null && meta.native))) {
+                GenericDatabaseProvider.MarkNativeStatusDate(updateDate);
             }
+            updateDates.push({
+                EntityID: String(items[i]['EntityID']),
+                EntityName: String(items[i]['Entity']),
+                RowCount: count,
+                UpdateDate: updateDate,
+            });
+            if (updateDate > overallLatestDate) overallLatestDate = updateDate;
         }
 
         const elapsedMs = (performance.now() - overallStart).toFixed(1);
         LogStatusEx({
-            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${items.length} SQL status queries — ${elapsedMs}ms`,
+            message: `📊 [Dataset Status] GetDatasetStatusByName("${datasetName}"): ${queries.length} SQL status queries — ${elapsedMs}ms`,
             verboseOnly: true
         });
 
-        if (updateDates.length === 0) {
+        if (batchResults.length !== queries.length || updateDates.length !== items.length) {
             return {
                 DatasetID: String(items[0]['DatasetID']),
                 DatasetName: datasetName,
                 Success: false,
-                Status: 'No update dates found for DatasetName: ' + datasetName,
+                Status: 'Incomplete update dates for DatasetName: ' + datasetName,
                 LatestUpdateDate: new Date(0),
                 EntityUpdateDates: [],
             };
@@ -13773,6 +14048,38 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${datasetName}/${itemCode}`;
     }
 
+    /** A definition edit changes the rows belonging in a slot. Applying today's
+     * definition timestamp to yesterday's projection would certify stale rows.
+     * Include both dates independently and keep column names out of key delimiters. */
+    protected datasetDefinitionSegment(datasetName: string, code: string, item: Record<string, unknown>): string {
+        const version = JSON.stringify([
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            item['Columns'] ?? null,
+            item['DateFieldToCheck'] ?? '__mj_UpdatedAt',
+        ]);
+        return this.datasetCacheSegment(datasetName, code) + '/' + encodeURIComponent(version);
+    }
+
+    /** The status SQL floor and the data path must agree even after a Redis round trip. */
+    private static datasetDefinitionTime(item: Record<string, unknown>): number {
+        return Math.max(
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt'])
+        );
+    }
+
+    /** String(Date) discards milliseconds. Retain them for same-second writes and
+     * consistent headers across SQL, local hits and Redis ISO strings. Keep custom coercions. */
+    private static datasetTimestamp(value: unknown): number {
+        if (value instanceof Date && Object.getPrototypeOf(value) === Date.prototype &&
+            !Object.prototype.hasOwnProperty.call(value, Symbol.toPrimitive) &&
+            !Object.prototype.hasOwnProperty.call(value, 'toString')) {
+            return Date.prototype.getTime.call(value);
+        }
+        return Date.parse(String(value));
+    }
+
     /**
      * Computes the latest update date for a dataset item from its result rows and dataset metadata.
      * Used by both the cache-hit and cache-miss paths in GetDatasetByName.
@@ -13787,23 +14094,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         dateFieldToCheck: string,
         item: Record<string, unknown>
     ): Date {
-        const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-        const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-        const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime()));
-
-        let latestUpdateDate = new Date(1900, 1, 1);
-        if (rows && rows.length > 0) {
-            for (const data of rows) {
-                const record = data as Record<string, unknown>;
-                if (record[dateFieldToCheck]) {
-                    const d = new Date(String(record[dateFieldToCheck]));
-                    if (d > latestUpdateDate) latestUpdateDate = d;
-                }
-            }
+        // Preserve the existing floor when either definition timestamp is invalid.
+        const definitionTime = GenericDatabaseProvider.datasetDefinitionTime(item);
+        let latest = new Date(1900, 1, 1).getTime();
+        if (definitionTime > latest) latest = definitionTime;
+        for (const row of rows ?? []) {
+            const value = (row as Record<string, unknown>)[dateFieldToCheck];
+            if (!value) continue;
+            const time = GenericDatabaseProvider.datasetTimestamp(value);
+            if (time > latest) latest = time;
         }
-
-        if (datasetMaxUpdatedAt > latestUpdateDate) latestUpdateDate = datasetMaxUpdatedAt;
-        return latestUpdateDate;
+        return new Date(latest);
     }
 
     /**

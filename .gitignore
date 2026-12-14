@@ -119,9 +119,10 @@ packages/MJExplorer/src/environments/environment.development.ts
 packages/MJExplorer/src/environments/environment.staging.ts
 packages/MJExplorer/src/environments/environment.ts
 Schema Files/
-# generated TypeDoc output — but hand-written decision records are tracked
+# Keep hand-written documentation alongside generated TypeDoc output.
 /docs/*
 !/docs/decisions/
+!/docs/performance/
 !/docs/telemetry-shareable-schema.md
 !/docs/opentelemetry-setup.md
 !/docs/limits-sweep-inventory.csv

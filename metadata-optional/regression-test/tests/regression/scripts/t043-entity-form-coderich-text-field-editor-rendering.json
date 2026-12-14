@@ -3,22 +3,19 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f37414a3",
-  "RecordedAt": "2026-12-05T16:26:33.032Z",
+  "RecordedAt": "2026-12-03T07:38:18.536Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. Click 'Data Explorer' to open Data Explorer and access the left sidebar 'Search record types...' box.",
-      "UrlBefore": "%baseUrl%/",
+      "Instruction": "We are on the Home page. Let's click Data Explorer (index 16) to navigate to Data Explorer where the 'Search record types...' sidebar is located.",
+      "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -26,11 +23,11 @@
         "Target": {
           "Role": "button",
           "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 646,
+            "XMin": 364,
             "YMin": 581,
-            "XMax": 916,
+            "XMax": 634,
             "YMax": 668
           }
         }
@@ -38,15 +35,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/"
+        "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "We are in Data Explorer -> Data. I will type 'MJ: Queries' into the 'Search your data...' box (index 14) to find the entity.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data",
+      "Instruction": "We are in Data Explorer. Let's type 'MJ: Queries' into the 'Search your data...' box (index 13) to find the MJ: Queries entity.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
         "Text": "MJ: Queries",
@@ -56,9 +53,9 @@
           "Name": "Search your data...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 523,
+            "XMin": 504,
             "YMin": 222,
-            "XMax": 757,
+            "XMax": 777,
             "YMax": 273
           }
         }
@@ -66,52 +63,52 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "The search for 'MJ: Queries' surfaced the 'Queries' entity card under Admin (Deprecated). I will click it to open the Queries grid.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data",
+      "Instruction": "The search for 'MJ: Queries' returned the Queries card (index 28). I will click it to open the Queries entity grid.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Name": "Queries\nCatalog of stored queries. This is useful for any arbitrary query that is known to be performant and correct and",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]/div[2]",
+          "Role": "mj-card",
+          "Name": "Catalog of stored queries. This is useful for any arbitrary query that is known to be performant and correct and can be reused. Queries can be viewed/run by a user, used programatically via RunQuery, and also used by AI systems for improved reliability instead of dynamically generated SQL. Queries can also improve security since they store the SQL instead of using dynamic SQL.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]",
           "BoundingBox": {
-            "XMin": 200,
-            "YMin": 445,
-            "XMax": 346,
-            "YMax": 480
+            "XMin": 141,
+            "YMin": 434,
+            "XMax": 393,
+            "YMax": 491
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
       }
     },
     {
-      "Instruction": "We are on the Queries grid. I will click the first row ('Server Installed Version History', index 64) to open its preview.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries",
+      "Instruction": "The Queries grid is open with 60 rows. I will click the first row 'Sonar: Band Trend' (index 27) to open its preview.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "Server Installed Version History\n17AFCCEC-6A37-EF11-86D4-000D3A4E707E\nShow me a list of versions installed on the server",
+          "Name": "Sonar: Band Trend\n—\n—\nPer-recompute band mix for a model: one row per (snapshot day, band) with the member count. Dedupe",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 282,
+            "XMin": 50,
             "YMin": 406,
-            "XMax": 1772,
+            "XMax": 1540,
             "YMax": 446
           }
         }
@@ -119,15 +116,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries"
-      },
-      "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
       }
     },
     {
-      "Instruction": "The preview panel for 'Server Installed Version History' is open on the right. I will click 'Open Full Record' (index 124) to open the full record form.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries&record=ID|{uuid}",
+      "Instruction": "The preview panel for 'Sonar: Band Trend' is open. I will click 'Open Full Record' (index 82) to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -137,9 +131,9 @@
           "Name": "Open Full Record",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 901,
+            "XMin": 993,
             "YMin": 664,
-            "XMax": 1260,
+            "XMax": 1352,
             "YMax": 704
           }
         }
@@ -147,15 +141,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: Queries&record=ID|{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The full record form for 'Server Installed Version History' is open. In read mode, the SQL field is rendered in a syntax-highlighted code block with line numbers. I will now click 'Edit this Record' (",
-      "UrlBefore": "%baseUrl%/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
+      "Instruction": "The SQL field is now clearly rendered in read mode as a syntax-highlighted code block with line numbers. Next, I will click 'Edit this Record' (index 16) to enter edit mode and verify the SQL field be",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -163,7 +157,7 @@
         "Target": {
           "Role": "button",
           "Name": "Edit this Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[4]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-query-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-query-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 16,
             "YMin": 193,
@@ -175,14 +169,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

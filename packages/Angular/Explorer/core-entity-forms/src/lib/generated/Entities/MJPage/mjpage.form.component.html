@@ -152,31 +152,6 @@
          RELATED ENTITY PANELS
          ======================================== -->
 
-    <!-- Page Versions Section -->
-    <mj-collapsible-panel
-        SectionKey="mJPageVersions"
-        SectionName="Page Versions"
-        Icon="fa-solid fa-table"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJPageVersions')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Page Versions','PageID')"
-                [NewRecordValues]="NewRecordValues('MJ: Page Versions','PageID')"
-                [AllowLoad]="IsSectionExpanded('mJPageVersions')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJPageVersions', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
     <!-- Pages Section -->
     <mj-collapsible-panel
         SectionKey="mJPages"
@@ -196,6 +171,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJPages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Page Versions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJPageVersions"
+        SectionName="Page Versions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJPageVersions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Page Versions','PageID')"
+                [NewRecordValues]="NewRecordValues('MJ: Page Versions','PageID')"
+                [AllowLoad]="IsSectionExpanded('mJPageVersions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJPageVersions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

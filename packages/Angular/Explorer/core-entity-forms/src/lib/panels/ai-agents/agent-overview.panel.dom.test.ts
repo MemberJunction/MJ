@@ -27,10 +27,16 @@ class CollapsiblePanelStub {
 
 @Component({ standalone: true, selector: 'mj-agent-permissions-dialog', template: '' })
 class PermissionsDialogStub {
-    @Input() agentId = '';
-    @Input() agentName = '';
-    @Input() visible = false;
-    @Output() close = new EventEmitter<void>();
+    @Input() Agent: unknown;
+    @Output() Closed = new EventEmitter<void>();
+    @Output() PermissionsChanged = new EventEmitter<void>();
+}
+
+/** The slice of the host form the Overview panel's access badge and dialog read. */
+interface OverviewHostStub {
+    AccessBadgeState: string;
+    ShowPermissionsDialog: boolean;
+    PermissionStateChanged$: Subject<void>;
 }
 
 const ok = (rows: Array<Record<string, unknown>>, total?: number): RunViewResult => ({
@@ -47,9 +53,12 @@ async function renderOverview(options: {
     uiFormSectionKey?: string | null;
     editMode?: boolean;
     flowSteps?: Array<Record<string, unknown>>;
+    /** Host form's access state; the legacy boolean is derived from it the way the host does. */
+    accessBadgeState?: 'loading' | 'open' | 'private' | 'restricted' | 'unknown';
 }): Promise<{
     fixture: ComponentFixture<AgentOverviewPanel>;
     setActiveGroup: ReturnType<typeof vi.fn>;
+    host: OverviewHostStub;
 }> {
     const setActiveGroup = vi.fn();
 
@@ -113,23 +122,26 @@ async function renderOverview(options: {
         MaxTokensPerRun: 50000,
     } as unknown as MJAIAgentEntityExtended);
 
-    fixture.componentRef.setInput('FormComponent', {
+    const host = {
         ProviderToUse: {},
         EditMode: options.editMode ?? false,
         AgentType: agentType,
         AgentTypeChanged$: new Subject<MJAIAgentTypeEntity | null>(),
-        IsOpenToEveryone: true,
+        AccessBadgeState: options.accessBadgeState ?? 'open',
+        IsOpenToEveryone: (options.accessBadgeState ?? 'open') === 'open',
         ShowPermissionsDialog: false,
+        PermissionStateChanged$: new Subject<void>(),
         OpenPermissionsDialog: vi.fn(),
         OnPermissionsDialogClosed: vi.fn(),
-    } as unknown as BaseFormComponent);
+    };
+    fixture.componentRef.setInput('FormComponent', host as unknown as BaseFormComponent);
 
     fixture.detectChanges(false);
     await new Promise((r) => setTimeout(r, 0));
     fixture.componentRef.changeDetectorRef.markForCheck();
     fixture.detectChanges(false);
 
-    return { fixture, setActiveGroup };
+    return { fixture, setActiveGroup, host };
 }
 
 describe('AgentOverviewPanel (DOM)', () => {
@@ -179,6 +191,48 @@ describe('AgentOverviewPanel (DOM)', () => {
         expect(text).toContain('Realtime Voice & Bridge Pipeline');
         expect(text).toContain('1 Pairing');
         expect(text).toContain('1 Identity');
+    });
+
+    it('shows the permissions dialog when the host opens it from outside the panel', async () => {
+        // The toolbar's Access action opens the dialog on the host form, so no event reaches
+        // this OnPush panel; it must re-render on the host's PermissionStateChanged$ signal.
+        const { fixture, host } = await renderOverview({ typeName: 'Loop' });
+        expect(query(fixture, 'mj-agent-permissions-dialog')).toBeNull();
+
+        host.ShowPermissionsDialog = true;
+        host.PermissionStateChanged$.next();
+        fixture.detectChanges(false);
+
+        expect(query(fixture, 'mj-agent-permissions-dialog')).not.toBeNull();
+    });
+
+    it('updates the access badge when the host finishes classifying access', async () => {
+        const { fixture, host } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'loading' });
+        expect(query(fixture, '.ao-meta-link')?.textContent).not.toContain('Restricted');
+
+        host.AccessBadgeState = 'restricted';
+        host.PermissionStateChanged$.next();
+        fixture.detectChanges(false);
+
+        expect(query(fixture, '.ao-meta-link')?.textContent).toContain('Restricted');
+    });
+
+    it('labels the access badge "Open to everyone" only when the host confirmed it', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'open' });
+        expect(query(fixture, '.ao-meta-link')?.textContent).toContain('Open to everyone');
+    });
+
+    it('shows "Access unknown", not "Open to everyone", when the permission check failed', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'unknown' });
+        const badge = query(fixture, '.ao-meta-link');
+        expect(badge?.textContent).toContain('Access unknown');
+        expect(badge?.textContent).not.toContain('Open to everyone');
+        expect(badge?.getAttribute('title')).toContain("couldn't be loaded");
+    });
+
+    it('labels a derived agent with no permission rows as private to its owner', async () => {
+        const { fixture } = await renderOverview({ typeName: 'Loop', accessBadgeState: 'private' });
+        expect(query(fixture, '.ao-meta-link')?.textContent).toContain('Private to owner');
     });
 
     it('switches hero identity fields to inline inputs in EditMode', async () => {

@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T002 - Data Explorer Open Entity Record",
-    "Description": "From the MJ: AI Prompts entity grid in Data Explorer, opens a specific AI Prompt record to view its detail form with populated fields like Name, Description, Type, and Status.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer (via the app switcher dropdown next to the logo, or directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20AI%20Prompts) and open the 'MJ: AI Prompts' entity via the LEFT sidebar 'Search record types...' box (type 'AI Prompts' and click 'MJ: AI Prompts'). Wait for the records grid to load, click on any prompt row to preview it, then click 'Open Full Record'. Verify that the detail form displays with populated fields such as Name, Description, Type, or Status.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"MJ: AI Prompts detail form is displayed with populated fields\",\n    \"Fields such as Name, Description, Type, or Status are visible and populated\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "From the Employees entity grid in Data Explorer, opens the Avery Castillo record to view its detail form with fields like First Name, Last Name, Title and Email.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'Employees' entity (type 'Employees' in the LEFT sidebar 'Search record types...' box and click the exact 'Employees' match, or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees) to see the records grid. Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then click 'Open Full Record'. Verify that the detail form displays with populated fields such as First Name, Last Name, Title, or Email.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t002@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The Employees detail form for Avery Castillo is displayed with populated fields\",\n    \"Fields such as First Name, Last Name, Title (Director of Data) or Email are visible and have values\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 35,
@@ -60,7 +60,7 @@
     "ID": "8FA3BAC1-016B-48F1-88DE-B751011B2452"
   },
   "sync": {
-    "lastModified": "2026-12-05T16:46:14.071Z",
-    "checksum": "997a064615e3f0e3a1e92647a048c735bedde21a8222742d851e1a5dab3d0709"
+    "lastModified": "2026-11-12T19:36:07.791Z",
+    "checksum": "723a0d7bc9dac78a1d827ab5f630582c51a1b6c74d84a9f0a0cf18083d55053a"
   }
 }

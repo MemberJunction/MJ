@@ -3,7 +3,7 @@
 import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
 import * as publicApi from '../public-api';
-import { EntityPermissionsModule, EntityPermissionsSelectorWithGridComponent, EntityPermissionsGridComponent } from '../public-api';
+import { EntityPermissionsModule, EntityPermissionsGridComponent } from '../public-api';
 
 /**
  * Entry-point smoke test: importing the public entry must succeed (catches
@@ -17,7 +17,6 @@ describe('@memberjunction/ng-entity-permissions', () => {
 
   it('exports its load-bearing classes as constructors', () => {
     expect(EntityPermissionsModule).toBeTypeOf('function');
-    expect(EntityPermissionsSelectorWithGridComponent).toBeTypeOf('function');
     expect(EntityPermissionsGridComponent).toBeTypeOf('function');
   });
 });

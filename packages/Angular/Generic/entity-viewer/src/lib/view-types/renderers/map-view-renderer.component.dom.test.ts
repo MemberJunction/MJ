@@ -81,6 +81,44 @@ describe('MapViewRendererComponent (DOM)', () => {
     expect(opened).toEqual([records[0]]);
   });
 
+  it('resolves both fields once per scan and picks up changed overrides on the next one', () => {
+    const fixture = renderComponentFixture(MapViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: c => { c.entity = makeGeoEntity(); },
+    });
+    const c = fixture.componentInstance;
+    const latitude = vi.spyOn(c, 'EffectiveLatitudeField', 'get');
+    const longitude = vi.spyOn(c, 'EffectiveLongitudeField', 'get');
+    try {
+      c.config = {};
+      expect(latitude).not.toHaveBeenCalled();
+      expect(longitude).not.toHaveBeenCalled();
+      const first = { ID: '1', __mj_Latitude: '0', __mj_Longitude: 0, North: '', East: 2 };
+      const second = { ID: '2', __mj_Latitude: null, __mj_Longitude: 1, North: 0, East: '0' };
+      const third = { ID: '3', __mj_Latitude: 20, __mj_Longitude: 'invalid', North: null, East: 3 };
+      c.records = [first, second, third];
+      c.config = {};
+      expect(c.SpatialHealth.MappedCount).toBe(1);
+      const bounds = { South: -1, West: -1, North: 1, East: 1 };
+      expect(c.ApplySpatialBoundsFilter(bounds)).toEqual([first]);
+      expect(c.ApplySpatialPolygonFilter([
+        { Lat: -1, Lng: -1 }, { Lat: 1, Lng: 0 }, { Lat: -1, Lng: 1 },
+      ])).toEqual([first]);
+      c.OpenUnmappedDrilldown();
+      expect(c.HydratedDrilldownTabs.find(t => t.Tab.id === 'map_unmapped')?.Records).toEqual([second, third]);
+      expect(latitude).toHaveBeenCalledTimes(4);
+      expect(longitude).toHaveBeenCalledTimes(4);
+
+      c.config = { latitudeField: ' North ', longitudeField: ' East ' };
+      expect(c.ApplySpatialBoundsFilter(bounds)).toEqual([second]);
+      expect(latitude).toHaveBeenCalledTimes(6);
+      expect(longitude).toHaveBeenCalledTimes(6);
+    } finally {
+      latitude.mockRestore();
+      longitude.mockRestore();
+    }
+  });
+
   it('P1 #13: lasso area filter projects through live MapView viewport pixel-to-latlng API instead of fabricated record min/max extent', () => {
     const entity = makeGeoEntity();
     const records: Record<string, unknown>[] = [

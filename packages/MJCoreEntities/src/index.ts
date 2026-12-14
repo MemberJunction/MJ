@@ -40,6 +40,7 @@ export * from './custom/QueryDiagnostics';
 export * from './custom/approvals';
 export * from './custom/MJThemeEntityExtended';
 export * from './custom/AIAgentNoteStatus';
+export * from './custom/integrationSchemaNaming';
 
 export * from './custom/ResourcePermissions/ResourcePermissionEngine';
 export * from './custom/ResourcePermissions/MJResourcePermissionEntityExtended';

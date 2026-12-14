@@ -17,12 +17,12 @@ export class MJSplitTestFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJSplitTestAssignments', sectionName: 'Split Test Assignments', isExpanded: false },
+            { sectionKey: 'mJPages', sectionName: 'Pages', isExpanded: false },
             { sectionKey: 'mJSplitTestVariants', sectionName: 'Split Test Variants', isExpanded: false },
             { sectionKey: 'mJSplitTestGoals', sectionName: 'Split Test Goals', isExpanded: false },
-            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false },
-            { sectionKey: 'mJPages', sectionName: 'Pages', isExpanded: false },
-            { sectionKey: 'mJSplitTestSnapshots', sectionName: 'Split Test Snapshots', isExpanded: false }
+            { sectionKey: 'mJSplitTestSnapshots', sectionName: 'Split Test Snapshots', isExpanded: false },
+            { sectionKey: 'mJSplitTestAssignments', sectionName: 'Split Test Assignments', isExpanded: false },
+            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false }
         ]);
     }
 }
