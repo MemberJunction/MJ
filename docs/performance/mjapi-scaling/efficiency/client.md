@@ -232,3 +232,55 @@ Three assertions failed on the old implementation. The final 16 focused tests pa
 3. Only spread the shape on a complete tuple without the omission marker. Short, long, malformed and sparse tuples follow the general decoder even after a dense row. Never create an omitted field with value `undefined`. Preserve null, zero and empty strings.
 4. Compare the pilot alternatives. Using `Object.fromEntries` on every row reduced memory but took 2.75 ms at 81 fields, up from 1.95 ms. Spreading an already built record cost 1.95 ms. Reusing a shape took 1.75 ms. The compiled implementation won 35/39 pairs at 81 columns. Sparse results had no consistent speed or memory gain.
 5. Keep a native browser run in the matrix. This measures a Chrome engine on a Mac. Phone browsers and installed desktop clients need their own timing and heap data.
+
+## Attachment tiles without the document body
+
+**Low complexity. High impact for inline files, small absolute savings for file references.** A chat window reads the input links, their versions, then the parent artifacts. The old code materialized three sets of full entities to display a tile. An inline attachment can place its entire data URL in `Content`. Opening the artifact uses the pair of identifiers, so the first display can omit that body.
+
+| Synthetic version | Raw bytes before → after | Brotli bytes before → after | Encoding and compression CPU, µs |
+| --- | ---: | ---: | ---: |
+| Stored file reference | 715 → 360 | 393 → 250 | 24 → 22 |
+| 16 KiB of repetitive text | 17,096 → 359 | 407 → 249 | 39 → 17 |
+| 256 KiB of inline binary | 350,262 → 359 | 263,328 → 251 | 1,546 → 31 |
+| 768 KiB of inline binary | 1,049,310 → 359 | 789,034 → 251 | 4,711 → 28 |
+
+The isolated integration fixture had 16 tiny versions and no input links at inspection. These estimates come from synthetic, deterministic bodies through MJ's compiled inline storage and columnar encoder, a single-item GraphQL envelope and Brotli quality 4. Eleven alternating pairs per cell. Each decode matched the tile projection. File content, configuration and private fields stay out of the tile request. The numbers exclude link and parent traffic, transport, cache hits and viewer open time. Production savings depend on how many messages have inline content.
+
+1. In `ConversationAttachmentService.LoadAttachmentsForMessages` capture the provider and use it for all dependent reads. Keep the Input filter. Use simple records with the link ID, detail ID and version ID.
+2. Deduplicate version identifiers for the query only. Fetch `ID`, `ArtifactID`, `ContentMode`, `MimeType`, `FileName`, `Name` and `ContentSizeBytes`. Preserve all links and their order. Normalize lookup keys and return the actual identifiers to the viewer.
+3. Fetch `ID` and `Type` from the parent. The joined display field matched the type catalog on all 22 local parents. This avoids setting up a separate type engine. A missing parent or restricted type leaves the badge absent. A missing version contributes no tile.
+4. Exercise more than one message, two links to one version, a workspace provider, mixed-case identifiers, absent files and absent parents. Confirm the viewer receives the same ID pair. For deployment, inspect a real input tile in the browser network panel, then open it to verify the lazy content read. Revert the service independently if the label or viewer target changes.
+
+## Explorer grid memory and selection
+
+**Low complexity. High impact on wide grids and large selections.** The network decoder and grid own different records. After the decoder improvement, the grid still created every display field individually, including fields with no data. Chrome used more storage for that record layout. The new grid shares the layout across a page while keeping the records themselves independent.
+
+| Input | Retained bytes before → after | Build time, ms | Faster timings |
+| --- | ---: | ---: | ---: |
+| 100 × 8 | 19,212 → 19,164 | 0.012 → 0.012 | 19/39 |
+| 100 × 35 | 94,252 → 34,664 | 0.063 → 0.050 | 36/39 |
+| 1,000 × 81 | 1,694,080 → 466,620 | 1.40 → 1.20 | 35/39 |
+| Same, 900 selected and 180 edited | 1,694,104 → 466,540 | 4.30 → 1.30 | 39/39 |
+| 1,000 × 150 | 3,230,080 → 745,980 | 2.60 → 2.30 | 36/39 |
+| 10,000 × 81 | 17,010,916 → 4,695,612 | 14.30 → 12.90 | 39/39 |
+
+The Chrome pilot compared the existing builder, a shared layout alone, selection indexes alone, then both. At 1,000 × 81 with 900 selections, times were 4.5, 4.2, 1.5 and 1.3 ms. Layout accounted for nearly all the memory gain. The compiled comparison above used three independent launches and 13 alternating timings per case. Retained bytes are median incremental heap after forced collection, including row state and excluding source rows. Eight fields had values. The fixture replaces key construction, name lookup, conditional bounds and change detection with fixed work. No rendering was measured.
+
+### What happens when selection changes
+
+A separate trial called the selection handlers on 5,000 rows. The old path searched arrays while comparing selections and marking each row. Each per-row event also copied one or two complete selection arrays, even with no listeners. Median milliseconds across three launches are shown below. Each final arm won 39/39 paired timings in these cases.
+
+| Selection | Original | Indexed membership | Also avoid unused event copies |
+| --- | ---: | ---: | ---: |
+| Select all, no row listeners | 19.8 | 2.3 | 0.3 |
+| Deselect one, no row listeners | 22.0 | 0.3 | 0.3 |
+| Deselect one, row listeners | 20.3 | 0.2 | 0.3 |
+| Clear, no row listeners | 3.7 | 3.7 | 0.2 |
+| Select all, row listeners | 9.4 | 2.9 | 2.8 |
+
+The last two columns differ slightly when observed. Listeners still get their own snapshots, so bulk selection with observers retains the copying cost. The harness uses the real constructor code with output doubles and records event order and sizes. It excludes subscriber work and repaint. Single-row selection remained near the browser timer resolution.
+
+1. Use the same builder for ordinary and infinite pages. Build a page-local template with `__pk` followed by all fields. Clone it for each row and write values in metadata order. Preserve undefined own properties. Fewer than 25 rows, fewer than 19 fields and inherited property names keep ordinary assignments. The pilot found overhead for one or five rows and negligible time benefit at ten.
+2. Rebuild selection and edit membership for each synchronous pass. Never persist an index across mutable inputs. Keep original keys, row offsets, live editing state and alternating classes.
+3. Diff selections with sets, filtering the original arrays for deterministic ordering. Inspect each output again before constructing the next event. Synchronous listeners can subscribe to later events. Always emit the final selection.
+4. Run `live-grid-updates.test.ts`, the row-identity suite and the entire entity viewer package. Verify independent edits, missing keys, duplicate pending changes, same-array input updates and listener snapshots. Use `grid36` in the evidence archive to repeat the measurements. Revert the grid change independently of the wire decoder if field order, selection or live patching differs.
