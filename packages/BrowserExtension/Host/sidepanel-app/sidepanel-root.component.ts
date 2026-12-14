@@ -2829,6 +2829,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private normalizeUrlForNavigation(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      return new URL(rawUrl.trim()).href;
+    } catch {
+      return rawUrl.trim();
+    }
+  }
+
   private extractHostnameSafe(rawUrl: string | null | undefined): string | null {
     if (!rawUrl || !rawUrl.trim()) {
       return null;
@@ -2893,12 +2904,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return { Status: 'unavailable' };
     }
 
+    const prevTabId = this.ActiveTabId;
+    const prevPageUrl = this.normalizeUrlForNavigation(this.PageSnapshot?.Url || this.ActiveTabUrl);
+    const nextTabUrl = this.normalizeUrlForNavigation(tabTarget.TabUrl);
     const nextTabHostname = this.extractHostnameSafe(tabTarget.TabUrl);
     const prevTabHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
     const hostChanged =
       this.PageSnapshot === null || prevTabHostname === null || prevTabHostname !== nextTabHostname;
+    const tabChangedBeforeRead = prevTabId !== null && prevTabId !== tabTarget.TabId;
+    const urlChangedBeforeRead =
+      prevPageUrl !== null && nextTabUrl !== null && prevPageUrl !== nextTabUrl;
     const isNavBeforeRead =
-      this.PageSnapshot !== null && prevTabHostname !== null && prevTabHostname !== nextTabHostname;
+      (this.PageSnapshot !== null && prevTabHostname !== null && prevTabHostname !== nextTabHostname) ||
+      tabChangedBeforeRead ||
+      urlChangedBeforeRead;
 
     // Track active tab identity and hostname independently of DOM perception while suppressed
     this.ActiveTabId = tabTarget.TabId;
@@ -2945,6 +2964,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     const snapHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
     const snapHostChanged = snapHostname !== null && snapHostname !== this.activeDomainHostname;
+    const snapNormalizedUrl = this.normalizeUrlForNavigation(snap.Url);
+    const snapTabChanged =
+      prevTabId !== null && tabResult.TabId !== null && prevTabId !== tabResult.TabId;
+    const snapUrlChanged =
+      prevPageUrl !== null && snapNormalizedUrl !== null && prevPageUrl !== snapNormalizedUrl;
+    const isNavigation = isNavBeforeRead || snapHostChanged || snapUrlChanged || snapTabChanged;
 
     // Commit tab identity and snapshot together only after sequence & perception checks pass
     this.ActiveTabId = tabResult.TabId;
@@ -2952,9 +2977,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabUrl = snap.Url;
     this.activeDomainHostname = snapHostname;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
-    if (snapHostChanged) {
+    if (isNavigation) {
       this.PageDossier = null;
       this.MatchedEntityId = null;
+    }
+    if (snapHostChanged) {
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       if (scanSeq !== this.activeScanSeq) {
         return { Status: 'superseded' };
@@ -2964,7 +2991,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     }
 
-    const isNavigation = isNavBeforeRead || snapHostChanged;
     await this.browserChannel.UpdatePageSnapshot(snap, isNavigation);
     if (scanSeq !== this.activeScanSeq) {
       return { Status: 'superseded' };
