@@ -7755,7 +7755,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 const simpleMetadata: any = ProviderBase.metadataAssemblyInput(d);
 
                 // Post Process Entities because there's some special handling of the sub-objects
-                simpleMetadata.AllEntities = this.PostProcessEntityMetadata(
+                const entities = this.PostProcessEntityMetadata(
                     simpleMetadata.Entities,
                     simpleMetadata.EntityFields,
                     simpleMetadata.EntityFieldValues,
@@ -7770,18 +7770,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 );
 
                 // Post Process the Applications, because we want to handle the sub-objects properly.
-                simpleMetadata.AllApplications = simpleMetadata.Applications.map((a: any) => {
-                    a.ApplicationEntities = simpleMetadata.ApplicationEntities.filter((ae: any) => UUIDsEqual(ae.ApplicationID, a.ID))
-                    a.ApplicationSettings = simpleMetadata.ApplicationSettings.filter((as: any) => UUIDsEqual(as.ApplicationID, a.ID))
+                const applications: ApplicationInfo[] = simpleMetadata.Applications.map((a: BaseMetadataRow & { ID: string }) => {
+                    a.ApplicationEntities = simpleMetadata.ApplicationEntities.filter((ae: { ApplicationID: string }) => UUIDsEqual(ae.ApplicationID, a.ID))
+                    a.ApplicationSettings = simpleMetadata.ApplicationSettings.filter((as: { ApplicationID: string }) => UUIDsEqual(as.ApplicationID, a.ID))
                     return new ApplicationInfo(a, this);
                 });
 
-                // now we need to construct our return type. The way the return type works, which is an instance of AllMetadata, we have to 
-                // construst each item so it contains an array of the correct type. This is because the AllMetadata class has an array of each type of metadata
-                // rather than just plain JavaScript objects that we have in the allMetadata object.
-
-                // build the base return type
+                // Both graphs were just constructed for this provider from private row copies.
+                // Rewrapping an EntityInfo reads its Fields getter and hydrates the entire
+                // catalog before any consumer needs a field. Leave these two slots empty
+                // during generic hydration, then attach the typed arrays directly. Preserve
+                // defensive reconstruction when a custom hook may return shared instances.
+                const localEntities = this.PostProcessEntityMetadata === ProviderBase.prototype.PostProcessEntityMetadata;
+                simpleMetadata.AllEntities = localEntities ? [] : entities;
+                simpleMetadata.AllApplications = [];
                 const returnMetadata = MetadataFromSimpleObjectWithoutUser(simpleMetadata, this);
+                if (localEntities) returnMetadata.AllEntities = entities;
+                returnMetadata.AllApplications = applications;
                 returnMetadata.CurrentUser = await this.GetCurrentUser();
 
                 this._lastMetadataLoadError = null;
@@ -7798,17 +7803,20 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
-     * The MJ_Metadata item codes whose rows the metadata assembly writes to: entity rows get their
+     * MJ_Metadata items whose rows the assembly changes or keeps for deferred hydration.
+     * Field values and permission rules must survive later edits to a shared dataset.
+     * Entity rows get their
      * fields, permissions, relationships, settings, organic keys, alternate views and unique keys;
      * field rows their values and field permissions; organic keys their related entities;
      * applications their entities and settings. The entity array is also sorted.
      */
-    private static readonly _assemblyWrittenItemCodes: ReadonlySet<string> =
-        new Set(['Entities', 'EntityFields', 'EntityOrganicKeys', 'EntityIndexes', 'Applications']);
+    private static readonly _assemblyPrivateItemCodes: ReadonlySet<string> =
+        new Set(['Entities', 'EntityFields', 'EntityFieldValues', 'EntityFieldPermissions',
+                 'EntityOrganicKeys', 'EntityIndexes', 'Applications']);
 
     /**
      * The MJ_Metadata rows keyed by item code, as {@link GetAllMetadata} assembles them: the items
-     * the assembly writes to are shallow copies (a new array of new row objects), the rest are the
+     * that require isolation are shallow copies (a new array of new row objects), the rest are the
      * dataset's own arrays. The dataset's rows are the ones the dataset cache holds and serves to
      * every later reader — on a server, every client's metadata request — so writing child
      * collections onto them would send each entity's fields, permissions and relationships a second
@@ -7818,7 +7826,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const input: Record<string, unknown[]> = {};
         for (const item of dataset.Results ?? []) {
             const rows: unknown[] = Array.isArray(item.Results) ? item.Results : [];
-            input[item.Code] = ProviderBase._assemblyWrittenItemCodes.has(item.Code)
+            input[item.Code] = ProviderBase._assemblyPrivateItemCodes.has(item.Code)
                 ? rows.map(row => ({ ...(row as Record<string, unknown>) }))
                 : rows;
         }
