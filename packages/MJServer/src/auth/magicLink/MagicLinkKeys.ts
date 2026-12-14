@@ -11,7 +11,7 @@
 
 import { BaseSingleton } from '@memberjunction/global';
 import { LogStatusEx, LogWarning } from '@memberjunction/core';
-import { createPrivateKey, createPublicKey, generateKeyPairSync, createHash, type KeyObject } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, createHash, createHmac, randomBytes, timingSafeEqual, type KeyObject } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { MagicLinkJWTClaims } from './types.js';
 
@@ -31,6 +31,15 @@ export const EPHEMERAL_MAGIC_LINK_KEY_WARNING =
   'To fix, generate one RSA private key (e.g. `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`) and set it ' +
   'as magicLink.rsaPrivateKey in mj.config.cjs or as MJ_MAGIC_LINK_PRIVATE_KEY (raw or base64-encoded PEM), ' +
   'using the same key on every instance.';
+
+/** Default TTL in seconds (5 minutes) for signed iframe redeem-landing form nonces. */
+export const DEFAULT_EMBED_FRAME_NONCE_TTL_SECONDS = 300; // Security: 5-minute TTL for iframe landing page form POST nonce
+
+/** Random nonce length (bytes) for signed embed framing tokens. */
+const EMBED_FRAME_NONCE_BYTES = 12; // Security: 96-bit random nonce for iframe form submission proof
+
+/** Domain-separation prefix when deriving the embed-frame-nonce HMAC key from the RSA private key. */
+const EMBED_FRAME_NONCE_KEY_CONTEXT = 'mj-magic-link-embed-frame-nonce-v1:';
 
 /** A single JSON Web Key plus the metadata jwks-rsa needs to match it. */
 interface PublishedJWK extends JsonWebKey {
@@ -230,6 +239,75 @@ export class MagicLinkKeyManager extends BaseSingleton<MagicLinkKeyManager> {
   }
 
   /**
+   * Mints a short-lived HMAC-SHA256 framing nonce bound to `tokenHash` for the `GET /magic-link/redeem`
+   * HTML landing page. Proves to `POST /magic-link/redeem` that the HTML form was served with
+   * `Content-Security-Policy: frame-ancestors` restricted to the invite's `AllowedDomains`.
+   */
+  public SignEmbedFrameNonce(
+    tokenHash: string,
+    ttlSeconds: number = DEFAULT_EMBED_FRAME_NONCE_TTL_SECONDS,
+    nowSeconds: number = Math.floor(Date.now() / 1000),
+  ): string {
+    this.ensureInitialized();
+    const safeTtl = Math.max(1, Math.floor(ttlSeconds));
+    const payload = {
+      v: 1 as const,
+      th: tokenHash,
+      exp: Math.floor(nowSeconds) + safeTtl,
+      n: randomBytes(EMBED_FRAME_NONCE_BYTES).toString('base64url'),
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = createHmac('sha256', this.deriveEmbedFrameHmacKey()).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  /**
+   * Verifies an HMAC-SHA256 framing nonce minted by {@link SignEmbedFrameNonce} against
+   * `expectedTokenHash` and current time using constant-time comparisons.
+   */
+  public VerifyEmbedFrameNonce(
+    nonceToken: string | null | undefined,
+    expectedTokenHash: string,
+    nowSeconds: number = Math.floor(Date.now() / 1000),
+  ): boolean {
+    if (!this._initialized || typeof nonceToken !== 'string' || !expectedTokenHash) {
+      return false;
+    }
+    const parts = nonceToken.trim().split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return false;
+    }
+    const [encoded, providedSig] = parts;
+    const expectedSig = createHmac('sha256', this.deriveEmbedFrameHmacKey()).update(encoded).digest('base64url');
+    if (!constantTimeStringEqual(providedSig, expectedSig)) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<{
+        v: number;
+        th: string;
+        exp: number;
+        n: string;
+      }>;
+      if (
+        parsed.v !== 1 ||
+        typeof parsed.th !== 'string' ||
+        !constantTimeStringEqual(parsed.th, expectedTokenHash) ||
+        typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp) ||
+        Math.floor(nowSeconds) > parsed.exp ||
+        typeof parsed.n !== 'string' ||
+        parsed.n.length === 0
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Returns the JWKS document (public key set) for the JWKS endpoint.
    */
   public GetJWKS(): { keys: PublishedJWK[] } {
@@ -276,4 +354,17 @@ export class MagicLinkKeyManager extends BaseSingleton<MagicLinkKeyManager> {
     const pem = publicKey.export({ type: 'spki', format: 'pem' }) as string;
     return createHash('sha256').update(pem).digest('base64url').slice(0, 16);
   }
+
+  private deriveEmbedFrameHmacKey(): Buffer {
+    return createHash('sha256').update(EMBED_FRAME_NONCE_KEY_CONTEXT).update(this.privateKeyPem).digest();
+  }
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
 }
