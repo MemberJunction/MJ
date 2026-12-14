@@ -11,7 +11,7 @@ import { GetReadOnlyProvider } from '../util.js';
 import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { CompositeKeyInputType, KeyValuePairOutputType } from './KeyInputOutputTypes.js';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { BindColumnarMetadata, MappedViewBody, type PrepareMappedWireView, SerializeRowsColumnar } from './columnarWireFormat.js';
+import { BindColumnarMetadata, CheckedWireRows, MappedViewBody, type PrepareMappedWireView, SerializeRowsColumnar } from './columnarWireFormat.js';
 import { RecordServerTiming } from '../observability/serverTiming.js';
 
 /**
@@ -1722,10 +1722,8 @@ export class RunViewResolver extends ResolverBase {
   }
 
   /**
-   * Serializes raw view rows into GraphQL `RunViewResultRow` entries, memoizing frozen
-   * cached rows in {@link FrozenRowSerializationCache} keyed by `entityId` (or
-   * `${entityId}|${CanonicalFieldsKey(fields)}` when `fields` is specified on pre-projected
-   * frozen rows).
+   * A server retains only validated Data under its shared allowance.
+   * Standalone callers preserve the legacy per-row identity contract.
    */
   protected processRawData(
     rawData: Record<string, unknown>[],
@@ -1733,16 +1731,28 @@ export class RunViewResolver extends ResolverBase {
     entityInfo: EntityInfo,
     fields?: string[] | null
   ): RunViewResultRow[] {
-    const returnResult: RunViewResultRow[] = [];
     const pkFields = entityInfo?.PrimaryKeys ?? [];
     const hasBinaryFields = entityInfo?.Fields ? entityInfo.Fields.some((f) => f.IsBinaryFieldType) : false;
+    const checked = CheckedWireRows(rawData, hasBinaryFields,
+      () => this.serializeRawRows(rawData, entityId, pkFields, hasBinaryFields),
+      (row, data) => ({ PrimaryKey: this.rowPrimaryKey(row, pkFields), EntityID: entityId, Data: data })
+    );
+    if (checked) return checked;
     const fieldsKey = CanonicalFieldsKey(fields);
     const cacheKey = fieldsKey.length > 0 ? `${entityId}|${fieldsKey}` : entityId;
 
+    return this.serializeRawRows(rawData, entityId, pkFields, hasBinaryFields, cacheKey);
+  }
+
+  private serializeRawRows(
+    rawData: Record<string, unknown>[], entityId: string, pkFields: EntityInfo['PrimaryKeys'],
+    hasBinaryFields: boolean, cacheKey?: string
+  ): RunViewResultRow[] {
+    const returnResult: RunViewResultRow[] = [];
     for (let i = 0; i < rawData.length; i++) {
       const row = rawData[i];
 
-      if (row !== null && typeof row === 'object' && Object.isFrozen(row)) {
+      if (cacheKey != null && row !== null && typeof row === 'object' && Object.isFrozen(row)) {
         const cached = FrozenRowSerializationCache.get(row)?.get(cacheKey);
         if (cached) {
           returnResult.push(cached);
@@ -1762,7 +1772,7 @@ export class RunViewResolver extends ResolverBase {
         Data: JSON.stringify(rowForJson),
       };
 
-      if (row !== null && typeof row === 'object' && Object.isFrozen(row)) {
+      if (cacheKey != null && row !== null && typeof row === 'object' && Object.isFrozen(row)) {
         let entityMap = FrozenRowSerializationCache.get(row);
         if (!entityMap) {
           entityMap = new Map<string, RunViewResultRow>();

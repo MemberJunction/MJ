@@ -1,3 +1,4 @@
+import { CheckedViewProjection } from './checkedViewProjection';
 import { FitsCompactRowEstimate, type NativeViewBudget } from './frozenViewNormalization';
 import { LocalCacheManager } from './localCacheManager';
 
@@ -24,16 +25,7 @@ export class FrozenViewProjection {
         this.subsets = new WeakMap();
         this.compactRows = new WeakSet();
         this.budget = budget;
-    }
-
-    /** The checked-view path already retains this copy. Signal repeat
-     * demand without certifying the array or retaining a second projection.
-     * The encoder must still see these exact rows after protection and hooks. */
-    public static NoteRepeatedProjection(source: object, projected: object): void {
-        if (this.budget?.NoteRepeatedProjection && Array.isArray(source) && Array.isArray(projected) &&
-            LocalCacheManager.IsFullyFrozenResultArray(source)) {
-            this.budget.NoteRepeatedProjection(projected);
-        }
+        CheckedViewProjection.Configure(budget);
     }
 
     /** Only rows built from the same fixed list of keys pass this check. */

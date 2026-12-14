@@ -7,6 +7,9 @@ import { FieldMapper } from '@memberjunction/graphql-dataprovider';
 import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 
 let columnarMemo: ColumnarMemo | undefined;
+// A server configured with a zero budget deliberately skips both forms of
+// reuse. Standalone resolver calls with no configuration preserve their API.
+let rawRowsConfigured = false;
 const fieldMapper = new FieldMapper();
 
 /** Match Apollo's default JSON encoding including the trailing newline. */
@@ -164,16 +167,28 @@ export function PrepareMappedWireView(rows: readonly ViewRow[], entity: EntityIn
     };
 }
 
+/** A configured server keeps selections under its process budget. Standalone
+ * resolvers retain the original per-row cache. Binary values can still change
+ * inside a frozen row so they must pass through conversion on every read. */
+export function CheckedWireRows<T extends { Data: string }>(
+    rows: readonly ViewRow[], binary: boolean, encode: () => T[], bind: (row: ViewRow, data: string) => T
+): T[] | undefined {
+    if (!rawRowsConfigured) return;
+    if (!columnarMemo || binary || !Object.isFrozen(rows)) return encode();
+    return columnarMemo.GetOrEncodeCheckedRows(rows, encode, bind);
+}
+
 /** Internal transport only. Keep the serializer off the provider's shared result. */
 export const MappedViewBody = Symbol('MappedViewBody');
 
 /** Called at server startup. Standalone serializers have no cache or configuration dependency. */
-export function ConfigureColumnarMemo(budgetMiB = 0): void {
+export function ConfigureColumnarMemo(budgetMiB?: number): void {
+    rawRowsConfigured = budgetMiB != null;
     const configureNormalization = () => {
         const memo = columnarMemo;
         ProviderBase.ConfigureColumnarNormalization(memo ? (bytes, rows, source) => memo.Reserve(bytes, rows, source) : undefined, memo);
     };
-    columnarMemo = budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024, configureNormalization) : undefined;
+    columnarMemo = budgetMiB != null && budgetMiB > 0 ? new ColumnarMemo(budgetMiB * 1024 * 1024, configureNormalization) : undefined;
     configureNormalization();
 }
 

@@ -105,6 +105,53 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         expect(encode).toHaveBeenCalledTimes(2);
     });
 
+    it('charges checked copies only to free space and never clears an incumbent to store a new key', async () => {
+        const rotate = vi.fn();
+        const memo = new ColumnarMemo(1024, rotate);
+        const source = await cacheRows([{ ID: 1 }]);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+        memo.GetOrEncode(source, encode);
+        memo.GetOrEncode(source, encode);
+        expect(memo.TryReserveCheckedProjection(500, source)).toBe(true);
+        expect(memo.TryReserveCheckedProjection(500, source)).toBe(false);
+        expect(rotate).not.toHaveBeenCalled();
+        memo.GetOrEncode(source, encode);
+        expect(encode).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns collected space only to the generation that paid for it', () => {
+        const releases: (() => void)[] = [];
+        const registries = new Set<object>();
+        class DeferredReleases<T> {
+            constructor(private readonly cleanup: (value: T) => void) {}
+            register(_target: object, value: T): void {
+                registries.add(this);
+                releases.push(() => this.cleanup(value));
+            }
+        }
+        vi.stubGlobal('FinalizationRegistry', DeferredReleases);
+        try {
+            const rotate = vi.fn();
+            const memo = new ColumnarMemo(1024, rotate);
+            const owner = {};
+            expect(memo.TryReserveCheckedProjection(800, owner)).toBe(true);
+            expect(memo.TryReserveCheckedProjection(300, owner)).toBe(false);
+            expect(releases).toHaveLength(1);
+            releases.shift()!();
+            expect(memo.TryReserveCheckedProjection(900, owner)).toBe(true);
+            expect(memo.Reserve(1000)).toBe(true);
+            expect(rotate).toHaveBeenCalledTimes(1);
+            releases.shift()!();
+            expect(memo.TryReserveCheckedProjection(25, owner)).toBe(false);
+            expect(memo.TryReserveCheckedProjection(24, owner)).toBe(true);
+            // The source can outlive many rotations. Even in that case, old
+            // registrations must not accumulate on the active registry.
+            expect(registries.size).toBe(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('only lends spare bytes to native type checks on admitted views', async () => {
         const memo = new ColumnarMemo(1024);
         const rows = await cacheRows([{ ID: 1 }]);

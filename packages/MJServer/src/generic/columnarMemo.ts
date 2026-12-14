@@ -1,9 +1,10 @@
 import { LocalCacheManager } from '@memberjunction/core';
+import { CompactViewText, type StoredText } from './compactViewText.js';
 import type { ViewSignature } from './viewResponseSignature.js';
 
 interface SerializedReply {
     Signature: string;
-    Text: string;
+    Text: StoredText;
     Identity: object;
 }
 
@@ -15,6 +16,12 @@ interface ViewReplies {
 export interface EncodedRows {
     readonly Columns: string[];
     readonly RowsJSON: string;
+}
+
+interface StoredRows {
+    readonly Columns: string[];
+    RowsJSON: StoredText;
+    readonly Projected: boolean;
 }
 
 interface DateSnapshot {
@@ -33,21 +40,27 @@ type RowData = { Data: string[] };
  * key. Neither the rows nor the caller's metadata are held by a strong key.
  */
 export class ColumnarMemo {
-    private entries = new WeakMap<ResultArray, State<EncodedRows>>();
+    private entries = new WeakMap<ResultArray, State<StoredRows>>();
     // A dynamic view maps GraphQL aliases. A cache-check response keeps storage names.
     // The same rows can reach both formats. Keep distinct entries under one byte budget.
-    private mappedEntries = new WeakMap<ResultArray, State<EncodedRows>>();
+    private mappedEntries = new WeakMap<ResultArray, State<StoredRows>>();
     // Legacy rows retain only JSON strings, never caller-owned wrappers or primary keys.
     private rowEntries?: WeakMap<ResultArray, State<RowData>>;
+    // Raw checked views use storage names, with a separate slot from mapped rows.
+    private checkedEntries?: WeakMap<ResultArray, State<RowData>>;
     // Dataset results use storage names and must never reuse mapped row or tuple JSON.
     private datasetEntries?: WeakMap<ResultArray, State<{ Json: string }>>;
     private readonly dependentRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
     private datasetBytes = 0;
+    // A checked projection is allowed to use spare bytes only, so a stream
+    // of new sources cannot rotate a full memo. Refund collected copies and
+    // tuples, ignoring delayed cleanup after a full rotation.
+    private checkedReleases?: FinalizationRegistry<number>;
     // A single weak hint points to an existing raw or mapped entry. An
     // interleaved request can cause a miss, never authorize a different body.
-    private recentView?: { Entry: WeakRef<EncodedRows>; Mapped: boolean };
-    private replies?: WeakMap<EncodedRows, ViewReplies>;
+    private recentView?: { Entry: WeakRef<StoredRows>; Mapped: boolean };
+    private replies?: WeakMap<StoredRows, ViewReplies>;
     private replyBytes = 0;
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
@@ -56,6 +69,21 @@ export class ColumnarMemo {
     public HasEncodedView(rows: ResultArray): boolean {
         return typeof this.mappedEntries.get(rows) === 'object' ||
             typeof this.entries.get(rows) === 'object' || typeof this.rowEntries?.get(rows) === 'object';
+    }
+
+    /** Checked projections only use spare space. A new field list must
+     * never displace a tuple, a reply or a dataset already in use. */
+    public TryReserveCheckedProjection(bytes: number, owner: object): boolean {
+        if (this.estimatedBytes + bytes > this.budgetBytes) return false;
+        if (!this.checkedReleases) {
+            const registry: FinalizationRegistry<number> = new FinalizationRegistry(charge => {
+                if (this.checkedReleases === registry) this.estimatedBytes -= charge;
+            });
+            this.checkedReleases = registry;
+        }
+        this.checkedReleases.register(owner, bytes);
+        this.estimatedBytes += bytes;
+        return true;
     }
 
     public TryReserveNativeShape(bytes: number, dependent?: ResultArray): boolean {
@@ -67,7 +95,7 @@ export class ColumnarMemo {
     }
 
     /** One process allowance covers normalized snapshots, tuples and legacy row strings.
-     * Charge collected entries until rotation so no list of strong keys is needed. */
+     * Ordinary entries stay charged until rotation. No strong list of row keys. */
     public Reserve(bytes: number, normalized?: ResultArray, source?: ResultArray): boolean {
         if (bytes > this.budgetBytes) return false;
         // A raw cache check may already have an encoded reply. Retain its
@@ -97,7 +125,11 @@ export class ColumnarMemo {
             this.mappedEntries = new WeakMap();
             this.recentView = undefined;
             this.rowEntries = undefined;
+            this.checkedEntries = undefined;
             this.datasetEntries = undefined;
+            // Release registrations even when the underlying L1 rows survive
+            // many generations of the wire memo.
+            this.checkedReleases = undefined;
             this.estimatedBytes = 0;
             this.onRotate?.();
         }
@@ -135,7 +167,7 @@ export class ColumnarMemo {
             if (this.recentView?.Entry.deref() !== state) {
                 this.recentView = { Entry: new WeakRef(state), Mapped: mapped };
             }
-            return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
+            return { Columns: state.Columns.slice(), RowsJSON: CompactViewText.Value(state.RowsJSON) };
         }
         const body = encode();
         if (state === 'seen' || state === 'projected') {
@@ -146,29 +178,47 @@ export class ColumnarMemo {
 
     /** Only a validated, identical envelope around identical row bytes can
      * reuse text. Borrow spare bytes without rotating or retaining source rows. */
-    public TryStringifyView(signatureFor: (rowsJSON: string, columns: readonly string[], mapped: boolean) => ViewSignature | undefined, serialize: () => string): string | undefined {
+    public TryStringifyView(signatureFor: (rowsJSON: StoredText, columns: readonly string[], mapped: boolean) => ViewSignature | undefined, serialize: () => string): string | undefined {
         const hint = this.recentView;
         const state = hint?.Entry.deref();
         if (!hint || !state) return;
         const replies = this.replies?.get(state);
-        if (!replies && this.estimatedBytes + 2 * state.RowsJSON.length > this.budgetBytes) return;
-        const shape = signatureFor(state.RowsJSON, state.Columns, hint.Mapped);
+        const tuple = state.RowsJSON;
+        // A projected tuple already has a deferred credit for its original
+        // cost. Never discount it twice. A lone view keeps the fast exit.
+        const competing = !replies && !state.Projected && this.replyBytes > 0;
+        const spare = this.budgetBytes - this.estimatedBytes;
+        if (!replies && typeof tuple === 'string' && 2 * tuple.length > spare && !competing) return;
+        const shape = signatureFor(tuple, state.Columns, hint.Mapped);
         if (!shape) return;
         // Direct GraphQL callers and Explorer's one-item batches can share
         // the exact same source. One must not permanently crowd out the other.
         const signature = shape.Text;
         const kind = shape.IsBatch ? 'Batch' : 'Single';
         const existing = replies?.[kind];
-        if (existing) return existing.Signature === signature ? existing.Text : undefined;
+        if (existing) return existing.Signature === signature ? CompactViewText.Value(existing.Text) : undefined;
 
         const text = serialize();
         // Two UTF-16 strings and headroom for the map entry and record.
         // Include the identity object and the transport's two validator strings.
-        const bytes = 768 + 2 * (signature.length + text.length);
+        const overhead = 768 + 2 * signature.length;
+        let bytes = overhead + 2 * text.length;
+        let stored: StoredText = text;
+        // Recheck the entry after serialization in case a nested call
+        // replaced the memo or already filled the slot.
+        if (this.recentView !== hint || this.replies?.get(state)?.[kind]) return text;
+        if (competing && this.estimatedBytes + bytes > this.budgetBytes) {
+            const compact = CompactViewText.TryFit(tuple, text, this.budgetBytes - this.estimatedBytes - overhead);
+            if (!compact) return text;
+            state.RowsJSON = compact.Rows;
+            this.estimatedBytes -= compact.Saved;
+            stored = compact.Text;
+            bytes = overhead + compact.ReplyCost;
+        }
         if (this.estimatedBytes + bytes <= this.budgetBytes) {
             this.replies ??= new WeakMap();
             const index: ViewReplies = replies ?? {};
-            index[kind] = { Signature: signature, Text: text, Identity: {} };
+            index[kind] = { Signature: signature, Text: stored, Identity: {} };
             if (!replies) this.replies.set(state, index);
             this.replyBytes += bytes;
             this.estimatedBytes += bytes;
@@ -181,8 +231,8 @@ export class ColumnarMemo {
     public ReplyIdentity(text: string): object | undefined {
         const state = this.recentView?.Entry.deref();
         const replies = state && this.replies?.get(state);
-        if (replies?.Batch?.Text === text) return replies.Batch.Identity;
-        if (replies?.Single?.Text === text) return replies.Single.Identity;
+        if (replies?.Batch && CompactViewText.Matches(replies.Batch.Text, text)) return replies.Batch.Identity;
+        if (replies?.Single && CompactViewText.Matches(replies.Single.Text, text)) return replies.Single.Identity;
     }
 
     /** Only Data is reusable. Recreate each wrapper from current metadata on every hit. */
@@ -191,11 +241,36 @@ export class ColumnarMemo {
     ): T[] {
         const entries = this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
         const state = this.lookup(entries, rows);
-        if (typeof state === 'object') return rows.map((row, i) => bind(row, state.Data[i]));
+        if (typeof state === 'object') return this.bindRows(rows, state, bind);
 
         const body = encode();
         if (state === 'seen') this.admitRows(rows, body);
         return body;
+    }
+
+    /** A Fields selection can contain the same large string as many other
+     * projections. Charge the JSON to this exact array and recreate the
+     * caller's primary keys and metadata every time. Never rotate a view. */
+    public GetOrEncodeCheckedRows<T extends { Data: string }>(
+        rows: readonly Row[], encode: () => T[], bind: (row: Row, data: string) => T
+    ): T[] {
+        const entries = this.checkedEntries ??= new WeakMap<ResultArray, State<RowData>>();
+        const tuple = this.entries.get(rows);
+        if (!entries.has(rows) && (tuple === 'projected' || (typeof tuple === 'object' && tuple.Projected))) {
+            entries.set(rows, 'projected');
+        }
+        const state = this.lookup(entries, rows);
+        if (typeof state === 'object') return this.bindRows(rows, state, bind);
+        const body = encode();
+        if (state === 'seen' || state === 'projected') this.admitRows(rows, body, true);
+        return body;
+    }
+
+    /** Match the miss path even if the provider added array properties. */
+    private bindRows<T>(rows: readonly Row[], state: RowData, bind: (row: Row, data: string) => T): T[] {
+        const result: T[] = new Array(rows.length);
+        for (let i = 0; i < rows.length; i++) result[i] = bind(rows[i], state.Data[i]);
+        return result;
     }
 
     /** A dataset item has request-specific metadata. Store just the final protected
@@ -215,12 +290,14 @@ export class ColumnarMemo {
         return json;
     }
 
-    private admitRows(rows: ResultArray, body: readonly { Data: string }[]): void {
+    private admitRows(rows: ResultArray, body: readonly { Data: string }[], checked = false): void {
         // Allow 48 bytes per reference + string header, and UTF-16 space for each character.
         const bytes = body.reduce((sum, row) => sum + 48 + 2 * (row.Data?.length ?? 0), 256);
-        const snapshot = this.reserveSnapshot(rows, bytes, 'mapped');
+        const snapshot = this.reserveSnapshot(rows, bytes, checked ? 'projected' : 'mapped');
         // Reserve may have rotated the entire allowance, including the row map.
-        const entries = this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
+        const entries = checked
+            ? this.checkedEntries ??= new WeakMap<ResultArray, State<RowData>>()
+            : this.rowEntries ??= new WeakMap<ResultArray, State<RowData>>();
         entries.set(rows, snapshot ? { ...snapshot, Data: body.map(row => row.Data) } : 'bypass');
     }
 
@@ -230,7 +307,7 @@ export class ColumnarMemo {
         const bytes = 256 + 2 * body.RowsJSON.length + body.Columns.reduce((sum, key) => sum + 8 + 2 * key.length, 0);
         const snapshot = this.reserveSnapshot(rows, bytes, format, body.Columns);
         (format === 'mapped' ? this.mappedEntries : this.entries).set(rows, snapshot
-            ? { ...snapshot, Columns: body.Columns.slice(), RowsJSON: body.RowsJSON }
+            ? { ...snapshot, Columns: body.Columns.slice(), RowsJSON: body.RowsJSON, Projected: format === 'projected' }
             : 'bypass');
     }
 
@@ -244,7 +321,10 @@ export class ColumnarMemo {
         const dates = this.collectDates(rows, columns, (available - bytes) / bytesPerDate, format === 'mapped');
         if (!dates) return;
         const charge = bytes + dates.length * bytesPerDate;
-        if (!this.Reserve(charge, undefined, rows)) return;
+        const admitted = format === 'projected'
+            ? this.TryReserveCheckedProjection(charge, rows)
+            : this.Reserve(charge, undefined, rows);
+        if (!admitted) return;
         if (format === 'dataset') this.datasetBytes += charge;
         return { Dates: dates, Timestamps: dates.map(date => date.getTime()) };
     }

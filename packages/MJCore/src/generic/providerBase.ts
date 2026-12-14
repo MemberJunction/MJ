@@ -1,4 +1,5 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
+import { CheckedViewProjection } from './checkedViewProjection';
 import { FrozenViewProjection } from './frozenViewProjection';
 import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
@@ -248,7 +249,10 @@ export function CanonicalFieldsKey(fields: string[] | null | undefined): string 
     for (const f of fields) {
         const normalized = f.trim().toLowerCase();
         if (normalized.length > 0) {
-            unique.add(normalized);
+            // Preserve field boundaries for names containing the separator or its escape.
+            unique.add(normalized.includes(',') || normalized.includes('\\')
+                ? normalized.replaceAll('\\', '\\\\').replaceAll(',', '\\,')
+                : normalized);
         }
     }
     if (unique.size === 0) {
@@ -256,20 +260,6 @@ export function CanonicalFieldsKey(fields: string[] | null | undefined): string 
     }
     return Array.from(unique).sort().join(',');
 }
-
-/**
- * Memoizes frozen subset-projected row objects per `(sourceRow, canonicalFieldsKey)` when
- * `ProjectRowsToFields` runs with `{ PreserveFrozen: true }` on frozen L1/cache rows. Weakly
- * keyed on the source row so entries are automatically garbage-collected when cache slots evict.
- */
-const FrozenProjectedRowCache = new WeakMap<object, Map<string, Record<string, unknown>>>();
-
-/**
- * Memoizes the entire frozen projected result array per `(frozenSourceArray, canonicalFieldsKey)`
- * when `ProjectRowsToFields` runs with `{ PreserveFrozen: true }` on a frozen cached array.
- * Turns repeat N-row subset projections into a single O(1) WeakMap lookup.
- */
-const FrozenProjectedArrayCache = new WeakMap<object, Map<string, unknown[]>>();
 
 /**
  * Projects plain-object rows down to a caller-requested field subset, matching
@@ -303,11 +293,8 @@ export function ProjectRowsToFields<T = Record<string, unknown>>(
 
     // O(1) array-level hit for repeat subset projections over the same frozen cached array.
     if (preserveFrozen && rowsAreFrozen && canonicalKey.length > 0) {
-        const cachedArray = FrozenProjectedArrayCache.get(rows)?.get(canonicalKey);
-        if (cachedArray) {
-            FrozenViewProjection.NoteRepeatedProjection(rows, cachedArray);
-            return cachedArray as T[];
-        }
+        const cachedArray = CheckedViewProjection.Find(rows, canonicalKey);
+        if (cachedArray) return cachedArray;
     }
 
     const requestedFieldSet = new Set(requestedFields.map(f => f.trim().toLowerCase()));
@@ -338,24 +325,12 @@ export function ProjectRowsToFields<T = Record<string, unknown>>(
         }
     }
 
+    if (canonicalKey) return CheckedViewProjection.Project(rows, canonicalKey, requestedFieldSet, rowsAreFrozen);
+
     // Cache lowercase key→keep decisions across rows to avoid repeated allocations
     const keyCache = new Map<string, boolean>();
     const projected = rows.map((row) => {
         const source = row as Record<string, unknown>;
-        const canMemoizeFrozen =
-            preserveFrozen &&
-            canonicalKey.length > 0 &&
-            source !== null &&
-            typeof source === 'object' &&
-            Object.isFrozen(source);
-
-        if (canMemoizeFrozen) {
-            const cachedProjected = FrozenProjectedRowCache.get(source)?.get(canonicalKey);
-            if (cachedProjected) {
-                return cachedProjected as T;
-            }
-        }
-
         const filtered: Record<string, unknown> = {};
         for (const key of Object.keys(source)) {
             let keep = keyCache.get(key);
@@ -368,29 +343,8 @@ export function ProjectRowsToFields<T = Record<string, unknown>>(
             }
         }
 
-        if (canMemoizeFrozen) {
-            Object.freeze(filtered);
-            let fieldMap = FrozenProjectedRowCache.get(source);
-            if (!fieldMap) {
-                fieldMap = new Map<string, Record<string, unknown>>();
-                FrozenProjectedRowCache.set(source, fieldMap);
-            }
-            fieldMap.set(canonicalKey, filtered);
-        }
-
         return filtered as T;
     });
-
-    if (preserveFrozen && rowsAreFrozen && canonicalKey.length > 0) {
-        Object.freeze(projected);
-        let arrayMap = FrozenProjectedArrayCache.get(rows);
-        if (!arrayMap) {
-            arrayMap = new Map<string, unknown[]>();
-            FrozenProjectedArrayCache.set(rows, arrayMap);
-        }
-        arrayMap.set(canonicalKey, projected);
-    }
-
     return projected;
 }
 

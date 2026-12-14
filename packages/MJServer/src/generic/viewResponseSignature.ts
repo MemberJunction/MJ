@@ -1,3 +1,4 @@
+import { CompactViewText, type StoredText } from './compactViewText.js';
 import { types } from 'node:util';
 import type { FormattedExecutionResult } from 'graphql';
 
@@ -62,13 +63,13 @@ function exactFields(value: unknown, expected: readonly string[]): value is Reco
 }
 
 function checkedSignature(
-    payload: unknown, rowsJSON: string, columns: readonly string[]
+    payload: unknown, rowsJSON: StoredText, columns: readonly string[]
 ): ViewSignature | undefined {
     if (!exactFields(payload, checkedKeys) || payload.success !== true || payload.errorMessage !== null) return;
     const item = onlyBatchItem(payload.results);
     if (!exactFields(item, checkedItemKeys) || item.viewIndex !== 0 || item.status !== 'stale' ||
         item.errorMessage !== null || item.aggregateResults !== null || item.differentialData !== null ||
-        item.RowsJSON !== rowsJSON || !simpleField(item.Columns, columns) ||
+        !CompactViewText.Matches(rowsJSON, item.RowsJSON) || !simpleField(item.Columns, columns) ||
         (item.maxUpdatedAt !== null && typeof item.maxUpdatedAt !== 'string') ||
         typeof item.rowCount !== 'number' || !Number.isSafeInteger(item.rowCount) || item.rowCount < 0) return;
     // With fixed field order, the timestamp and count are the only varying
@@ -79,7 +80,7 @@ function checkedSignature(
 /** The shape includes every ordered key and its current value, except the
  * rows and ordered column names checked in full against the same memo entry. */
 export function ViewResponseSignature(
-    result: FormattedExecutionResult, rowsJSON: string, columns: readonly string[], mapped: boolean
+    result: FormattedExecutionResult, rowsJSON: StoredText, columns: readonly string[], mapped: boolean
 ): ViewSignature | undefined {
     if (!plain(result) || !Object.prototype.propertyIsEnumerable.call(result, 'data') ||
         Object.keys(result).some(k => k !== 'data' && result[k] !== undefined)) return;
@@ -95,7 +96,7 @@ export function ViewResponseSignature(
     if (!batch && name !== 'RunDynamicView' && name !== 'RunViewByName' && name !== 'RunViewByID') return;
     const view = batch ? onlyBatchItem(data[name]) : data[name];
     if (!plain(view) || !Object.prototype.propertyIsEnumerable.call(view, 'RowsJSON') ||
-        view.RowsJSON !== rowsJSON || !Object.prototype.propertyIsEnumerable.call(view, 'Success') ||
+        !CompactViewText.Matches(rowsJSON, view.RowsJSON) || !Object.prototype.propertyIsEnumerable.call(view, 'Success') ||
         view.Success !== true) return;
     // Keep the original key position, but do not store another copy of the same
     // column names in both the single and batch signatures. Omission stays distinct.
