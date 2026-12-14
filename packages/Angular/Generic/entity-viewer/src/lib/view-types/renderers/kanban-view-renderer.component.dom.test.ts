@@ -174,6 +174,61 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         expect(cardTitles).toEqual(['Draft PRD', 'Build API', 'Ship MVP']);
     });
 
+    it('shares the board decision across projected cards and rechecks on the next render', () => {
+        const entity = buildTaskEntity({ canUpdateEntity: true, statusEditable: true });
+        const provider = CreateFakeProvider({ entities: [entity] });
+        (provider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+        const fixture = renderKanban({ groupByField: 'Status' }, entity, SAMPLE_RECORDS, provider);
+        const component = fixture.componentInstance;
+        const readOnly = vi.spyOn(component, 'IsBoardReadOnly', 'get');
+        const checkboxes = () => QueryAll(fixture, '.mj-kanban-card-checkbox');
+        try {
+            component.records = SAMPLE_RECORDS.slice(0, 1);
+            fixture.detectChanges();
+            expect(checkboxes()).toHaveLength(1);
+            const calls = readOnly.mock.calls.length;
+            expect(calls).toBeGreaterThan(0);
+
+            readOnly.mockClear();
+            component.records = SAMPLE_RECORDS;
+            fixture.detectChanges();
+            expect(checkboxes()).toHaveLength(SAMPLE_RECORDS.length);
+            expect(readOnly).toHaveBeenCalledTimes(calls);
+
+            component.entity = buildTaskEntity({ canUpdateEntity: true, statusEditable: false });
+            fixture.detectChanges();
+            expect(checkboxes()).toHaveLength(0);
+            component.entity = entity;
+            fixture.detectChanges();
+            expect(checkboxes()).toHaveLength(SAMPLE_RECORDS.length);
+            component.config = { groupByField: 'Status', allowCardDrag: false };
+            fixture.detectChanges();
+            expect(checkboxes()).toHaveLength(0);
+        } finally {
+            readOnly.mockRestore();
+        }
+    });
+
+    it('uses the current currency and precision for each lane, cell and column on rebuild', () => {
+        const config = {
+            groupByField: 'Status', swimlaneField: 'Priority', summaryField: 'TotalAmount',
+            summaryFormat: 'currency', currencyCode: 'EUR',
+        } satisfies KanbanViewConfig & { currencyCode: string };
+        const records = SAMPLE_RECORDS.map((r, i) => ({ ...r, TotalAmount: [99.25, -100, -0.25][i] }));
+        const component = renderKanban(config, buildTaskEntity(), records).componentInstance;
+        const summaries = () => [
+            ...component.BoardColumns.map(c => c.Summary),
+            ...component.BoardSwimlanes.flatMap(l => [l.Summary, ...Object.values(l.ColumnSummaries ?? {})]),
+        ].map(s => s?.FormattedValue);
+        expect(component.BoardSwimlanes.length).toBeGreaterThan(0);
+        expect(summaries().filter(v => v === '€99.25')).toHaveLength(3);
+        expect(summaries()).toContain('-€100');
+        const dollars = { ...config, currencyCode: 'USD' };
+        component.config = dollars;
+        expect(summaries().filter(v => v === '$99.25')).toHaveLength(3);
+        expect(summaries()).not.toContain('€99.25');
+    });
+
     it('rechecks smart fields on a rebuild and uses one set of choices across cards', () => {
         const entity = buildTaskEntity();
         const provider = CreateFakeProvider({ entities: [entity] });

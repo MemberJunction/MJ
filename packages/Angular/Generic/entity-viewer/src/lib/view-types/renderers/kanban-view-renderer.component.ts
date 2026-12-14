@@ -92,6 +92,7 @@ interface KanbanCardPayload {
     encapsulation: ViewEncapsulation.None,
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
+        @let boardReadOnly = IsBoardReadOnly;
         <div class="kanban-view-shell">
             <div class="kanban-view-toolbar">
                 <div class="kanban-toolbar-left">
@@ -129,7 +130,7 @@ interface KanbanCardPayload {
                             Saving...
                         </span>
                     }
-                    @if (IsBoardReadOnly && EffectiveGroupByField) {
+                    @if (boardReadOnly && EffectiveGroupByField) {
                         <span
                             class="kanban-readonly-badge"
                             title="Group field is read-only for the current user">
@@ -142,9 +143,10 @@ interface KanbanCardPayload {
                 <div class="kanban-toolbar-right">
                     <span class="kanban-kpi-chip">
                         <span>{{ Projection.TotalRecords }} records</span>
-                        @if (FormattedBoardSummary) {
+                        @let boardSummary = FormattedBoardSummary;
+                        @if (boardSummary) {
                             <span class="kanban-kpi-sep">·</span>
-                            <strong>{{ FormattedBoardSummary }}</strong>
+                            <strong>{{ boardSummary }}</strong>
                         }
                     </span>
 
@@ -248,8 +250,8 @@ interface KanbanCardPayload {
                         [Columns]="BoardColumns"
                         [Cards]="BoardCards"
                         [Swimlanes]="BoardSwimlanes"
-                        [ReadOnly]="IsBoardReadOnly"
-                        [EnableSelection]="!IsBoardReadOnly"
+                        [ReadOnly]="boardReadOnly"
+                        [EnableSelection]="!boardReadOnly"
                         [SelectedIDs]="SelectedCardIDs"
                         [CollapsedColumns]="EffectiveCollapsedColumns"
                         [CollapsedSwimlanes]="EffectiveCollapsedSwimlanes"
@@ -277,7 +279,7 @@ interface KanbanCardPayload {
                                             <span class="kv-pill kv-pill--neutral">{{ card.BadgeText }}</span>
                                         }
                                     </div>
-                                    @if (!IsBoardReadOnly) {
+                                    @if (!boardReadOnly) {
                                         <input
                                             type="checkbox"
                                             class="mj-kanban-card-checkbox"
@@ -331,7 +333,7 @@ interface KanbanCardPayload {
                         </ng-template>
                     </mj-kanban-board>
 
-                    @if (SelectedCardIDs.length > 0 && !IsBoardReadOnly) {
+                    @if (SelectedCardIDs.length > 0 && !boardReadOnly) {
                         <div class="kanban-batch-bar" role="region" aria-label="Bulk actions">
                             <span class="kanban-batch-count">
                                 <strong>{{ SelectedCardIDs.length }}</strong> selected
@@ -874,15 +876,17 @@ export class KanbanViewRendererComponent
      * permission on the entity or the active grouping field fails FLS/readonly checks.
      */
     get IsBoardReadOnly(): boolean {
-        if (this._config.allowCardDrag === false || !this._entity || !this.EffectiveGroupByField) {
+        if (this._config.allowCardDrag === false || !this._entity) {
             return true;
         }
+        const groupByField = this.EffectiveGroupByField;
+        if (!groupByField) return true;
         const user = this.currentUser;
         if (!user) {
             return false;
         }
         const cache = this.ensureEligibilityCache(this._entity, user);
-        return !CanInlineEditField(cache, this.EffectiveGroupByField).editable;
+        return !CanInlineEditField(cache, groupByField).editable;
     }
 
     /** True when the active swimlane field is editable under FLS/entity permissions. */
@@ -1329,6 +1333,8 @@ export class KanbanViewRendererComponent
         );
 
         const summaryLabel = this.EffectiveSummaryPillText || undefined;
+        // Column, lane and cell summaries share this rebuild's format and currency.
+        const numbers: SummaryFormatters = {};
         this.BoardColumns = this.Projection.Columns.map((col, idx) => ({
             Key: col.Key,
             Label: col.Label,
@@ -1338,13 +1344,13 @@ export class KanbanViewRendererComponent
             HollowDot: idx === 0 && !col.IsUnassigned,
             WipLimit: col.WipLimit,
             Collapsed: col.IsCollapsed,
-            Summary: this.buildSummaryDescriptor(col.SummaryValue, summaryLabel),
+            Summary: this.buildSummaryDescriptor(col.SummaryValue, numbers, summaryLabel),
         }));
 
         this.BoardSwimlanes = this.Projection.Swimlanes.map((lane, idx) => {
             const columnSummaries: Record<string, KanbanColumnSummary> = {};
             for (const laneCol of lane.Columns) {
-                const desc = this.buildSummaryDescriptor(laneCol.SummaryValue, summaryLabel);
+                const desc = this.buildSummaryDescriptor(laneCol.SummaryValue, numbers, summaryLabel);
                 if (desc) {
                     columnSummaries[laneCol.Key] = desc;
                 }
@@ -1356,7 +1362,7 @@ export class KanbanViewRendererComponent
                     ? 'var(--mj-border-strong)'
                     : COLUMN_ACCENT_PALETTE[idx % COLUMN_ACCENT_PALETTE.length],
                 Collapsed: lane.IsCollapsed,
-                Summary: this.buildSummaryDescriptor(lane.SummaryValue, summaryLabel),
+                Summary: this.buildSummaryDescriptor(lane.SummaryValue, numbers, summaryLabel),
                 ColumnSummaries: Object.keys(columnSummaries).length > 0 ? columnSummaries : undefined,
             };
         });
@@ -1549,12 +1555,13 @@ export class KanbanViewRendererComponent
 
     private buildSummaryDescriptor(
         value: number | null | undefined,
+        numbers: SummaryFormatters,
         label?: string,
     ): KanbanColumnSummary | undefined {
         if (value == null) return undefined;
         return {
             Label: label,
-            FormattedValue: this.formatSummaryNumber(value),
+            FormattedValue: this.formatSummaryNumber(value, numbers),
             RawValue: value,
         };
     }
