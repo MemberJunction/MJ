@@ -33,6 +33,7 @@ import {
     SupportPermissionLadder,
     ValidateBrandProfileSchema,
     type BrowserPageStateSnapshot,
+    type DomainPolicyProviderContext,
     type EnterpriseManagedPolicy,
     type ExtensionBrandProfile,
     type ExtensionSessionHandoffPayload,
@@ -42,11 +43,12 @@ import {
     type PreActSupervisorContext,
     type SupportPermissionLevel,
 } from '../index.js';
-import { UserInfoEngine } from '@memberjunction/core-entities';
+import { type MJUserSettingEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import {
     type EntitySearchResult,
     type FullTextSearchParams,
     type FullTextSearchResult,
+    type IMetadataProvider,
     type IRunViewProvider,
     Metadata,
     type ProviderConfigDataBase,
@@ -2226,6 +2228,64 @@ describe('@memberjunction/browser-extension-core', () => {
                 pendingCountSpy.mockRestore();
                 setDebouncedSpy.mockRestore();
                 store.ClearCache();
+            }
+        });
+
+        it('isolates signed-out (null, null) and cross-user (providerB, userB) calls when UserInfoEngine.Instance is still loaded for User A', () => {
+            const store = DomainPolicyPreferencesStore.Instance;
+            store.InvalidateSession();
+            const engine = UserInfoEngine.Instance;
+            const userA = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111', Email: 'alice@example.org' });
+            const userB = new UserInfo(null, { ID: '22222222-2222-4222-8222-222222222222', Email: 'bob@example.org' });
+            const providerA: DomainPolicyProviderContext = { CurrentUser: userA };
+            const providerB: DomainPolicyProviderContext = { CurrentUser: userB };
+            const userASettingRow = {
+                ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                UserID: userA.ID,
+                Setting: BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY,
+                Value: JSON.stringify({
+                    'crm.acme.example': {
+                        Hostname: 'crm.acme.example',
+                        Exposure: 'pixels',
+                        SupportPermissionLevel: 'ActSupervised',
+                        UpdatedAtIso: '2026-12-14T00:00:00.000Z',
+                    },
+                }),
+            } as unknown as MJUserSettingEntity;
+
+            const loadedUserSpy = vi.spyOn(engine, 'LoadedForUserId', 'get').mockReturnValue(userA.ID);
+            const providerSpy = vi.spyOn(engine, 'ProviderToUse', 'get').mockReturnValue(providerA as IMetadataProvider);
+            const settingsSpy = vi.spyOn(engine, 'UserSettings', 'get').mockReturnValue([userASettingRow]);
+            const debouncedWrites: Array<{ key: string; userId: string | null }> = [];
+            const setDebouncedSpy = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation((key, _val, ctxUser) => {
+                debouncedWrites.push({ key, userId: ctxUser?.ID ?? null });
+            });
+
+            try {
+                expect(store.GetDomainPolicy('crm.acme.example', providerA, userA)?.Exposure).toBe('pixels');
+
+                // Unauthenticated read even before InvalidateSession() must NOT leak User A's cached entry
+                expect(store.GetDomainPolicy('crm.acme.example', null, null)).toBeNull();
+
+                // Cross-user read and write before UserInfoEngine reloads for User B must NOT read or mutate User A's UserSettings
+                expect(store.GetDomainPolicy('crm.acme.example', providerB, userB)).toBeNull();
+                store.SetDomainPolicy('crm.acme.example', { Exposure: 'state' }, providerB, userB);
+                expect(debouncedWrites).toHaveLength(0);
+                expect(store.GetDomainPolicy('crm.acme.example', providerA, userA)?.Exposure).toBe('pixels');
+
+                // Sign-out: component passes (hostname, this.Provider = null, this.CurrentUser = null)
+                store.InvalidateSession();
+                expect(store.GetDomainPolicy('crm.acme.example', null, null)).toBeNull();
+
+                // Signed-out Trust Bar toggle must NOT queue SetSettingDebounced against User A
+                store.SetDomainPolicy('crm.acme.example', { Exposure: 'none', SupportPermissionLevel: 'Disabled' }, null, null);
+                expect(debouncedWrites).toHaveLength(0);
+            } finally {
+                setDebouncedSpy.mockRestore();
+                settingsSpy.mockRestore();
+                providerSpy.mockRestore();
+                loadedUserSpy.mockRestore();
+                store.InvalidateSession();
             }
         });
     });

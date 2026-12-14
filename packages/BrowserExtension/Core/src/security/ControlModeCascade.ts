@@ -18,7 +18,7 @@
  * @module @memberjunction/browser-extension-core
  */
 
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { RealtimeChannelExposure } from '@memberjunction/ai-core-plus';
@@ -402,6 +402,8 @@ interface DomainPolicyScopeContext {
     ProviderKey: string;
     Engine: UserInfoEngine;
     ContextUser: UserInfo | undefined;
+    ExplicitProvider: DomainPolicyProviderContext | undefined;
+    IsUnauthenticated: boolean;
 }
 
 /**
@@ -426,6 +428,9 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
 
     /**
      * Reads the saved domain policy entry for a hostname scoped to the active user and provider.
+     * Explicit `null` for `provider` or `contextUser` resolves an isolated unauthenticated scope that
+     * never reads from `UserInfoEngine.Instance`, and `UserInfoEngine` reads are gated to matching
+     * `LoadedForUserId` and `ProviderToUse` identities.
      */
     public GetDomainPolicy(
         hostname: string,
@@ -443,6 +448,9 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
 
     /**
      * Updates and persists the user's domain policy via `UserInfoEngine.Instance.SetSettingDebounced()`.
+     * Explicit `null` for `provider` or `contextUser` stays strictly in-memory under an isolated
+     * unauthenticated scope, and `UserInfoEngine` writes are skipped unless `LoadedForUserId` and
+     * `ProviderToUse` match the caller's scope.
      */
     public SetDomainPolicy(
         hostname: string,
@@ -469,8 +477,10 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
             UpdatedAtIso: new Date().toISOString(),
         });
         state.Entries.set(key, merged);
-        state.PendingWrites.set(key, merged);
-        this.persistToUserInfoEngine(scope, state);
+        if (this.canUseUserInfoEngine(scope)) {
+            state.PendingWrites.set(key, merged);
+            this.persistToUserInfoEngine(scope, state);
+        }
         return merged;
     }
 
@@ -513,24 +523,70 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
         contextUser?: UserInfo | null
     ): DomainPolicyScopeContext {
         const engine = UserInfoEngine.Instance;
+        if (
+            provider === null ||
+            contextUser === null ||
+            (provider !== undefined && contextUser === undefined && provider.CurrentUser === null)
+        ) {
+            return {
+                ScopeKey: 'none::anonymous',
+                UserKey: 'anonymous',
+                ProviderKey: 'none',
+                Engine: engine,
+                ContextUser: undefined,
+                ExplicitProvider: undefined,
+                IsUnauthenticated: true,
+            };
+        }
+
         let engineProvider: DomainPolicyProviderContext | undefined;
         try {
             engineProvider = engine.ProviderToUse;
         } catch {
             engineProvider = undefined;
         }
-        const resolvedProvider = provider ?? engineProvider ?? null;
+        const resolvedProvider = provider !== undefined ? provider : (engineProvider ?? null);
         const providerKey = this.getProviderScopeKey(resolvedProvider);
+        const resolvedContextUser =
+            contextUser !== undefined
+                ? contextUser
+                : (resolvedProvider?.CurrentUser ?? undefined);
         const rawUserId =
-            contextUser?.ID || engine.LoadedForUserId || resolvedProvider?.CurrentUser?.ID || '';
+            resolvedContextUser?.ID ||
+            (provider === undefined && contextUser === undefined ? engine.LoadedForUserId : '') ||
+            '';
         const userKey = rawUserId ? rawUserId.trim().toLowerCase() : 'anonymous';
         return {
             ScopeKey: `${providerKey}::${userKey}`,
             UserKey: userKey,
             ProviderKey: providerKey,
             Engine: engine,
-            ContextUser: contextUser ?? resolvedProvider?.CurrentUser ?? undefined,
+            ContextUser: resolvedContextUser,
+            ExplicitProvider: provider,
+            IsUnauthenticated: false,
         };
+    }
+
+    private canUseUserInfoEngine(scope: DomainPolicyScopeContext): boolean {
+        if (scope.IsUnauthenticated) {
+            return false;
+        }
+        let engineProvider: DomainPolicyProviderContext | undefined;
+        try {
+            engineProvider = scope.Engine.ProviderToUse;
+        } catch {
+            engineProvider = undefined;
+        }
+        const loadedForUserId = scope.Engine.LoadedForUserId;
+        const userMatches =
+            !loadedForUserId ||
+            !scope.ContextUser?.ID ||
+            UUIDsEqual(loadedForUserId, scope.ContextUser.ID);
+        const providerMatches =
+            scope.ExplicitProvider === undefined ||
+            !engineProvider ||
+            engineProvider === scope.ExplicitProvider;
+        return userMatches && providerMatches;
     }
 
     private getProviderScopeKey(provider: DomainPolicyProviderContext | null | undefined): string {
@@ -596,6 +652,9 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
 
     private hydrateFromUserInfoEngine(scope: DomainPolicyScopeContext): DomainPolicyScopeState {
         const state = this.getOrCreateScopeState(scope.ScopeKey);
+        if (!this.canUseUserInfoEngine(scope)) {
+            return state;
+        }
         try {
             const raw = scope.Engine.GetSetting(
                 BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY,
@@ -669,6 +728,9 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
         scope: DomainPolicyScopeContext,
         state: DomainPolicyScopeState
     ): void {
+        if (!this.canUseUserInfoEngine(scope)) {
+            return;
+        }
         try {
             const obj: Record<string, BrowserExtensionDomainPolicyEntry> = {};
             for (const [k, v] of state.Entries.entries()) {
