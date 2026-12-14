@@ -3,40 +3,37 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4f5f8916",
-  "RecordedAt": "2026-12-05T15:00:28.491Z",
+  "RecordedAt": "2026-11-13T08:37:34.764Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "The app is currently running on %baseUrl%/. I will navigate to %baseUrl%/app/nonexistent/invalid-path to test how the app handles an invalid route.",
-      "UrlBefore": "%baseUrl%/",
+      "Instruction": "I need to navigate to an invalid URL path like `http://localhost:4200/app/nonexistent/invalid-path` to verify that the app gracefully redirects to a valid page (Home).",
+      "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "navigate",
-        "Url": "%baseUrl%/app/nonexistent/invalid-path"
+        "Url": "http://localhost:4200/app/nonexistent/invalid-path"
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/"
+        "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/nonexistent/invalid-path"
+        "UrlPattern": "http://localhost:4200/app/nonexistent/invalid-path"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/home/Home",
+      "UrlPattern": "http://localhost:4200/app/home/Home",
       "Description": "final URL of the passing run"
     }
   ]

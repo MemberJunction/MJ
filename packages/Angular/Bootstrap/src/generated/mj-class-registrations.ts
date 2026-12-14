@@ -1881,11 +1881,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserHeaderPanel,
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
-    TagEngineBase,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TagEngineBase,
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
