@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
@@ -102,6 +102,80 @@ describe('ClusterScatterComponent (DOM)', () => {
     const names = queryAll(fixture, '.legend .legend-label').map((l) => l.textContent?.trim());
     expect(names).toContain('Companies');
     expect(names).toContain('Contacts');
+  });
+
+  it('applies 3D projection on the next check after points change in place and keeps ties stable', () => {
+    const points: ClusterPoint[] = POINTS.map(point => ({ ...point }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const plot = fixture.componentInstance;
+    const circles = () => queryAll(fixture, 'circle.data-point');
+    const compare = (ordered: ClusterPoint[]) => {
+      const dots = circles();
+      expect(dots).toHaveLength(ordered.length);
+      ordered.forEach((point, i) => {
+        expect(Number(dots[i].getAttribute('cx'))).toBeCloseTo(plot.PX(point));
+        expect(Number(dots[i].getAttribute('cy'))).toBeCloseTo(plot.PY(point));
+        expect(Number(dots[i].getAttribute('r'))).toBeCloseTo(plot.GetPointRadius(point));
+        expect(Number(dots[i].getAttribute('opacity'))).toBeCloseTo(plot.GetPointOpacity(point));
+      });
+    };
+
+    compare(points);
+    plot.Yaw = plot.Pitch = 0;
+    points[2].Z = 0;
+    points[1].Z = 0;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare([points[1], points[2], points[0]]);
+    expect(plot.RenderPoints[0]).toBe(points[1]);
+    expect(points.map(point => point.VectorKey)).toEqual(['k1', 'k2', 'k3']);
+
+    plot.Yaw = Math.PI / 2;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare([points[2], points[1], points[0]]);
+    delete points[2].Z;
+    delete points[1].Z;
+    points[1].X = 375;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare(points);
+  });
+
+  it('does not rescan the full array for each dot or sort comparison', () => {
+    const points: ClusterPoint[] = Array.from({ length: 64 }, (_, i) => ({
+      ...POINTS[i % POINTS.length], VectorKey: 'p' + i, X: i,
+    }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const dimension = vi.spyOn(fixture.componentInstance, 'Is3D', 'get');
+    try {
+      for (const z of [undefined, 0]) {
+        points[points.length - 1].Z = z;
+        dimension.mockClear();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(dimension).toHaveBeenCalled();
+        expect(dimension.mock.calls.length).toBeLessThan(points.length);
+        expect(queryAll(fixture, 'circle.data-point')).toHaveLength(points.length);
+      }
+    } finally {
+      dimension.mockRestore();
+    }
+  });
+
+  it('keeps unary point callbacks and custom radius calculations on the render path', () => {
+    const points: ClusterPoint[] = POINTS.map((point, i) => ({ ...point, Z: i * 100 }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const plot = fixture.componentInstance;
+    expect(points.map(plot.PX.bind(plot))).toEqual(points.map(p => plot.PX(p)));
+    expect(points.map(plot.PY.bind(plot))).toEqual(points.map(p => plot.PY(p)));
+    expect(points.map(plot.GetPointRadius.bind(plot))).toEqual(points.map(p => plot.GetPointRadius(p)));
+    expect(points.map(plot.GetPointOpacity.bind(plot))).toEqual(points.map(p => plot.GetPointOpacity(p)));
+    plot.GetPointRadius = point => point.VectorKey === 'k1' ? 17 : 13;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    const radii = queryAll(fixture, 'circle.data-point').map(dot => dot.getAttribute('r'));
+    expect(radii.sort()).toEqual(['13', '13', '17']);
   });
 
   it('renders selection rings for externally-selected points', () => {

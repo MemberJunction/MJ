@@ -123,6 +123,17 @@ interface ProcessRow {
         .pill.muted{background:var(--mj-bg-surface-sunken);color:var(--mj-text-muted)}
         .rps-editbar{display:flex;align-items:center;gap:14px;margin-bottom:18px}
         .rps-editbar h2{margin:0;font-size:18px;font-weight:700}
+        @media (max-width:768px){
+            .rps-bar{flex-wrap:wrap;gap:8px}
+            .rps-search{flex:1 1 100%;max-width:100%}
+            .rps-spacer{display:none}
+            .rps-head{display:none}
+            .rps-tr:not(.rps-head){display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:14px}
+            .rps-tr:not(.rps-head)>:nth-child(1){flex:1 1 100%;min-width:0}
+            .rps-sub{max-width:100%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+            .rps-tr:not(.rps-head)>:nth-child(5){margin-left:auto}
+            .rps-table{margin-bottom:76px}
+        }
     `],
 })
 export class RecordProcessStudioComponent extends BaseAngularComponent implements OnInit {

@@ -1,0 +1,282 @@
+{
+  "TestId": "C3F8CA37-C387-4ED2-BAFE-C94D29DFCAF2",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "46ca67ca",
+  "RecordedAt": "2026-11-23T18:38:57.457Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to open the application switcher dropdown next to the logo (or click Data Explorer under My Applications), then switch to Data Explorer and open Queries.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 579,
+            "XMax": 634,
+            "YMax": 665
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "We are now in Data Explorer. The goal requires opening the Queries section next.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 384,
+            "YMin": 13,
+            "XMax": 490,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "We are now on the Queries page in Data Explorer. The first sub-action/checkpoint is 'query-status-chips': toggle 'Pending' on and 'Approved' off, and confirm the visible query tree responds. On the sc",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show Pending queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 112,
+            "YMin": 179,
+            "XMax": 200,
+            "YMax": 200
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "We are now on the Queries page in Data Explorer. The first sub-action/checkpoint is 'query-status-chips': toggle 'Pending' on and 'Approved' off, and confirm the visible query tree responds. On the sc",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Hide Approved queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 179,
+            "XMax": 106,
+            "YMax": 200
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Pending 30 is now active (orange), but Approved 48 is still active (green). Now I need to click 'Approved 48' to toggle it off, completing the first checkpoint sub-action.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show Approved queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 179,
+            "XMax": 106,
+            "YMax": 200
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "Click element 15 ('Hide Approved queries') to toggle Approved off, completing checkpoint 'query-status-chips'. Then click 'Expand all' (10) and 'Collapse all' (11) to complete checkpoint 'query-expand",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Hide Approved queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 12,
+            "YMin": 179,
+            "XMax": 106,
+            "YMax": 200
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      }
+    },
+    {
+      "Instruction": "Click element 15 ('Hide Approved queries') to toggle Approved off, completing checkpoint 'query-status-chips'. Then click 'Expand all' (10) and 'Collapse all' (11) to complete checkpoint 'query-expand",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Expand all",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 179,
+            "YMin": 72,
+            "XMax": 207,
+            "YMax": 100
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Click element 15 ('Hide Approved queries') to toggle Approved off, completing checkpoint 'query-status-chips'. Then click 'Expand all' (10) and 'Collapse all' (11) to complete checkpoint 'query-expand",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Collapse all",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 211,
+            "YMin": 72,
+            "XMax": 239,
+            "YMax": 100
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "In the previous step, Approved was toggled off (greyed out) and Pending remained active (orange). The tree responded by updating counts. This satisfies the first checkpoint 'query-status-chips'. Now w",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Expand all",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 179,
+            "YMin": 72,
+            "XMax": 207,
+            "YMax": 100
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Queries"
+      },
+      "CheckpointsSeen": [
+        "query-status-chips"
+      ]
+    },
+    {
+      "Instruction": "In the previous step, Approved was toggled off (greyed out) and Pending remained active (orange). The tree responded by updating counts. This satisfies the first checkpoint 'query-status-chips'. Now w",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Queries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Collapse all",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-query-browser-resource[1]/div[1]/div[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 211,
+            "YMin": 72,
+            "XMax": 239,
+            "YMax": 100
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Queries",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "query-expand-collapse"
+  ]
+}

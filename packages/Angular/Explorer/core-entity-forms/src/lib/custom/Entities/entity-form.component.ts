@@ -17,6 +17,7 @@ import {
     Metadata,
     CompositeKey,
     RunView,
+    type RoleInfo,
     type IEntityConfiguration,
     type IEntityCloneConfiguration,
     type IEntityFormConfiguration,
@@ -1092,6 +1093,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     public IsSavingFieldSecurity = false;
     public FieldSecuritySaveError = '';
 
+    /** Turning field-level security on or off is Owner-only on the server, so only an Owner is offered the switch. */
+    public get CanChangeFieldSecurity(): boolean {
+        return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+    }
+
     /** Sets the field-level security flag on the record; it is written when the user saves. */
     public OnFieldSecurityChange(enabled: boolean): void {
         if (!this.record) return;
@@ -1735,6 +1741,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /** @deprecated Use {@link FormatFieldType}. */
     public formatFieldType(field: EntityFieldInfo): string {
       return this.FormatFieldType(field);
+    }
+
+    /** Roles known to this form's provider, used to name the Security matrix's rows. */
+    public get Roles(): RoleInfo[] {
+        return this._metadata.Roles;
     }
 
     /**

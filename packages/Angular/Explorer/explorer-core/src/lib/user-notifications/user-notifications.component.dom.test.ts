@@ -72,6 +72,36 @@ function renderNotifications(notifications: MJUserNotificationEntity[]): Compone
 describe('UserNotificationsComponent (DOM) — expanded plain-text normalization', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('reads one ordered list per check and refreshes counts, filters and empty state', () => {
+    const first = createNotificationEntity('notif-dom-a', 'One', 'First');
+    const second = createNotificationEntity('notif-dom-b', 'Two', 'Second');
+    first.Unread = true;
+    const rows = [first, second];
+    const fixture = renderNotifications(rows);
+    const read = vi.spyOn(SharedService, 'UserNotifications', 'get').mockReturnValue(rows);
+    const host: HTMLElement = fixture.nativeElement;
+    function check(expected: number) {
+      read.mockClear();
+      fixture.componentRef.changeDetectorRef.detectChanges();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(host.querySelectorAll('.notification-card')).toHaveLength(expected);
+    }
+    check(2);
+    expect(host.querySelector('.unread-count')?.textContent.trim()).toBe('1');
+    fixture.componentInstance.SelectReadOption('Unread');
+    check(1);
+    expect(host.querySelector('.card-title')?.textContent).toContain('One');
+    second.Unread = true;
+    check(2);
+    expect(host.querySelector('.unread-count')?.textContent.trim()).toBe('2');
+    fixture.componentInstance.CurrentFilter = 'second';
+    check(1);
+    expect(host.querySelector('.card-title')?.textContent).toContain('Two');
+    read.mockReturnValue([]);
+    check(0);
+    expect(host.textContent).not.toContain('Second');
+  });
+
   it('renders clean normalized vm.Body when expanding a long (>240 chars) plain-text notification', () => {
     const suffix = 'X'.repeat(240);
     const raw = `Elena&#39;s &quot;Northwind&quot; &amp; Co checked Northwind @{"_mode":"mention","type":"record","entityName":"Accounts","name":"Northwind","ID":"acc-1"} — ${suffix}`;

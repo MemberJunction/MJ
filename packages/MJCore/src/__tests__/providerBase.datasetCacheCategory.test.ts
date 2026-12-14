@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ProviderBase } from '../generic/providerBase';
+import { DatasetContextChangedError, ProviderBase } from '../generic/providerBase';
 import { InMemoryLocalStorageProvider } from '../generic/InMemoryLocalStorageProvider';
 import {
     DatasetItemFilterType,
@@ -116,6 +116,16 @@ class TestProvider extends ProviderBase {
     }
 
     // ── abstract surface these tests do not exercise ───────────────────────────
+    protected get AllowRefresh() { return false; }
+    public get DatabaseConnection(): never { throw new Error('Unexpected connection'); }
+    protected get Metadata(): never { throw new Error('Unexpected metadata access'); }
+    protected InternalRunView(): never { throw new Error('Unexpected view'); }
+    protected InternalRunViews(): never { throw new Error('Unexpected views'); }
+    protected InternalRunQuery(): never { throw new Error('Unexpected query'); }
+    protected InternalRunQueries(): never { throw new Error('Unexpected queries'); }
+    protected InternalExecuteQueryFromSpec(): never { throw new Error('Unexpected query spec'); }
+    protected searchEntitiesSemanticPass(): never { throw new Error('Unexpected search'); }
+    protected GetCurrentUser(): never { throw new Error('Unexpected user lookup'); }
     protected async InternalGetEntityRecordName(entityName: string, compositeKey: CompositeKey): Promise<string> {
         return `${entityName}:${compositeKey.ToString()}`;
     }
@@ -226,6 +236,27 @@ describe('ProviderBase dataset cache — the category every call site shares', (
         expect(await provider.KeysIn(ProviderBase.DatasetCacheCategory)).toHaveLength(0);
     });
 
+    it('keeps the original filter key through storage reads and a request in flight', async () => {
+        const filters = [{ ItemCode: 'Entities', Filter: "Name='A'" }];
+        const original = filters.map(filter => ({ ...filter }));
+        const changed = [{ ItemCode: 'Entities', Filter: "Name='B'" }];
+        class PendingProvider extends TestProvider {
+            public override async GetDatasetByName(_name?: string, sent?: DatasetItemFilterType[]): Promise<DatasetResultType> {
+                expect(sent).toEqual(original);
+                filters[0].Filter = "Name='C'";
+                expect(sent).toEqual(original);
+                return dataset(2);
+            }
+        }
+        const source = new PendingProvider();
+        const pending = source.GetAndCacheDatasetByName(DATASET, filters);
+        filters[0].Filter = changed[0].Filter;
+        await pending;
+        expect((await source.GetCachedDataset(DATASET, original))?.Results[0].Results).toHaveLength(2);
+        expect(await source.GetCachedDataset(DATASET, changed)).toBeUndefined();
+        expect(await source.GetCachedDataset(DATASET, filters)).toBeUndefined();
+    });
+
     it('keys datasets by their item filters, so two filter sets do not share a slot', async () => {
         const filters: DatasetItemFilterType[] = [{ ItemCode: 'Entities', Filter: "Name='X'" }];
         await provider.CacheDataset(DATASET, null, dataset(2));
@@ -321,6 +352,130 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
         expect(after.Results[0].Results.length).toBe(0);
     });
 
+    it.each(['stale', 'missing', 'failed', 'undated', 'duplicate', 'cancelled', 'unsupported', 'current'])('checks a %s item delta before adopting the status timestamp', async scenario => {
+        const edited = new Date(CACHED_AT.getTime() + 857);
+        class DeltaProvider extends TestProvider {
+            public Deltas = 0;
+            protected override supportsNativeDatasetItemDelta(): boolean { return true; }
+            public override async GetDatasetItemsByCode(): Promise<DatasetResultType> {
+                this.Deltas++;
+                if (scenario === 'cancelled') throw new DatasetContextChangedError();
+                if (scenario === 'unsupported') throw new Error('Missing delta support');
+                const stamp = scenario === 'current' ? edited : CACHED_AT;
+                const delta = dataset(2, stamp);
+                delta.Results[0].LatestUpdateDate = stamp;
+                if (scenario === 'missing') delta.Results = [];
+                if (scenario === 'undated') delete delta.Results[0].LatestUpdateDate;
+                if (scenario === 'duplicate') delta.Results.push({ ...delta.Results[0], LatestUpdateDate: edited });
+                if (scenario === 'failed') {
+                    delta.Results[0].LatestUpdateDate = edited;
+                    delta.Results[0].Success = false;
+                }
+                return delta;
+            }
+        }
+        const source = new DeltaProvider();
+        const other = { EntityID: 'roles', EntityName: 'MJ: Roles', Code: 'Roles', Results: [], LatestUpdateDate: CACHED_AT };
+        const initial = dataset(2);
+        initial.Results[0].LatestUpdateDate = CACHED_AT;
+        initial.Results.push(other);
+        await source.CacheDataset(DATASET, null, initial);
+        const info = status(2, edited);
+        info.EntityUpdateDates.push({ EntityID: other.EntityID, EntityName: other.EntityName, UpdateDate: CACHED_AT, RowCount: 0 });
+        source.StatusToReturn = info;
+        source.DatasetToReturn = dataset(2, edited);
+        source.DatasetToReturn.Results[0].LatestUpdateDate = edited;
+        source.DatasetToReturn.Results.push(other);
+
+        if (scenario === 'cancelled') {
+            await expect(source.GetAndCacheDatasetByName(DATASET)).rejects.toBeInstanceOf(DatasetContextChangedError);
+            expect(source.Deltas).toBe(1);
+            expect(source.DatasetFetchCount).toBe(0);
+            return;
+        }
+        const result = await source.GetAndCacheDatasetByName(DATASET);
+        expect(source.Deltas).toBe(1);
+        expect(source.DatasetFetchCount).toBe(scenario === 'current' ? 0 : 1);
+        expect(result.Results[0].LatestUpdateDate).toEqual(edited);
+        expect(result.LatestUpdateDate).toEqual(edited);
+    });
+
+    it('does not certify an old entity ID after merging the delta of another item', async () => {
+        const edited = new Date(CACHED_AT.getTime() + 1);
+        const second = { EntityID: 'roles', EntityName: 'MJ: Roles', Code: 'Roles', Results: [], LatestUpdateDate: edited };
+        class ReplacedProvider extends TestProvider {
+            protected override supportsNativeDatasetItemDelta(): boolean { return true; }
+            public override async GetDatasetItemsByCode(): Promise<DatasetResultType> {
+                return { ...dataset(2, edited), Results: [second] };
+            }
+        }
+        const source = new ReplacedProvider();
+        const held = dataset(2);
+        held.Results[0].EntityID = 'replaced';
+        held.Results[0].LatestUpdateDate = CACHED_AT;
+        held.Results.push({ ...second, LatestUpdateDate: CACHED_AT });
+        await source.CacheDataset(DATASET, null, held);
+        const live = status(2);
+        live.LatestUpdateDate = edited;
+        live.EntityUpdateDates.push({ EntityID: second.EntityID, EntityName: second.EntityName, UpdateDate: edited, RowCount: 0 });
+        source.StatusToReturn = live;
+        source.DatasetToReturn = dataset(2, edited);
+        source.DatasetToReturn.Results.push(second);
+        const result = await source.GetAndCacheDatasetByName(DATASET);
+        expect(result.Results[0].EntityID).toBe(ENTITY_ID);
+        expect(source.DatasetFetchCount).toBe(1);
+    });
+
+    it('rejects a removed item even if the remaining item matches', async () => {
+        const held = dataset(2);
+        held.Results.push({ ...held.Results[0], EntityID: 'removed', Code: 'Removed' });
+        expect(provider.RowCountsMatch(held, status(2))).toBe(false);
+        await provider.CacheDataset(DATASET, null, held);
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Results).toHaveLength(1);
+        expect(provider.DatasetFetchCount).toBe(1);
+    });
+
+    it('requires all status items in a successful full fallback', async () => {
+        await provider.CacheDataset(DATASET, null, dataset(2));
+        const info = status(2);
+        info.EntityUpdateDates.push({ ...info.EntityUpdateDates[0], EntityID: 'other', EntityName: 'Other' });
+        provider.StatusToReturn = info;
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Success).toBe(false);
+        expect(await provider.IsDatasetCached(DATASET)).toBe(false);
+    });
+
+    it('does not pair two codes for one entity by their order in status', async () => {
+        const newer = new Date(CACHED_AT.getTime() + 857);
+        const response = dataset(2, newer);
+        response.Results[0].LatestUpdateDate = CACHED_AT;
+        response.Results.push({ ...response.Results[0], Code: 'Other', LatestUpdateDate: newer });
+        const live = status(2, newer);
+        live.EntityUpdateDates.push({ ...live.EntityUpdateDates[0], EntityID: ENTITY_ID.toLowerCase(), UpdateDate: CACHED_AT });
+        await provider.CacheDataset(DATASET, null, response);
+        provider.StatusToReturn = live;
+        provider.DatasetToReturn = response;
+        expect(await provider.IsDatasetCacheUpToDate(DATASET)).toBe(false);
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Success).toBe(true);
+        expect(result.Results).toEqual(response.Results);
+        expect(provider.DatasetFetchCount).toBe(1);
+    });
+
+    it('rejects a full response still older than status on a second attempt', async () => {
+        const held = dataset(2);
+        held.Results[0].LatestUpdateDate = CACHED_AT;
+        await provider.CacheDataset(DATASET, null, held);
+        provider.StatusToReturn = status(2, new Date(CACHED_AT.getTime() + 857));
+        provider.DatasetToReturn = held;
+        const result = await provider.GetAndCacheDatasetByName(DATASET);
+        expect(result.Success).toBe(false);
+        expect(result.Results).toHaveLength(0);
+        expect(provider.DatasetFetchCount).toBe(2);
+        expect(await provider.IsDatasetCached(DATASET)).toBe(false);
+    });
+
     it('does not serve a cached dataset once the server reports a newer timestamp', async () => {
         await provider.GetAndCacheDatasetByName(DATASET);
         expect(provider.DatasetFetchCount).toBe(1);
@@ -360,6 +515,19 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
 
         expect(provider.DatasetFetchCount).toBe(2);
         expect(await provider.IsDatasetCacheUpToDate(DATASET)).toBe(false);
+    });
+
+    it('checks the per-item time even if another table still owns the dataset maximum', async () => {
+        const maximum = new Date(CACHED_AT.getTime() + 950);
+        const cached = dataset(2, maximum);
+        cached.Results[0].LatestUpdateDate = CACHED_AT;
+        await provider.CacheDataset(DATASET, null, cached);
+        const snapshot = status(2, maximum);
+        snapshot.EntityUpdateDates[0].UpdateDate = new Date(CACHED_AT.getTime() + 1);
+        provider.StatusToReturn = snapshot;
+        expect(await provider.IsDatasetCacheUpToDate(DATASET)).toBe(false);
+        await provider.GetAndCacheDatasetByName(DATASET);
+        expect(provider.DatasetFetchCount).toBe(1);
     });
 
     it('matches when every reported count agrees with the cache', async () => {

@@ -25,6 +25,11 @@ export class EntityFieldSecurityPanelComponent {
     @Input() EditMode = false;
     /** How many field permission rows the entity has, or null while unknown. */
     @Input() FieldPermissionCount: number | null = null;
+    /**
+     * Whether the viewer may turn field-level security on or off. The server accepts the change from
+     * Owners only, so for anyone else the switch is shown disabled with the reason.
+     */
+    @Input() CanChange = true;
     /** Fires with the new value once the user has made (and, to turn it on, confirmed) the change. */
     @Output() EnabledChange = new EventEmitter<boolean>();
 
