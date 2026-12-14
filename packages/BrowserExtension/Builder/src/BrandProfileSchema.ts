@@ -7,9 +7,42 @@ import type { ExtensionBrandProfile } from '@memberjunction/browser-extension-co
 
 const HexColorRegex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SemverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const HttpUrlSchema = z.string().url().refine(
+    (u) => u.startsWith('https://') || u.startsWith('http://'),
+    'URL must use https:// or http:// protocol'
+);
 
 /**
- * Zod schema validating a white-label `mj-extension-brand.json` profile.
+ * Zod schema validating an OAuth 2.0 / OIDC PKCE provider entry on {@link ExtensionBrandProfileSchema}.
+ */
+export const ExtensionOAuthProviderSchema = z.object({
+    /** Provider discriminator (`'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc'`). */
+    Type: z.enum(['msal', 'auth0', 'okta', 'cognito', 'custom-oidc']),
+    /** Human-readable sign-in button label. */
+    DisplayName: z.string().min(1).max(64).optional(),
+    /** Public OAuth 2.0 / OIDC client ID. */
+    ClientId: z.string().min(1),
+    /** OIDC authority URL. */
+    Authority: z.string().min(1).optional(),
+    /** OAuth tenant domain. */
+    Domain: z.string().min(1).optional(),
+    /** OIDC issuer URL. */
+    Issuer: z.string().min(1).optional(),
+    /** Explicit authorization endpoint URL for custom OIDC providers. */
+    AuthorizationEndpoint: HttpUrlSchema.optional(),
+    /** Explicit token endpoint URL for custom OIDC providers. */
+    TokenEndpoint: HttpUrlSchema.optional(),
+    /** Requested OAuth scopes. */
+    Scopes: z.array(z.string().min(1)).optional(),
+    /** Explicit redirect URI when `UseChromeIdentityRedirect` is `false`. */
+    RedirectUri: HttpUrlSchema.optional(),
+});
+
+/**
+ * Zod schema validating a white-label `mj-extension-brand.json` profile, including
+ * store listing metadata (`PrivacyPolicyURL`, `SupportURL`, `HomepageURL`, `MinimumChromeVersion`),
+ * white-label display names (`PortalDisplayName`, `PlatformDisplayName`, `HeaderLogoUrl`),
+ * and OAuth PKCE configuration (`OAuthProviders`, `UseChromeIdentityRedirect`).
  */
 export const ExtensionBrandProfileSchema = z.object({
     BrandSlug: z
@@ -27,7 +60,7 @@ export const ExtensionBrandProfileSchema = z.object({
         .max(12, 'Chrome Web Store requires ShortName to be at most 12 characters'),
     Version: z
         .string()
-        .regex(SemverRegex, 'Version must be a valid semantic version (e.g. 6.2.0)'),
+        .regex(SemverRegex, 'Version must be a valid semantic version (e.g. 6.3.0)'),
     Description: z
         .string()
         .min(10)
@@ -35,9 +68,30 @@ export const ExtensionBrandProfileSchema = z.object({
     AssistantDisplayName: z.string().min(1).max(32),
     AgentTabLabel: z.string().min(1).max(32).optional(),
     SidePanelHeaderTitle: z.string().min(1).max(60).optional(),
+    /** White-label display name for the host web portal. */
+    PortalDisplayName: z.string().min(1).max(60).optional(),
+    /** White-label display name for the backend platform. */
+    PlatformDisplayName: z.string().min(1).max(60).optional(),
+    /** Optional brand mark image URL, data URI, or relative extension asset path. */
+    HeaderLogoUrl: z.string().min(1).optional(),
     Tagline: z.string().min(2).max(96),
     DefaultServerUrl: z.string().optional(),
+    DefaultPortalUrl: z.string().optional(),
     DefaultAuthProvider: z.enum(['msal', 'auth0', 'okta', 'cognito', 'custom-oidc']).optional(),
+    /** Typed OAuth 2.0 / OIDC PKCE provider entries. */
+    OAuthProviders: z.array(ExtensionOAuthProviderSchema).optional(),
+    /** Uses `chrome.identity.getRedirectURL()` when true. */
+    UseChromeIdentityRedirect: z.boolean().optional(),
+    /** Store privacy policy URL. */
+    PrivacyPolicyURL: HttpUrlSchema.optional(),
+    /** Store support and helpdesk URL. */
+    SupportURL: HttpUrlSchema.optional(),
+    /** Product homepage URL stamped into `manifest.json` `homepage_url`. */
+    HomepageURL: HttpUrlSchema.optional(),
+    /** Minimum Chromium browser version stamped into `manifest.json` `minimum_chrome_version`. */
+    MinimumChromeVersion: z.string().regex(/^\d+(?:\.\d+)*$/).optional(),
+    /** Default run privacy mode (`'Standard' | 'EphemeralPayload'`). */
+    RunPrivacyMode: z.enum(['Standard', 'EphemeralPayload']).optional(),
     KeyboardShortcut: z.string().optional(),
     FirefoxExtensionID: z.string().optional(),
     SafariBundleIdentifier: z.string().optional(),
@@ -73,6 +127,11 @@ export const ExtensionBrandProfileSchema = z.object({
     }),
     SuggestedPrompts: z.array(z.string()).optional(),
 });
+
+/**
+ * Alias for {@link ExtensionBrandProfileSchema}.
+ */
+export const BrandProfileSchema = ExtensionBrandProfileSchema;
 
 /**
  * Validate an unknown JSON payload against {@link ExtensionBrandProfileSchema} and return

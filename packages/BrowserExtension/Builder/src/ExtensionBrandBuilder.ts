@@ -25,11 +25,15 @@ import {
     BrowserTarget,
     EnsureFontFallbackStack,
     ExtensionBrandProfile,
+    ExtensionOAuthProviderConfig,
+    ExtensionOAuthProviderKind,
+    ExtensionRunPrivacyMode,
     HydratedExtensionBrandTheme,
     REDACTED_SENTINEL,
     RuntimeBrandKitHydrator,
 } from '@memberjunction/browser-extension-core';
 import { ValidateExtensionBrandProfile } from './BrandProfileSchema.js';
+import { RasterizeBrandIconPng } from './PngIconRasterizer.js';
 
 /**
  * Stamped Manifest V3 JSON structure written to `manifest.json` across `chrome`, `edge`, `firefox`, and `safari`.
@@ -76,7 +80,42 @@ export interface StampedExtensionManifest {
     externally_connectable?: {
         matches: string[];
     };
+    storage?: {
+        managed_schema: string;
+    };
+    homepage_url?: string;
+    minimum_chrome_version?: string;
     icons: Record<string, string>;
+}
+
+/**
+ * Chromium enterprise MDM policy schema emitted to `managed-schema.json`
+ * (`manifest.storage.managed_schema`).
+ */
+export interface ChromiumManagedPolicySchema {
+    type: 'object';
+    properties: {
+        LockedServerUrl: { type: 'string'; title: string; description: string };
+        AllowedServerUrls: {
+            type: 'array';
+            title: string;
+            description: string;
+            items: { type: 'string' };
+        };
+        LockedSupportPermissionCeiling: {
+            type: 'string';
+            title: string;
+            description: string;
+            enum: string[];
+        };
+        LockedExposureCeiling: {
+            type: 'string';
+            title: string;
+            description: string;
+            enum: string[];
+        };
+        TenantOrganizationID: { type: 'string'; title: string; description: string };
+    };
 }
 
 /**
@@ -126,6 +165,8 @@ export interface BuildBrandedExtensionResult {
     StylesheetPath: string;
     /** Absolute path to `safari-extension-metadata.json` when `TargetBrowser === 'safari'`, otherwise `null`. */
     SafariMetadataPath: string | null;
+    /** Absolute path to `managed-schema.json` emitted for enterprise Chromium MDM policies. */
+    ManagedSchemaPath: string;
     /** Absolute path to the generated `.zip` archive (if `CreateZipArchive !== false`). */
     ZipPath: string | null;
 }
@@ -210,8 +251,19 @@ interface RawApplicationMetadataRecord {
                 AssistantDisplayName?: string | null;
                 AgentTabLabel?: string | null;
                 SidePanelHeaderTitle?: string | null;
+                PortalDisplayName?: string | null;
+                PlatformDisplayName?: string | null;
+                HeaderLogoUrl?: string | null;
                 DefaultServerUrl?: string | null;
-                DefaultAuthProvider?: 'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc' | null;
+                DefaultPortalUrl?: string | null;
+                DefaultAuthProvider?: ExtensionOAuthProviderKind | null;
+                OAuthProviders?: ExtensionOAuthProviderConfig[] | null;
+                UseChromeIdentityRedirect?: boolean | null;
+                PrivacyPolicyURL?: string | null;
+                SupportURL?: string | null;
+                HomepageURL?: string | null;
+                MinimumChromeVersion?: string | null;
+                RunPrivacyMode?: ExtensionRunPrivacyMode | null;
                 KeyboardShortcut?: string | null;
                 FirefoxExtensionID?: string | null;
                 SafariBundleIdentifier?: string | null;
@@ -240,12 +292,6 @@ interface CachedZipEntry {
  * Memoizes compressed Deflate + CRC32 buffers for invariant `sidepanel-app/*` assets across multi-browser builds.
  */
 const sidePanelZipDeflateCache = new Map<string, CachedZipEntry>();
-
-/**
- * Valid 1x1 PNG binary header/bytes used when generating fallback brand icons.
- */
-const MINIMAL_VALID_PNG_BASE64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 /**
  * White-Label Brand Stamping Factory for MemberJunction Browser Extensions.
@@ -367,6 +413,10 @@ export class ExtensionBrandBuilder {
         const slug = ext.BrandSlug ?? 'mj-copilot';
         const extensionName = ext.ExtensionName ?? matchedBrandKit?.fields?.Name ?? 'MemberJunction Agent';
         const shortName = (ext.ShortName ?? extensionName).slice(0, 12);
+        const platformDisplayName =
+            ext.PlatformDisplayName ?? matchedBrandKit?.fields?.Name ?? extensionName;
+        const portalDisplayName =
+            ext.PortalDisplayName ?? `${platformDisplayName} Explorer`;
         const description = (
             ext.Description ??
             matchedBrandKit?.fields?.Description ??
@@ -377,14 +427,25 @@ export class ExtensionBrandBuilder {
             BrandSlug: slug,
             BrandName: extensionName.slice(0, 45),
             ShortName: shortName,
-            Version: ext.Version ?? '6.2.0',
+            Version: ext.Version ?? '6.3.0',
             Description: description,
             AssistantDisplayName: ext.AssistantDisplayName ?? shortName,
             AgentTabLabel: ext.AgentTabLabel ?? 'Agent',
             SidePanelHeaderTitle: ext.SidePanelHeaderTitle ?? extensionName.slice(0, 45),
+            PortalDisplayName: portalDisplayName,
+            PlatformDisplayName: platformDisplayName,
+            HeaderLogoUrl: ext.HeaderLogoUrl ?? undefined,
             Tagline: ext.SidePanelHeaderTitle ?? extensionName,
-            DefaultServerUrl: ext.DefaultServerUrl ?? 'http://localhost:4115/',
+            DefaultServerUrl: ext.DefaultServerUrl ?? 'http://localhost:4000/graphql',
+            DefaultPortalUrl: ext.DefaultPortalUrl ?? undefined,
             DefaultAuthProvider: ext.DefaultAuthProvider ?? 'msal',
+            OAuthProviders: ext.OAuthProviders ? [...ext.OAuthProviders] : undefined,
+            UseChromeIdentityRedirect: ext.UseChromeIdentityRedirect ?? true,
+            PrivacyPolicyURL: ext.PrivacyPolicyURL ?? undefined,
+            SupportURL: ext.SupportURL ?? undefined,
+            HomepageURL: ext.HomepageURL ?? undefined,
+            MinimumChromeVersion: ext.MinimumChromeVersion ?? undefined,
+            RunPrivacyMode: ext.RunPrivacyMode ?? 'EphemeralPayload',
             KeyboardShortcut: ext.KeyboardShortcut ?? 'Ctrl+Shift+M',
             FirefoxExtensionID: ext.FirefoxExtensionID ?? `${slug}@memberjunction.org`,
             SafariBundleIdentifier: ext.SafariBundleIdentifier ?? `org.memberjunction.${slug}.extension`,
@@ -447,7 +508,7 @@ export class ExtensionBrandBuilder {
         const headerTitle = validated.SidePanelHeaderTitle ?? validated.BrandName;
 
         if (targetBrowser === 'firefox') {
-            return {
+            const ffManifest: StampedExtensionManifest = {
                 manifest_version: 3,
                 name: validated.BrandName,
                 short_name: validated.ShortName,
@@ -483,10 +544,14 @@ export class ExtensionBrandBuilder {
                 ],
                 icons: iconsMap,
             };
+            if (validated.HomepageURL) {
+                ffManifest.homepage_url = validated.HomepageURL;
+            }
+            return ffManifest;
         }
 
         if (targetBrowser === 'safari') {
-            return {
+            const safariManifest: StampedExtensionManifest = {
                 manifest_version: 3,
                 name: validated.BrandName,
                 short_name: validated.ShortName,
@@ -513,6 +578,10 @@ export class ExtensionBrandBuilder {
                 ],
                 icons: iconsMap,
             };
+            if (validated.HomepageURL) {
+                safariManifest.homepage_url = validated.HomepageURL;
+            }
+            return safariManifest;
         }
 
         // Default: Chromium MV3 ('chrome' and 'edge')
@@ -545,14 +614,64 @@ export class ExtensionBrandBuilder {
             externally_connectable: {
                 matches: [...validated.ExternallyConnectableMatches],
             },
+            storage: {
+                managed_schema: 'managed-schema.json',
+            },
             icons: iconsMap,
         };
 
+        if (validated.HomepageURL) {
+            manifest.homepage_url = validated.HomepageURL;
+        }
+        if (validated.MinimumChromeVersion) {
+            manifest.minimum_chrome_version = validated.MinimumChromeVersion;
+        }
         if (validated.IncludeDebuggerPermission) {
             manifest.optional_permissions = ['debugger'];
         }
 
         return manifest;
+    }
+
+    /**
+     * Builds the Chromium enterprise MDM policy schema (`managed-schema.json`) declaring
+     * `LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`,
+     * `LockedExposureCeiling`, and `TenantOrganizationID`.
+     */
+    public BuildManagedSchema(): ChromiumManagedPolicySchema {
+        return {
+            type: 'object',
+            properties: {
+                LockedServerUrl: {
+                    type: 'string',
+                    title: 'Locked Server URL',
+                    description: 'Enterprise-enforced API endpoint URL overriding user and brand defaults.',
+                },
+                AllowedServerUrls: {
+                    type: 'array',
+                    title: 'Allowed Server URLs',
+                    description: 'Allowlist of enterprise API server URLs permitted for extension sign-in.',
+                    items: { type: 'string' },
+                },
+                LockedSupportPermissionCeiling: {
+                    type: 'string',
+                    title: 'Locked Support Permission Ceiling',
+                    description: 'Maximum SupportPermissionLadder tier allowed by enterprise MDM policy.',
+                    enum: ['Disabled', 'SeeOnly', 'CoBrowseHighlight', 'ActWithApproval', 'ActSupervised'],
+                },
+                LockedExposureCeiling: {
+                    type: 'string',
+                    title: 'Locked Channel Exposure Ceiling',
+                    description: 'Maximum Channels v2 perception exposure permitted on managed devices.',
+                    enum: ['none', 'state', 'pixels'],
+                },
+                TenantOrganizationID: {
+                    type: 'string',
+                    title: 'Tenant Organization ID',
+                    description: 'Enterprise tenant organization identifier bound to managed sessions.',
+                },
+            },
+        };
     }
 
     /**
@@ -589,7 +708,15 @@ export class ExtensionBrandBuilder {
         const manifestPath = path.join(unpackedDir, 'manifest.json');
         fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
-        // 2b. Emit safari-extension-metadata.json for Safari target
+        // 2b. Emit Chromium enterprise MDM managed-schema.json
+        const managedSchemaPath = path.join(unpackedDir, 'managed-schema.json');
+        fs.writeFileSync(
+            managedSchemaPath,
+            JSON.stringify(this.BuildManagedSchema(), null, 2) + '\n',
+            'utf8'
+        );
+
+        // 2c. Emit safari-extension-metadata.json for Safari target
         let safariMetadataPath: string | null = null;
         if (targetBrowser === 'safari') {
             const safariMetadata: SafariExtensionMetadata = {
@@ -677,6 +804,7 @@ export class ExtensionBrandBuilder {
             ManifestPath: manifestPath,
             StylesheetPath: stylesheetPath,
             SafariMetadataPath: safariMetadataPath,
+            ManagedSchemaPath: managedSchemaPath,
             ZipPath: zipPath,
         };
     }
@@ -775,22 +903,26 @@ export class ExtensionBrandBuilder {
         brandSourceDir: string | null,
         profile: ExtensionBrandProfile
     ): void {
-        const iconPaths = [
-            profile.Icons.Icon16,
-            profile.Icons.Icon32,
-            profile.Icons.Icon48,
-            profile.Icons.Icon128,
+        const iconSpecs: Array<{ relPath: string; size: 16 | 32 | 48 | 128 }> = [
+            { relPath: profile.Icons.Icon16, size: 16 },
+            { relPath: profile.Icons.Icon32, size: 32 },
+            { relPath: profile.Icons.Icon48, size: 48 },
+            { relPath: profile.Icons.Icon128, size: 128 },
         ];
-        const fallbackBuffer = Buffer.from(MINIMAL_VALID_PNG_BASE64, 'base64');
 
-        for (const relIcon of iconPaths) {
-            const targetPath = path.join(unpackedDir, relIcon);
+        for (const spec of iconSpecs) {
+            const targetPath = path.join(unpackedDir, spec.relPath);
             fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            const candidateSrc = brandSourceDir ? path.join(brandSourceDir, relIcon) : null;
+            const candidateSrc = brandSourceDir ? path.join(brandSourceDir, spec.relPath) : null;
             if (candidateSrc && fs.existsSync(candidateSrc)) {
                 fs.copyFileSync(candidateSrc, targetPath);
             } else {
-                fs.writeFileSync(targetPath, fallbackBuffer);
+                const rasterized = RasterizeBrandIconPng(
+                    spec.size,
+                    profile.ThemeSeeds.primary,
+                    profile.ThemeSeeds.accent
+                );
+                fs.writeFileSync(targetPath, rasterized);
             }
         }
     }
@@ -812,6 +944,7 @@ export class ExtensionBrandBuilder {
   }
 
   const BRAND_SLUG = ${JSON.stringify(profile.BrandSlug)};
+  const EXTENSION_VERSION = ${JSON.stringify(profile.Version)};
   const ASSISTANT_NAME = ${JSON.stringify(profile.AssistantDisplayName)};
   const REDACTED_SENTINEL = ${JSON.stringify(REDACTED_SENTINEL)};
   const BLOCKED_DOMAINS = ${JSON.stringify(profile.BlockedDomains)};
@@ -1447,7 +1580,7 @@ export class ExtensionBrandBuilder {
       case 'MJ_EXT_PING':
         return {
           Installed: true,
-          Version: '6.2.0',
+          Version: EXTENSION_VERSION,
           BrandSlug: BRAND_SLUG,
           ActiveTopology: 'topology-a-shared-daemon'
         };
@@ -1459,7 +1592,7 @@ export class ExtensionBrandBuilder {
           Accepted: true,
           ActiveTopology: (p && p.Topology) || 'topology-a-shared-daemon',
           ZeroBlipGuaranteed: true,
-          ExtensionVersion: '6.2.0',
+          ExtensionVersion: EXTENSION_VERSION,
           BrandSlug: BRAND_SLUG
         };
       default:
@@ -1536,8 +1669,10 @@ export class ExtensionBrandBuilder {
 
     private generateServiceWorkerBundle(profile: ExtensionBrandProfile): string {
         return `// Generated by @memberjunction/browser-extension-builder for brand "${profile.BrandSlug}" (${profile.Version})
-const BRAND_SLUG = ${JSON.stringify(profile.BrandSlug)};
-const EXTENSION_VERSION = ${JSON.stringify(profile.Version)};
+import './brand-config.js';
+const hydratedBrandConfig = globalThis.__MJ_EXTENSION_BRAND_PROFILE__ || {};
+const BRAND_SLUG = hydratedBrandConfig.BrandSlug || '';
+const EXTENSION_VERSION = hydratedBrandConfig.Version || '';
 const extApi = globalThis.browser ?? globalThis.chrome;
 let lastActiveWebTabId = null;
 
@@ -1741,12 +1876,13 @@ if (extApi && extApi.runtime && extApi.runtime.onMessageExternal) {
     }
 
     /**
-     * Emits Manifest V3 CSP-compliant external `brand-config.js` (zero inline scripts) that
-     * provides `window.__MJ_EXTENSION_BRAND_PROFILE__` before Angular 21 bootstraps.
+     * Emits Manifest V3 CSP-compliant `brand-config.js` (zero inline scripts) that
+     * provides `globalThis.__MJ_EXTENSION_BRAND_PROFILE__` (`window.__MJ_EXTENSION_BRAND_PROFILE__`)
+     * to both the Service Worker (`import './brand-config.js'`) and the Angular 21 Side Panel.
      */
     private generateBrandConfigScript(profile: ExtensionBrandProfile): string {
         return `// Generated by @memberjunction/browser-extension-builder — Manifest V3 CSP-safe brand configuration
-window.__MJ_EXTENSION_BRAND_PROFILE__ = ${JSON.stringify(profile, null, 2)};
+globalThis.__MJ_EXTENSION_BRAND_PROFILE__ = ${JSON.stringify(profile, null, 2)};
 `;
     }
 
@@ -1888,7 +2024,7 @@ try {
       margin-bottom: 12px;
     }
     .mj-mic-status.error {
-      color: #b91c1c;
+      color: var(--mj-status-error);
     }
     button {
       font-family: inherit;

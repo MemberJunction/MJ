@@ -292,4 +292,124 @@ describe('@memberjunction/browser-extension-builder', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('rasterizes real 16/32/48/128 PNG icons, emits valid Chromium managed-schema.json, and hydrates brand-config.js in service-worker', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-png-mdm-test-'));
+        try {
+            const builder = new ExtensionBrandBuilder();
+            const customProfile = {
+                BrandSlug: 'acme-white-label',
+                BrandName: 'Acme Browser Companion',
+                ShortName: 'Acme',
+                Version: '3.4.0',
+                Description: 'Enterprise white-label extension',
+                AssistantDisplayName: 'Acme Guide',
+                PortalDisplayName: 'Acme Portal',
+                PlatformDisplayName: 'Acme Cloud',
+                Tagline: 'Enterprise white-label workflow companion',
+                HeaderLogoUrl: 'https://cdn.acme.example.com/mark.svg',
+                DefaultServerUrl: 'https://api.acme.example.com/graphql',
+                DefaultAuthProvider: 'custom-oidc' as const,
+                PrivacyPolicyURL: 'https://acme.example.com/privacy',
+                SupportURL: 'https://acme.example.com/support',
+                HomepageURL: 'https://acme.example.com',
+                MinimumChromeVersion: '122',
+                UseChromeIdentityRedirect: true,
+                OAuthProviders: [
+                    {
+                        Type: 'msal' as const,
+                        DisplayName: 'Acme Entra ID',
+                        ClientId: '11111111-2222-3333-4444-555555555555',
+                        Authority: 'https://login.microsoftonline.com/common',
+                        Scopes: ['openid', 'profile', 'email'],
+                    },
+                ],
+                RunPrivacyMode: 'EphemeralPayload' as const,
+                DefaultControlBackend: 'content-script' as const,
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: {
+                    primary: '#0d9488',
+                    accent: '#2dd4bf',
+                    tertiary: '#134e4a',
+                    radius: 8,
+                },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            const built = builder.BuildBrandedExtension({
+                BrandSource: customProfile,
+                TargetBrowser: 'chrome',
+                OutputRootDir: tmpDir,
+                CreateZipArchive: false,
+            });
+            expect(fs.existsSync(path.join(built.UnpackedDir, 'managed-schema.json'))).toBe(true);
+
+            // Verify every PNG icon has real requested IHDR dimensions (zero 1x1 stub!)
+            const expectedSizes: Array<[string, number]> = [
+                ['icons/icon-16.png', 16],
+                ['icons/icon-32.png', 32],
+                ['icons/icon-48.png', 48],
+                ['icons/icon-128.png', 128],
+            ];
+            for (const [relPath, dim] of expectedSizes) {
+                const buf = fs.readFileSync(path.join(built.UnpackedDir, relPath));
+                // PNG magic + IHDR width/height bytes 16..24
+                expect(buf.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+                const width = buf.readUInt32BE(16);
+                const height = buf.readUInt32BE(20);
+                expect(width).toBe(dim);
+                expect(height).toBe(dim);
+            }
+
+            // Verify Chromium managed-schema.json & manifest.storage.managed_schema
+            const manifest = JSON.parse(
+                fs.readFileSync(path.join(built.UnpackedDir, 'manifest.json'), 'utf8')
+            ) as {
+                homepage_url?: string;
+                minimum_chrome_version?: string;
+                storage?: { managed_schema?: string };
+            };
+            expect(manifest.homepage_url).toBe('https://acme.example.com');
+            expect(manifest.minimum_chrome_version).toBe('122');
+            expect(manifest.storage?.managed_schema).toBe('managed-schema.json');
+
+            const managedSchema = JSON.parse(
+                fs.readFileSync(path.join(built.UnpackedDir, 'managed-schema.json'), 'utf8')
+            ) as {
+                type: string;
+                properties: Record<string, { type: string; enum?: string[] }>;
+            };
+            expect(managedSchema.type).toBe('object');
+            expect(Object.keys(managedSchema.properties)).toEqual(
+                expect.arrayContaining([
+                    'LockedServerUrl',
+                    'AllowedServerUrls',
+                    'LockedSupportPermissionCeiling',
+                    'LockedExposureCeiling',
+                    'TenantOrganizationID',
+                ])
+            );
+
+            // Verify brand-config.js hydrates globalThis.__MJ_EXTENSION_BRAND_PROFILE__ and service-worker.js imports it without hardcoded mj-copilot / 6.2.0
+            const brandConfigJs = fs.readFileSync(path.join(built.UnpackedDir, 'brand-config.js'), 'utf8');
+            expect(brandConfigJs).toContain('globalThis.__MJ_EXTENSION_BRAND_PROFILE__');
+            expect(brandConfigJs).toContain('"PortalDisplayName": "Acme Portal"');
+            expect(brandConfigJs).toContain('"PlatformDisplayName": "Acme Cloud"');
+
+            const swJs = fs.readFileSync(path.join(built.UnpackedDir, 'service-worker.js'), 'utf8');
+            expect(swJs).toContain("import './brand-config.js'");
+            expect(swJs).not.toContain('mj-copilot');
+            expect(swJs).not.toContain('6.2.0');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

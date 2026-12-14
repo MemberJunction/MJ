@@ -11,5 +11,6 @@
  */
 
 export * from './BrandProfileSchema.js';
+export * from './PngIconRasterizer.js';
 export * from './ExtensionBrandBuilder.js';
 export * from './cli.js';
