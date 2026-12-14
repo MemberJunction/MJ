@@ -212,6 +212,21 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
+     * Resolves the merged template context for `senderID` (parent sender chain, linked
+     * `BrandKitID` WebTokens/AssetSnapshot/EditorialVoice, `TemplateContext` JSON, and
+     * sender-type driver extensions).
+     */
+    public async ResolveSenderTemplateContext(
+        senderID?: string,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>> {
+        if (!this.Loaded) {
+            throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
+        }
+        return this._sendService.ResolveSenderTemplateContext(senderID, contextUser ?? this.ContextUser);
+    }
+
+    /**
      * Compliance-gated, endpoint-resolved send pipeline with link/open tracking and chunked fan-out.
      */
     public async Send(
@@ -369,8 +384,11 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             message.MessageType = providerMessageType;
         }
 
+        // Enrich template context with linked CommunicationSender BrandKit metadata when SenderID is supplied
+        const enrichedMessage = await this.enrichMessageWithSenderContext(message, contextUser ?? this.ContextUser);
+
         // now, process the message
-        const processedMessage = new ProcessedMessageServer(message);
+        const processedMessage = new ProcessedMessageServer(enrichedMessage);
         const processResult = await processedMessage.Process(false, contextUser ?? this.ContextUser);
         if (processResult.Success) {
             if (previewOnly) {
@@ -477,7 +495,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
              }
 
              // Process message (render templates)
-             const processedMessage = new ProcessedMessageServer(message);
+             const enrichedMessage = await this.enrichMessageWithSenderContext(message, contextUser || this.ContextUser);
+             const processedMessage = new ProcessedMessageServer(enrichedMessage);
              const processResult = await processedMessage.Process(false, contextUser || this.ContextUser);
 
              if (!processResult.Success) {
@@ -508,5 +527,33 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                  ErrorMessage: errorMessage
              };
          }
+     }
+
+     private async enrichMessageWithSenderContext(
+         message: Message,
+         contextUser: UserInfo,
+     ): Promise<Message> {
+         const hasTemplate = Boolean(message.BodyTemplate || message.HTMLBodyTemplate || message.SubjectTemplate);
+         const ctx: unknown = message.ContextData;
+         if (!hasTemplate || !ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+             return message;
+         }
+         if ('Sender' in ctx && Reflect.get(ctx, 'Sender') !== undefined) {
+             return message;
+         }
+         const rawSenderId: unknown = Reflect.get(ctx, 'SenderID') ?? Reflect.get(ctx, 'CommunicationSenderID');
+         if (typeof rawSenderId !== 'string' || rawSenderId.trim().length === 0) {
+             return message;
+         }
+         const senderContext = await this.ResolveSenderTemplateContext(rawSenderId.trim(), contextUser);
+         if (Object.keys(senderContext).length === 0) {
+             return message;
+         }
+         const copy = new Message(message);
+         copy.ContextData = {
+             ...Object.fromEntries(Object.entries(ctx)),
+             Sender: senderContext,
+         };
+         return copy;
      }
 }

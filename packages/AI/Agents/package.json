@@ -39,7 +39,7 @@
     "@memberjunction/templates": "6.3.0-edge.4",
     "dotenv": "^17.2.4",
     "exceljs": "^4.4.0",
-    "lodash": "^4.17.23",
+    "lodash": "^4.18.1",
     "mammoth": "^1.8.0",
     "pdfjs-dist": "^4.10.38",
     "rxjs": "^7.8.2",
