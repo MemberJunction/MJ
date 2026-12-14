@@ -47,13 +47,13 @@ The hosted runner only starts and stops the VM. The suite runs on the VM under a
 
 | Step | Job | Where | What happens |
 |---|---|---|---|
-| 1 | Prepare | hosted | Picks the targets. On a night start, it drops `next` when the last successful night run tested the same commit. With no target left, the workflow ends here and the VM stays off. |
+| 1 | Prepare | hosted | Picks the targets. On a scheduled start, it drops `next` when the last successful scheduled run tested the same commit. With no target left, the workflow ends here and the VM stays off. |
 | 2 | Prepare | hosted | Logs in to Azure with OIDC and starts the VM. |
 | 3 | Prepare | hosted | Asks GitHub for a one-time runner config in the runner group `mj-regression-test`, with the label `mj-regression-<run id>-<attempt>`, and runs `start-runner.sh` on the VM with Run Command. The script installs security updates, updates the runner program, writes the stack settings from Key Vault into `/run/mj-regression/env.test`, and starts the runner in a transient systemd unit. |
 | 4 | Prepare | hosted | Waits until the runner is online, for at most 20 minutes. If it does not come online, the job fails and step 8 still stops the VM. |
 | 5 | Run | VM | Moves the permanent clone `/data/repo` to the head of `next` (or the branch commit during pre-merge testing) and moves `/run/mj-regression/env.test` to `/data/repo/docker/regression/.env.test`, readable by the `runner` user only. |
 | 6 | Run | VM | Runs `run-suite.sh`, which runs `run-target.sh --target <target> --down` for each target in turn, records timings, peak memory, and disk use, and collects results into `/data/results/<run id>`. The image build uses the Docker cache on the data disk. |
-| 7 | Run | VM | Writes the job summary, uploads `/data/results`, deletes each settings file, removes the uploaded result folder, prunes target result folders older than 14 days, and prunes Docker build cache and unused images so `/data` stays under 80%. The one-time runner then removes itself. |
+| 7 | Run | VM | Writes the job summary, uploads `/data/results/<run id>` (excluding `server.log`), deletes each settings file, removes the uploaded `/data/results/<run id>` folder, prunes older run and target result folders older than 14 days, and prunes Docker build cache and unused images so `/data` stays under 80%. The one-time runner then removes itself. |
 | 8 | Stop | hosted | Always runs. Deallocates the VM. The disks stay, so the next build is incremental. When the Run job did not finish, it writes "infrastructure failure" in the summary. |
 | 9 | Propose Scripts | hosted | Runs on `next` in parallel with Stop when Run finished. Downloads the artifact, runs `run-target.mjs apply-scripts` against `next`, verifies only `metadata-optional/regression-test/` changed, pushes to the bot branch `chore/regression-scripts-update`, and opens or updates a pull request into `next`. |
 
@@ -71,7 +71,7 @@ All resources live in one resource group (`rg-mj-regression-test`) in the dedica
 | Managed identity & custom role | User-assigned managed identity (`id-vm-mj-regression-test`) with OIDC federated credential for `repo:MemberJunction/MJ:environment:regression` and a custom role scoped to the VM | Lets GitHub Actions Prepare and Stop jobs read, start, deallocate, and run commands on the VM with no stored Azure secret and no Entra app registration |
 | Network | Virtual network, one subnet, a network security group with no inbound rule | Nothing connects in. Administration uses Run Command |
 | Outbound path | A Standard public IP with no inbound rule | The runner, npm, Docker Hub and the model APIs, without relying on Azure default outbound access |
-| Auto-shutdown | Each day at 04:00 UTC | Deallocates a VM that the Stop job did not reach, before the next night run |
+| Auto-shutdown | Each day at 04:00 UTC | Deallocates a VM that the Stop job did not reach, before the next scheduled run |
 | Budget | Monthly budget on the group, alerts at 80% and 100% | A VM that stays on shows up in days |
 
 ## 4. VM setup
@@ -86,7 +86,7 @@ One script, `docker/regression/azure/setup-vm.sh`, runs through cloud-init when 
 - Turns off the timers of the automatic updates, so no update runs during the suite.
 - Installs `/usr/local/sbin/mj-write-env` and `/usr/local/bin/start-runner.sh`. Run Command runs `start-runner.sh` with root rights before each run. It installs security updates, replaces the runner program when GitHub has a newer release, writes `.env.test` from Key Vault into `/run/mj-regression/env.test` (tmpfs, mode 600, owned by `runner`), and starts the runner as user `runner` in a transient systemd unit with the one-time config.
 - Blocks the Azure instance metadata service (`169.254.169.254`) for non-root users and containers via iptables (`mj-block-imds.service`), so only root can read Key Vault tokens.
-- Cleanup is the last step of the Run job: deletes `.env.test` files, removes uploaded `/data/results/*` folders, removes target result folders older than 14 days, runs `docker builder prune --filter until=168h` and `docker image prune --force`, and performs a tighter prune if `/data` is at or above 80%.
+- Cleanup is the last step of the Run job: deletes `.env.test` files, removes the uploaded `/data/results/<run id>` folder, prunes older `/data/results/<id>` and target result folders older than 14 days, runs `docker builder prune --filter until=168h` and `docker image prune --force`, and performs a tighter prune if `/data` is at or above 80%.
 
 ## 5. Access and secrets
 

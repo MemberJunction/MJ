@@ -238,4 +238,13 @@ describe('ApplyCollectedScripts', () => {
         const dir = makeCollected(root, { manifest: { LlmLaneRun: '../escape' } });
         expect(() => ApplyCollectedScripts({ Repo: repo, Dir: dir })).toThrow('Not a lane run id');
     });
+
+    it('rejects a runs.first path whose parent directory is not a run-* folder', () => {
+        const dir = makeCollected(root, {
+            llmLane: {
+                runs: { first: '/app/test-results/not-a-run/results.json', retry: null },
+            },
+        });
+        expect(() => ApplyCollectedScripts({ Repo: repo, Dir: dir })).toThrow('Not a run directory');
+    });
 });

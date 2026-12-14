@@ -214,7 +214,7 @@ jobs:
           name: regression-${{ github.run_id }}
           path: |
             /data/results/${{ github.run_id }}
-            !**/server.log
+            !/data/results/**/server.log
           retention-days: 30
           if-no-files-found: warn
 
