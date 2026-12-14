@@ -1811,3 +1811,93 @@
     padding: 0 0.75rem 0.75rem 0.75rem;
   }
 }
+
+/* Keep unconfirmed turns next to the composer, outside virtualized history. */
+.first-send {
+  justify-content: flex-end;
+}
+
+.delivery-queue {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 42%;
+  overflow: auto;
+  padding: var(--mj-space-3) clamp(.75rem, 2vw, 1.25rem);
+}
+
+.send-feedback {
+  width: fit-content;
+  max-width: min(90%, 44rem);
+  margin-inline-start: auto;
+  padding: .75rem 1rem;
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface-card));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 24%, var(--mj-border-default));
+  border-radius: 1rem 1rem .25rem 1rem;
+  color: var(--mj-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.send-feedback + .send-feedback {
+  margin-top: var(--mj-space-2);
+}
+
+.send-preview {
+  white-space: pre-wrap;
+  max-height: 12vh;
+  overflow: auto;
+  line-height: 1.5;
+}
+
+.send-file, .delivery-status, .history-unavailable {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mj-space-2);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}
+
+.history-unavailable {
+  justify-content: center;
+  padding: var(--mj-space-4);
+}
+
+.delivery-status {
+  justify-content: flex-end;
+  margin-top: var(--mj-space-1);
+  font-size: var(--mj-text-xs);
+  font-weight: 600;
+}
+
+.delivery-dot {
+  width: .45rem;
+  height: .45rem;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-brand-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delivery-dot {
+    animation: chat-delivering .85s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes chat-delivering {
+  from { opacity: .4; }
+  to { opacity: 1; }
+}
+
+.send-routing {
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.send-failed {
+  border-color: color-mix(in srgb, var(--mj-status-error) 45%, var(--mj-border-default));
+  background: color-mix(in srgb, var(--mj-status-error) 6%, var(--mj-bg-surface-card));
+}
+
+.send-failed .delivery-status > i {
+  color: var(--mj-status-error);
+}

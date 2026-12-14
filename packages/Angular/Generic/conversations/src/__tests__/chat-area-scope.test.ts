@@ -161,6 +161,40 @@ describe('ConversationChatAreaComponent conversation scope', () => {
   });
 
   describe('conversation load', () => {
+    it.each(['pin count', 'agent reconciliation', 'polling'])('keeps loaded messages when %s fails', async failure => {
+      const h = createHarness(null);
+      const rows = [{ ID: 'DETAIL-1', ConversationID: 'CONV-1', Status: 'Complete', ParentID: null }];
+      const error = new Error(failure);
+      h.open['messageInputMetadataCache'] = new Map();
+      h.open['engine'] = { HasCachedDetails: () => false };
+      h.open['resetConversationScopedViewState'] = vi.fn();
+      h.open['windowStore'] = {
+        ...h.windowStore,
+        LoadLatest: vi.fn().mockResolvedValue(undefined),
+        GetSnapshot: () => ({ Details: rows, UserAvatars: new Map() }),
+      };
+      h.open['UserAvatarMap'] = new Map();
+      h.open['markUserAvatarMapChanged'] = vi.fn();
+      h.open['updateAttachmentSupport'] = vi.fn();
+      h.open['loadBranchesOrEmpty'] = vi.fn().mockResolvedValue([]);
+      h.open['followTranscript'] = vi.fn();
+      h.open['loadPeripheralData'] = vi.fn().mockResolvedValue(undefined);
+      h.open['detectAndReconcileAgentRuns'] = vi.fn().mockResolvedValue(undefined);
+      h.open['handlePendingArtifactNavigation'] = vi.fn().mockResolvedValue(undefined);
+      if (failure === 'pin count') {
+        h.runView.mockRejectedValueOnce(error);
+      } else if (failure === 'agent reconciliation') {
+        h.open['detectAndReconcileAgentRuns'] = vi.fn().mockRejectedValueOnce(error);
+      } else {
+        h.agentState.startPolling.mockImplementationOnce(() => { throw error; });
+      }
+
+      await call(h, 'onConversationChanged', 'CONV-1');
+
+      expect(console.error).toHaveBeenCalledWith(expect.any(String), error);
+      expect(h.component.DisplayMessages).toEqual(rows);
+    });
+
     it('keeps the branch rows before the pin count runs', async () => {
       const h = createHarness('BRANCH-B');
       const keep = vi.spyOn(h.open as { setBranchRows: (id: string, r: ConversationBranchRow[]) => void }, 'setBranchRows');

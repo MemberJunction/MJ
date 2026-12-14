@@ -26,6 +26,7 @@ const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 import { STOP_RETRY_AFTER_MS, MessageAttachment } from '../message/message-item.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
 import { MessageInputComponent } from '../message/message-input.component';
+import type { ChatSendProgress } from '../message/send-progress';
 import { ArtifactViewerPanelComponent, NavigationRequest, AnalyzeArtifactService, InteractiveFormApplyService } from '@memberjunction/ng-artifacts';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { FormAgentContext } from '@memberjunction/ng-base-forms';
@@ -1971,6 +1972,135 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
   @ViewChild(ArtifactViewerPanelComponent) private artifactViewerComponent?: ArtifactViewerPanelComponent;
   @ViewChild(ConversationEmptyStateComponent) private emptyStateComponent?: ConversationEmptyStateComponent;
+  @ViewChild('emptyStateInput') private emptyStateInput?: MessageInputComponent;
+
+  // UI only. Neither optimistic text nor files are part of agent context or the
+  // window's paging cursors. Each attempt survives a tab switch independently.
+  private readonly outgoing = new Map<string, ChatSendProgress>();
+  private firstTurn?: ChatSendProgress;
+  public EditingBlocked: string | null = null;
+  public RetryingHistory = false;
+
+  public get HistoryUnavailable(): boolean {
+    return !this.messages.length && this.windowStore.LoadFailed;
+  }
+
+  public async RetryHistory(): Promise<void> {
+    if (this.RetryingHistory || !this.HistoryUnavailable) return;
+    this.RetryingHistory = true;
+    try {
+      await this.ReloadMessages();
+    } finally {
+      this.RetryingHistory = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Keep the first bubble through creation, the host round trip and initial load. */
+  public get FirstTurnFeedback(): ChatSendProgress | undefined {
+    const turn = this.firstTurn;
+    if (!turn || !UUIDsEqual(turn.UserID, this.CurrentUser?.ID) || this.AccessDeniedMessage) return;
+    if (this.IsNewConversation || !this.ConversationId) return turn;
+    return UUIDsEqual(turn.ConversationID, this.ConversationId) && !this.OpenViewBranchId ? turn : undefined;
+  }
+
+  private belongsToView(turn: ChatSendProgress): boolean {
+    const branch = this.OpenViewBranchId;
+    return UUIDsEqual(turn.UserID, this.CurrentUser?.ID) && UUIDsEqual(turn.ConversationID, this.ConversationId)
+      && ((!turn.BranchID && !branch) || UUIDsEqual(turn.BranchID, branch));
+  }
+
+  public get SendFeedback(): ChatSendProgress[] {
+    const first = this.FirstTurnFeedback;
+    if (first) return [first];
+    if (!this.outgoing.size || this.AccessDeniedMessage || this.IsNewConversation) return [];
+    return [...this.outgoing.values()].filter(turn => this.belongsToView(turn));
+  }
+
+  public ShowSendingText(turn: ChatSendProgress): boolean {
+    // A refresh can return the committed user row before attachment saving finishes.
+    return turn.Stage !== 'routing' && (!turn.DetailID || !this.messages.some(m => UUIDsEqual(m.ID, turn.DetailID)));
+  }
+
+  // An Angular output disconnects when a loading pane replaces its composer.
+  // Keep the attempt with this chat area until confirmation, even across views.
+  public readonly TrackSend = (turn: ChatSendProgress, detachedDetail?: MJConversationDetailEntity): void => {
+    if (this.disposed || !UUIDsEqual(turn.UserID, this.CurrentUser?.ID)) return;
+    this.OnSendProgress(turn);
+    if (detachedDetail) void this.OnMessageSent(detachedDetail);
+  };
+
+  private disposed = false;
+  private initialAttempt?: string;
+
+  public OnSendProgress(turn: ChatSendProgress): void {
+    if (!UUIDsEqual(turn.UserID, this.CurrentUser?.ID)) return;
+    const previous = this.outgoing.get(turn.AttemptID);
+    if (turn.Stage === 'failed' && previous?.Stage === 'uploading' && previous.DetailID
+        && UUIDsEqual(turn.ConversationID, this.ConversationId)) {
+      // Upload failed and rollback succeeded. A refresh might have fetched
+      // the provisional detail between its insertion and removal.
+      this.windowStore.RemoveDetail(previous.DetailID);
+      this.messages = this.messages.filter(m => !UUIDsEqual(m.ID, previous.DetailID));
+      this.AttachmentsByDetailId.delete(previous.DetailID);
+    }
+    if (turn.Stage === 'sending' && !this.initialAttempt &&
+        UUIDsEqual(this._pendingMessageReservedTargetId, turn.ConversationID)) {
+      this.initialAttempt = turn.AttemptID;
+    }
+    if (turn.Stage === 'sending' && UUIDsEqual(this.firstTurn?.ConversationID, turn.ConversationID)) {
+      this.firstTurn = undefined;
+    }
+    if (turn.Stage === 'settled' || turn.Stage === 'cancelled') {
+      this.outgoing.delete(turn.AttemptID);
+    } else {
+      this.outgoing.set(turn.AttemptID, turn);
+    }
+    if (this.initialAttempt === turn.AttemptID && ['failed', 'cancelled', 'saved'].includes(turn.Stage)) {
+      // A failed card (or cancelled draft) owns any retry. Reopening the
+      // conversation must never replay the host's original text or files.
+      this.initialAttempt = undefined;
+      if (UUIDsEqual(this._pendingMessageReservedTargetId, turn.ConversationID)) {
+        this.PendingMessage = null;
+        this.PendingAttachments = null;
+        this.PendingMessageConsumed.emit();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private canRecover(turn: ChatSendProgress): boolean {
+    return turn.Stage === 'failed' && !this.EffectiveReadOnly && !this.IsProcessing && this.SendFeedback.includes(turn);
+  }
+
+  private removeFailure(turn: ChatSendProgress): void {
+    if (this.firstTurn === turn) this.firstTurn = undefined;
+    else this.outgoing.delete(turn.AttemptID);
+    this.EditingBlocked = null;
+  }
+
+  public RetrySend(turn: ChatSendProgress): void {
+    if (!this.canRecover(turn)) return;
+    if (!turn.ConversationID) {
+      this.removeFailure(turn);
+      void this.OnEmptyStateMessageSent({ text: turn.Text, attachments: turn.Attachments });
+      return;
+    }
+    const input = this.getActiveMessageInputComponent();
+    if (!input || input.IsSending || input.ReadOnly || input.Disabled) return;
+    this.removeFailure(turn);
+    void input.SendMessageWithText(turn.Text, turn.Attachments, { IsRetry: true, TargetBranchID: turn.BranchID });
+  }
+
+  public EditSend(turn: ChatSendProgress): void {
+    if (!this.canRecover(turn)) return;
+    const input = turn.ConversationID ? this.getActiveMessageInputComponent() : this.emptyStateComponent ?? this.emptyStateInput;
+    if (!input?.EditFailedSend(turn.Text, turn.Attachments)) {
+      this.EditingBlocked = turn.AttemptID;
+      return;
+    }
+    this.removeFailure(turn);
+  }
 
   /**
    * Slot-fill templates supplied by consumers via the `mjChatSlot` directive.
@@ -2077,7 +2207,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** @deprecated Use {@link IsLoadingConversation}. */
   public get isLoadingConversation(): boolean {
-    return this.IsLoadingConversation;
+    return this.IsLoadingConversation || (!!this.ConversationId && !this.isInitialized);
   }
   /** @deprecated Use {@link IsLoadingConversation}. */
   public set isLoadingConversation(value: boolean) {
@@ -3600,6 +3730,49 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     );
   }
 
+  /** Embedded chat has no workspace to warm these independent caches.
+   * A failed suggestion catalog must not prevent reading a conversation. */
+  private async prepareChat(): Promise<void> {
+    await Promise.all([this.configureConversationEngine(), this.prepareComposer()]);
+  }
+
+  private async prepareComposer(): Promise<void> {
+    if (!this.mentionAutocompleteService.IsInitialized) {
+      try {
+        await this.mentionAutocompleteService.initialize(this.CurrentUser);
+      } catch (error) {
+        console.warn('Chat suggestions unavailable', error);
+      }
+    }
+    if (!this.disposed) await this.initializeAttachmentSupport();
+  }
+
+  public ChatStartupFailed = false;
+
+  private async configureConversationEngine(): Promise<void> {
+    try {
+      await this.engine.Config(false, this.CurrentUser);
+      this.ChatStartupFailed = false;
+    } catch (error) {
+      this.ChatStartupFailed = true;
+      console.error('Could not initialize conversations', error);
+    }
+  }
+
+  public async RetryChatStartup(): Promise<void> {
+    if (this.RetryingHistory || !this.ChatStartupFailed) return;
+    this.RetryingHistory = true;
+    try {
+      await this.configureConversationEngine();
+      if (!this.disposed && !this.ChatStartupFailed && this.ConversationId) {
+        await this.onConversationChanged(this.ConversationId);
+      }
+    } finally {
+      this.RetryingHistory = false;
+      if (!this.disposed) this.cdr.markForCheck();
+    }
+  }
+
   async ngOnInit() {
     // Bind provider-aware services to this component's provider so multi-server
     // browser apps don't silently fall back to the global Metadata.Provider.
@@ -3799,23 +3972,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         }
       });
 
-    // The workspace component initializes AI Engine and mention service before
-    // any child components render, so we can safely skip duplicate initialization.
-    // This prevents race conditions and ensures agents are fully loaded.
-
-    // Fallback: If workspace didn't initialize (shouldn't happen), initialize now
-    if (!this.mentionAutocompleteService.IsInitialized) {
-      console.warn('⚠️ Mention autocomplete not initialized by workspace, initializing now...');
-      await this.mentionAutocompleteService.initialize(this.CurrentUser);
-    }
-
-    // Ensure ConversationEngine and ArtifactMetadataEngine are loaded.
-    // Config(false) is a no-op if already loaded by another component.
-    // ConversationEngine.Config() also initializes ArtifactMetadataEngine internally.
-    await ConversationEngine.Instance.Config(false, this.CurrentUser);
-
-    // Initialize attachment support based on agent modalities
-    await this.initializeAttachmentSupport();
+    await this.prepareChat();
+    if (this.disposed) return;
 
     // Load saved artifact pane width
     this.loadArtifactPaneWidth();
@@ -3827,6 +3985,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (this.ConversationId) {
       await this.onConversationChanged(this.ConversationId);
     }
+
+    if (this.disposed) return;
+    this.cdr.markForCheck();
 
     // Setup resize listeners
     window.addEventListener('mousemove', this.boundOnResizeMove);
@@ -4059,6 +4220,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   ngOnDestroy() {
+    this.disposed = true;
+    this.outgoing?.clear();
+    this.firstTurn = undefined;
     this.scrollResizeObserver?.disconnect();
     this.scrollResizeObserver = null;
     // Stop polling when component is destroyed
@@ -4187,6 +4351,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private async onConversationChanged(conversationId: string | null): Promise<void> {
+    if (this.ChatStartupFailed || this.disposed) return;
     // Prevent double-loading if we're already loading this same conversation
     // (ngDoCheck can fire multiple times during state changes)
     if (this.currentlyLoadingConversationId === conversationId && conversationId !== null) {
@@ -4233,8 +4398,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         if (!this.isActiveConversationLoad(conversationId, loadToken)) {
           return;
         }
+        // Task restoration and polling can fail after the transcript has loaded.
         console.error('Error loading conversation:', error);
-        this.messages = [];
       } finally {
         if (!this.isActiveConversationLoad(conversationId, loadToken)) {
           return;
@@ -4481,6 +4646,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.setBranchRows(conversationId, branches);
       this.applyWindowSnapshot();
       const snapshot = this.windowStore.GetSnapshot();
+      // The text and scope are known. Attachments, task restoration and
+      // reconnection must not hold back the transcript or first composer.
+      if (this.IsLoadingConversation && !snapshot.LoadFailed) {
+        this.IsLoadingConversation = false;
+        this.cdr.detectChanges();
+      }
 
       // Check for missed completions (user navigated away, agent completed, user returned)
       for (const message of this.messages) {
@@ -4517,7 +4688,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         return;
       }
       console.error('Error loading messages:', error);
-      this.messages = [];
+      // Keep the current transcript and sends received during the read. A cached
+      // switch may still have the previous conversation's rows until first paint.
+      this.messages = this.messages.filter(row => UUIDsEqual(row.ConversationID, conversationId));
     }
   }
 
@@ -4582,7 +4755,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
     this.setBranchRows(conversationId, branches);
     void this.loadForkSummaries(conversationId, branches, loadToken);
-    await this.loadPinnedMessageCount(conversationId, loadToken);
+    try {
+      await this.loadPinnedMessageCount(conversationId, loadToken);
+    } catch (error) {
+      // A rejected pin count must not abort the parallel transcript read.
+      console.error('Failed to load pinned message count:', error);
+    }
     return branches;
   }
 
@@ -5065,15 +5243,18 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (UUIDsEqual(message.ConversationID, this.ConversationId) && !this.acceptRowForOpenView(message)) {
       return;
     }
-    // The draft became a message — remove it from the persisted map + snapshot.
-    const sentKey = (message.ConversationID ?? this.ConversationId ?? '').trim().toLowerCase();
-    this.draftStore.ClearDraft(message.ConversationID ?? this.ConversationId);
-    if (sentKey) {
-      this.initialDraftSnapshots.delete(sentKey);
-    }
-    if (this.PendingMessage && this.isPendingMessageTarget(message.ConversationID)) {
-      this._pendingMessageReservedTargetId = null;
-      this.PendingMessageConsumed.emit();
+    // A saved local turn can be correlated by ID even when a subscription
+    // delivered the real row first. An agent update never owns the user's draft.
+    const sent = this.outgoing?.size ? [...this.outgoing.values()].find(turn =>
+      turn.Stage === 'saved' && UUIDsEqual(turn.DetailID, message.ID)
+      && UUIDsEqual(turn.ConversationID, message.ConversationID)) : undefined;
+    if (sent) {
+      this.outgoing.delete(sent.AttemptID);
+      const input = this.findMessageInputComponent(sent.ConversationID);
+      if (input && !input.GetSerializedDraft()) {
+        this.draftStore.ClearDraft(sent.ConversationID);
+        this.initialDraftSnapshots.delete(sent.ConversationID.trim().toLowerCase());
+      }
     }
 
     // Guard: ignore events from hidden message-input instances belonging to other conversations.
@@ -5110,12 +5291,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.resetComponentState(this.ConversationId);
       }
 
-      // Load attachments for the new message (if any were saved with it)
-      // This ensures attachments are displayed immediately after sending
-      await this.loadAttachmentsForMessage(message.ID, message.ConversationID);
-      if (!this.isActiveConversation(message.ConversationID)) {
-        return;
-      }
+    }
+
+    // Read files even if a refresh saw the row mid-upload. Local text-only
+    // sends need no lookup. Other rows can have files, but need not wait.
+    if (sent ? sent.Attachments.length > 0 : !upsert.Existed) {
+      void this.loadAttachmentsForMessage(message.ID, message.ConversationID);
     }
 
     // A host turn can finish before this row is on screen. The completion is already in the
@@ -5167,7 +5348,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   OnInitialMessageAutoSendStarted(event: {conversationId: string}): void {
-    if (this.PendingMessage && this.isPendingMessageTarget(event.conversationId)) {
+    if ((this.PendingMessage || this.PendingAttachments?.length) && this.isPendingMessageTarget(event.conversationId)) {
       this._pendingMessageReservedTargetId = event.conversationId;
     }
   }
@@ -5206,6 +5387,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.AttachmentsByDetailId.set(messageId, attachments);
         // Create new map reference to trigger Angular change detection
         this.AttachmentsByDetailId = new Map(this.AttachmentsByDetailId);
+        this.cdr.markForCheck();
         LogStatusEx({message: `Loaded ${attachments.length} attachment(s) for message ${messageId}`, verboseOnly: true});
       }
     } catch (error) {
@@ -9110,6 +9292,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Creates a new conversation and emits to parent to update selection
    */
   async OnEmptyStateMessageSent(event: {text: string; attachments: PendingAttachment[]}): Promise<void> {
+    if (this.firstTurn?.Stage === 'sending') return;
     // The new-conversation draft became a message — remove the 'new' entry and
     // reset its restore snapshot so the NEXT new-conversation composer starts clean.
     this.draftStore.ClearDraft(null);
@@ -9119,7 +9302,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       return;
     }
 
-    LogStatusEx({message: '📨 Empty state message received', verboseOnly: true, additionalArgs: [text, `${attachments?.length || 0} attachments`]});
+    const turn: ChatSendProgress = {
+      AttemptID: 'creating', UserID: this.CurrentUser.ID, ConversationID: '',
+      Text: text.trim(), Attachments: [...(attachments ?? [])], Stage: 'sending'
+    };
+    this.firstTurn = turn;
+    this.cdr.markForCheck();
 
     try {
       this.IsProcessing = true;
@@ -9162,9 +9350,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       );
 
       if (!newConversation) {
-        console.error('Failed to create new conversation');
-        this.IsProcessing = false;
-        return;
+        throw new Error('Failed to create new conversation');
       }
 
       LogStatusEx({message: '✅ Created new conversation', verboseOnly: true, additionalArgs: [newConversation.ID]});
@@ -9175,6 +9361,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // whose conversationId matches this target. Without this, a fast swap during the async
       // auto-send window lets the swapped-to conversation's input grab the pending message and
       // send it there instead (the cross-conversation bleed).
+      turn.ConversationID = newConversation.ID;
       this._pendingMessageTargetId = newConversation.ID;
 
       // Emit to parent with the new conversation AND the pending message/attachments in a single event
@@ -9190,8 +9377,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     } catch (error) {
       console.error('Error creating conversation from empty state:', error);
+      turn.Stage = 'failed';
     } finally {
       this.IsProcessing = false;
+      this.cdr.markForCheck();
     }
   }
 

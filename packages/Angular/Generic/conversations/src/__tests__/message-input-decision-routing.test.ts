@@ -32,6 +32,8 @@ import { MJAIAgentRunSchema, MJAIAgentSchema, MJConversationDetailEntity, MJConv
 import type { RunDecisionParams, RunDecisionResult } from '@memberjunction/graphql-dataprovider';
 
 import { MessageInputComponent } from '../lib/components/message/message-input.component';
+import type { ChatSendProgress } from '../lib/components/message/send-progress';
+import type { PendingAttachment } from '@memberjunction/ng-composer';
 import type { BeforeAgentTurnEventArgs } from '../lib/events/chat-events';
 import type { AgentTurnHandler } from '../lib/models/agent-turn.model';
 import { ActiveTasksService } from '../lib/services/active-tasks.service';
@@ -297,6 +299,213 @@ describe('MessageInputComponent — decision routing', () => {
         vi.useRealTimers();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
+    });
+
+    describe('send progress', () => {
+        const file: PendingAttachment = {
+            id: 'file', file: null, dataUrl: 'data:text/plain;base64,', mimeType: 'text/plain', fileName: 'note.txt', sizeBytes: 0,
+        };
+        let progress: ChatSendProgress[];
+        let transcript: string[];
+        const stages = () => progress.map(p => p.Stage);
+
+        beforeEach(() => {
+            progress = [];
+            transcript = [];
+            Object.assign(h.component, {
+                parseMentionsFromMessage: () => NO_MENTIONS,
+                refocusTextarea: vi.fn(),
+                toastService: { error: vi.fn() },
+                attachmentService: { saveAttachments: vi.fn(async () => []) },
+                AutoNameConversation: false,
+            });
+            h.component.SendProgress.subscribe(p => {
+                progress.push(p);
+                transcript.push(p.Stage);
+            });
+            h.component.MessageSent.subscribe(row => transcript.push(row.ID));
+        });
+
+        it('reports synchronously, hands off the saved ID before MessageSent and settles before the agent finishes', async () => {
+            let finish = () => {};
+            const gate = new Promise<void>(resolve => { finish = resolve; });
+            let started = () => {};
+            const running = new Promise<void>(resolve => { started = resolve; });
+            h.runDecision.mockResolvedValue(leavesTo(RESEARCH));
+            h.set({ AgentTurnHandler: async () => {
+                started();
+                await gate;
+                return { Success: true };
+            } });
+            const send = h.component.OnTextSubmitted('  hello  ');
+            expect(stages()).toEqual(['sending']);
+            expect(progress[0]).toMatchObject({ ConversationID: 'conv-1', Text: 'hello', UserID: 'user-1' });
+            await running;
+            expect(stages()).toEqual(['sending', 'saved', 'routing', 'settled']);
+            expect(transcript.slice(0, 3)).toEqual(['sending', 'saved', 'row-1']);
+            expect(progress[1].DetailID).toBe('row-1');
+            expect(new Set(progress.map(p => p.AttemptID)).size).toBe(1);
+            finish();
+            await send;
+            expect(progress).toHaveLength(4);
+        });
+
+        it('does not suggest a decision for a human-only send or a declined fork', async () => {
+            h.set({ AgentReplyMode: 'MentionOnly', EnableDecisionRouting: false, MessageText: 'hello' });
+            await h.component.OnSend();
+            expect(stages()).toEqual(['sending', 'saved', 'settled']);
+            h.set({ ResolveTargetBranch: async () => undefined });
+            await h.component.SendMessageWithText('next');
+            expect(stages().slice(3)).toEqual(['sending', 'cancelled']);
+            expect(h.runDecision).not.toHaveBeenCalled();
+        });
+
+        it('captures conversation and branch before waiting and avoids routing against a different conversation', async () => {
+            h.set({ TargetBranchID: 'fork' });
+            const send = h.component.SendMessageWithText('hello');
+            h.set({ ConversationId: 'conv-2', TargetBranchID: null });
+            expect(await send).toBe(true);
+            expect(stages()).toEqual(['sending', 'saved', 'settled']);
+            for (const event of progress) {
+                expect(event).toMatchObject({ ConversationID: 'conv-1', BranchID: 'fork' });
+            }
+            expect(h.runDecision).not.toHaveBeenCalled();
+        });
+
+        it.each([true, false])('tracks the original send through navigation (detached = %s)', async detached => {
+            const track = vi.fn<NonNullable<MessageInputComponent['TrackSend']>>();
+            const next = vi.fn();
+            h.set({ TrackSend: track, AgentReplyMode: 'MentionOnly', EnableDecisionRouting: false });
+            const send = h.component.SendMessageWithText('hello');
+            if (detached) h.component.MessageSent.complete();
+            h.set({ ConversationHistory: [], TrackSend: next });
+            expect(await send).toBe(true);
+            expect(PlanModePreference.ClaimPendingNew).not.toHaveBeenCalled();
+            expect(next).not.toHaveBeenCalled();
+            expect(track.mock.calls.map(([turn]) => turn)).toEqual(progress);
+            expect(track.mock.calls.map(call => call.length)).toEqual([1, detached ? 2 : 1, 1]);
+            if (detached) {
+                expect(track.mock.calls[1][1]?.ID).toBe('row-1');
+                expect(transcript).toEqual(['sending', 'saved', 'settled']);
+            } else {
+                expect(transcript).toEqual(['sending', 'saved', 'row-1', 'settled']);
+            }
+        });
+
+        it('leaves a detached failed send with the original tracker for recovery', async () => {
+            const track = vi.fn<NonNullable<MessageInputComponent['TrackSend']>>();
+            h.set({ TrackSend: track });
+            vi.spyOn(TestDetail.prototype, 'Save').mockResolvedValue(false);
+            const send = h.component.OnTextSubmitted('hello');
+            h.component.SendProgress.complete();
+            h.set({ TrackSend: undefined });
+            await send;
+            expect(track.mock.calls.map(([turn]) => turn.Stage)).toEqual(['sending', 'failed']);
+            expect(h.component.MessageText).toBeFalsy();
+        });
+
+        it('sends an attachment-only initial payload once without needing a text binding', async () => {
+            const save = vi.spyOn(TestDetail.prototype, 'Save');
+            Object.assign(h.component, { _isComponentReady: true });
+            h.set({ AgentReplyMode: 'MentionOnly', EnableDecisionRouting: false, ConversationHistory: [] });
+            const settled = new Promise<void>(resolve => h.component.SendProgress.subscribe(turn => {
+                if (turn.Stage === 'settled') resolve();
+            }));
+            h.component.InitialAttachments = [file];
+            h.component.InitialAttachments = [file];
+            await settled;
+            expect(stages()).toEqual(['sending', 'uploading', 'saved', 'settled']);
+            expect(progress[0]).toMatchObject({ Text: '', Attachments: [file] });
+            expect(save).toHaveBeenCalledOnce();
+        });
+
+        it('preserves the first message and files on a failed save with no route or transcript row', async () => {
+            vi.spyOn(TestDetail.prototype, 'Save').mockResolvedValue(false);
+            Object.assign(h.component, { _isComponentReady: true });
+            const failed = new Promise<void>(resolve => h.component.InitialMessageAutoSendFailed.subscribe(() => resolve()));
+            h.component.InitialMessage = 'first';
+            h.component.InitialAttachments = [file];
+            await failed;
+            expect(transcript).toEqual(['sending', 'failed']);
+            expect(progress[1]).toMatchObject({ Text: 'first', Attachments: [file] });
+            expect(h.component.MessageText).toBeFalsy(); // the retry card owns this unsent draft
+            expect(h.runDecision).not.toHaveBeenCalled();
+        });
+
+        it.each([true, false])('only offers retry if the rejected upload was rolled back (deleted = %s)', async deleted => {
+            const remove = vi.spyOn(TestDetail.prototype, 'Delete').mockResolvedValue(deleted);
+            Object.assign(h.component, { attachmentService: { saveAttachments: vi.fn().mockRejectedValue(new Error('file rejected')) } });
+            expect(await h.component.SendMessageWithText('', [file])).toBe(!deleted);
+            expect(remove).toHaveBeenCalledOnce();
+            expect(progress[1].DetailID).toBe('row-1');
+            expect(progress[2].DetailID).toBe(deleted ? undefined : 'row-1');
+            expect(stages()).toEqual(deleted ? ['sending', 'uploading', 'failed'] : ['sending', 'uploading', 'saved', 'settled']);
+            expect(h.component.IsUploadingAttachments).toBe(false);
+            expect(h.runDecision).not.toHaveBeenCalled();
+        });
+
+        it('never offers a second save after a dispatch error', async () => {
+            Object.assign(h.component, { parseMentionsFromMessage: () => { throw new Error('routing unavailable'); } });
+            expect(await h.component.SendMessageWithText('hello')).toBe(true);
+            expect(stages()).toEqual(['sending', 'saved', 'settled']);
+        });
+
+        it('a retry ignores newer files, preserves draft text, and blocks a double click', async () => {
+            h.set({ MessageText: 'next', EnableDecisionRouting: false, AgentReplyMode: 'MentionOnly' });
+            const later = { ...file, id: 'later' };
+            h.component.OnAttachmentsChanged([later]);
+            const retry = () => h.component.SendMessageWithText('failed', [file], { IsRetry: true });
+            const send = retry();
+            expect(await retry()).toBe(false);
+            expect(await send).toBe(true);
+            expect(stages()).toEqual(['sending', 'uploading', 'saved', 'settled']);
+            expect(progress[0].Attachments).toEqual([file]);
+            expect(h.component.MessageText).toBe('next');
+            expect(h.component['pendingAttachments']).toEqual([later]);
+        });
+
+        it('returns files and text to the composer when the fork is declined', async () => {
+            vi.useFakeTimers();
+            h.set({ ResolveTargetBranch: async () => undefined });
+            const editor = { PendingAttachments: [], AttachmentsChanged: { emit: vi.fn() } };
+            Object.assign(h.component, { InputBox: { MentionEditor: editor, getPlainTextWithJsonMentions: () => 'next' } });
+            h.component.OnAttachmentsChanged([file]);
+            const send = h.component.OnTextSubmitted('first');
+            h.component.OnAttachmentsChanged([]);
+            await send;
+            expect(stages()).toEqual(['sending', 'cancelled']);
+            expect(h.component.MessageText).toBe('next\nfirst');
+            expect(editor.PendingAttachments).toEqual([file]);
+        });
+
+        it.each(['initial', 'retry'])('restores a cancelled %s send once', async source => {
+            vi.useFakeTimers();
+            h.set({ ResolveTargetBranch: async () => undefined });
+            const changed = vi.fn();
+            h.component.DraftStateChanged.subscribe(changed);
+            if (source === 'initial') {
+                Object.assign(h.component, { _isComponentReady: true });
+                const failed = new Promise<void>(resolve => h.component.InitialMessageAutoSendFailed.subscribe(() => resolve()));
+                h.component.InitialMessage = 'first';
+                await failed;
+            } else {
+                await h.component.SendMessageWithText('first', [], { IsRetry: true });
+            }
+            expect(stages()).toEqual(['sending', 'cancelled']);
+            expect(h.component.MessageText).toBe('first');
+            expect(changed).toHaveBeenCalledExactlyOnceWith('first');
+        });
+
+        it('edits restore both text and files and cannot overwrite another draft', () => {
+            vi.useFakeTimers();
+            const editor = { PendingAttachments: [], AttachmentsChanged: { emit: vi.fn() } };
+            Object.assign(h.component, { InputBox: { MentionEditor: editor, getPlainTextWithJsonMentions: () => '' } });
+            expect(h.component.EditFailedSend('first', [file])).toBe(true);
+            expect(h.component.EditFailedSend('second', [])).toBe(false);
+            expect(h.component.MessageText).toBe('first');
+            expect(editor.PendingAttachments).toEqual([file]);
+            expect(editor.AttachmentsChanged.emit).toHaveBeenCalledWith([file]);
+        });
     });
 
     describe('the default', () => {
