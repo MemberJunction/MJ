@@ -4,11 +4,23 @@ import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { Metadata, RunView } from '@memberjunction/core';
+import { IMetadataProvider, RunView, RunViewParams } from '@memberjunction/core';
 import { MJAIAgentTypeEntity, MJAIAgentPromptEntity, MJAIAgentActionEntity, MJActionEntity } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { AgentChoicePage, PickerFields, PickerRow } from './agent-choice-page';
+
+interface PanelContext {
+    provider: IMetadataProvider;
+    userID?: string;
+    pendingPrompts: UUIDSet;
+    pendingActions: UUIDSet;
+}
+
+type PickerMode = 'entity_object' | 'simple';
+type PromptChoice<Mode extends PickerMode> = { entity_object: MJAIPromptEntityExtended; simple: PickerRow }[Mode];
+type ActionChoice<Mode extends PickerMode> = { entity_object: MJActionEntity; simple: PickerRow }[Mode];
 
 /**
  * Configuration for the CreateAgentPanel component.
@@ -86,10 +98,26 @@ export interface CreateAgentResult {
         ])
     ]
 })
-export class CreateAgentPanelComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
+export class CreateAgentPanelComponent<Mode extends PickerMode = 'entity_object'> extends BaseAngularComponent implements OnInit, OnDestroy {
     // =========================================================================
     // Inputs & Outputs
     // =========================================================================
+
+    /**
+     * Shape of Available*, Filtered* and Linked* items at initialization. Direct users
+     * retain full entities by default. The dialog and slide-in only need display rows.
+     * Created always emits a new agent and full, unsaved link entities.
+     */
+    @Input() PickerResultType?: Mode;
+
+    // Keep BaseAngularComponent.Provider as the source of truth. A different connection
+    // starts a new form, including when the previous form is still loading.
+    @Input('Provider')
+    protected set PanelProvider(provider: IMetadataProvider | null) {
+        if (this.Provider === provider) return;
+        this.Provider = provider;
+        if (this.Form) this.restartForProvider();
+    }
 
     private _config: CreateAgentConfig = {};
 
@@ -116,8 +144,8 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     public IsLoading = true;
     public IsSubmitting = false;
     public AgentTypes: MJAIAgentTypeEntity[] = [];
-    public LinkedPrompts: MJAIPromptEntityExtended[] = [];
-    public LinkedActions: MJActionEntity[] = [];
+    public LinkedPrompts: PromptChoice<Mode>[] = [];
+    public LinkedActions: ActionChoice<Mode>[] = [];
     public ShowAdvancedConfig = false;
     public ErrorMessage: string | null = null;
 
@@ -126,17 +154,19 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     // =========================================================================
 
     private destroy$ = new Subject<void>();
+    private context?: PanelContext;
     private agentEntity: MJAIAgentEntityExtended | null = null;
     private agentPromptLinks: MJAIAgentPromptEntity[] = [];
     private agentActionLinks: MJAIAgentActionEntity[] = [];
-    private availablePrompts: MJAIPromptEntityExtended[] = [];
-    private availableActions: MJActionEntity[] = [];
+    private availablePrompts: PromptChoice<Mode>[] = [];
+    private availableActions: ActionChoice<Mode>[] = [];
 
     constructor(
         private fb: FormBuilder,
         private cdr: ChangeDetectorRef
     ) {
-    super();}
+        super();
+    }
 
     // =========================================================================
     // Lifecycle
@@ -148,6 +178,9 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     }
 
     ngOnDestroy(): void {
+        this.context = undefined;
+        this.PromptPage.Cancel();
+        this.ActionPage.Cancel();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -155,6 +188,30 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     // =========================================================================
     // Initialization
     // =========================================================================
+
+    private restartForProvider(): void {
+        this.destroy$.next(); // Stop watching the previous form before replacing it.
+        this.agentEntity = null;
+        this.AgentTypes = [];
+        this.LinkedPrompts = [];
+        this.LinkedActions = [];
+        this.agentPromptLinks = [];
+        this.agentActionLinks = [];
+        this.availablePrompts = [];
+        this.availableActions = [];
+        this.FilteredPrompts = [];
+        this.FilteredActions = [];
+        this.OnClosePromptSelector();
+        this.OnCloseActionSelector();
+        this.initializeForm();
+        this.applyConfig();
+        void this.loadData();
+    }
+
+    private isCurrent(context: PanelContext | undefined): context is PanelContext {
+        return !!context && context === this.context && context.provider === this.ProviderToUse &&
+            UUIDsEqual(context.userID, context.provider?.CurrentUser?.ID);
+    }
 
     private initializeForm(): void {
         this.Form = this.fb.group({
@@ -199,58 +256,72 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         this.ErrorMessage = null;
         this.cdr.markForCheck();
 
+        const provider = this.ProviderToUse;
+        const context: PanelContext = {
+            provider, userID: provider?.CurrentUser?.ID,
+            pendingPrompts: new UUIDSet(), pendingActions: new UUIDSet()
+        };
+        this.context = context;
         try {
-            // Load agent types from AIEngineBase
-            const engine = AIEngineBase.Instance;
-            await engine.Config(false);
-            this.AgentTypes = engine.AgentTypes as MJAIAgentTypeEntity[];
+            const engine = AIEngineBase.GetProviderInstance(provider, AIEngineBase) as AIEngineBase;
+            await engine.Config(false, provider.CurrentUser, provider);
+            if (!this.isCurrent(context)) return;
+            if (engine.ProviderToUse !== provider || (engine.ContextUser && !UUIDsEqual(engine.ContextUser.ID, context.userID))) {
+                throw new Error('AI agent types belong to a different provider or user.');
+            }
+            const types = engine.AgentTypes;
 
-            // Load available prompts and actions in parallel
-            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [promptsResult, actionsResult] = await rv.RunViews([
-                {
-                    EntityName: 'MJ: AI Prompts',
-                    ExtraFilter: `Status = 'Active'`,
-                    OrderBy: 'Name ASC',
-                    MaxRows: 1000,
-                    ResultType: 'entity_object'
-                },
-                {
-                    EntityName: 'MJ: Actions',
-                    ExtraFilter: `Status = 'Active'`,
-                    OrderBy: 'Name ASC',
-                    MaxRows: 1000,
-                    ResultType: 'entity_object'
-                }
+            const rv = RunView.FromMetadataProvider(provider);
+            const [prompts, actions] = await rv.RunViews<PromptChoice<Mode> | ActionChoice<Mode>>([
+                this.pickerQuery('MJ: AI Prompts'),
+                this.pickerQuery('MJ: Actions')
             ]);
 
-            if (promptsResult.Success && promptsResult.Results) {
-                this.availablePrompts = promptsResult.Results as MJAIPromptEntityExtended[];
-            }
-            if (actionsResult.Success && actionsResult.Results) {
-                this.availableActions = actionsResult.Results as MJActionEntity[];
-            }
+            if (!this.isCurrent(context)) return;
+            const agent = await provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', provider.CurrentUser);
+            if (!this.isCurrent(context)) return;
+
+            this.AgentTypes = types;
+            this.PromptPage.SetInitialResult(prompts);
+            this.ActionPage.SetInitialResult(actions);
+            // RunViews has one row type for the batch. Narrow each result by its request position.
+            this.availablePrompts = prompts.Success && prompts.Results ? prompts.Results as PromptChoice<Mode>[] : [];
+            this.availableActions = actions.Success && actions.Results ? actions.Results as ActionChoice<Mode>[] : [];
 
             // Set default type if not specified and types are available
             if (!this._config.InitialTypeId && this.AgentTypes.length > 0) {
                 this.Form.patchValue({ typeId: this.AgentTypes[0].ID });
             }
 
-            // Create the agent entity
-            await this.createAgentEntity();
-
+            this.initializeAgentEntity(agent);
         } catch (error) {
+            if (!this.isCurrent(context)) return;
             console.error('Error loading agent creation data:', error);
             this.ErrorMessage = 'Failed to load agent creation data. Please try again.';
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (this.isCurrent(context)) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            } else if (context === this.context) {
+                // A programmatic provider assignment or principal change can bypass the input setter.
+                this.restartForProvider();
+            }
         }
     }
 
-    private async createAgentEntity(): Promise<void> {
-        const md = this.ProviderToUse;
-        this.agentEntity = await md.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents');
+    private pickerQuery(entityName: string): RunViewParams {
+        return {
+            EntityName: entityName,
+            ExtraFilter: `Status = 'Active'`,
+            OrderBy: 'Name ASC, ID ASC',
+            MaxRows: AgentChoicePage.INITIAL_ROWS,
+            ResultType: this.PickerResultType ?? 'entity_object',
+            ...(this.PickerResultType === 'simple' && { Fields: [...PickerFields] })
+        };
+    }
+
+    private initializeAgentEntity(agent: MJAIAgentEntityExtended): void {
+        this.agentEntity = agent;
         this.agentEntity.NewRecord();
 
         // Set defaults
@@ -306,6 +377,10 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         return this.IsSubAgent ? 'Create Sub-Agent' : 'Create New Agent';
     }
 
+    public get IsLinking(): boolean {
+        return !!(this.context?.pendingPrompts.Size || this.context?.pendingActions.Size);
+    }
+
     public get LinkedPromptCount(): number {
         return this.LinkedPrompts.length;
     }
@@ -314,11 +389,11 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         return this.LinkedActions.length;
     }
 
-    public get AvailablePrompts(): MJAIPromptEntityExtended[] {
+    public get AvailablePrompts(): PromptChoice<Mode>[] {
         return this.availablePrompts;
     }
 
-    public get AvailableActions(): MJActionEntity[] {
+    public get AvailableActions(): ActionChoice<Mode>[] {
         return this.availableActions;
     }
 
@@ -335,67 +410,75 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     // Prompt Management
     // =========================================================================
 
+    public readonly PromptPage = new AgentChoicePage();
     public ShowPromptSelector = false;
     public PromptSearchQuery = '';
-    public FilteredPrompts: MJAIPromptEntityExtended[] = [];
+    public FilteredPrompts: PromptChoice<Mode>[] = [];
 
     public OnOpenPromptSelector(): void {
         this.ShowPromptSelector = true;
         this.PromptSearchQuery = '';
-        this.updateFilteredPrompts();
-        this.cdr.markForCheck();
+        this.OnPromptSearchChanged();
     }
 
     public OnClosePromptSelector(): void {
+        this.PromptPage.Cancel();
         this.ShowPromptSelector = false;
         this.PromptSearchQuery = '';
         this.cdr.markForCheck();
     }
 
-    public OnPromptSearchChanged(): void {
-        this.updateFilteredPrompts();
-        this.cdr.markForCheck();
+    public OnPromptSearchChanged(start?: number): void {
+        const context = this.context;
+        if (!this.agentEntity || !this.isCurrent(context)) return;
+        this.PromptPage.Show({
+            Provider: context.provider,
+            View: this.pickerQuery('MJ: AI Prompts'),
+            Available: this.availablePrompts,
+            Linked: this.LinkedPrompts,
+            Query: this.PromptSearchQuery,
+            IsCurrent: () => this.isCurrent(context),
+            Publish: rows => {
+                this.FilteredPrompts = rows;
+                this.cdr.markForCheck();
+            }
+        }, start);
     }
 
-    private updateFilteredPrompts(): void {
-        const query = this.PromptSearchQuery.toLowerCase().trim();
-        const linkedIds = new Set(this.LinkedPrompts.map(p => p.ID));
+    public async OnSelectPrompt(prompt: PromptChoice<Mode>): Promise<void> {
+        const context = this.context;
+        if (!this.agentEntity || !this.isCurrent(context)) return;
+        const pending = context.pendingPrompts;
+        const linked = () => this.LinkedPrompts.some(item => UUIDsEqual(item.ID, prompt.ID));
+        if (pending.Has(prompt.ID) || linked()) return;
 
-        // Filter out already linked prompts
-        let available = this.availablePrompts.filter(p => !linkedIds.has(p.ID));
-
-        // Apply search filter
-        if (query) {
-            available = available.filter(p =>
-                p.Name.toLowerCase().includes(query) ||
-                (p.Description && p.Description.toLowerCase().includes(query))
-            );
+        this.ErrorMessage = null;
+        pending.Add(prompt.ID);
+        try {
+            const md = context.provider;
+            const link = await md.GetEntityObject<MJAIAgentPromptEntity>('MJ: AI Agent Prompts', md.CurrentUser);
+            if (!this.isCurrent(context) || linked()) return;
+            link.NewRecord();
+            link.AgentID = this.agentEntity.ID;
+            link.PromptID = prompt.ID;
+            link.Status = 'Active';
+            link.ExecutionOrder = this.agentPromptLinks.length + 1;
+            this.LinkedPrompts.push(prompt);
+            this.agentPromptLinks.push(link);
+            this.OnClosePromptSelector();
+        } catch {
+            if (this.isCurrent(context)) this.ErrorMessage = 'Failed to link the prompt. Please try again.';
+        } finally {
+            pending.Delete(prompt.ID);
+            if (this.isCurrent(context)) this.cdr.markForCheck();
         }
-
-        // Limit results
-        this.FilteredPrompts = available.slice(0, 20);
     }
 
-    public async OnSelectPrompt(prompt: MJAIPromptEntityExtended): Promise<void> {
-        if (!this.agentEntity) return;
-
-        // Add to linked prompts
-        this.LinkedPrompts.push(prompt);
-
-        // Create link entity
-        const md = this.ProviderToUse;
-        const agentPrompt = await md.GetEntityObject<MJAIAgentPromptEntity>('MJ: AI Agent Prompts');
-        agentPrompt.NewRecord();
-        agentPrompt.AgentID = this.agentEntity.ID;
-        agentPrompt.PromptID = prompt.ID;
-        agentPrompt.Status = 'Active';
-        agentPrompt.ExecutionOrder = this.agentPromptLinks.length + 1;
-        this.agentPromptLinks.push(agentPrompt);
-
-        this.OnClosePromptSelector();
+    private normalizePromptOrder(): void {
+        this.agentPromptLinks.forEach((link, index) => link.ExecutionOrder = index + 1);
     }
 
-    public RemovePrompt(prompt: MJAIPromptEntityExtended): void {
+    public RemovePrompt(prompt: PromptChoice<Mode>): void {
         const index = this.LinkedPrompts.findIndex(p => UUIDsEqual(p.ID, prompt.ID));
         if (index >= 0) {
             this.LinkedPrompts.splice(index, 1);
@@ -404,6 +487,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         const linkIndex = this.agentPromptLinks.findIndex(ap => UUIDsEqual(ap.PromptID, prompt.ID));
         if (linkIndex >= 0) {
             this.agentPromptLinks.splice(linkIndex, 1);
+            this.normalizePromptOrder();
         }
 
         this.cdr.markForCheck();
@@ -413,66 +497,70 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     // Action Management
     // =========================================================================
 
+    public readonly ActionPage = new AgentChoicePage();
     public ShowActionSelector = false;
     public ActionSearchQuery = '';
-    public FilteredActions: MJActionEntity[] = [];
+    public FilteredActions: ActionChoice<Mode>[] = [];
 
     public OnOpenActionSelector(): void {
         this.ShowActionSelector = true;
         this.ActionSearchQuery = '';
-        this.updateFilteredActions();
-        this.cdr.markForCheck();
+        this.OnActionSearchChanged();
     }
 
     public OnCloseActionSelector(): void {
+        this.ActionPage.Cancel();
         this.ShowActionSelector = false;
         this.ActionSearchQuery = '';
         this.cdr.markForCheck();
     }
 
-    public OnActionSearchChanged(): void {
-        this.updateFilteredActions();
-        this.cdr.markForCheck();
+    public OnActionSearchChanged(start?: number): void {
+        const context = this.context;
+        if (!this.agentEntity || !this.isCurrent(context)) return;
+        this.ActionPage.Show({
+            Provider: context.provider,
+            View: this.pickerQuery('MJ: Actions'),
+            Available: this.availableActions,
+            Linked: this.LinkedActions,
+            Query: this.ActionSearchQuery,
+            IsCurrent: () => this.isCurrent(context),
+            Publish: rows => {
+                this.FilteredActions = rows;
+                this.cdr.markForCheck();
+            }
+        }, start);
     }
 
-    private updateFilteredActions(): void {
-        const query = this.ActionSearchQuery.toLowerCase().trim();
-        const linkedIds = new Set(this.LinkedActions.map(a => a.ID));
+    public async OnSelectAction(action: ActionChoice<Mode>): Promise<void> {
+        const context = this.context;
+        if (!this.agentEntity || !this.isCurrent(context)) return;
+        const pending = context.pendingActions;
+        const linked = () => this.LinkedActions.some(item => UUIDsEqual(item.ID, action.ID));
+        if (pending.Has(action.ID) || linked()) return;
 
-        // Filter out already linked actions
-        let available = this.availableActions.filter(a => !linkedIds.has(a.ID));
-
-        // Apply search filter
-        if (query) {
-            available = available.filter(a =>
-                a.Name.toLowerCase().includes(query) ||
-                (a.Description && a.Description.toLowerCase().includes(query))
-            );
+        this.ErrorMessage = null;
+        pending.Add(action.ID);
+        try {
+            const md = context.provider;
+            const link = await md.GetEntityObject<MJAIAgentActionEntity>('MJ: AI Agent Actions', md.CurrentUser);
+            if (!this.isCurrent(context) || linked()) return;
+            link.NewRecord();
+            link.AgentID = this.agentEntity.ID;
+            link.ActionID = action.ID;
+            link.Status = 'Active';
+            this.LinkedActions.push(action);
+            this.agentActionLinks.push(link);
+            this.OnCloseActionSelector();
+        } catch {
+            if (this.isCurrent(context)) this.ErrorMessage = 'Failed to link the action. Please try again.';
+        } finally {
+            pending.Delete(action.ID);
+            if (this.isCurrent(context)) this.cdr.markForCheck();
         }
-
-        // Limit results
-        this.FilteredActions = available.slice(0, 20);
     }
 
-    public async OnSelectAction(action: MJActionEntity): Promise<void> {
-        if (!this.agentEntity) return;
-
-        // Add to linked actions
-        this.LinkedActions.push(action);
-
-        // Create link entity
-        const md = this.ProviderToUse;
-        const agentAction = await md.GetEntityObject<MJAIAgentActionEntity>('MJ: AI Agent Actions');
-        agentAction.NewRecord();
-        agentAction.AgentID = this.agentEntity.ID;
-        agentAction.ActionID = action.ID;
-        agentAction.Status = 'Active';
-        this.agentActionLinks.push(agentAction);
-
-        this.OnCloseActionSelector();
-    }
-
-    public RemoveAction(action: MJActionEntity): void {
+    public RemoveAction(action: ActionChoice<Mode>): void {
         const index = this.LinkedActions.findIndex(a => UUIDsEqual(a.ID, action.ID));
         if (index >= 0) {
             this.LinkedActions.splice(index, 1);
@@ -491,7 +579,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
     // =========================================================================
 
     public OnSubmit(): void {
-        if (this.Form.invalid || !this.agentEntity || this.IsSubmitting) {
+        if (this.Form.invalid || !this.agentEntity || this.IsSubmitting || this.IsLinking || !this.isCurrent(this.context)) {
             // Mark all fields as touched to show validation errors
             this.Form.markAllAsTouched();
             this.cdr.markForCheck();
@@ -504,6 +592,7 @@ export class CreateAgentPanelComponent extends BaseAngularComponent implements O
         try {
             // Sync final form values to entity
             this.syncEntityFromForm();
+            this.normalizePromptOrder();
 
             // Emit result with unsaved entities
             const result: CreateAgentResult = {

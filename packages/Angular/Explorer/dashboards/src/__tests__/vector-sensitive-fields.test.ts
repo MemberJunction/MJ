@@ -360,7 +360,7 @@ describe('calibration against MJ core entity field names', () => {
         // a reference to a permission row), and `MJ: ML Models.SnapshotHash` (matches `hash`: the
         // content hash of the model's training snapshot). None holds a credential.
         //
-        // Raised again for the Comms V2 entities (endpoint ValueHash, tracking and unsubscribe
+        // Raised again for the Communications entities (endpoint ValueHash, tracking and unsubscribe
         // tokens, sender and domain credential references): none holds a credential either.
         //
         // Raised to 73 when Predictive Studio met the Canon full-run schema (`MJ: AI Agent
@@ -384,9 +384,13 @@ describe('calibration against MJ core entity field names', () => {
         // `OAuthConfigJSON`, all matching `auth`, and `OrgAppCredentialID`, `OrgAppCredential`, both
         // matching `credential`). Neither holds a secret (org OAuth credentials live in `Credential`,
         // user tokens live in `EncryptedTokenJSON`); they are counted here rather than exempted.
+        //
+        // Raised to 87 for Wave 1A Marketing Core Primitives & MJ Pages security fields
+        // (`Visitor.VisitorKeyHash` matching `hash` and `PageDomain.VerificationToken` matching
+        // `token`, both of which genuinely MUST be refused from vector embeddings).
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(86);
+        expect(refused.length).toBeLessThanOrEqual(87);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

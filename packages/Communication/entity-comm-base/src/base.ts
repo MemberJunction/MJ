@@ -32,10 +32,10 @@ export class EntityCommunicationParams {
      */
     Provider?: IMetadataProvider & IRunViewProvider
     /**
-     * Explicit opt-in to route this entity communication through the V2 compliance-gated pipeline.
-     * Defaults to `false` so existing V1 callers retain exact V1 behaviour.
+     * Explicit opt-in to route this entity communication through the compliance-gated send pipeline.
+     * Defaults to `false` so existing direct-send callers retain their current behavior.
      */
-    UseV2?: boolean = false
+    UseCompliancePipeline?: boolean = false
 }
 export class EntityCommunicationResultItem {
     RecipientData: any

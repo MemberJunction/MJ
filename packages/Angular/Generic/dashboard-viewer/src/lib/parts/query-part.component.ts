@@ -1,5 +1,6 @@
 import { Component, ChangeDetectorRef, ViewChild, AfterViewInit, OnDestroy } from '@angular/core';
-import { RegisterClass } from '@memberjunction/global';
+import { IMetadataProvider } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
 import { MJQueryEntity, QueryEngine } from '@memberjunction/core-entities';
@@ -227,15 +228,24 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
             const p = this.ProviderToUse;
 
             if (queryId) {
-                // Load query by ID to verify it exists
-                const entity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
-                const loaded = await entity.Load(queryId);
+                // Check provider-scoped QueryEngine cache first to avoid redundant per-panel Load() roundtrips
+                let entity = await this.tryLoadQueryFromEngine(p, queryId);
                 if (seq !== this.loadSequence) {
                     return;
                 }
 
-                if (!loaded) {
-                    throw new Error('Query not found');
+                if (!entity) {
+                    // Cache miss (e.g., freshly created query not yet in QueryEngine) — fall back to direct Load
+                    const loadedEntity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
+                    const loaded = await loadedEntity.Load(queryId);
+                    if (seq !== this.loadSequence) {
+                        return;
+                    }
+
+                    if (!loaded) {
+                        throw new Error('Query not found');
+                    }
+                    entity = loadedEntity;
                 }
 
                 this.queryEntity = entity;
@@ -268,6 +278,23 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
             }
             this.showingInputProblem = false;
             this.setError(error instanceof Error ? error.message : 'Failed to load query');
+        }
+    }
+
+    /**
+     * Attempts to resolve a query by ID from the provider-scoped QueryEngine cache before
+     * issuing an individual entity.Load() roundtrip. Returns null on cache miss or failure.
+     */
+    private async tryLoadQueryFromEngine(
+        provider: IMetadataProvider,
+        queryId: string
+    ): Promise<MJQueryEntity | null> {
+        try {
+            const engine = QueryEngine.GetProviderInstance<QueryEngine>(provider, QueryEngine) as QueryEngine;
+            await engine.Config(false, provider.CurrentUser, provider);
+            return engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) ?? null;
+        } catch {
+            return null;
         }
     }
 

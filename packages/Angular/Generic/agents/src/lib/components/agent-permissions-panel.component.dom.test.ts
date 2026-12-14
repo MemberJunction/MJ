@@ -3,14 +3,19 @@ import { FormsModule } from '@angular/forms';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { renderComponentFixture, query, queryAll, text } from '@memberjunction/ng-test-utils';
 import { AgentPermissionsPanelComponent } from './agent-permissions-panel.component';
-import { type PermissionRow } from '../services/agent-permissions.service';
+import type { PermissionRow } from '../services/agent-permissions.service';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import type { AncestorRunGate } from './agent-access-summary.model';
 
 /**
- * DOM coverage for <mj-agent-permissions-panel> — the per-agent permission grantee list (~5×).
- * Covers the open-access banner (no rows), the owner row, one row per grantee with its name/type,
- * effective-permission pills (including CanInstantiate), and the Scenario 7 public-root lockdown
- * safeguard (warning + optional UI role baseline row auto-creation).
+ * DOM coverage for <mj-agent-permissions-panel> — the per-agent permission grantee list (~5×). Its
+ * data comes from a self-provided AgentPermissionsService, but loadData() only runs when an Agent is
+ * bound — so leaving Agent unset means the service is never invoked and we can drive the public
+ * Rows / OwnerName state directly (before the first OnPush render). Covers the access banners (open
+ * for a root agent with no rows, private for a derived one, a failed load, ancestor run limits), the
+ * owner row, one row per grantee with its name/type, the effective-permission pills (including
+ * CanInstantiate), and the Scenario 7 public-root lockdown safeguard (warning + optional UI role
+ * baseline row auto-creation).
  */
 
 const makeRow = (over: Partial<PermissionRow> = {}): PermissionRow =>
@@ -36,7 +41,15 @@ const makeRow = (over: Partial<PermissionRow> = {}): PermissionRow =>
     ...over,
   });
 
-interface State { Rows?: PermissionRow[]; OwnerName?: string | null; IsLoading?: boolean }
+interface State {
+  Rows?: PermissionRow[];
+  OwnerName?: string | null;
+  IsLoading?: boolean;
+  /** Simulates a derived agent (one built on a prototype via BaseAgentID). */
+  Derived?: boolean;
+  LoadError?: string | null;
+  AncestorGate?: AncestorRunGate;
+}
 const render = (state: State = {}) =>
   renderComponentFixture(AgentPermissionsPanelComponent, {
     declarations: [AgentPermissionsPanelComponent],
@@ -46,14 +59,45 @@ const render = (state: State = {}) =>
       if (state.Rows) c.Rows = state.Rows;
       if (state.OwnerName !== undefined) c.OwnerName = state.OwnerName;
       c.IsLoading = state.IsLoading ?? false;
+      if (state.Derived) c.AccessSubject = { BaseAgentID: 'base-agent-1' };
+      if (state.LoadError !== undefined) c.LoadError = state.LoadError;
+      if (state.AncestorGate) c.AncestorGate = state.AncestorGate;
     },
   });
 
 describe('AgentPermissionsPanelComponent (DOM)', () => {
-  it('shows the open-access banner when there are no grantees', () => {
+  it('shows the open-access banner for a root agent with no grantees', () => {
     const f = render({ Rows: [] });
     expect(query(f, '.ap-open-banner')).not.toBeNull();
     expect(query(f, '.ap-row')).toBeNull();
+  });
+
+  it('says a derived agent with no grantees is private to its owner, not open', () => {
+    const f = render({ Rows: [], Derived: true, OwnerName: 'Grace Hopper' });
+    expect(query(f, '.ap-open-banner')).toBeNull();
+    expect(query(f, '.ap-banner-private')).not.toBeNull();
+    expect(text(f, '.ap-banner-private h4')).toContain('Private');
+    expect(text(f, '.ap-banner-private')).toContain('Grace Hopper');
+  });
+
+  it.each([false, true])('shows no open or private banner once permission rows exist (derived: %s)', (Derived) => {
+    const f = render({ Rows: [makeRow()], Derived });
+    expect(query(f, '.ap-open-banner')).toBeNull();
+    expect(query(f, '.ap-banner-private')).toBeNull();
+  });
+
+  it('reports a failed permission load instead of claiming the agent is open', () => {
+    const f = render({ Rows: [], LoadError: "Could not load this agent's permissions: timeout" });
+    expect(query(f, '.ap-open-banner')).toBeNull();
+    const banner = query(f, '.ap-banner-error');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(banner?.textContent).toContain('timeout');
+  });
+
+  it('says when ancestor agents restrict who can run this one', () => {
+    const f = render({ Rows: [makeRow()], Derived: true, AncestorGate: { Kind: 'restricted', AncestorNames: ['Chief of Staff'] } });
+    expect(text(f, '.ap-banner-ancestor')).toContain('Chief of Staff');
   });
 
   it('shows the owner row when an owner name is set', () => {

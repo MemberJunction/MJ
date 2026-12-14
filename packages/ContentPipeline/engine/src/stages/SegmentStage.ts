@@ -8,6 +8,9 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { AIEngine } from '@memberjunction/aiengine';
+import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
+import { LogError } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, MJContentFileTypeEntity, MJContentSourceEntity, MJContentTypeEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -18,6 +21,8 @@ import {
     ContentSegment,
     CountLeadingPageBreaks,
     DetectTextStructure,
+    FIXED_WINDOW_SEGMENTER_KEY,
+    FixedWindowSegmentationOptions,
     HtmlContentCleaningOptions,
     LooksLikeCaptionText,
     MediaReference,
@@ -33,6 +38,7 @@ import {
     TextStructure,
     TRANSCRIPT_SEGMENTER_KEY,
     TranscriptCue,
+    TranscriptSegmentationOptions,
 } from '@memberjunction/ai-segmentation';
 import {
     BasePipelineStage,
@@ -47,8 +53,14 @@ import {
     WorkingRecordEntity,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { ContentMediaLoader } from '../ContentMediaLoader.js';
 import { ContentSourceConfigurationResolver, ResolvedSourceConfiguration } from '../ContentSourceConfigurationResolver.js';
 import { FileTypeKey } from '../DetectionCatalog.js';
+import {
+    ResolveEmbeddingFileCapabilities,
+    ResolveMediaClipProcessor,
+    SafeMediaClipDurationMs,
+} from '../MediaClipHelper.js';
 
 /** The registered name. */
 export const SEGMENT_STAGE = 'Segment';
@@ -97,6 +109,7 @@ export class SegmentStage extends BasePipelineStage {
                 'Pipeline.embedContent',
                 'Pipeline.fileID',
                 'Pipeline.mimeType',
+                'Pipeline.durationMs',
             ],
             WritesExtensions: [`${SEGMENT_STAGE}.cleanerKey`, `${SEGMENT_STAGE}.segmenterKey`, `${SEGMENT_STAGE}.segmentCount`],
         };
@@ -115,7 +128,7 @@ export class SegmentStage extends BasePipelineStage {
         const hasPages = Array.isArray(pages) && pages.length > 0;
 
         if (!storedText && !hasCues && !hasPages) {
-            const passthrough = await this.tryMediaPassthrough(record, media, context);
+            const passthrough = await this.SegmentTextlessMedia(record, media, context);
             if (passthrough) {
                 return passthrough;
             }
@@ -133,6 +146,15 @@ export class SegmentStage extends BasePipelineStage {
             return Outcome.Skipped(`no text left to segment after cleaning with '${cleaned.CleanerKey}'`);
         }
 
+        const isCaptionMime = mimeType === 'text/vtt' || mimeType === 'application/x-subrip';
+        const isCaptionSource = !isHtmlExtractor && (isCaptionMime || (text !== undefined && LooksLikeCaptionText(text)));
+        const multimodalFallbackKey = (hasCues || isCaptionSource)
+            ? TRANSCRIPT_SEGMENTER_KEY
+            : hasPages
+                ? PAGED_CONTENT_SEGMENTER_KEY
+                : undefined;
+        // Clamp transcript chapters to the embedding model's safe clip duration for audio/video items.
+        const effectiveOptions = await this.clampTranscriptOptions(record, resolved.Options, hasCues || isCaptionSource, context);
         // Cleaning trims the text, so page breaks in front of the first text (blank leading pages) are lost;
         // count them first so page numbers still match the source document.
         const firstPageNumber = structure.HasPageBreaks && storedText ? 1 + CountLeadingPageBreaks(storedText) : undefined;
@@ -147,15 +169,8 @@ export class SegmentStage extends BasePipelineStage {
             ...(firstPageNumber !== undefined ? { FirstPageNumber: firstPageNumber } : {}),
             MimeType: mimeType,
             ContextUser: context.ContextUser,
-            Options: resolved.Options,
+            Options: effectiveOptions,
         };
-        const isCaptionMime = mimeType === 'text/vtt' || mimeType === 'application/x-subrip';
-        const isCaptionSource = !isHtmlExtractor && (isCaptionMime || (text !== undefined && LooksLikeCaptionText(text)));
-        const multimodalFallbackKey = (hasCues || isCaptionSource)
-            ? TRANSCRIPT_SEGMENTER_KEY
-            : hasPages
-                ? PAGED_CONTENT_SEGMENTER_KEY
-                : undefined;
         // An unresolvable or unconfigured key keeps FixedWindow for unstructured prose while auto-routing cues, pages,
         // captions, headed text and paged text (see applyStructure).
         const segmenter = ResolveSegmenter(resolved.SegmenterKey ?? undefined, multimodalFallbackKey);
@@ -195,12 +210,12 @@ export class SegmentStage extends BasePipelineStage {
     }
 
     /**
-     * Emits a single persisted passthrough chunk (`Sequence: 0`, `SegmenterKey: 'MediaPassthrough'`)
-     * for textless non-text items (`'image' | 'audio' | 'video'`) that carry a persisted `FileID`
-     * or in-memory media blocks so `EmbedStage` and `GraphStage` have a real `MJ: Content Item Chunks`
-     * row to embed and cite via `SourcedFrom` (Canon Slice 1b.4 / D66). Textless `'text'` items stay skipped.
+     * Handles textless non-text items (`'image' | 'audio' | 'video'`) that carry a persisted `FileID`
+     * or in-memory media blocks: windows timed audio/video via {@link FixedWindowSegmenter} clamped
+     * to the embedding model's clip duration, or falls back to a single `MediaPassthrough` chunk.
+     * Protected so subclasses can plug in custom media segmenters (e.g., scene detection or ASR).
      */
-    private async tryMediaPassthrough(
+    protected async SegmentTextlessMedia(
         record: WorkingRecord,
         media: MediaReference | undefined,
         context: StageContext,
@@ -217,8 +232,9 @@ export class SegmentStage extends BasePipelineStage {
         const fileID =
             nonEmpty(record.GetExtension<string>('Pipeline', 'fileID')) ??
             nonEmpty(itemColumns?.FileID);
-        const mediaBlocks = record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
-        const embedContent = record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
+        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each [StartMs, EndMs] window.
+        const mediaBlocks = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
+        const embedContent = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
         const hasInMemoryMedia =
             (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) ||
             (Array.isArray(embedContent) && embedContent.length > 0) ||
@@ -229,6 +245,12 @@ export class SegmentStage extends BasePipelineStage {
         }
 
         const resolved = await this.resolveSegmentation(record, context);
+        if (modality === 'audio' || modality === 'video') {
+            const windowed = await this.tryFixedWindowMedia(record, modality, fileID, media, resolved, context);
+            if (windowed) {
+                return windowed;
+            }
+        }
         const title = nonEmpty(record.Get('Title')) ?? undefined;
         const segment: ContentSegment = {
             Sequence: 0,
@@ -239,7 +261,82 @@ export class SegmentStage extends BasePipelineStage {
             TokenEstimate: 0,
             ...(title ? { Title: title } : {}),
         };
-        const chunk = this.toChunk(record, segment, record.Get('Decorator'), resolved.Confidence);
+        const chunk = this.decorateMediaChunk(
+            this.toChunk(record, segment, record.Get('Decorator'), resolved.Confidence),
+            fileID,
+            mediaBlocks,
+            embedContent,
+        );
+
+        record.AddChild(chunk);
+        record.SetExtension(SEGMENT_STAGE, 'segmenterKey', MEDIA_PASSTHROUGH_SEGMENTER_KEY);
+        record.SetExtension(SEGMENT_STAGE, 'segmentCount', 1);
+        context.ReportProgress(`segmented into 1 chunk(s) with ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
+        return Outcome.Complete(`1 chunk(s) via ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
+    }
+
+    /**
+     * Probes duration for textless audio/video and delegates windowing to {@link FixedWindowSegmenter},
+     * clamping `WindowMs` to the embedding model's safe clip duration when known.
+     */
+    private async tryFixedWindowMedia(
+        record: WorkingRecord,
+        modality: 'audio' | 'video',
+        fileID: string | null,
+        media: MediaReference | undefined,
+        resolved: ResolvedSegmentation,
+        context: StageContext,
+    ): Promise<StageOutcome | null> {
+        const durationMs = await this.ProbeMediaDuration(record, fileID, context);
+        if (durationMs == null || durationMs <= 0) {
+            return null;
+        }
+        const clipCapMs = await this.ResolveMediaClipCapMs(record, modality, context);
+        const configuredWindowMs = (resolved.Options as FixedWindowSegmentationOptions).WindowMs;
+        const windowMs =
+            clipCapMs != null
+                ? Math.min(configuredWindowMs ?? clipCapMs, clipCapMs)
+                : configuredWindowMs;
+        const mimeType = this.resolveMimeType(record, media) ?? `${modality}/*`;
+        const segmenter = ResolveSegmenter(FIXED_WINDOW_SEGMENTER_KEY);
+        const segResult = await segmenter.Segment({
+            Media: media ?? { MimeType: mimeType, URL: record.Identity.EphemeralID },
+            MimeType: mimeType,
+            DurationMs: durationMs,
+            ContextUser: context.ContextUser,
+            Options: {
+                ...resolved.Options,
+                ...(windowMs != null ? { WindowMs: windowMs } : {}),
+            } as FixedWindowSegmentationOptions,
+        });
+        if (!segResult.Success || segResult.Segments.length === 0) {
+            return null;
+        }
+        // When a FileID is present, omit parent un-sliced mediaBlocks/embedContent so EmbedStage slices each [StartMs, EndMs] window.
+        const mediaBlocks = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'mediaBlocks');
+        const embedContent = fileID ? undefined : record.GetExtension<readonly unknown[]>('Pipeline', 'embedContent');
+        const decorator = record.Get('Decorator');
+        for (const segment of segResult.Segments) {
+            const chunk = this.decorateMediaChunk(
+                this.toChunk(record, segment, decorator, resolved.Confidence),
+                fileID,
+                mediaBlocks,
+                embedContent,
+            );
+            record.AddChild(chunk);
+        }
+        record.SetExtension(SEGMENT_STAGE, 'segmenterKey', segResult.SegmenterKey);
+        record.SetExtension(SEGMENT_STAGE, 'segmentCount', segResult.Segments.length);
+        context.ReportProgress(`segmented into ${segResult.Segments.length} chunk(s) with ${segResult.SegmenterKey}`);
+        return Outcome.Complete(`${segResult.Segments.length} chunk(s) via ${segResult.SegmenterKey}`);
+    }
+
+    private decorateMediaChunk(
+        chunk: WorkingRecord,
+        fileID: string | null,
+        mediaBlocks: readonly unknown[] | undefined,
+        embedContent: readonly unknown[] | undefined,
+    ): WorkingRecord {
         const chunkColumns = chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
         chunk.SetExtension('Pipeline', 'columns', {
             ...chunkColumns,
@@ -255,12 +352,123 @@ export class SegmentStage extends BasePipelineStage {
         if (fileID) {
             chunk.SetExtension('Pipeline', 'fileID', fileID);
         }
+        return chunk;
+    }
 
-        record.AddChild(chunk);
-        record.SetExtension(SEGMENT_STAGE, 'segmenterKey', MEDIA_PASSTHROUGH_SEGMENTER_KEY);
-        record.SetExtension(SEGMENT_STAGE, 'segmentCount', 1);
-        context.ReportProgress(`segmented into 1 chunk(s) with ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
-        return Outcome.Complete(`1 chunk(s) via ${MEDIA_PASSTHROUGH_SEGMENTER_KEY}`);
+    /** Clamps `TranscriptSegmenter`'s `MaxChapterMs` to the embedding model's safe clip duration for audio/video items. */
+    private async clampTranscriptOptions(
+        record: WorkingRecord,
+        options: SegmentationOptions,
+        isTranscript: boolean,
+        context: StageContext,
+    ): Promise<SegmentationOptions> {
+        if (!isTranscript) {
+            return options;
+        }
+        const modality = record.Get('Modality');
+        if (modality !== 'audio' && modality !== 'video') {
+            return options;
+        }
+        const clipCapMs = await this.ResolveMediaClipCapMs(record, modality, context);
+        if (clipCapMs == null) {
+            return options;
+        }
+        const transcriptOpts = options as TranscriptSegmentationOptions;
+        const clampedMaxChapterMs = Math.min(transcriptOpts.MaxChapterMs ?? clipCapMs, clipCapMs);
+        return { ...transcriptOpts, MaxChapterMs: clampedMaxChapterMs } as TranscriptSegmentationOptions;
+    }
+
+    /**
+     * Resolves an audio/video item's duration in ms from `Pipeline.durationMs` or by streaming
+     * `FileID` to a temp file and invoking the registered {@link BaseMediaClipProcessor}.
+     * Protected so subclasses/tests can provide duration without `ffprobe`.
+     */
+    protected async ProbeMediaDuration(
+        record: WorkingRecord,
+        fileID: string | null,
+        context: StageContext,
+    ): Promise<number | null> {
+        const preset = record.GetExtension<number>('Pipeline', 'durationMs');
+        if (typeof preset === 'number' && Number.isFinite(preset) && preset > 0) {
+            return preset;
+        }
+        if (!fileID) {
+            return null;
+        }
+        try {
+            const temp = await new ContentMediaLoader().DownloadFileToTempFile(fileID, context.Provider, context.ContextUser);
+            try {
+                return await ResolveMediaClipProcessor().ProbeFileDurationMs(temp.FilePath);
+            } finally {
+                await temp.Cleanup();
+            }
+        } catch (error) {
+            LogError(
+                `SegmentStage.ProbeMediaDuration: failed to probe duration for FileID '${fileID}' ` +
+                    `(falling back to MediaPassthrough): ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return null;
+        }
+    }
+
+    /**
+     * Resolves the embedding model's safe clip duration ceiling in ms for an audio/video item.
+     * Protected so subclasses/tests can supply a model cap directly.
+     */
+    protected async ResolveMediaClipCapMs(
+        record: WorkingRecord,
+        modality: 'audio' | 'video',
+        context: StageContext,
+    ): Promise<number | null> {
+        const embeddingModelID = await this.resolveEmbeddingModelID(record, context);
+        if (!embeddingModelID) {
+            return null;
+        }
+        const caps = await ResolveEmbeddingFileCapabilities(embeddingModelID, context.Provider, context.ContextUser);
+        return SafeMediaClipDurationMs(modality, caps);
+    }
+
+    /**
+     * Resolves the item's embedding model ID via run config, source/type overrides, or
+     * {@link ContentVectorInfrastructure.ResolveVectorIndexID} (covering `VectorIndexID`,
+     * `ContentPipeline.DefaultVectorIndexID`, and Canon's shared vector index).
+     */
+    private async resolveEmbeddingModelID(record: WorkingRecord, context: StageContext): Promise<string | null> {
+        const fromRun = nonEmpty(context.Configuration.EmbeddingModelID);
+        if (fromRun) {
+            return fromRun;
+        }
+        const contentSourceID = record.GetExtension<string>('Pipeline', 'contentSourceID');
+        if (!contentSourceID) {
+            return null;
+        }
+        try {
+            const knowledge = KnowledgeHubMetadataEngine.Instance;
+            await knowledge.Config(false, context.ContextUser, context.Provider);
+            const source = knowledge.GetContentSourceByID(contentSourceID);
+            const contentType = source?.ContentTypeID ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined;
+            const direct = nonEmpty(source?.EmbeddingModelID) ?? nonEmpty(contentType?.EmbeddingModelID);
+            if (direct) {
+                return direct;
+            }
+            if (!source) {
+                return null;
+            }
+            const infra = new ContentVectorInfrastructure(context.Provider, context.ContextUser);
+            const vectorIndexID = await infra.ResolveVectorIndexID(source);
+            if (!vectorIndexID) {
+                return null;
+            }
+            await AIEngine.Instance.Config(false, context.ContextUser, context.Provider);
+            const vectorIndex = AIEngine.Instance.VectorIndexes.find((v) => UUIDsEqual(v.ID, vectorIndexID));
+            return nonEmpty(vectorIndex?.EmbeddingModelID);
+        } catch (error) {
+            LogError(
+                `SegmentStage: could not resolve embedding model ID for ContentSource '${contentSourceID}': ` +
+                    `${error instanceof Error ? error.message : String(error)}`,
+            );
+            return null;
+        }
     }
 
     /**

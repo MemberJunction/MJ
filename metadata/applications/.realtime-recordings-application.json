@@ -6,15 +6,8 @@
     "DefaultForNewUser": false,
     "DefaultSequence": 220,
     "Color": "#8b5cf6",
-    "DefaultNavItems": [
-      {
-        "Label": "Recordings",
-        "Icon": "fa-solid fa-circle-play",
-        "ResourceType": "Custom",
-        "DriverClass": "RealtimeRecordingsDashboard",
-        "isDefault": true
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []

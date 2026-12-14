@@ -35,7 +35,7 @@ import { StartupLogger } from './logging/StartupLogger.js';
 import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
 import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
 import { ReadRequestOrigin } from './requestOrigin.js';
-import { GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
+import { FindReadOnlyDataSource, GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
 import { RunWithRequestSessionId, StampProviderOriginSessionId } from './requestSessionContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
@@ -1209,7 +1209,7 @@ function tryBuildLazySqlServerProviders(
 
   let readOnlyPool: sql.ConnectionPool | null = null;
   try {
-    readOnlyPool = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    readOnlyPool = FindReadOnlyDataSource(dataSources);
   } catch {
     readOnlyPool = null;
   }
@@ -1413,7 +1413,7 @@ async function tryCreateReadOnlyProvider(
   dataSources: DataSourceInfo[]
 ): Promise<DatabaseProviderBase | null> {
   try {
-    const readOnlyDataSource = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    const readOnlyDataSource = FindReadOnlyDataSource(dataSources);
     if (readOnlyDataSource) {
       const roProvider = new SQLServerDataProvider();
       const rConfig = new SQLServerProviderConfigData(readOnlyDataSource, mj_core_schema, 0, undefined, undefined, false);

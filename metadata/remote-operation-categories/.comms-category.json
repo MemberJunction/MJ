@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Communications",
-      "Description": "Admin operations for Communications V2 compliance gate simulation, sending domain DNS lifecycle, suppression revocation, and admin endpoint blocking.",
+      "Description": "Admin operations for Communications compliance gate simulation, sending domain DNS lifecycle, suppression revocation, and admin endpoint blocking.",
       "ParentID": null
     },
     "primaryKey": {

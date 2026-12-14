@@ -63,5 +63,23 @@
       "lastModified": "2026-12-10T03:02:57.275Z",
       "checksum": "e4e878d2cc650d6c3eb8222e391d2959ef31cb5cb41324a01eff242d3de945a1"
     }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Workspace Items",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workspace Items"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Favorites",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Favorites"
+    }
   }
 ]

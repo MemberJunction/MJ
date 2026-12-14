@@ -830,5 +830,10 @@ describe('EscapeSQLString', () => {
     expect(EscapeSQLString('')).toBe('');
     expect(EscapeSQLString('plain.email@example.com')).toBe('plain.email@example.com');
   });
+
+  it('handles clean and escaped values independently in a batch', () => {
+    expect(['A-1', "'B''", 'C\0D\0', 'λ', "\0'\0'", 'E'].map(EscapeSQLString))
+      .toEqual(['A-1', "''B''''", 'CD', 'λ', "''''", 'E']);
+  });
 });
 

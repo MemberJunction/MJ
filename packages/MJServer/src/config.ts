@@ -116,6 +116,12 @@ const databaseSettingsInfoSchema = z.object({
     max: z.number().optional().default(50),
     min: z.number().optional().default(5),
     readOnlyMax: z.number().optional(),
+    /**
+     * SQL Server dedicated read-only pool only. By default the driver executes a
+     * validation query on checkout. Opt into a local socket check on deployments
+     * that tolerate finding a half-open connection on the next real read.
+     */
+    readOnlyValidation: z.enum(['query', 'socket']).optional(),
     idleTimeoutMillis: z.number().optional().default(30000),
     acquireTimeoutMillis: z.number().optional().default(30000),
     /**
@@ -365,6 +371,8 @@ export const ServerExtensionSchema = z.object({
 }).passthrough();
 
 const cacheSettingsSchema = z.object({
+  /** Per-process allowance for repeated columnar and legacy row result bodies in MiB. Zero disables reuse. */
+  columnarMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -1400,9 +1408,11 @@ const configInfoSchema = z.object({
     bypassRoleName: z.string().optional(),
     classifyFilters: z.boolean().default(true),
     /**
-     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
-     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * When omitted, defaults to `true` whenever RLS enforcement is active (`mode !== 'off'` or
+     * any `entityOverrides` entry is `'on'`) and `false` when enforcement is completely off.
      * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     * One exception to the `false` default: when enforcement is off and the login cannot read the
+     * policy catalog, MJAPI still refuses to start unless this is set to `false` explicitly.
      */
     strictStartupCheck: z.boolean().optional(),
   }).default({
@@ -1454,6 +1464,12 @@ const configInfoSchema = z.object({
    *   `StartTaskGraphDispatcher`, `StartWorkQueueHost`, `SessionJanitor`, reconcilers).
    */
   serverRole: z.enum(['all', 'api', 'worker']).optional().default('all'),
+  /** Per-server async HTTP compression. Zero concurrency restores fully synchronous compression. */
+  responseCompression: z.object({
+    asyncMinBytes: z.number().int().positive().optional(),
+    maxConcurrent: z.number().int().nonnegative().optional(),
+    maxPendingBytes: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 export type { ServerRole };
@@ -1673,6 +1689,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
 
   // Cache settings defaults
   cacheSettings: {
+    // One large response's worth of storage, matching the compression cache's per-body allowance.
+    columnarMemoMB: 8,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',

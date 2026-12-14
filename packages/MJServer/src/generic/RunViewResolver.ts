@@ -11,7 +11,7 @@ import { GetReadOnlyProvider } from '../util.js';
 import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { CompositeKeyInputType, KeyValuePairOutputType } from './KeyInputOutputTypes.js';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { SerializeRowsColumnar } from './columnarWireFormat.js';
+import { BindColumnarMetadata, CheckedWireRows, MappedViewBody, type PrepareMappedWireView, SerializeRowsColumnar } from './columnarWireFormat.js';
 import { RecordServerTiming } from '../observability/serverTiming.js';
 
 /**
@@ -1041,7 +1041,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunViewByNameGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunViewByNameGeneric(input, provider, userPayload, pubSub, this.canPrepareWireView());
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return {
@@ -1083,7 +1083,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.ViewID, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunViewByIDGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunViewByIDGeneric(input, provider, userPayload, pubSub, this.canPrepareWireView());
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return {
@@ -1125,7 +1125,7 @@ export class RunViewResolver extends ResolverBase {
       await this.CheckAPIKeyScopeAuthorization('view:run', input.EntityName, userPayload);
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       const sqlStart = performance.now();
-      const rawData = await super.RunDynamicViewGeneric(input, provider, userPayload, pubSub);
+      const rawData = await super.RunDynamicViewGeneric(input, provider, userPayload, pubSub, this.canPrepareWireView());
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (rawData === null) {
         return {
@@ -1166,7 +1166,7 @@ export class RunViewResolver extends ResolverBase {
       const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
       // Note: RunViewsGeneric returns the core RunViewResult type, not the GraphQL type
       const sqlStart = performance.now();
-      const rawData = await super.RunViewsGeneric(input, provider, userPayload);
+      const rawData = await super.RunViewsGeneric(input, provider, userPayload, this.canPrepareWireView());
       RecordServerTiming('sql', performance.now() - sqlStart);
       if (!rawData) {
         return input.map(() => ({
@@ -1646,12 +1646,21 @@ export class RunViewResolver extends ResolverBase {
     }
   }
 
+  /** A subclass may need the mapped copies or apply per-request transformations. */
+  private canPrepareWireView(): boolean {
+    return this.RunViewGenericInternal === RunViewResolver.prototype.RunViewGenericInternal &&
+      this.RunViewsGenericInternal === RunViewResolver.prototype.RunViewsGenericInternal &&
+      this.buildRunViewWireResult === RunViewResolver.prototype.buildRunViewWireResult &&
+      this.processRawData === RunViewResolver.prototype.processRawData;
+  }
+
   /**
    * Formats a provider RunView result into either legacy per-row (`Results`) or compact
    * columnar (`Columns`, `PrimaryKeyColumnIndices`, `RowsJSON`, `EntityID`) wire shape.
    */
   protected buildRunViewWireResult(
     rawData: {
+      [MappedViewBody]?: ReturnType<typeof PrepareMappedWireView>;
       Results?: Record<string, unknown>[];
       UserViewRunID?: string;
       RowCount?: number;
@@ -1680,7 +1689,8 @@ export class RunViewResolver extends ResolverBase {
       AggregateExecutionTime: rawData?.AggregateExecutionTime,
     };
     if (wireFormat === 'columnar') {
-      const col = SerializeRowsColumnar(rows, entityId, entity);
+      const body = rawData?.[MappedViewBody]?.Columnar();
+      const col = body ? BindColumnarMetadata(body, entityId, entity) : SerializeRowsColumnar(rows, entityId, entity);
       RecordServerTiming('serialize', performance.now() - serStart);
       return {
         ...base,
@@ -1691,7 +1701,12 @@ export class RunViewResolver extends ResolverBase {
         EntityID: col.EntityID ?? undefined,
       };
     }
-    const returnData = this.processRawData(rows, entityId ?? '', entity as EntityInfo, fields);
+    const id = entityId ?? '';
+    const encode = (mapped: Record<string, unknown>[]) => this.processRawData(mapped, id, entity as EntityInfo, fields);
+    const pkFields = entity?.PrimaryKeys ?? [];
+    const returnData = rawData?.[MappedViewBody]?.Rows(entity, encode, (row, data) => ({
+      PrimaryKey: this.rowPrimaryKey(row, pkFields), EntityID: id, Data: data,
+    })) ?? encode(rows);
     RecordServerTiming('serialize', performance.now() - serStart);
     return {
       ...base,
@@ -1699,11 +1714,16 @@ export class RunViewResolver extends ResolverBase {
     };
   }
 
+  private rowPrimaryKey(row: Record<string, unknown>, fields: EntityInfo['PrimaryKeys']): KeyValuePairOutputType[] {
+    return fields.map(({ Name }) => ({
+      FieldName: Name,
+      Value: row[Name] !== null && row[Name] !== undefined ? String(row[Name]) : ''
+    }));
+  }
+
   /**
-   * Serializes raw view rows into GraphQL `RunViewResultRow` entries, memoizing frozen
-   * cached rows in {@link FrozenRowSerializationCache} keyed by `entityId` (or
-   * `${entityId}|${CanonicalFieldsKey(fields)}` when `fields` is specified on pre-projected
-   * frozen rows).
+   * A server retains only validated Data under its shared allowance.
+   * Standalone callers preserve the legacy per-row identity contract.
    */
   protected processRawData(
     rawData: Record<string, unknown>[],
@@ -1711,16 +1731,28 @@ export class RunViewResolver extends ResolverBase {
     entityInfo: EntityInfo,
     fields?: string[] | null
   ): RunViewResultRow[] {
-    const returnResult: RunViewResultRow[] = [];
     const pkFields = entityInfo?.PrimaryKeys ?? [];
     const hasBinaryFields = entityInfo?.Fields ? entityInfo.Fields.some((f) => f.IsBinaryFieldType) : false;
+    const checked = CheckedWireRows(rawData, hasBinaryFields,
+      () => this.serializeRawRows(rawData, entityId, pkFields, hasBinaryFields),
+      (row, data) => ({ PrimaryKey: this.rowPrimaryKey(row, pkFields), EntityID: entityId, Data: data })
+    );
+    if (checked) return checked;
     const fieldsKey = CanonicalFieldsKey(fields);
     const cacheKey = fieldsKey.length > 0 ? `${entityId}|${fieldsKey}` : entityId;
 
+    return this.serializeRawRows(rawData, entityId, pkFields, hasBinaryFields, cacheKey);
+  }
+
+  private serializeRawRows(
+    rawData: Record<string, unknown>[], entityId: string, pkFields: EntityInfo['PrimaryKeys'],
+    hasBinaryFields: boolean, cacheKey?: string
+  ): RunViewResultRow[] {
+    const returnResult: RunViewResultRow[] = [];
     for (let i = 0; i < rawData.length; i++) {
       const row = rawData[i];
 
-      if (row !== null && typeof row === 'object' && Object.isFrozen(row)) {
+      if (cacheKey != null && row !== null && typeof row === 'object' && Object.isFrozen(row)) {
         const cached = FrozenRowSerializationCache.get(row)?.get(cacheKey);
         if (cached) {
           returnResult.push(cached);
@@ -1728,11 +1760,7 @@ export class RunViewResolver extends ResolverBase {
         }
       }
 
-      // Build the primary key array from the entity's primary key fields
-      const primaryKey: KeyValuePairOutputType[] = pkFields.map(pk => ({
-        FieldName: pk.Name,
-        Value: row[pk.Name] !== null && row[pk.Name] !== undefined ? String(row[pk.Name]) : ''
-      }));
+      const primaryKey = this.rowPrimaryKey(row, pkFields);
 
       // Binary columns arrive as base64 from the providers; this is the safety net for any
       // row that still holds a byte array, which JSON.stringify would emit as {type,data}.
@@ -1744,7 +1772,7 @@ export class RunViewResolver extends ResolverBase {
         Data: JSON.stringify(rowForJson),
       };
 
-      if (row !== null && typeof row === 'object' && Object.isFrozen(row)) {
+      if (cacheKey != null && row !== null && typeof row === 'object' && Object.isFrozen(row)) {
         let entityMap = FrozenRowSerializationCache.get(row);
         if (!entityMap) {
           entityMap = new Map<string, RunViewResultRow>();

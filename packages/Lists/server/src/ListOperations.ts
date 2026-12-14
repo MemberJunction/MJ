@@ -198,18 +198,19 @@ export class ListOperations {
     const targetSet = await this.ResolveSource(target);
     this.assertEntitiesMatch(sourceSet, targetSet);
 
-    const sourceIds = new Set(sourceSet.RecordIds);
-    const targetIds = new Set(targetSet.RecordIds);
+    const sourceIds = this.uniqueRecordIds(sourceSet.RecordIds);
+    const targetIds = this.uniqueRecordIds(targetSet.RecordIds);
+    const sourceLookup = new UUIDSet(sourceIds);
+    const targetLookup = new UUIDSet(targetIds);
 
-    const toAddIds: string[] = [];
-    for (const id of sourceIds) if (!targetIds.has(id)) toAddIds.push(id);
+    const toAddIds = sourceIds.filter((id) => !targetLookup.Has(id));
 
     // Additive mode never drops — even if records exist in target but not in
     // source, leave them alone. Sync mode reconciles in both directions.
-    const toRemoveIds: string[] =
-      mode === 'Sync' ? [...targetIds].filter((id) => !sourceIds.has(id)) : [];
+    const toRemoveIds =
+      mode === 'Sync' ? targetIds.filter((id) => !sourceLookup.Has(id)) : [];
 
-    const unchangedIds: string[] = [...targetIds].filter((id) => sourceIds.has(id));
+    const unchangedIds = targetIds.filter((id) => sourceLookup.Has(id));
 
     return await this.buildDelta({
       targetListId: target.kind === 'list' ? target.listId : null,
@@ -220,7 +221,7 @@ export class ListOperations {
       warnings: this.buildWarnings(sourceSet, targetSet, toRemoveIds.length),
       tokenMode: mode,
       signatureRecordIds: sourceSet.RecordIds,
-      targetTotal: targetIds.size,
+      targetTotal: targetIds.length,
       sign,
     });
   }
@@ -272,11 +273,13 @@ export class ListOperations {
       });
     }
 
-    const resultSet = new Set(resultIds);
-    const targetIds = new Set(targetSet.RecordIds);
-    const toAddIds = resultIds.filter((id) => !targetIds.has(id));
-    const toRemoveIds = [...targetIds].filter((id) => !resultSet.has(id));
-    const unchangedIds = [...targetIds].filter((id) => resultSet.has(id));
+    const resultUnique = this.uniqueRecordIds(resultIds);
+    const targetUnique = this.uniqueRecordIds(targetSet.RecordIds);
+    const resultLookup = new UUIDSet(resultUnique);
+    const targetLookup = new UUIDSet(targetUnique);
+    const toAddIds = resultUnique.filter((id) => !targetLookup.Has(id));
+    const toRemoveIds = targetUnique.filter((id) => !resultLookup.Has(id));
+    const unchangedIds = targetUnique.filter((id) => resultLookup.Has(id));
 
     return await this.buildDelta({
       targetListId: target.kind === 'list' ? target.listId : null,
@@ -294,7 +297,7 @@ export class ListOperations {
       ],
       tokenMode: 'SetOp',
       signatureRecordIds: resultIds,
-      targetTotal: targetIds.size,
+      targetTotal: targetUnique.length,
     });
   }
 
@@ -989,23 +992,32 @@ export class ListOperations {
    * entities before we collapse identities to strings.
    */
   private applySetOp(op: SetOpKind, resolved: ResolvedRecordSet[]): string[] {
-    const sets = resolved.map((r) => new Set(r.RecordIds));
+    if (resolved.length === 0) return [];
+    const lookups = resolved.map((r) => new UUIDSet(r.RecordIds));
+    const firstUnique = this.uniqueRecordIds(resolved[0].RecordIds);
     switch (op) {
       case 'union': {
-        const out = new Set<string>();
-        for (const s of sets) for (const id of s) out.add(id);
-        return [...out];
+        const seen = new UUIDSet();
+        const out: string[] = [];
+        for (const r of resolved) {
+          for (const id of r.RecordIds) {
+            if (!id || seen.Has(id)) continue;
+            seen.Add(id);
+            out.push(id);
+          }
+        }
+        return out;
       }
       case 'intersection': {
-        if (sets.length === 0) return [];
-        const [first, ...rest] = sets;
-        return [...first].filter((id) => rest.every((s) => s.has(id)));
+        const [, ...rest] = lookups;
+        return firstUnique.filter((id) => rest.every((s) => s.Has(id)));
       }
       case 'difference': {
-        const [first, ...rest] = sets;
-        const subtract = new Set<string>();
-        for (const s of rest) for (const id of s) subtract.add(id);
-        return [...first].filter((id) => !subtract.has(id));
+        const subtract = new UUIDSet();
+        for (let i = 1; i < resolved.length; i++) {
+          for (const id of resolved[i].RecordIds) subtract.Add(id);
+        }
+        return firstUnique.filter((id) => !subtract.Has(id));
       }
       default: {
         const exhaustive: never = op;
@@ -1077,17 +1089,17 @@ export class ListOperations {
     // Re-resolve via the public method so consumers can intercept the
     // resolution (tests do this; future caching layers might too).
     const current = await this.ResolveSource({ kind: 'list', listId: delta.TargetListId });
-    const expected = new Set<string>([...delta.Unchanged, ...delta.ToRemove]);
-    const actual = new Set<string>(current.RecordIds);
+    const expected = this.uniqueRecordIds([...delta.Unchanged, ...delta.ToRemove]);
+    const actual = new UUIDSet(current.RecordIds);
 
     // Compare the size against the target as previewed, not against `expected`: Additive mode
     // keeps target-only records without listing them, so `expected` is smaller than an
     // unchanged target whenever the source has dropped a member.
-    if (actual.size !== delta.Counts.TargetTotal) {
+    if (actual.Size !== delta.Counts.TargetTotal) {
       return { ok: false, failure: this.failure('STALE_DELTA', 'Target list has been modified since preview was generated.') };
     }
     for (const id of expected) {
-      if (!actual.has(id)) {
+      if (!actual.Has(id)) {
         return {
           ok: false,
           failure: this.failure('STALE_DELTA', 'Target list has been modified since preview was generated.'),

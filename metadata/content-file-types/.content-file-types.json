@@ -36,7 +36,8 @@
       "Name": "XML",
       "FileExtension": ".xml",
       "ByteSignature": "{\"TextPrefix\":[\"<?xml\"]}",
-      "IsText": true
+      "IsText": true,
+      "ExtractorKey": "Xml"
     },
     "primaryKey": {
       "ID": "50157898-9560-EF11-991A-00224822CE23"
@@ -591,6 +592,39 @@
     "sync": {
       "lastModified": "2026-11-24T20:27:46.402Z",
       "checksum": "ca1fffa23d7561ccf13cd65acc8b5f1e1284a11864fbea85d4aa9dc97eb747a1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "DOC",
+      "FileExtension": ".doc",
+      "IsText": false,
+      "ExtractorKey": "Word"
+    },
+    "primaryKey": {
+      "ID": "18F968AD-BA2B-4F9E-AE45-F7664B31D3BD"
+    }
+  },
+  {
+    "fields": {
+      "Name": "PPT",
+      "FileExtension": ".ppt",
+      "IsText": false,
+      "ExtractorKey": "Presentation"
+    },
+    "primaryKey": {
+      "ID": "5ADD0412-DAA4-481A-AFCF-B88ED1BA7514"
+    }
+  },
+  {
+    "fields": {
+      "Name": "PPTX",
+      "FileExtension": ".pptx",
+      "IsText": false,
+      "ExtractorKey": "Presentation"
+    },
+    "primaryKey": {
+      "ID": "FD107498-163C-4086-A3F4-6A9F1C8E6565"
     }
   }
 ]

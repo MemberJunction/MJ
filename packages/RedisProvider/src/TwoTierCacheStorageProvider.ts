@@ -16,8 +16,8 @@ import type {
     CachedRunViewData,
     ILocalStorageProvider,
 } from '@memberjunction/core';
-import { LogError } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { LocalCacheManager, LogError } from '@memberjunction/core';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     RedisLocalStorageProvider,
     ExtendedWriteOptions,
@@ -52,6 +52,19 @@ interface L1Entry {
     Key: string;
 }
 
+/** Shared only by overlapping misses for the same key, until a write or invalidation supersedes them. */
+interface PendingPromotion {
+    l1Key: string;
+    category: string;
+    readers: number;
+    /** Completion only. A raw Redis value may be mutable or have no verified lifetime. */
+    ready?: Promise<void>;
+    finish?: () => void;
+    needsOwnRead: boolean;
+    /** Only a frozen, admitted entry can outlive LRU eviction for these readers. */
+    admitted?: L1Entry;
+}
+
 /**
  * Deep-freezes an object tree recursively using a WeakSet to guard against cycles.
  * When an object or row is already frozen, it returns immediately in O(1).
@@ -82,6 +95,10 @@ export function DeepFreeze<T>(obj: T, visited: WeakSet<object> = new WeakSet()):
     }
 }
 
+// Eight equal intervals include both ends and the midpoint. The fixed sample
+// bounds work on large slots and avoids extrapolating from a sparse first row.
+const ROW_SAMPLE_INTERVALS = 8;
+
 /**
  * Fast approximate byte size estimator for L1 heap budget management.
  */
@@ -92,8 +109,12 @@ function estimateSizeBytes(value: unknown): number {
     if (typeof value === 'boolean') return 4;
     if (Array.isArray(value)) {
         if (value.length === 0) return 32;
-        const sampleSize = estimateSizeBytes(value[0]);
-        return 32 + sampleSize * value.length;
+        const intervals = Math.min(ROW_SAMPLE_INTERVALS, value.length - 1);
+        let bytes = estimateSizeBytes(value[0]);
+        for (let i = 1; i <= intervals; ++i) {
+            bytes += estimateSizeBytes(value[Math.floor(i * (value.length - 1) / intervals)]);
+        }
+        return 32 + Math.ceil(bytes * value.length / (intervals + 1));
     }
     if (typeof value === 'object') {
         const obj = value as Record<string, unknown>;
@@ -108,6 +129,23 @@ function estimateSizeBytes(value: unknown): number {
         return size;
     }
     return 64;
+}
+
+/**
+ * ProviderBase stores a dataset as Results[] of tables, each with its own
+ * Results[] of rows. Tables have unrelated sizes, so sample only within each
+ * table. Keep the flat scalar estimate for the timestamp companion entry.
+ */
+function estimateDatasetBytes(value: unknown): number {
+    let bytes = estimateSizeBytes(value);
+    if (!value || typeof value !== 'object' || !('Results' in value) || !Array.isArray(value.Results)) {
+        return bytes;
+    }
+    for (const table of value.Results) {
+        bytes += estimateSizeBytes(table);
+        if (table && Array.isArray(table.Results)) bytes += estimateSizeBytes(table.Results);
+    }
+    return bytes;
 }
 
 /**
@@ -129,6 +167,132 @@ function rowsMatch(
         }
     }
     return true;
+}
+
+/** Return null when a delta cannot identify a single normalized key safely. */
+function uniqueRowIndex(
+    rows: Array<Record<string, unknown>>,
+    key: Record<string, unknown>,
+    fields: string[]
+): number | null {
+    // The legacy composite field format does not escape its separator.
+    if (fields.some(field => key[field] == null || (fields.length > 1 && String(key[field]).includes('\u001f')))) {
+        return null;
+    }
+    let match = -1;
+    for (let i = 0; i < rows.length; ++i) {
+        if (!rowsMatch(rows[i], key, fields)) continue;
+        if (match !== -1) return null;
+        match = i;
+    }
+    return match;
+}
+
+type DeltaRow = CacheRowDeltaPayload['upsertedRows'][number];
+
+/** Use the same identity as the single-row comparison and the Redis hash fields. */
+function normalizedDeltaKey(row: DeltaRow, fields: string[]): string | null {
+    if (fields.length === 1) {
+        const value = row[fields[0]];
+        return value == null ? null : NormalizeUUID(String(value));
+    }
+    let result = '';
+    for (let i = 0; i < fields.length; i++) {
+        const value = row[fields[i]];
+        if (value == null) return null;
+        const part = String(value);
+        if (part.includes('\u001f')) return null;
+        if (i) result += '\u001f';
+        result += NormalizeUUID(part);
+    }
+    return result;
+}
+
+/**
+ * Reject obvious misses before allocating a composite or lowercased key.
+ * Four trailing ASCII bytes fit in one integer. ASCII letter case is ignored.
+ * Non-ASCII suffixes disable the shortcut, and every hit still checks the full key.
+ */
+function deltaSuffix(value: DeltaRow[string]): number | null {
+    if (value == null) return null;
+    const text = String(value).trim();
+    let suffix = 0;
+    for (let i = Math.max(0, text.length - 4); i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code > 127) return null;
+        suffix = (suffix << 8) | (code | 32);
+    }
+    return suffix;
+}
+
+function indexPeerChanges(
+    fields: string[], writes: CacheRowDeltaPayload['upsertedRows'], removes: CacheRowDeltaPayload['deletedPrimaryKeys']
+) {
+    // Insert writes first so the map retains their first occurrence, including
+    // when a key is removed and inserted again in the same transaction.
+    const changes = new Map<string, { replacement?: DeltaRow; deleted: boolean; matched: boolean }>();
+    const suffixes = new Set<number | null>();
+    const last = fields[fields.length - 1];
+    for (const row of writes) {
+        const key = normalizedDeltaKey(row, fields);
+        if (key === null) return null;
+        suffixes.add(deltaSuffix(row[last]));
+        changes.set(key, { replacement: row, deleted: false, matched: false });
+    }
+    for (const row of removes) {
+        const key = normalizedDeltaKey(row, fields);
+        if (key === null) return null;
+        suffixes.add(deltaSuffix(row[last]));
+        const change = changes.get(key);
+        if (change) change.deleted = true;
+        else changes.set(key, { deleted: true, matched: false });
+    }
+
+    return { changes, suffixes, last };
+}
+
+/** Index only the changes. Leave unrelated duplicate identities untouched. */
+function mergePeerDelta(rows: DeltaRow[], delta: CacheRowDeltaPayload): DeltaRow[] | null {
+    const fields = delta.primaryKeyFields;
+    const removes = Array.isArray(delta.deletedPrimaryKeys) ? delta.deletedPrimaryKeys : [];
+    const writes = Array.isArray(delta.upsertedRows) ? delta.upsertedRows : [];
+    if (removes.length + writes.length <= 1) {
+        const result = rows.slice();
+        if (!removes.length && !writes.length) return result;
+        const index = uniqueRowIndex(rows, removes.length ? removes[0] : writes[0], fields);
+        if (index === null) return null;
+        if (removes.length) {
+            if (index >= 0) result.splice(index, 1);
+        } else if (index >= 0) result[index] = writes[0];
+        else result.push(writes[0]);
+        return result;
+    }
+
+    const pending = indexPeerChanges(fields, writes, removes);
+    if (!pending) return null;
+    const { changes, suffixes, last } = pending;
+    const filterSuffixes = !suffixes.has(null);
+    const result = rows.slice();
+    let destination = 0;
+    for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
+        const suffix = filterSuffixes ? deltaSuffix(row[last]) : null;
+        const key = suffix === null || suffixes.has(suffix) ? normalizedDeltaKey(row, fields) : null;
+        const change = key === null ? undefined : changes.get(key);
+        if (!change) {
+            if (destination !== index) result[destination] = row;
+            destination++;
+            continue;
+        }
+        if (change.matched) return null;
+        change.matched = true;
+        if (!change.deleted && change.replacement) result[destination++] = change.replacement;
+    }
+    result.length = destination;
+    for (const change of changes.values()) {
+        if (change.replacement && (!change.matched || change.deleted)) result.push(change.replacement);
+    }
+    return result;
 }
 
 /**
@@ -155,7 +319,11 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     private readonly _maxL1Bytes: number;
     private readonly _categoriesInL1: Set<string>;
     private readonly _l1Map = new Map<string, L1Entry>();
+    private readonly _pendingPromotions = new Map<string, PendingPromotion>();
     private _currentL1Bytes: number = 0;
+    // An active reader may reuse an evicted snapshot only across ordinary LRU
+    // churn. Any mutation makes it consult current L1 exclusively.
+    private _invalidationSerial = 0;
     private readonly _unsubs: Array<() => void> = [];
 
     public constructor(redisProvider: RedisLocalStorageProvider, config?: TwoTierCacheConfig) {
@@ -204,24 +372,26 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         const l1Key = this.buildL1Key(key, cat);
-        const entry = this._l1Map.get(l1Key);
-        if (entry) {
-            if (entry.ExpiresAt !== null && Date.now() > entry.ExpiresAt) {
-                this.deleteL1Entry(l1Key);
-            } else {
-                // LRU refresh: delete and re-insert at tail
-                this._l1Map.delete(l1Key);
-                this._l1Map.set(l1Key, entry);
-                return entry.Value as T;
-            }
-        }
+        const entry = this.readL1Entry(l1Key);
+        if (entry) return entry.Value as T;
 
-        // Miss in L1: fetch from L2 Redis
-        const value = await this._redis.GetItem<T>(key, cat);
-        if (value !== null) {
-            this.setL1Entry(key, value, cat, undefined);
+        const pending = this.beginPromotion(l1Key, cat);
+        const owner = pending.readers === 1;
+        try {
+            if (!owner) {
+                const serial = this._invalidationSerial;
+                await pending.ready;
+                if (!this.needsOwnRead(pending)) {
+                    return this.currentValue<T>(l1Key, serial, pending.admitted?.Value as T, pending.admitted?.ExpiresAt);
+                }
+            }
+            const deadlines = new Map<string, number | null>();
+            const value = await this._redis.GetItem<T>(key, cat, deadlines);
+            return this.promote(key, value, pending, deadlines.get(key));
+        } finally {
+            if (owner) this.finishPromotion(pending);
+            this.endPromotion(pending);
         }
-        return value;
     }
 
     /**
@@ -233,38 +403,73 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             return this._redis.GetItems<T>(keys, cat);
         }
 
+        const serial = this._invalidationSerial;
+        const deadlines = new Map<string, number | null>();
         const result = new Map<string, T | null>();
-        const missingKeys: string[] = [];
-
-        for (const key of new Set(keys)) {
+        const pending = new Map<string, PendingPromotion>();
+        const owned: string[] = [];
+        const following: string[] = [];
+        const unique = new Set(keys);
+        for (const key of unique) {
             const l1Key = this.buildL1Key(key, cat);
-            const entry = this._l1Map.get(l1Key);
+            const entry = this.readL1Entry(l1Key);
             if (entry) {
-                if (entry.ExpiresAt !== null && Date.now() > entry.ExpiresAt) {
-                    this.deleteL1Entry(l1Key);
-                    missingKeys.push(key);
-                } else {
-                    // LRU refresh
-                    this._l1Map.delete(l1Key);
-                    this._l1Map.set(l1Key, entry);
-                    result.set(key, entry.Value as T);
-                }
+                result.set(key, entry.Value as T);
+                deadlines.set(key, entry.ExpiresAt);
             } else {
-                missingKeys.push(key);
+                result.set(key, null); // preserve request order regardless of which reads finish first
+                const read = this.beginPromotion(l1Key, cat);
+                pending.set(key, read);
+                if (read.readers === 1) owned.push(key);
+                else following.push(key);
             }
         }
+        if (pending.size === 0) return result;
 
-        if (missingKeys.length > 0) {
-            const redisMap = await this._redis.GetItems<T>(missingKeys, cat);
-            for (const [key, val] of redisMap.entries()) {
-                if (val !== null) {
-                    this.setL1Entry(key, val, cat, undefined);
+        try {
+            // Dispatch and settle our own keys first. A follower of one of those
+            // keys must not wait on unrelated reads from another batch.
+            if (owned.length) {
+                try {
+                    const values = await this._redis.GetItems<T>(owned, cat, deadlines);
+                    for (const key of owned) {
+                        result.set(key, this.promote(key, values.get(key) ?? null, pending.get(key)!, deadlines.get(key)));
+                    }
+                } finally {
+                    for (const key of owned) this.finishPromotion(pending.get(key)!);
                 }
-                result.set(key, val);
             }
-        }
 
-        return result;
+            if (following.length) {
+                await Promise.all(following.map(key => pending.get(key)!.ready));
+                const independent = following.filter(key => this.needsOwnRead(pending.get(key)!));
+                if (independent.length) {
+                    const values = await this._redis.GetItems<T>(independent, cat, deadlines);
+                    for (const key of independent) {
+                        result.set(key, this.promote(key, values.get(key) ?? null, pending.get(key)!, deadlines.get(key)));
+                    }
+                }
+            }
+
+            // Invalidation, replacement or expiry can race any of the waits above.
+            // Keep a frozen snapshot through ordinary eviction, never through a mutation.
+            for (const key of unique) {
+                const read = pending.get(key);
+                // Freezing another owned slot can outlast an earlier lease, even
+                // when the entire batch was ours and there were no other waits.
+                if (read && this.needsOwnRead(read)) {
+                    const deadline = deadlines.get(key);
+                    if (deadline != null && Date.now() >= deadline) result.set(key, null);
+                } else {
+                    const snapshot = read ? read.admitted?.Value as T : result.get(key);
+                    const deadline = read ? read.admitted?.ExpiresAt : deadlines.get(key);
+                    result.set(key, this.currentValue<T>(read?.l1Key ?? this.buildL1Key(key, cat), serial, snapshot, deadline));
+                }
+            }
+            return result;
+        } finally {
+            for (const read of pending.values()) this.endPromotion(read);
+        }
     }
 
     /**
@@ -277,10 +482,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         options?: number | ExtendedWriteOptions
     ): Promise<void> {
         const cat = category ?? 'default';
-        if (this._categoriesInL1.has(cat)) {
-            const frozen = DeepFreeze(value);
-            this.setL1Entry(key, frozen, cat, options);
-        }
+        this.setL1Entry(key, value, cat, this.writeDeadline(cat, options), 'write');
         await this._redis.SetItem(key, value, cat, options);
     }
 
@@ -298,18 +500,27 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
      * Clears all items in a category from L1 and L2 Redis.
      */
     public async ClearCategory(category: string): Promise<void> {
-        const cat = category || 'default';
-        this.clearCategoryInL1(cat);
-        await this._redis.ClearCategory(cat);
+        return this.clearSharedCategory(category, cat => this._redis.ClearCategory(cat));
     }
 
     /**
      * Clears all items in a category from L1 and L2 Redis, returning detailed status.
      */
     public async ClearCategoryChecked(category: string): Promise<{ Ok: boolean; Error?: string }> {
+        return this.clearSharedCategory(category, cat => this._redis.ClearCategoryChecked(cat));
+    }
+
+    private async clearSharedCategory<T>(category: string, clear: (cat: string) => Promise<T>): Promise<T> {
         const cat = category || 'default';
         this.clearCategoryInL1(cat);
-        return this._redis.ClearCategoryChecked(cat);
+        try {
+            return await clear(cat);
+        } finally {
+            // GET can observe a slot between SCAN and DEL. Redis filters our own
+            // invalidation event, so retire both resident and pending snapshots here.
+            // Even a partial clear can delete a racing write. Redis decides which survived.
+            this.clearCategoryInL1(cat);
+        }
     }
 
     /**
@@ -322,8 +533,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         options?: ExtendedWriteOptions
     ): Promise<boolean> {
         // Immediately store deep-frozen updated value into L1
-        const frozenSlot = DeepFreeze(updatedSlotValue);
-        this.setL1Entry(fingerprint, frozenSlot, 'RunViewCache', options);
+        this.setL1Entry(fingerprint, updatedSlotValue, 'RunViewCache', this.writeDeadline('RunViewCache', options), 'write');
 
         // Delegate to L2 Redis
         const applied = await this._redis.ApplyRunViewRowDelta(
@@ -334,8 +544,14 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         );
 
         if (!applied) {
-            // Redis slot had expired, was cold, or was stored as string: fall back to full SetItem
-            await this._redis.SetItem(fingerprint, updatedSlotValue, 'RunViewCache', options);
+            // A cold or incompatible slot gives no proof that a peer can patch
+            // its old copy. Preserve the storage options and invalidate it in full.
+            const fullWrite = options && { ...options };
+            if (fullWrite) {
+                delete fullWrite.pubSubAction;
+                delete fullWrite.pubSubData;
+            }
+            await this._redis.SetItem(fingerprint, updatedSlotValue, 'RunViewCache', fullWrite);
         }
         return true;
     }
@@ -359,7 +575,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         const l1Key = this.buildL1Key(key, cat);
         const entry = this._l1Map.get(l1Key);
         if (!entry) return false;
-        if (entry.ExpiresAt !== null && Date.now() > entry.ExpiresAt) {
+        if (entry.ExpiresAt !== null && Date.now() >= entry.ExpiresAt) {
             this.deleteL1Entry(l1Key);
             return false;
         }
@@ -370,6 +586,9 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
      * Drops all entries currently in L1 RAM.
      */
     public ClearL1(): void {
+        this._invalidationSerial++;
+        for (const pending of this._pendingPromotions.values()) pending.finish?.();
+        this._pendingPromotions.clear();
         this._l1Map.clear();
         this._currentL1Bytes = 0;
     }
@@ -438,33 +657,126 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         return `${category}::${key}`;
     }
 
+    private readL1Entry(l1Key: string): L1Entry | undefined {
+        const entry = this._l1Map.get(l1Key);
+        if (!entry) return undefined;
+        if (entry.ExpiresAt !== null && Date.now() >= entry.ExpiresAt) {
+            this.deleteL1Entry(l1Key);
+            return undefined;
+        }
+        // Refresh LRU order.
+        this._l1Map.delete(l1Key);
+        this._l1Map.set(l1Key, entry);
+        return entry;
+    }
+
+    // A pub/sub event can run while GET or MGET is awaiting a snapshot taken before
+    // that event. Removing the pending object invalidates every outstanding read of
+    // that generation, even when the slot has never been resident in L1.
+    private beginPromotion(l1Key: string, category: string): PendingPromotion {
+        let pending = this._pendingPromotions.get(l1Key);
+        if (!pending) {
+            pending = { l1Key, category, readers: 0, needsOwnRead: false };
+            this._pendingPromotions.set(l1Key, pending);
+        } else if (!pending.ready && !pending.needsOwnRead) {
+            // A solo miss pays no cost for a second promise.
+            const shared = pending;
+            shared.ready = new Promise<void>(resolve => { shared.finish = resolve; });
+        }
+        pending.readers++;
+        return pending;
+    }
+
+    private finishPromotion(pending: PendingPromotion): void {
+        if (this._pendingPromotions.get(pending.l1Key) !== pending) return;
+        // A miss must be retryable even when the owner is still waiting for other
+        // keys in a batch. Only a private fallback still needs the generation fence.
+        if (!pending.needsOwnRead) this._pendingPromotions.delete(pending.l1Key);
+        pending.finish?.();
+        pending.finish = undefined;
+    }
+
+    private endPromotion(pending: PendingPromotion): void {
+        if (--pending.readers === 0 && this._pendingPromotions.get(pending.l1Key) === pending) {
+            this._pendingPromotions.delete(pending.l1Key);
+        }
+    }
+
+    private invalidatePromotion(l1Key: string, mutation = true): void {
+        if (mutation) this._invalidationSerial++;
+        const pending = this._pendingPromotions.get(l1Key);
+        if (pending) {
+            this._pendingPromotions.delete(l1Key);
+            pending.finish?.();
+        }
+    }
+
+    private currentValue<T>(l1Key: string, serial?: number, snapshot?: T | null, expiresAt?: number | null): T | null {
+        const entry = this.readL1Entry(l1Key);
+        if (entry) return entry.Value as T;
+        if (serial !== this._invalidationSerial || expiresAt === undefined) return null;
+        if (expiresAt !== null && Date.now() >= expiresAt) return null;
+        return snapshot ?? null;
+    }
+
+    private needsOwnRead(pending: PendingPromotion): boolean {
+        return pending.needsOwnRead && this._pendingPromotions.get(pending.l1Key) === pending;
+    }
+
+    private writeDeadline(category: string, options?: number | ExtendedWriteOptions): number | null {
+        const seconds = this._redis.ResolveWriteTTLSeconds?.(category, options)
+            ?? (typeof options === 'number' ? options : options?.TTLSeconds ?? 0);
+        return seconds > 0 ? Date.now() + seconds * 1000 : null;
+    }
+
+    private promote<T>(key: string, value: T | null, pending: PendingPromotion, expiresAt: number | null | undefined): T | null {
+        if (this._pendingPromotions.get(pending.l1Key) !== pending) {
+            return this.currentValue<T>(pending.l1Key);
+        }
+        if (value === null) return null;
+        if (expiresAt !== undefined) {
+            if (expiresAt !== null && Date.now() >= expiresAt) return null;
+            pending.admitted = this.setL1Entry(key, value, pending.category, expiresAt);
+        }
+        // Oversized entries and reads without an atomic lifetime never entered
+        // L1. Other callers must fetch their own copy, guarded by this generation.
+        pending.needsOwnRead = this._pendingPromotions.get(pending.l1Key) === pending;
+        return expiresAt != null && Date.now() >= expiresAt ? null : value;
+    }
+
     private setL1Entry(
         key: string,
         value: unknown,
         category: string,
-        options?: number | ExtendedWriteOptions
-    ): void {
+        expiresAt: number | null,
+        source: 'write' | 'promotion' = 'promotion'
+    ): L1Entry | undefined {
         if (!this._categoriesInL1.has(category)) {
             return;
         }
 
         const l1Key = this.buildL1Key(key, category);
-        const frozen = DeepFreeze(value);
-        const sizeBytes = estimateSizeBytes(frozen);
+        // Provider-owned scaffolding stays mutable and private to its caller.
+        if (value && typeof value === 'object' && 'providerInternalScaffolding' in value &&
+            value.providerInternalScaffolding === true) {
+            if (source === 'write') this.deleteL1Entry(l1Key);
+            return;
+        }
+        const frozen = LocalCacheManager.FreezeSharedCachePayload(value);
+        const sizeBytes = category === 'DatasetCache' ? estimateDatasetBytes(frozen) : estimateSizeBytes(frozen);
 
+        // Freezing and sizing large values may consume the last part of a lease.
+        // Never displace a live entry with an already expired promotion.
+        if (source === 'promotion' && expiresAt !== null && Date.now() >= expiresAt) return;
         if (sizeBytes > this._maxL1Bytes) {
-            // Slot is larger than total L1 budget; do not store in L1
-            this.deleteL1Entry(l1Key);
+            // An oversized write still supersedes the prior value. An oversized read
+            // leaves L1 empty and must not turn other concurrent reads into misses.
+            if (source === 'write') this.deleteL1Entry(l1Key);
             return;
         }
 
-        let expiresAt: number | null = null;
-        if (typeof options === 'number' && options > 0) {
-            expiresAt = Date.now() + options * 1000;
-        } else if (typeof options === 'object' && options?.TTLSeconds && options.TTLSeconds > 0) {
-            expiresAt = Date.now() + options.TTLSeconds * 1000;
-        }
-
+        // Admitting a read can evict another entry without invalidating its contents.
+        this.invalidatePromotion(l1Key, source === 'write');
         const existing = this._l1Map.get(l1Key);
         if (existing) {
             this._currentL1Bytes -= existing.SizeBytes;
@@ -472,18 +784,20 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         this._currentL1Bytes += sizeBytes;
-        this._l1Map.set(l1Key, {
+        const admitted: L1Entry = {
             Value: frozen,
             SizeBytes: sizeBytes,
             ExpiresAt: expiresAt,
             Category: category,
             Key: key,
-        });
-
+        };
+        this._l1Map.set(l1Key, admitted);
         this.evictIfNeeded();
+        return admitted;
     }
 
     private deleteL1Entry(l1Key: string): void {
+        this.invalidatePromotion(l1Key);
         const entry = this._l1Map.get(l1Key);
         if (entry) {
             this._l1Map.delete(l1Key);
@@ -495,6 +809,10 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     }
 
     private clearCategoryInL1(category: string): void {
+        this._invalidationSerial++;
+        for (const [l1Key, pending] of this._pendingPromotions) {
+            if (pending.category === category) this.invalidatePromotion(l1Key);
+        }
         for (const [l1Key, entry] of Array.from(this._l1Map.entries())) {
             if (entry.Category === category) {
                 this.deleteL1Entry(l1Key);
@@ -538,6 +856,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
     private applyRowDeltaToL1(cacheKey: string, deltaJson: string): void {
         const l1Key = this.buildL1Key(cacheKey, 'RunViewCache');
+        this.invalidatePromotion(l1Key);
         const entry = this._l1Map.get(l1Key);
         if (!entry) {
             return;
@@ -564,48 +883,24 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
                 return;
             }
 
-            // Copy-on-Write: shallow copy results array
-            let nextResults = (currentData.results as Array<Record<string, unknown>>).slice();
-
-            // 1. Process deletedPrimaryKeys
-            if (Array.isArray(delta.deletedPrimaryKeys)) {
-                for (const delPk of delta.deletedPrimaryKeys) {
-                    nextResults = nextResults.filter(row => !rowsMatch(row, delPk, pkFields));
-                }
-            }
-
-            // 2. Process upsertedRows
-            if (Array.isArray(delta.upsertedRows)) {
-                for (const rawRow of delta.upsertedRows) {
-                    // Deep freeze only the mutated row
-                    const frozenRow = DeepFreeze(rawRow);
-                    const idx = nextResults.findIndex(row => rowsMatch(row, frozenRow, pkFields));
-                    if (idx >= 0) {
-                        nextResults[idx] = frozenRow;
-                    } else {
-                        nextResults.push(frozenRow);
-                    }
-                }
-            }
-
-            // 3. Invariant check: postRowCount must equal delta.rowCount
-            if (nextResults.length !== delta.rowCount) {
+            const nextResults = mergePeerDelta(currentData.results as DeltaRow[], delta);
+            if (!nextResults || nextResults.length !== delta.rowCount) {
                 // Drift detected; evict slot so next read re-hydrates from Redis L2
                 this.deleteL1Entry(l1Key);
                 return;
             }
 
-            // 4. Construct updated frozen envelope
+            // A new array needs its own proof. The Core walk skips previously verified rows.
             const updatedData: Record<string, unknown> = {
                 ...currentData,
-                results: Object.freeze(nextResults),
+                results: nextResults,
                 maxUpdatedAt: delta.maxUpdatedAt,
                 totalRowCount: delta.totalRowCount,
             };
             if (delta.schemaHash !== undefined) {
                 updatedData.schemaHash = delta.schemaHash;
             }
-            const frozenUpdated = Object.freeze(updatedData);
+            const frozenUpdated = LocalCacheManager.FreezeSharedCachePayload(updatedData);
 
             // Update in-place in L1
             const oldSize = entry.SizeBytes;

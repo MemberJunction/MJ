@@ -1,5 +1,5 @@
 /**
- * @fileoverview PDF, Word and spreadsheet extractors: thin adapters over `@memberjunction/document-parsing`.
+ * @fileoverview PDF, Word, presentation and spreadsheet extractors: thin adapters over `@memberjunction/document-parsing`.
  *
  * @module @memberjunction/content-pipeline
  */
@@ -9,6 +9,7 @@ import {
     BuildStructuredPdfText,
     ParsePdf,
     ParsePdfPages,
+    ParsePresentation,
     ParseSpreadsheet,
     ParseWord,
     ParseWordToStructuredText,
@@ -25,6 +26,7 @@ import {
 /** The registered keys. */
 export const PDF_EXTRACTOR = 'Pdf';
 export const WORD_EXTRACTOR = 'Word';
+export const PRESENTATION_EXTRACTOR = 'Presentation';
 export const SPREADSHEET_EXTRACTOR = 'Spreadsheet';
 
 /**
@@ -67,18 +69,30 @@ export class PdfExtractor extends BaseContentExtractor {
 }
 
 /**
- * Reads text out of a Word document. `.docx` only: mammoth cannot read the binary `.doc` format.
+ * Reads text out of a Word document (`.docx` via mammoth, binary `.doc` via OLE2 piece table).
  *
- * Word's heading styles become Markdown headings, so Segment can split by section. Set
- * `ExtractorOptions.Word.PreserveStructure: false` for raw text without headings.
+ * For `.docx`, Word's heading styles become Markdown headings so Segment can split by section.
+ * Set `ExtractorOptions.Word.PreserveStructure: false` for raw text without headings.
  */
 @RegisterClass(BaseContentExtractor, WORD_EXTRACTOR)
 export class WordExtractor extends BaseContentExtractor {
     public readonly Key = WORD_EXTRACTOR;
-    public readonly SupportedFileTypes = ['docx'];
+    public readonly SupportedFileTypes = ['docx', 'doc'];
 
     public async Extract(request: ExtractRequest): Promise<ExtractResult> {
         const parsed = preserveStructure(request) ? await ParseWordToStructuredText(request.Content) : await ParseWord(request.Content);
+        return { Blocks: parsed.Text.length > 0 ? [{ Text: parsed.Text }] : [] };
+    }
+}
+
+/** Reads text out of a PowerPoint presentation (`.pptx` slides/notes and binary `.ppt`). */
+@RegisterClass(BaseContentExtractor, PRESENTATION_EXTRACTOR)
+export class PresentationExtractor extends BaseContentExtractor {
+    public readonly Key = PRESENTATION_EXTRACTOR;
+    public readonly SupportedFileTypes = ['pptx', 'ppt'];
+
+    public async Extract(request: ExtractRequest): Promise<ExtractResult> {
+        const parsed = await ParsePresentation(request.Content);
         return { Blocks: parsed.Text.length > 0 ? [{ Text: parsed.Text }] : [] };
     }
 }

@@ -2,8 +2,8 @@ import { ChangeDetectorRef, Component, ElementRef, OnInit, OnDestroy, AfterViewI
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
+import { DeriveInstanceCodeSlug, DeriveIntegrationSchemaName, IsValidInstanceCode, ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialDialogResult } from '@memberjunction/ng-credentials';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeDropdownComponent } from '@memberjunction/ng-trees';
 import { SchemaPreviewObjectInput, SchemaPreviewResult } from '@memberjunction/graphql-dataprovider';
@@ -75,6 +75,10 @@ const WIZARD_STEPS: WizardStep[] = [
   styleUrls: ['./connections.component.css']
 })
 export class ConnectionsComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private static readonly PREFS_SETTING = 'mj.integrations.connections.prefs.v1';
+
+  private pendingIntegrationParam: string | null = null;
+  private pendingDetailSearch = '';
 
   // --- Main view state ---
   Connections: IntegrationSummary[] = [];
@@ -97,6 +101,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   // Step 2
   ConnectionName = '';
+  ConnectionInstanceCode = '';
+  ConnectionStorageMode: 'Shared' | 'Per Instance' = 'Shared';
+  private instanceCodeManuallyEdited = false;
   SelectedCompanyID: string | null = null;
   ConnectionDescription = '';
   Companies: CompanyRow[] = [];
@@ -124,6 +131,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   EditEntity: MJCompanyIntegrationEntity | null = null;
   EditName = '';
   EditDescription = '';
+  EditInstanceCode = '';
+  EditStorageMode: 'Shared' | 'Per Instance' = 'Shared';
+  EditOriginalInstanceCode: string | null = null;
   EditCredentialID: string | null = null;
   EditCredential: MJCredentialEntity | null = null;
   EditCredentials: MJCredentialEntity[] = [];
@@ -239,17 +249,60 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    const prefs = ReadUserJsonSetting<{ LastIntegrationId?: string; DetailSearchTerm?: string }>(
+      ConnectionsComponent.PREFS_SETTING,
+      {},
+      (obj) => {
+        return {
+          ...(typeof obj['LastIntegrationId'] === 'string' && obj['LastIntegrationId'].length > 0
+            ? { LastIntegrationId: obj['LastIntegrationId'] }
+            : {}),
+          ...(typeof obj['DetailSearchTerm'] === 'string'
+            ? { DetailSearchTerm: obj['DetailSearchTerm'] }
+            : {}),
+        };
+      },
+    );
+    const params = this.GetQueryParams();
+    this.pendingIntegrationParam = params['integration'] || prefs.LastIntegrationId || null;
+    this.pendingDetailSearch = params['q'] ?? prefs.DetailSearchTerm ?? '';
     this.dataService.Provider = this.ProviderToUse;
     this.documentClickHandler = (e: Event) => this.onDocumentClick(e);
     document.addEventListener('click', this.documentClickHandler);
     await this.LoadData();
+    if (this.pendingIntegrationParam) {
+      const target = this.Connections.find((c) => UUIDsEqual(c.Integration.ID, this.pendingIntegrationParam!));
+      if (target) {
+        await this.SelectIntegrationCard(target);
+        if (this.pendingDetailSearch) {
+          this.DetailSearchTerm = this.pendingDetailSearch;
+        }
+      }
+    }
     this.NotifyLoadComplete();
   }
 
   ngOnDestroy(): void {
+    void FlushPendingUserJsonSetting(ConnectionsComponent.PREFS_SETTING);
     super.ngOnDestroy();
     if (this.documentClickHandler) {
       document.removeEventListener('click', this.documentClickHandler);
+    }
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const nextIntegration = params['integration'] || null;
+    if (!nextIntegration) {
+      if (this.SelectedSummary) {
+        this.CloseDetailView();
+      }
+      return;
+    }
+    if (!UUIDsEqual(this.SelectedSummary?.Integration.ID, nextIntegration)) {
+      const target = this.Connections.find((c) => UUIDsEqual(c.Integration.ID, nextIntegration));
+      if (target) {
+        void this.SelectIntegrationCard(target);
+      }
     }
   }
 
@@ -539,6 +592,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.EditingSummary = summary;
     this.EditName = summary.Integration.Name;
     this.EditDescription = '';
+    this.EditInstanceCode = summary.Integration.InstanceCode ?? '';
+    this.EditStorageMode = (summary.Integration.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared');
+    this.EditOriginalInstanceCode = summary.Integration.InstanceCode ?? null;
     this.EditIsActive = summary.Integration.IsActive === true;
     this.EditCredentialID = null;
     this.EditCredential = null;
@@ -554,6 +610,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       await ci.Load(summary.Integration.ID);
       this.EditEntity = ci;
       this.EditName = ci.Name;
+      this.EditInstanceCode = ci.InstanceCode ?? '';
+      this.EditStorageMode = ci.StorageMode === 'Per Instance' ? 'Per Instance' : 'Shared';
+      this.EditOriginalInstanceCode = ci.InstanceCode ?? null;
       this.EditIsActive = ci.IsActive === true;
       if (ci.CredentialID) {
         this.EditCredentialID = ci.CredentialID;
@@ -587,6 +646,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     try {
       this.EditEntity.Name = this.EditName;
       this.EditEntity.IsActive = this.EditIsActive;
+      if (!this.IsEditMultiInstanceLocked) {
+        const trimmedCode = this.EditInstanceCode.trim();
+        this.EditEntity.InstanceCode = trimmedCode.length > 0 ? trimmedCode : null;
+        this.EditEntity.StorageMode = this.EditStorageMode;
+      }
       if (this.EditCredentialID) {
         this.EditEntity.CredentialID = this.EditCredentialID;
       }
@@ -797,6 +861,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.DetailSearchTerm = '';
     this.ScheduledJobID = null;
     this.IsDetailLoading = true;
+    WriteUserJsonSettingDebounced(ConnectionsComponent.PREFS_SETTING, {
+      LastIntegrationId: summary.Integration.ID,
+      DetailSearchTerm: this.DetailSearchTerm,
+    });
+    this.UpdateQueryParams({ integration: summary.Integration.ID });
     this.cdr.detectChanges();
 
     try {
@@ -822,6 +891,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.DetailSearchTerm = '';
     this.ScheduledJobID = null;
     this.ShowScheduleSlidePanel = false;
+    WriteUserJsonSettingDebounced(ConnectionsComponent.PREFS_SETTING, {
+      LastIntegrationId: '',
+      DetailSearchTerm: '',
+    });
+    this.UpdateQueryParams({ integration: null, q: null });
     this.cdr.detectChanges();
     this.emitAgentContext();
   }
@@ -1249,9 +1323,67 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   get IsNextDisabled(): boolean {
     if (this.WizardStep === 1) return !this.SelectedIntegration;
-    if (this.WizardStep === 2) return !this.ConnectionName.trim() || !this.SelectedCompanyID;
+    if (this.WizardStep === 2) {
+      if (!this.ConnectionName.trim() || !this.SelectedCompanyID) return true;
+      const code = this.ConnectionInstanceCode.trim();
+      if (this.ConnectionStorageMode === 'Per Instance' && !code) return true;
+      if (code && !this.IsInstanceCodeValid(code)) return true;
+      return false;
+    }
     if (this.WizardStep === 3) return !this.TestResult?.Success;
     return false;
+  }
+
+  /** True when InstanceCode and StorageMode are locked because tables/maps already exist for a set InstanceCode. */
+  get IsEditMultiInstanceLocked(): boolean {
+    const id = this.EditingSummary?.Integration?.ID;
+    const mapCount = id ? (this.EntityMapCounts.get(id) ?? 0) : 0;
+    const hadCode = (this.EditOriginalInstanceCode ?? '').trim().length > 0;
+    return hadCode && mapCount > 0;
+  }
+
+  /** True when Save Changes in the edit panel should be disabled due to validation errors. */
+  get IsEditSaveDisabled(): boolean {
+    if (this.IsEditSaving || !this.EditName.trim()) return true;
+    if (!this.IsEditMultiInstanceLocked) {
+      const code = this.EditInstanceCode.trim();
+      if (this.EditStorageMode === 'Per Instance' && !code) return true;
+      if (code && !this.IsInstanceCodeValid(code)) return true;
+    }
+    return false;
+  }
+
+  /** Validates that an instance code is a lowercase SQL-safe slug up to 32 characters. */
+  IsInstanceCodeValid(code: string): boolean {
+    return IsValidInstanceCode(code);
+  }
+
+  /** Auto-derives a SQL-safe slug from ConnectionName until the user manually edits InstanceCode. */
+  OnConnectionNameChange(name: string): void {
+    this.ConnectionName = name;
+    if (!this.instanceCodeManuallyEdited) {
+      this.ConnectionInstanceCode = this.deriveSlug(name);
+    }
+  }
+
+  /** Marks InstanceCode as manually edited so subsequent name edits do not overwrite it. */
+  OnInstanceCodeChange(code: string): void {
+    this.ConnectionInstanceCode = code;
+    this.instanceCodeManuallyEdited = true;
+  }
+
+  /** Returns the target database schema name for the selected integration, instance code, and storage mode. */
+  GetDerivedSchemaPreview(
+    integrationName: string,
+    instanceCode: string,
+    storageMode: 'Shared' | 'Per Instance'
+  ): string {
+    return DeriveIntegrationSchemaName(integrationName, instanceCode, storageMode);
+  }
+
+  private deriveSlug(raw: string): string {
+    // Pass empty fallback so clearing the Connection Name input clears the InstanceCode field rather than filling 'default'.
+    return DeriveInstanceCodeSlug(raw, '');
   }
 
   get NextButtonLabel(): string {
@@ -1274,6 +1406,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   SelectIntegration(def: MJIntegrationEntity): void {
     this.SelectedIntegration = def;
     this.ConnectionName = def.Name;
+    this.instanceCodeManuallyEdited = false;
+    this.ConnectionInstanceCode = this.deriveSlug(def.Name);
+    this.ConnectionStorageMode = 'Shared';
   }
 
   IsSelectedIntegration(def: MJIntegrationEntity): boolean {
@@ -1740,6 +1875,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     }
 
     ci.Name = this.ConnectionName || this.SelectedIntegration.Name;
+    const trimmedCode = this.ConnectionInstanceCode.trim();
+    ci.InstanceCode = trimmedCode.length > 0 ? trimmedCode : null;
+    ci.StorageMode = this.ConnectionStorageMode;
     ci.CredentialID = this.SelectedCredential?.ID ?? null;
 
     const saved = await ci.Save();
@@ -1813,6 +1951,9 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.SearchQuery = '';
     this.SelectedIntegration = null;
     this.ConnectionName = '';
+    this.ConnectionInstanceCode = '';
+    this.ConnectionStorageMode = 'Shared';
+    this.instanceCodeManuallyEdited = false;
     this.SelectedCompanyID = null;
     this.ConnectionDescription = '';
     this.SelectedCredentialID = null;

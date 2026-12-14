@@ -221,7 +221,7 @@ export function PrepareSameBatchRLSStampForProvider(
         if (skipMode === 'ddl-or-non-tx' && classification === 'non-wrappable-ddl') {
             return { SQL: sql, Parameters: [], Stamped: false };
         }
-        // Narrow-only rule: non-DDL / clear-only skips MUST still overwrite all 8 session keys
+        // Narrow-only rule: non-DDL / clear-only skips MUST still overwrite all 11 session keys
         // with fail-closed empty values so a pooled connection never inherits the prior borrower.
         const clearParts = provider.BuildRLSSessionStampSQL(EMPTY_RLS_SESSION_STAMP, 'statement');
         if (!clearParts.PrefixSQL || clearParts.PrefixSQL.trim().length === 0) {

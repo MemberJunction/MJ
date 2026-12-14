@@ -22,6 +22,10 @@ import {
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -86,6 +90,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -107,6 +113,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -131,6 +139,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -184,6 +194,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -283,6 +295,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -327,6 +341,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -1163,6 +1179,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -1209,6 +1227,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,

@@ -10,6 +10,7 @@
  */
 
 import mammoth from 'mammoth';
+import { IsOle2Document, ParseLegacyDocBytes } from './officeLegacy.js';
 
 /** Marks a heading while tags are being stripped; the NUL bytes cannot occur in converter HTML. */
 const HEADING_MARKER = '\u0000H';
@@ -35,11 +36,16 @@ export interface StructuredWordText {
 }
 
 /**
- * Read a Word document as structured text. Word's "Heading 1" to "Heading 6" styles become Markdown
- * headings; everything else becomes plain paragraphs and `- ` list items.
+ * Read a Word document as structured text. For `.docx`, Word's "Heading 1" to "Heading 6" styles
+ * become Markdown headings and everything else becomes plain paragraphs and `- ` list items.
+ * Legacy binary `.doc` files fall back to the OLE2 piece-table extractor (`HeadingCount: 0`).
  */
 export async function ParseWordToStructuredText(bytes: Uint8Array | Buffer): Promise<StructuredWordText> {
-    const result = await mammoth.convertToHtml({ buffer: ownedBuffer(bytes) });
+    const buf = ownedBuffer(bytes);
+    if (IsOle2Document(buf)) {
+        return { Text: ParseLegacyDocBytes(buf), HeadingCount: 0, Messages: [] };
+    }
+    const result = await mammoth.convertToHtml({ buffer: buf });
     const structured = HtmlToStructuredText(result.value ?? '');
     return { Text: structured.Text, HeadingCount: structured.HeadingCount, Messages: result.messages ?? [] };
 }
