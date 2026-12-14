@@ -731,6 +731,151 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             }
         });
 
+        it('coalesces eight same-key reads, sharing only the frozen L1 entry', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            await redis.SetItem('cold', slot, category);
+            const get = vi.spyOn(redis, 'GetItem');
+            const values = await Promise.all(Array.from({ length: 8 }, () => peer.GetItem<typeof slot>('cold', category)));
+            expect(get).toHaveBeenCalledTimes(1);
+            expect(values.every(value => value === values[0])).toBe(true);
+            expect(Object.isFrozen(values[0]!.results[0])).toBe(true);
+            peer.Dispose();
+        });
+
+        it('dispatches each owned batch before waiting for earlier overlapping reads', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            for (const key of ['a', 'b', 'c']) await redis.SetItem(key, slot, category);
+            await peer.SetItem('warm', slot, category);
+            let release!: () => void;
+            vi.spyOn(redis.Client, 'eval').mockReturnValueOnce(new Promise(resolve => {
+                release = () => resolve(['s', JSON.stringify(slot), -1]);
+            }));
+            const get = vi.spyOn(redis, 'GetItem');
+            const many = vi.spyOn(redis, 'GetItems');
+            const first = peer.GetItem('a', category);
+            const batch = peer.GetItems(['a', 'b', 'warm', 'b'], category);
+            const overlap = peer.GetItems(['b', 'c', 'a'], category);
+            const last = peer.GetItem('c', category);
+            expect.soft(many.mock.calls.map(([keys]) => keys)).toEqual([['b'], ['c']]);
+            expect.soft(get).toHaveBeenCalledTimes(1);
+            // A follower of c must not wait on unrelated a or b.
+            const c = await last;
+            release();
+            const [a, ab, bc] = await Promise.all([first, batch, overlap]);
+            expect(ab.get('a')).toBe(a);
+            expect(bc.get('a')).toBe(a);
+            expect(ab.get('b')).toBe(bc.get('b'));
+            expect(bc.get('c')).toBe(c);
+            expect(ab.get('warm')).toBe(slot);
+            expect(peer.L1EntryCount).toBe(4);
+            peer.Dispose();
+        });
+
+        it('allows an immediate retry after a miss and rechecks TTL and replacements while a mixed batch waits', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+            await peer.SetItem('warm', 'old', category);
+            await redis.SetItem('expires', 'short-lived', category, 1);
+            let release!: () => void;
+            vi.spyOn(redis.Client, 'eval').mockReturnValueOnce(new Promise(resolve => {
+                release = () => resolve(['s', '"slow"', -1]);
+            }));
+            const slow = peer.GetItem('slow', category);
+            const batch = peer.GetItems(['slow', 'missing', 'warm', 'expires'], category);
+            expect(await peer.GetItem('missing', category)).toBeNull();
+            await redis.SetItem('missing', 'now present', category);
+            expect.soft(await peer.GetItem('missing', category)).toBe('now present');
+            await peer.SetItem('warm', 'new', category);
+            now.mockReturnValue(11_000);
+            release();
+            await slow;
+            const result = await batch;
+            expect(result.get('expires')).toBeNull();
+            expect(result.get('warm')).toBe('new');
+            expect(result.get('missing')).toBe('now present');
+            peer.Dispose();
+        });
+
+        it('never shares a mutable direct response without a verified lease', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', enableLogging: false });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            const row = { results: [{ ID: 1 }] };
+            await redis.SetItem('direct', row, category);
+            vi.spyOn(redis.Client, 'eval').mockRejectedValueOnce(new Error('NOPERM eval'));
+            expect(await peer.GetItem('direct', category)).toBeNull();
+            const [first, second, batch] = await Promise.all([
+                peer.GetItem<typeof row>('direct', category),
+                peer.GetItem<typeof row>('direct', category),
+                peer.GetItems<typeof row>(['direct'], category),
+            ]);
+            first!.results[0].ID = 2;
+            expect(second).toEqual(row);
+            expect(batch.get('direct')).toEqual(row);
+            expect(second).not.toBe(batch.get('direct'));
+            expect(peer.L1EntryCount).toBe(0);
+            peer.Dispose();
+        });
+
+        it('settles followers after an unexpected batch rejection and permits a fresh read', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            await redis.SetItem('retry', 'fresh', category);
+            const get = vi.spyOn(redis, 'GetItem');
+            vi.spyOn(redis, 'GetItems').mockRejectedValueOnce(new Error('read failed'));
+            const owner = peer.GetItems(['retry'], category);
+            const follower = peer.GetItem('retry', category);
+            await expect(owner).rejects.toThrow('read failed');
+            expect(await follower).toBeNull();
+            expect(get).not.toHaveBeenCalled();
+            expect(await peer.GetItem('retry', category)).toBe('fresh');
+            expect(get).toHaveBeenCalledTimes(1);
+            peer.Dispose();
+        });
+
+        it('keeps old completions out of a newer promotion generation', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            const get = vi.spyOn(redis, 'GetItem');
+            await redis.SetItem('key', 'old', category);
+            const before = [peer.GetItem('key', category), peer.GetItem('key', category)];
+            peer.ClearL1();
+            await redis.SetItem('key', 'new', category);
+            const after = [peer.GetItem('key', category), peer.GetItem('key', category)];
+            expect(await Promise.all(before)).toEqual([null, null]);
+            expect(await Promise.all(after)).toEqual(['new', 'new']);
+            expect(get).toHaveBeenCalledTimes(2);
+            peer.Dispose();
+        });
+
+        it('releases followers on disposal without promoting the outstanding reply', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunQueryCache';
+            let release!: () => void;
+            const get = vi.spyOn(redis.Client, 'eval').mockReturnValueOnce(new Promise(resolve => {
+                release = () => resolve(['s', '"obsolete"', -1]);
+            }));
+            const owner = peer.GetItem('key', category);
+            const follower = peer.GetItems(['key'], category);
+            peer.Dispose();
+            expect((await follower).get('key')).toBeNull();
+            release();
+            expect(await owner).toBeNull();
+            expect(get).toHaveBeenCalledTimes(1);
+            expect(peer.L1EntryCount).toBe(0);
+        });
+
         it('a local overwrite or reconciliation wins over pending promotion', async () => {
             const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });
             const peer = new TwoTierCacheStorageProvider(redis);

@@ -202,6 +202,11 @@ from Redis it reads the value and remaining milliseconds together in a single-ke
 The local deadline starts before the request so time spent in transit counts against the TTL.
 Warm reads use only L1. Repeated access never extends the lifetime of an external result.
 
+Concurrent `GetItem` and `GetItems` misses for the same category and key share one Redis
+lookup within a two-tier provider. Waiting readers check L1 again after the lookup. Writes,
+invalidation and expiry supersede a pending snapshot. If a result exceeds the L1 budget or
+its expiry cannot be verified, each caller retrieves a separate copy. A miss remains retryable.
+
 Promotion requires `EVAL`, `TYPE`, `PTTL` and the applicable read command (`GET` or `HGETALL`).
 If Redis denies the script, the affected read misses. The provider then reads directly from
 Redis without promoting those responses for the rest of its lifetime. Restart the provider

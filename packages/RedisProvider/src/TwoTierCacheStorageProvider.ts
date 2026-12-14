@@ -57,6 +57,10 @@ interface PendingPromotion {
     l1Key: string;
     category: string;
     readers: number;
+    /** Completion only. A raw Redis value may be mutable or have no verified lifetime. */
+    ready?: Promise<void>;
+    finish?: () => void;
+    needsOwnRead: boolean;
 }
 
 /**
@@ -226,14 +230,17 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         if (entry) return entry.Value as T;
 
         const pending = this.beginPromotion(l1Key, cat);
+        const owner = pending.readers === 1;
         try {
+            if (!owner) {
+                await pending.ready;
+                if (!this.needsOwnRead(pending)) return this.currentValue<T>(l1Key);
+            }
             const deadlines = new Map<string, number | null>();
             const value = await this._redis.GetItem<T>(key, cat, deadlines);
-            if (this._pendingPromotions.get(l1Key) !== pending) {
-                return (this.readL1Entry(l1Key)?.Value as T) ?? null;
-            }
-            return this.promote(key, value, cat, deadlines.get(key));
+            return this.promote(key, value, pending, deadlines.get(key));
         } finally {
+            if (owner) this.finishPromotion(pending);
             this.endPromotion(pending);
         }
     }
@@ -248,38 +255,66 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         const result = new Map<string, T | null>();
-        const missingKeys: string[] = [];
-
-        for (const key of new Set(keys)) {
+        const pending = new Map<string, PendingPromotion>();
+        const owned: string[] = [];
+        const following: string[] = [];
+        const unique = new Set(keys);
+        for (const key of unique) {
             const l1Key = this.buildL1Key(key, cat);
             const entry = this.readL1Entry(l1Key);
             if (entry) {
                 result.set(key, entry.Value as T);
             } else {
-                missingKeys.push(key);
+                const read = this.beginPromotion(l1Key, cat);
+                pending.set(key, read);
+                if (read.readers === 1) owned.push(key);
+                else following.push(key);
             }
         }
+        if (pending.size === 0) return result;
 
-        if (missingKeys.length === 0) return result;
-
-        const pending = missingKeys.map(key => this.beginPromotion(this.buildL1Key(key, cat), cat));
+        const deadlines = new Map<string, number | null>();
         try {
-            const deadlines = new Map<string, number | null>();
-            const redisMap = await this._redis.GetItems<T>(missingKeys, cat, deadlines);
-            for (const [i, key] of missingKeys.entries()) {
-                const { l1Key } = pending[i];
-                if (this._pendingPromotions.get(l1Key) !== pending[i]) {
-                    result.set(key, (this.readL1Entry(l1Key)?.Value as T) ?? null);
-                    continue;
+            // Dispatch and settle our own keys first. A follower of one of those
+            // keys must not wait on unrelated reads from another batch.
+            if (owned.length) {
+                try {
+                    const values = await this._redis.GetItems<T>(owned, cat, deadlines);
+                    for (const key of owned) {
+                        result.set(key, this.promote(key, values.get(key) ?? null, pending.get(key)!, deadlines.get(key)));
+                    }
+                } finally {
+                    for (const key of owned) this.finishPromotion(pending.get(key)!);
                 }
-                const val = redisMap.get(key) ?? null;
-                result.set(key, this.promote(key, val, cat, deadlines.get(key)));
             }
-        } finally {
-            for (const read of pending) this.endPromotion(read);
-        }
 
-        return result;
+            if (following.length) {
+                await Promise.all(following.map(key => pending.get(key)!.ready));
+                const independent = following.filter(key => this.needsOwnRead(pending.get(key)!));
+                if (independent.length) {
+                    const values = await this._redis.GetItems<T>(independent, cat, deadlines);
+                    for (const key of independent) {
+                        result.set(key, this.promote(key, values.get(key) ?? null, pending.get(key)!, deadlines.get(key)));
+                    }
+                }
+            }
+
+            // Invalidation, replacement or expiry can race any of the waits above.
+            // Only an unshared response from this call can be used outside L1.
+            for (const key of unique) {
+                const read = pending.get(key);
+                if (read && !following.length) continue; // just handled synchronously above
+                if (read && this.needsOwnRead(read)) {
+                    const deadline = deadlines.get(key);
+                    if (deadline != null && Date.now() >= deadline) result.set(key, null);
+                } else {
+                    result.set(key, this.currentValue<T>(read?.l1Key ?? this.buildL1Key(key, cat)));
+                }
+            }
+            return result;
+        } finally {
+            for (const read of pending.values()) this.endPromotion(read);
+        }
     }
 
     /**
@@ -390,6 +425,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
      * Drops all entries currently in L1 RAM.
      */
     public ClearL1(): void {
+        for (const pending of this._pendingPromotions.values()) pending.finish?.();
         this._pendingPromotions.clear();
         this._l1Map.clear();
         this._currentL1Bytes = 0;
@@ -478,11 +514,24 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     private beginPromotion(l1Key: string, category: string): PendingPromotion {
         let pending = this._pendingPromotions.get(l1Key);
         if (!pending) {
-            pending = { l1Key, category, readers: 0 };
+            pending = { l1Key, category, readers: 0, needsOwnRead: false };
             this._pendingPromotions.set(l1Key, pending);
+        } else if (!pending.ready && !pending.needsOwnRead) {
+            // A solo miss pays no cost for a second promise.
+            const shared = pending;
+            shared.ready = new Promise<void>(resolve => { shared.finish = resolve; });
         }
         pending.readers++;
         return pending;
+    }
+
+    private finishPromotion(pending: PendingPromotion): void {
+        if (this._pendingPromotions.get(pending.l1Key) !== pending) return;
+        // A miss must be retryable even when the owner is still waiting for other
+        // keys in a batch. Only a private fallback still needs the generation fence.
+        if (!pending.needsOwnRead) this._pendingPromotions.delete(pending.l1Key);
+        pending.finish?.();
+        pending.finish = undefined;
     }
 
     private endPromotion(pending: PendingPromotion): void {
@@ -491,18 +540,40 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
     }
 
+    private invalidatePromotion(l1Key: string): void {
+        const pending = this._pendingPromotions.get(l1Key);
+        if (pending) {
+            this._pendingPromotions.delete(l1Key);
+            pending.finish?.();
+        }
+    }
+
+    private currentValue<T>(l1Key: string): T | null {
+        return (this.readL1Entry(l1Key)?.Value as T) ?? null;
+    }
+
+    private needsOwnRead(pending: PendingPromotion): boolean {
+        return pending.needsOwnRead && this._pendingPromotions.get(pending.l1Key) === pending;
+    }
+
     private writeDeadline(category: string, options?: number | ExtendedWriteOptions): number | null {
         const seconds = this._redis.ResolveWriteTTLSeconds?.(category, options)
             ?? (typeof options === 'number' ? options : options?.TTLSeconds ?? 0);
         return seconds > 0 ? Date.now() + seconds * 1000 : null;
     }
 
-    private promote<T>(key: string, value: T | null, category: string, expiresAt: number | null | undefined): T | null {
-        // A plain GET from a provider without atomic TTL support can satisfy this
-        // request, but only an explicit persistent or still-live deadline can enter L1.
-        if (value === null || expiresAt === undefined) return value;
-        if (expiresAt !== null && Date.now() >= expiresAt) return null;
-        this.setL1Entry(key, value, category, expiresAt);
+    private promote<T>(key: string, value: T | null, pending: PendingPromotion, expiresAt: number | null | undefined): T | null {
+        if (this._pendingPromotions.get(pending.l1Key) !== pending) {
+            return this.currentValue<T>(pending.l1Key);
+        }
+        if (value === null) return null;
+        if (expiresAt !== undefined) {
+            if (expiresAt !== null && Date.now() >= expiresAt) return null;
+            this.setL1Entry(key, value, pending.category, expiresAt);
+        }
+        // Oversized entries and reads without an atomic lifetime never entered
+        // L1. Other callers must fetch their own copy, guarded by this generation.
+        pending.needsOwnRead = this._pendingPromotions.get(pending.l1Key) === pending;
         return value;
     }
 
@@ -529,7 +600,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         // Later completions now read this entry (or miss if it has since been evicted).
-        this._pendingPromotions.delete(l1Key);
+        this.invalidatePromotion(l1Key);
         const existing = this._l1Map.get(l1Key);
         if (existing) {
             this._currentL1Bytes -= existing.SizeBytes;
@@ -549,7 +620,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
     }
 
     private deleteL1Entry(l1Key: string): void {
-        this._pendingPromotions.delete(l1Key);
+        this.invalidatePromotion(l1Key);
         const entry = this._l1Map.get(l1Key);
         if (entry) {
             this._l1Map.delete(l1Key);
@@ -562,7 +633,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
     private clearCategoryInL1(category: string): void {
         for (const [l1Key, pending] of this._pendingPromotions) {
-            if (pending.category === category) this._pendingPromotions.delete(l1Key);
+            if (pending.category === category) this.invalidatePromotion(l1Key);
         }
         for (const [l1Key, entry] of Array.from(this._l1Map.entries())) {
             if (entry.Category === category) {
@@ -607,7 +678,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
     private applyRowDeltaToL1(cacheKey: string, deltaJson: string): void {
         const l1Key = this.buildL1Key(cacheKey, 'RunViewCache');
-        this._pendingPromotions.delete(l1Key);
+        this.invalidatePromotion(l1Key);
         const entry = this._l1Map.get(l1Key);
         if (!entry) {
             return;
