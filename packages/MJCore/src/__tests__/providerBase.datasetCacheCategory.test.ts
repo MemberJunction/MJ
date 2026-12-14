@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ProviderBase } from '../generic/providerBase';
+import { DatasetContextChangedError, ProviderBase } from '../generic/providerBase';
 import { InMemoryLocalStorageProvider } from '../generic/InMemoryLocalStorageProvider';
 import {
     DatasetItemFilterType,
@@ -116,6 +116,16 @@ class TestProvider extends ProviderBase {
     }
 
     // ── abstract surface these tests do not exercise ───────────────────────────
+    protected get AllowRefresh() { return false; }
+    public get DatabaseConnection(): never { throw new Error('Unexpected connection'); }
+    protected get Metadata(): never { throw new Error('Unexpected metadata access'); }
+    protected InternalRunView(): never { throw new Error('Unexpected view'); }
+    protected InternalRunViews(): never { throw new Error('Unexpected views'); }
+    protected InternalRunQuery(): never { throw new Error('Unexpected query'); }
+    protected InternalRunQueries(): never { throw new Error('Unexpected queries'); }
+    protected InternalExecuteQueryFromSpec(): never { throw new Error('Unexpected query spec'); }
+    protected searchEntitiesSemanticPass(): never { throw new Error('Unexpected search'); }
+    protected GetCurrentUser(): never { throw new Error('Unexpected user lookup'); }
     protected async InternalGetEntityRecordName(entityName: string, compositeKey: CompositeKey): Promise<string> {
         return `${entityName}:${compositeKey.ToString()}`;
     }
@@ -321,13 +331,15 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
         expect(after.Results[0].Results.length).toBe(0);
     });
 
-    it.each(['stale', 'missing', 'failed', 'undated', 'duplicate', 'current'])('checks a %s item delta before adopting the status timestamp', async scenario => {
+    it.each(['stale', 'missing', 'failed', 'undated', 'duplicate', 'cancelled', 'unsupported', 'current'])('checks a %s item delta before adopting the status timestamp', async scenario => {
         const edited = new Date(CACHED_AT.getTime() + 857);
         class DeltaProvider extends TestProvider {
             public Deltas = 0;
             protected override supportsNativeDatasetItemDelta(): boolean { return true; }
             public override async GetDatasetItemsByCode(): Promise<DatasetResultType> {
                 this.Deltas++;
+                if (scenario === 'cancelled') throw new DatasetContextChangedError();
+                if (scenario === 'unsupported') throw new Error('Missing delta support');
                 const stamp = scenario === 'current' ? edited : CACHED_AT;
                 const delta = dataset(2, stamp);
                 delta.Results[0].LatestUpdateDate = stamp;
@@ -354,6 +366,12 @@ describe('ProviderBase dataset freshness — the comparison the dead category ma
         source.DatasetToReturn.Results[0].LatestUpdateDate = edited;
         source.DatasetToReturn.Results.push(other);
 
+        if (scenario === 'cancelled') {
+            await expect(source.GetAndCacheDatasetByName(DATASET)).rejects.toBeInstanceOf(DatasetContextChangedError);
+            expect(source.Deltas).toBe(1);
+            expect(source.DatasetFetchCount).toBe(0);
+            return;
+        }
         const result = await source.GetAndCacheDatasetByName(DATASET);
         expect(source.Deltas).toBe(1);
         expect(source.DatasetFetchCount).toBe(scenario === 'current' ? 0 : 1);

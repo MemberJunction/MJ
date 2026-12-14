@@ -116,7 +116,7 @@ export abstract class DatasetResolverBase extends ResolverBase {
    * Serializes dataset items to JSON, caching the JSON representation of items whose Results
    * array is frozen and only contains standard fields.
    */
-  protected SerializeDatasetItems(items: DatasetItemResultType[]): string {
+  protected SerializeDatasetItems(items: DatasetItemResultType[], columnar = false): string {
     const standardKeys = new Set(['Code', 'EntityName', 'EntityID', 'LatestUpdateDate', 'Results']);
     const serializedItems: string[] = [];
 
@@ -124,7 +124,7 @@ export abstract class DatasetResolverBase extends ResolverBase {
       // The database provider emits Success on every item. Reuse only the
       // protected data array and rebind the envelope, including its current date.
       if (Object.prototype.hasOwnProperty.call(item, 'Success')) {
-        serializedItems.push(PrepareDatasetItemJson(item) ?? JSON.stringify(item));
+        serializedItems.push(PrepareDatasetItemJson(item, columnar) ?? JSON.stringify(item));
         continue;
       }
       const isArrayAndFrozen = Array.isArray(item.Results) && Object.isFrozen(item.Results);
@@ -173,7 +173,8 @@ export class DatasetResolverExtended extends DatasetResolverBase {
   async GetDatasetByName(
     @Arg('DatasetName', () => String) DatasetName: string,
     @Ctx() { providers, userPayload }: AppContext,
-    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[]
+    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[],
+    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string
   ) {
     // Check API key scope authorization for dataset read
     await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
@@ -190,7 +191,7 @@ export class DatasetResolverExtended extends DatasetResolverBase {
           Success: result.Success,
           Status: result.Status,
           LatestUpdateDate: result.LatestUpdateDate,
-          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName)),
+          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName), WireFormat === 'columnar'),
         };
       } else {
         throw new Error('Error retrieving Dataset: ' + DatasetName);
@@ -211,7 +212,8 @@ export class DatasetResolverExtended extends DatasetResolverBase {
     @Arg('DatasetName', () => String) DatasetName: string,
     @Arg('ItemCodes', () => [String]) ItemCodes: string[],
     @Ctx() { providers, userPayload }: AppContext,
-    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[]
+    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[],
+    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string
   ) {
     await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
     const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
@@ -227,7 +229,7 @@ export class DatasetResolverExtended extends DatasetResolverBase {
           Success: result.Success,
           Status: result.Status,
           LatestUpdateDate: result.LatestUpdateDate,
-          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName)),
+          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName), WireFormat === 'columnar'),
         };
       } else {
         throw new Error('Error retrieving Dataset items: ' + DatasetName);

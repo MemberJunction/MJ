@@ -1,3 +1,4 @@
+import { SerializeDenseDatasetRows } from './datasetColumnar.js';
 import type { FormattedExecutionResult } from 'graphql';
 import { ViewResponseSignature } from './viewResponseSignature.js';
 import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
@@ -108,9 +109,9 @@ const datasetItemKeys = ['EntityID', 'EntityName', 'Code', 'Results', 'LatestUpd
 
 /** Only the database provider's exact successful envelope is eligible. Preserve
  * custom JSON, accessors, extra keys and other orders via the caller's serializer. */
-export function PrepareDatasetItemJson(item: DatasetItemResultType): string | undefined {
+export function PrepareDatasetItemJson(item: DatasetItemResultType, columnar = false): string | undefined {
     const memo = columnarMemo;
-    if (!memo || Object.getPrototypeOf(item) !== Object.prototype || 'toJSON' in item) return;
+    if ((!memo && !columnar) || Object.getPrototypeOf(item) !== Object.prototype || 'toJSON' in item) return;
     const keys = Object.keys(item);
     if (keys.length !== datasetItemKeys.length) return;
     for (const [index, key] of datasetItemKeys.entries()) {
@@ -126,7 +127,8 @@ export function PrepareDatasetItemJson(item: DatasetItemResultType): string | un
         !LocalCacheManager.IsFullyFrozenResultArray(Results)) return;
 
     // Serialize every dynamic value with JSON.stringify and preserve insertion order.
-    const data = memo.GetOrEncodeDataset(Results);
+    const data = (columnar ? SerializeDenseDatasetRows(Results) : undefined) ?? memo?.GetOrEncodeDataset(Results);
+    if (data == null) return;
     return `{"EntityID":${JSON.stringify(EntityID)},"EntityName":${JSON.stringify(EntityName)},` +
         `"Code":${JSON.stringify(Code)},"Results":${data},"LatestUpdateDate":${JSON.stringify(LatestUpdateDate)},"Success":true}`;
 }

@@ -9,7 +9,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          EntityInfo, type EntityField, EntityFieldInfo, EntityFieldTSType, TenantContext,
          RunViewParams, IsMaterializedDataSource, ProviderBase, ProviderType, UserInfo, UserRoleInfo, RecordChange,
          ILocalStorageProvider, EntitySaveOptions, EntityMergeOptions, LogError, LogStatus, LogStatusEx,
-         TransactionGroupBase, TransactionItem, DatasetItemFilterType, DatasetResultType, DatasetStatusResultType, EntityRecordNameInput, EntityRecordNameCache,
+         TransactionGroupBase, TransactionItem, DatasetContextChangedError, DatasetItemFilterType, DatasetResultType, DatasetStatusResultType, EntityRecordNameInput, EntityRecordNameCache,
          EntityRecordNameResult, RecordDependency, GetRecordDependenciesOptions, RecordMergeRequest, RecordMergeResult,
          RunQueryResult, PotentialDuplicateRequest, PotentialDuplicateResponse, CompositeKey, EntityDeleteOptions,
          RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
@@ -28,6 +28,7 @@ import { gql, GraphQLClient } from 'graphql-request'
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import { Client, createClient } from 'graphql-ws';
 import { FieldMapper } from './FieldMapper';
+import { DecodeDatasetItems } from './datasetColumnar';
 import { COLUMNAR_OMITTED_SENTINEL, DeserializeColumnarRows } from './columnarWireFormat';
 import { v4 as uuidv4 } from 'uuid';
 import { GraphQLTransactionGroup } from "./graphQLTransactionGroup";
@@ -3958,13 +3959,63 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         return true;
     }
 
+    private _datasetColumnsUnsupportedUntil = 0;
+
+    /** Only request the new argument for the system catalog. Old workers reject
+     * the query before execution. Follow the schema retry interval used by view checks. */
+    private async readDataset(
+        operation: 'GetDatasetByName' | 'GetDatasetItemsByCode',
+        query: (format: string) => string,
+        variables: { DatasetName: string; ItemFilters?: DatasetItemFilterType[]; ItemCodes?: string[] }
+    ): Promise<DatasetResultType> {
+        const scope = variables.DatasetName === ProviderBase._mjMetadataDatasetName ? this.datasetReadScope() : undefined;
+        let compact = scope != null && Date.now() >= this._datasetColumnsUnsupportedUntil;
+        // A schema rejection can arrive after a caller edits its filters.
+        if (scope) this.checkDatasetStatusScope(scope);
+        const request = scope ? {
+            ...variables,
+            ...(variables.ItemCodes ? { ItemCodes: [...variables.ItemCodes] } : {}),
+            ItemFilters: variables.ItemFilters?.map(filter => filter == null ? filter : { ...filter }),
+        } : variables;
+        const options: ExecuteGQLOptions = scope ? { CheckRetryScope: () => this.checkDatasetStatusScope(scope) } : undefined;
+        const fetch = async (format: string): Promise<Omit<DatasetResultType, 'Results' | 'LatestUpdateDate'> &
+            { Results: string; LatestUpdateDate: string }> => (await this.ExecuteGQL(query(format), request, true, options))?.[operation];
+        const result = await fetch(compact ? ', WireFormat: "columnar"' : '').catch(error => {
+            if (scope) this.checkDatasetStatusScope(scope);
+            if (!compact || !GraphQLDataProvider.isSchemaRejection(error, [{
+                    Code: 'GRAPHQL_VALIDATION_FAILED',
+                    Message: 'Unknown argument "WireFormat" on field "Query.' + operation + '"',
+                }])) throw error;
+            compact = false;
+            this._datasetColumnsUnsupportedUntil = Date.now() + GraphQLDataProvider.DEFINITION_HASH_RETRY_MS;
+            // Turn a failure during a tenant switch into cancellation as well.
+            // Otherwise the cache wrapper can start a full read in the new context.
+            return fetch('').catch(retryError => {
+                if (scope) this.checkDatasetStatusScope(scope);
+                throw retryError;
+            });
+        });
+        if (scope) this.checkDatasetStatusScope(scope);
+        if (!result?.Success) {
+            return {
+                DatasetID: result?.DatasetID ?? '', DatasetName: variables.DatasetName, Success: false,
+                Status: result?.Status || 'Unknown', LatestUpdateDate: null, Results: null,
+            };
+        }
+        return {
+            DatasetID: result.DatasetID, DatasetName: result.DatasetName, Success: true, Status: result.Status,
+            LatestUpdateDate: new Date(result.LatestUpdateDate),
+            Results: compact ? DecodeDatasetItems(result.Results) : JSON.parse(result.Results),
+        };
+    }
+
     public override async GetDatasetItemsByCode(
         datasetName: string,
         itemCodes: string[],
         itemFilters?: DatasetItemFilterType[],
     ): Promise<DatasetResultType> {
-        const query = gql`query GetDatasetItemsByCode($DatasetName: String!, $ItemCodes: [String!]!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
-            GetDatasetItemsByCode(DatasetName: $DatasetName, ItemCodes: $ItemCodes, ItemFilters: $ItemFilters) {
+        const query = (format: string) => gql`query GetDatasetItemsByCode($DatasetName: String!, $ItemCodes: [String!]!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
+            GetDatasetItemsByCode(DatasetName: $DatasetName, ItemCodes: $ItemCodes, ItemFilters: $ItemFilters${format}) {
                 DatasetID
                 DatasetName
                 Success
@@ -3973,34 +4024,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 Results
             }
         }`;
-        const data = await this.ExecuteGQL(query, {
-            DatasetName: datasetName,
-            ItemCodes: itemCodes,
-            ItemFilters: itemFilters,
+        return this.readDataset('GetDatasetItemsByCode', query, {
+            DatasetName: datasetName, ItemCodes: itemCodes, ItemFilters: itemFilters,
         });
-        if (data?.GetDatasetItemsByCode?.Success) {
-            return {
-                DatasetID: data.GetDatasetItemsByCode.DatasetID,
-                DatasetName: data.GetDatasetItemsByCode.DatasetName,
-                Success: data.GetDatasetItemsByCode.Success,
-                Status: data.GetDatasetItemsByCode.Status,
-                LatestUpdateDate: new Date(data.GetDatasetItemsByCode.LatestUpdateDate),
-                Results: JSON.parse(data.GetDatasetItemsByCode.Results),
-            };
-        }
-        return {
-            DatasetID: data?.GetDatasetItemsByCode?.DatasetID ?? '',
-            DatasetName: datasetName,
-            Success: false,
-            Status: data?.GetDatasetItemsByCode?.Status || 'Unknown',
-            LatestUpdateDate: null,
-            Results: null,
-        };
     }
 
     public async GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetResultType> {
-        const query = gql`query GetDatasetByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
-            GetDatasetByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters) {
+        const query = (format: string) => gql`query GetDatasetByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
+            GetDatasetByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters${format}) {
                 DatasetID
                 DatasetName
                 Success
@@ -4009,27 +4040,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 Results
             }
         }`
-        const data = await this.ExecuteGQL(query,  {DatasetName: datasetName, ItemFilters: itemFilters });
-        if (data && data.GetDatasetByName && data.GetDatasetByName.Success) {
-            return {
-                DatasetID: data.GetDatasetByName.DatasetID,
-                DatasetName: data.GetDatasetByName.DatasetName,
-                Success: data.GetDatasetByName.Success,
-                Status: data.GetDatasetByName.Status,
-                LatestUpdateDate: new Date(data.GetDatasetByName.LatestUpdateDate),
-                Results: JSON.parse(data.GetDatasetByName.Results)
-            }
-        }
-        else {
-            return {
-                DatasetID: data?.GetDatasetByName?.DatasetID ?? "",
-                DatasetName: datasetName,
-                Success: false,
-                Status: data?.GetDatasetByName?.Status || 'Unknown',
-                LatestUpdateDate: null,
-                Results: null
-            };
-        }
+        return this.readDataset('GetDatasetByName', query, { DatasetName: datasetName, ItemFilters: itemFilters });
     }
 
     // ── Dataset Status Coalescing ──────────────────────────────────────
@@ -4037,12 +4048,16 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _datasetStatusScope: DatasetStatusScope | null = null;
     private static _datasetStatusCoalesceMs = 10;
 
-    public async GetDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
+    private datasetReadScope(): DatasetStatusScope {
         const userId = NormalizeUUID(this.CurrentUser?.ID ?? '');
         if (this._datasetStatusScope && this._datasetStatusScope.userId !== userId) {
             this.cancelDatasetStatusChecks();
         }
-        const scope: DatasetStatusScope = this._datasetStatusScope ??= { userId, queue: new Map(), pending: new Set() };
+        return this._datasetStatusScope ??= { userId, queue: new Map(), pending: new Set() };
+    }
+
+    public async GetDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
+        const scope = this.datasetReadScope();
         // preValidateAndRefresh checks MJ_Metadata alone before engines start. Don't delay it.
         const batch = GraphQLDataProvider._datasetStatusCoalesceMs > 0 && !itemFilters &&
             !(datasetName === ProviderBase._mjMetadataDatasetName && scope.queue.size === 0);
@@ -4093,7 +4108,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         // The config is mutable. Also catch an in-place credential change before Connect rebuilds the client.
         if (scope !== this._datasetStatusScope || scope.userId !== NormalizeUUID(this.CurrentUser?.ID ?? '') ||
             (this._client && this._configData && this.isBuiltWithOtherCredentials(this._client, this._configData))) {
-            throw new Error('Dataset status check cancelled because the provider context changed');
+            throw new DatasetContextChangedError();
         }
     }
 
@@ -4121,7 +4136,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         clearTimeout(scope.timer);
         scope.queue.clear();
         // Include requests already on the wire. A late reply or fallback cannot settle new callers.
-        const error = new Error('Dataset status check cancelled because the provider context changed');
+        const error = new DatasetContextChangedError();
         for (const check of scope.pending) check.reject(error);
     }
 

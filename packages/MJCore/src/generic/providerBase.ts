@@ -437,6 +437,14 @@ export type MetadataRefreshScopeResult =
     | { Kind: 'scoped'; Codes: ReadonlyArray<string> }
     | { Kind: 'full'; Reason: string };
 
+/** A dataset retry must not continue in a different provider context. */
+export class DatasetContextChangedError extends Error {
+    constructor() {
+        super('Dataset status check cancelled because the provider context changed');
+        this.name = 'DatasetContextChangedError';
+    }
+}
+
 /** One caller's RunViews waiting in the coalesce window, settled with only its own slice of results. */
 type CoalesceQueueEntry = CoalescedCaller<RunViewResult[]> & {
     params: RunViewParams[];
@@ -8821,7 +8829,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 return merged;
                             }
                         }
-                    } catch {
+                    } catch (error) {
+                        if (error instanceof DatasetContextChangedError) throw error;
                         // Fall through to full GetDatasetByName (e.g. older server without GetDatasetItemsByCode)
                     }
                 }
