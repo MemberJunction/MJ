@@ -6,6 +6,10 @@
 
 On GitHub choose **Download raw file** and open the HTML locally. It works offline and includes a complexity and benefit map, interactive workload comparisons, nine implementation plans, source links and acceptance tests. The ZIP contains the captured samples, analysis and reproduction instructions. The branch subsequently picked up [a generated bootstrap manifest update](https://github.com/MemberJunction/MJ/pull/7625). The experiments predate that change.
 
+## Implementation follow-up
+
+See [measured changes, limitations and rollout](implementation.md), [client results](client.md), [telemetry](telemetry.md) and the [implementation evidence kit](MJAPI-implementation-evidence.zip). The original study and its archive below describe the baseline.
+
 ## Recommendation
 
 Start with two contained changes. Remove the email prints on the identity path, and fetch the three fields used by the agent picker. In parallel, trace why replicas loading the same result from Redis cannot reuse encoded rows. Test metadata checks with the actual browser filters and independently measure SQL execution, connection acquisition and driver work. Keep the general-purpose row copy unchanged until the slow input shape can be isolated safely.
