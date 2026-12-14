@@ -662,6 +662,8 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
       MutatedEntityNames: Array.from(installMutatedEntities),
+      Status: finalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1351,6 +1353,8 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
       MutatedEntityNames: Array.from(upgradeMutatedEntities),
+      Status: upgradeFinalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);

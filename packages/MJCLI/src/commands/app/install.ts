@@ -78,6 +78,10 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       description: 'Skip interactive setup prompts; post-install hooks use environment variables / defaults (for CI/headless installs)',
       default: false,
     }),
+    'allow-disabled': Flags.boolean({
+      description: 'Exit 0 even when package installation fails and leaves the app Disabled',
+      default: false,
+    }),
     'dependencies-from-head': Flags.string({
       description:
         "For development: read the dependencies of this installed app from its repository's default branch, instead of those recorded for its installed version. Repeat for more apps, or give 'all'",
@@ -119,7 +123,18 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
         );
 
         if (result.Success) {
-          spinner.succeed(chalk.green(`Installed ${result.AppName} v${result.Version}`));
+          const leftDisabled = result.Status === 'Disabled';
+          if (leftDisabled) {
+            const label = `Installed ${result.AppName} v${result.Version} (status: Disabled — package install failed)`;
+            if (flags['allow-disabled']) {
+              spinner.warn(chalk.yellow(label));
+            } else {
+              spinner.fail(chalk.red(label));
+              failed = true;
+            }
+          } else {
+            spinner.succeed(chalk.green(`Installed ${result.AppName} v${result.Version}`));
+          }
           const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
             ? await ClearSharedCacheAfterWrite('mj app install', undefined, result.MutatedEntityNames)
             : await ClearSharedCacheAfterWrite('mj app install');
