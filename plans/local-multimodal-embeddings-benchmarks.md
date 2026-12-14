@@ -12,17 +12,22 @@ This benchmark suite grounds MemberJunction's local embedding roadmap in **empir
 
 ### Key Empirical Findings
 
-1. **MJ Schema & Tool Search**:
+1. **MJ Schema & Tool Search (Full Recursive Action Catalog)**:
    - On **537 MJ entity schemas** extracted from [`packages/MJCoreEntities/src/generated/schemas/__mj.ts`](../packages/MJCoreEntities/src/generated/schemas/__mj.ts) (averaging ~288 tokens per schema), **EmbeddingGemma 2 (768-d, unprefixed)** achieves **`0.7525` MRR** (`0.9667` Recall@10), outperforming `all-mpnet-base-v2` (`0.5791` MRR) by **+0.173 MRR** and `paraphrase-multilingual-MiniLM-L12-v2` (`0.1987` MRR) by **+0.554 MRR**. Short-window encoders (128–512 tokens) truncate entity column lists, whereas EmbeddingGemma 2's 2,048-token configured window (`8,192` native) indexes full schema semantics.
-   - On **402 top-level MJ Actions and AI Skills** (`390` top-level Actions in `metadata/actions/*.json` + `12` AI Skills in `metadata/ai-skills/` — note `248` subdirectory Actions under `metadata/actions/*/` were not included in this pass), **EmbeddingGemma 2 (768-d, unprefixed)** achieves **`0.9167` MRR** (`0.9861` Recall@5), ahead of `gte-small` (`0.9039`), `all-MiniLM-L6-v2` (`0.8783`), and `all-mpnet-base-v2` (`0.8582`).
+   - On the **full recursive MJ Actions & AI Skills catalog (`650` tools: all `638` production Actions across `metadata/actions/**/*.json` excluding `__samples` + `12` AI Skills)** — including `248` subdirectory actions (`integrations-auto-generated/`, `video-studio/`, `predictive-studio/`, `runtime/`) — **EmbeddingGemma 2 (768-d, unprefixed)** still leads at **`0.9167` MRR** (`0.7500` multilingual), ahead of `gte-small` (`0.9038`), `all-MiniLM-L6-v2` (`0.8782`), `multilingual-MiniLM-L12-v2` (`0.8596`), and `all-mpnet-base-v2` (`0.8582`).
    - On **multilingual queries (`es`, `de`, `fr`, `n=6` per corpus)**, EmbeddingGemma 2 leads across every corpus: **`0.8750` MRR** (`prefixed`) / **`0.7917`** (`unprefixed`) on Schema Search, **`0.7500`** on Tool Search, and **`1.000`** (`prefixed`) / **`0.9167`** (`unprefixed`) on the 1,302-doc Entity Corpus (vs `0.1245–0.5327` for English-centric local models).
-   - On **16 checked-in MJ PNG UI screenshots and architecture diagrams**, live `vision_encoder` + `AutoProcessor` cross-modal text-to-image retrieval achieves **`1.000` MRR (`0.9688` Recall@1, `1.000` Recall@3)** at `768-d`, taking `~1.8–2.5 s` per image on CPU (caveat: author-written queries quote visible screen text, representing an OCR-favorable best case).
-2. **Embedding-First Classification Cascade (`Idea 6 / Prototype 2`)**:
-   - Using a **cosine margin gate (`margin = top1 - top2`)** over 5-fold nearest-neighbor (`1-NN`) or class-centroid prototypes built from categorized top-level MJ metadata (**345 Actions** across 9 root / 25 leaf categories, **153 Prompts** across 12 categories, **44 Queries** across 8 categories, plus the **30-pair synthetic `tag-matching.json` fixture**):
-     - **Actions → 9 Root Categories (`1-NN`, `EmbeddingGemma 2`)**: At `margin >= 0.04`, **78.5%** of items resolve locally at **98.2% accuracy**, leaving **21.4%** for LLM escalation (modeling `95%` escalated LLM accuracy yields `97.5%` projected cascade accuracy vs `92.5%` local-only). With `all-mpnet-base-v2` at `margin >= 0.04`, **93.0%** resolve locally at **95.3% accuracy** (`89.3%` coverage at `97.1%` accuracy at `margin >= 0.075`).
-     - **Actions → 25 Leaf Categories (`Centroid`, `O(K)` storage, `EmbeddingGemma 2`)**: EmbeddingGemma 2 achieves the highest uncalibrated centroid baseline (**91.5%** vs `85.9%` for `all-mpnet-base-v2`); gating at `margin >= 0.02` resolves **79.3%** locally at **97.2% accuracy**.
-     - **Tag Matching (`tag-matching.json`, synthetic fixture)**: At `margin >= 0.02`, unprefixed EmbeddingGemma 2 resolves **76.7%** locally at **100.0% precision** (local-only baseline `86.7%`).
-   - **Critical calibration findings**: Margin scales differ dramatically by model (`gte-small` cosine margins are ~2–3× narrower than `all-MiniLM-L6-v2` or `all-mpnet-base-v2`), EmbeddingGemma 2's symmetric `task: classification | query:` prefix **hurts** MJ fine-grained classification/tag matching (`63.3%` vs `86.7%` on Tag Matching; `88.1%` vs `92.5%` on Actions 1-NN), and prior Linux benchmarks (`EMBEDDINGGEMMA2-BENCHMARK.md`) showed `all-mpnet-base-v2` `q8` exhibits `0.79–0.81` cosine distortion on Linux vs `0.99` on macOS — so any `mpnet` margin thresholds calibrated on macOS must be re-calibrated on Linux.
+   - **Real Multimodal Assets — Images (OCR vs Pure Visual), Spoken Audio/Video, Moment Search & Cross-Format Duplicates**:
+     - **17 real MJ PNGs**: `1.000` MRR (`0.9688` R@1) on OCR-favorable queries, and **`0.9219` MRR (`0.8438` R@1) at `768-d`** on **strictly non-OCR conceptual visual queries** (dropping `-12.5` pp R@1 to `0.7188` / `0.8396` MRR at `128-d`, confirming Guardrail G2).
+     - **6 real checked-in MJ `.mp3`/`.mp4` audio streams** (`sample-audio-clip.mp3`, `cloud-db-demo.mp4`, `cooking-recipe-clip.mp3`, `avatar-standin-muxed.mp4`, `avatar-sync-flash-beep.mp4`, `tone-440hz-22050.mp3`): **`9/9` (`100%` R@1, `1.000` MRR)** across all English, Spanish (`es`), and French (`fr`) spoken queries (`9/10`, `0.9333` MRR including pure 440 Hz tone vs sync beep), `411–443 ms` warm per `11–12 s` clip, `+0.2182` mean cosine margin at `768-d` (dropping `38%` to `+0.1359` at `128-d`).
+     - **4–5s `ffmpeg` Slice Moment Search (Idea 2)**: **`1.000` MRR (`5/5` rank-1 hits)** across 9 windowed clips, jumping directly to the exact `0–4s`, `4–8s`, and `8–12s` timestamp inside `sample-audio-clip.mp3` with zero transcript.
+     - **Cross-Format Duplicates (Idea 7)**: Same-topic pairs across text brief, spoken `.mp4` audio, and PNG diagram score **`0.72–0.76` cosine** vs **`0.45–0.56`** for unrelated topics (`+0.16–0.27` separation gap).
+2. **Embedding-First Classification Cascade — Live LLM Validation (`Idea 6 / Prototype 2`)**:
+   - **Full recursive Actions (`C1-Full`: `580` actions across `11` root categories; `C2-Full`: `561` actions across `31` leaf categories)**: `EmbeddingGemma 2 (unprefixed)` leads `C2-Full` Centroid at **`94.7%` baseline accuracy** (`86.1%` coverage at `98.6%` local accuracy at `Δ = 0.02`; `68.6%` at `99.7%` at `Δ = 0.04`), beating `all-mpnet-base-v2` (`89.5%` baseline; `83.8%` at `97.2%` at `Δ = 0.075`).
+   - **Live LLM Cascade Validation (`C3`: all `153` real MJ Prompts across `12` categories against live `gemini-2.5-flash-lite` and `gpt-4o-mini`)**:
+     - Pure zero-shot LLM baselines underperform local 1-NN on MJ's internal taxonomy: **`51.0%` accuracy** (`343.3 ms`, `$0.138`/10k) on `gemini-2.5-flash-lite` and **`36.6%` accuracy** (`589.2 ms`, `$0.219`/10k) on `gpt-4o-mini`, vs **`86.9–88.2%`** for local 5-fold 1-NN (`19.5–98.7 ms`, `$0`).
+     - Escalating uncertain items (`Δ = 0.05`, `21.6%` of items on `mpnet`) to a **zero-shot** LLM cuts API cost by **`79.2–79.4%`** and mean latency by **`3.6×–3.9×`**, but zero-shot LLM accuracy on those ambiguous boundary items is only **`42.4–48.5%`** (yielding `83.7–85.0%` cascade accuracy).
+     - Passing the **top-5 nearest labeled neighbor examples** into the escalated `gemini-2.5-flash-lite` prompt (**few-shot RAG escalation**) jumps escalated accuracy from **`42.4%` → `75.8%`** and overall cascade accuracy to **`90.9%`** — beating **both** pure local (`86.9%`) and pure LLM (`51.0%`), at **`85.4 ms` mean latency (`4.0×` faster)** and **`$0.076`/10k** (`-44.6%` vs zero-shot LLM alone; ~5× cheaper than running few-shot RAG LLM on 100% of items).
+   - **Real `linux-x64` Container Verification (`node:22-slim` Docker)**: `EmbeddingGemma 2 (q8)` produced **bit-for-bit identical** classification accuracy (`88.24%`), margin coverage at `Δ = 0.05` (`58.17%`), and gated accuracy (`98.88%`) on `linux-x64` vs `darwin-arm64` at **`779.5 MB` (`0.76 GB`) peak RSS**. `all-mpnet-base-v2 (q8)` achieved `88.24%` 1-NN (`79.74%` coverage / `95.90%` accuracy at `Δ = 0.05`, `310.7 MB` RSS) on `linux-x64`.
 3. **RSS Memory Budget, Multimodal Encoder Overhead & `768-d` Floor**:
    - Isolated fresh-process measurements confirm the **`0.6–0.9 GB` text-only RSS baseline** (`plans/embeddinggemma-2-local-embeddings.md`): `EmbeddingGemma 2 (text-only, q8)` uses **`533.6 MB`** after load, **`701.1 MB` (`0.68 GB`)** after a single query, **`810.0 MB` (`0.79 GB`)** after a 256-token doc, and **`1,479.1 MB` (`1.44 GB`)** after a 2,048-token doc (`q4`: `667.5 MB` after query, `1,429.2 MB` at 2,048 tokens).
    - Enabling the **`vision_encoder` (`170M`)** raises peak RSS to **`1,569.1 MB` (`1.53 GB`, `q8`)** after processing a `2489×6374` architecture diagram (`1,351.4 MB` `q4`). Enabling **both `vision_encoder` + `audio_encoder` (`740M` full multimodal)** raises peak RSS to **`2,014.8 MB` (`1.97 GB`, `q8`, `enableCpuMemArena: false`)** and **`2,158.7 MB` (`2.11 GB`, `enableCpuMemArena: true`)** — roughly **5.7×** `all-mpnet-base-v2`'s `351.1 MB` peak and **+1.3 GB** over the text-only baseline.
@@ -92,20 +97,60 @@ All text-only models ran with `vision_config = null` and `audio_config = null` (
 
 These measurements reproduce [`EMBEDDINGGEMMA2-BENCHMARK.md`](../packages/AI/Core/scripts/live-embedding-checks/EMBEDDINGGEMMA2-BENCHMARK.md) (`0.944 / 0.894` unprefixed, `0.917` multilingual) to three decimal places and confirm that **title-aware `title: <Name> | text: <Desc>`** pushes multilingual `Corpus 1302` MRR to **`1.000`** (`n=6`).
 
-### 3.3 Live Cross-Modal Text-to-Image Retrieval (`16` Real MJ PNG Assets)
+### 3.3 Live Cross-Modal Retrieval: Real MJ PNGs (OCR vs Non-OCR Conceptual), Real Audio/Video Fixtures, Moment Search & Cross-Format Duplicates
 
-Using `onnx-community/embeddinggemma-2-ONNX` with `audio_config = null` (`AutoProcessor` + `AutoModel`, `dtype: 'q8'`, CPU `threads = 4`), we embedded all 14 real mobile screenshots in `packages/MobileApp/docs/screenshots/` (`1206×2622`) plus `DuplicateRecordDetectorVisual.png` (`2489×6374`) and `VectorizationVisual.png` (`2191×5774`), then evaluated 16 natural-language queries (15 English + 1 Spanish).
+Using `onnx-community/embeddinggemma-2-ONNX` (`AutoProcessor` + `AutoModel`, `dtype: 'q8'`, CPU `threads = 4`), we tested **all 17 checked-in MJ PNGs** (14 mobile screenshots + `DuplicateRecordDetectorVisual.png` + `VectorizationVisual.png` + `architecture-slide.png`) and **all 6 audio-bearing checked-in `.mp3`/`.mp4` fixtures** decoded to 16 kHz mono PCM via `ffmpeg` (`sample-audio-clip.mp3`, `cloud-db-demo.mp4`, `cooking-recipe-clip.mp3`, `avatar-standin-muxed.mp4`, `avatar-sync-flash-beep.mp4`, `tone-440hz-22050.mp3`). Full multimodal peak RSS across the mixed audio + image run was **`2,274.1 MB` (`2.22 GB`)**.
 
-| Query Mode & Dimensions | Recall@1 | Recall@3 | Recall@5 | **MRR** | Avg Image Latency (`ms/image`) |
+#### A. Images: OCR-Favorable vs Strictly Non-OCR Conceptual Queries (`17` Real MJ PNGs)
+
+| Query Suite (`n=16` each, `task: search result \| query:`) | `768-d` R@1 / **MRR** | `512-d` R@1 / **MRR** | `256-d` R@1 / **MRR** | `128-d` R@1 / **MRR** | `768→128-d` Delta |
 |---|---|---|---|---|---|
-| Prefixed (`task: search result \| query:`), **`768-d`** | **0.9688** | **1.0000** | **1.0000** | **1.0000** | `2,280.5 ms` (`1,836–2,493 ms`) |
-| Prefixed, **`512-d`** | **0.9688** | **1.0000** | **1.0000** | **1.0000** | — (sliced MRL) |
-| Prefixed, **`256-d`** | **0.9688** | **1.0000** | **1.0000** | **1.0000** | — (sliced MRL) |
-| Prefixed, **`128-d`** | **0.9688** | **1.0000** | **1.0000** | **1.0000** | — (sliced MRL) |
-| Unprefixed query, **`768-d`** | **0.9688** | **1.0000** | **1.0000** | **1.0000** | `2,280.5 ms` |
-| Unprefixed query, **`128-d`** | **0.9063** | **1.0000** | **1.0000** | **0.9688** | — (sliced MRL) |
+| **OCR-favorable** *(quotes visible screen text)* | **0.9688 / 1.0000** | 0.9688 / 1.0000 | 0.9688 / 1.0000 | 0.9688 / 1.0000 | `0.000` *(hidden by OCR)* |
+| **Conceptual (strictly non-OCR)** *(visual layout/charts/icons only)* | **0.8438 / 0.9219** | 0.7813 / 0.8875 | 0.7188 / 0.8507 | 0.7188 / 0.8396 | **-12.5 pp R@1 / -8.2 pp MRR** |
 
-*Note*: On query 11 (`dark mode Voice is not available screen...`), 2 screenshots are relevant (`p2-voice.png` and `11-voice-provider-unsupported.png`), so Rank #1 hit gives `Recall@1 = 0.5` for that query and `0.9688` mean across 16 queries while placing both targets in Top-3 (`MRR = 1.000`). Even at `16` images, `noPrefix@128-d` drops `Recall@1` from `0.9688` to `0.9063`.
+#### B. Real Checked-In Audio/Video Fixtures & Chapter-Slice Moment Search (`Idea 2`)
+
+- **Full-clip Text→Audio Retrieval (`6` real `.mp3`/`.mp4` clips, `10` EN + ES + FR queries)**:
+  - Warm audio encode latency on `11–12 s` spoken clips: **`411–443 ms`** (`~36 ms` per second of audio; `ffmpeg` decode `26–143 ms`).
+  - **Spoken clips (`9` queries across EN, `es`, `fr`)**: **`9/9` (`100%` R@1, `1.000` MRR)** with `+0.163` to `+0.305` top1−top2 cosine margins!
+  - **All `10` queries (including non-speech 440 Hz tone vs sync beep)**: **`0.9000` R@1 / `0.9333` MRR** across `768→128-d`, while mean cosine margin on hits drops **38%** (`+0.2182` at `768-d` → `+0.1359` at `128-d`), again confirming Guardrail G2 on real speech.
+- **Timestamp Moment Search (`9` `ffmpeg` 4–5s slices across the 3 spoken clips, `768-d`, ZERO transcript)**:
+  - **`1.000` MRR (`5/5` rank-1 hits)**, accurately jumping to the exact sub-clip window inside `sample-audio-clip.mp3` (`12.2 s`):
+    - `"Operations Paging Rotation"` → `paging@0-4s` (`cos = 0.8312`, margin `+0.1281`)
+    - `"rotates every Tuesday at nine AM UTC"` → `paging@4-8s` (`cos = 0.8215`, margin `+0.1633`)
+    - `"fifteen minute escalation window to the secondary engineer"` → `paging@8-12s` (`cos = 0.8385`, margin `+0.1584`)
+
+#### C. Cross-Format Duplicate Detection (`Idea 7`, `768-d`)
+
+Comparing MJ's paired `multimodal-decision` assets (`cloud-db-brief` text, `cloud-db-demo.mp4` audio + 5s video keyframe, `architecture-slide.png` diagram) against unrelated speech fixtures (`sample-audio-clip.mp3`, `cooking-recipe-clip.mp3`):
+
+| Asset Pair | Same Topic? | Cosine (`768-d`) |
+|---|---|---:|
+| `cloud-db-demo.mp4` (spoken audio) ↔ `architecture-slide.png` (diagram) | **Yes** | **0.7562** |
+| `cloud-db-brief` (text) ↔ `architecture-slide.png` (diagram) | **Yes** | **0.7376** |
+| `cloud-db-brief` (text) ↔ `cloud-db-demo.mp4` (spoken audio) | **Yes** | **0.7199** |
+| `cloud-db-demo.mp4` (5s video keyframe) ↔ `architecture-slide.png` (diagram) | **Yes** | 0.5532 |
+| `cloud-db-demo.mp4` (spoken audio) ↔ `cooking-recipe-clip.mp3` (pasta) | No | 0.5599 |
+| `cloud-db-brief` (text) ↔ `sample-audio-clip.mp3` (on-call paging) | No | 0.5520 |
+| `architecture-slide.png` (diagram) ↔ `cooking-recipe-clip.mp3` (pasta) | No | 0.4815 |
+| `cloud-db-brief` (text) ↔ `cooking-recipe-clip.mp3` (pasta) | No | 0.4513 |
+
+Text, spoken audio, and diagram assets on the same topic cluster at **`0.72–0.76`** vs **`0.45–0.56`** for unrelated clips (`+0.16` to `+0.27` separation), whereas a single raw mid-video frame (`0.55`) carries weak semantic signal without its audio track.
+
+### 3.4 Full Recursive MJ Action Catalog Verification (`638` Actions + `12` Skills = `650` Tools)
+
+Re-running Tool Search and Action Classification recursively across **all `638` production Actions** under `metadata/actions/**/*.json` (excluding `__samples/`, adding the `248` subdirectory actions including `integrations-auto-generated/`, `video-studio/`, `predictive-studio/`, and `runtime/`):
+
+| Model (`768-d` / `384-d`) | Full Tool Search (`650` tools, `n=36`) **MRR** / Multi MRR | `C1-Full` (`580` actions, 11 root) 1-NN | `C2-Full` (`561` actions, 31 leaf) Centroid / 1-NN | `C2-Full` Centroid @ Best Margin (`Δ`: Cov / Local Acc) |
+|---|---|---|---|---|
+| `all-MiniLM-L6-v2` (`384-d`) | 0.8782 / 0.6023 | 90.2% | 88.1% / 86.5% | `Δ=0.075`: 82.3% / 97.4% |
+| `gte-small` (`384-d`) | 0.9038 / 0.6172 | 89.7% | 94.1% / 85.0% | `Δ=0.020`: 78.8% / 99.3% |
+| `all-mpnet-base-v2` (`768-d`) | 0.8582 / 0.4864 | 89.3% | 89.5% / 87.2% | `Δ=0.075`: 83.8% / 97.2% |
+| `multilingual-MiniLM-L12-v2` (`384-d`) | 0.8596 / **0.7778** | **94.5%** | 91.4% / **92.0%** | `Δ=0.050`: 88.2% / 97.4% |
+| **EmbeddingGemma 2 (no prefix, `768-d`)** | **0.9167** / 0.7500 | 89.0% | **94.7%** / 81.6% | **`Δ=0.020`: 86.1% / 98.6%** (`Δ=0.040`: 68.6% / **99.7%**) |
+| **EmbeddingGemma 2 (prefixed, `768-d`)** | 0.9028 / 0.7222 | 84.0% | 89.7% / 74.5% | `Δ=0.020`: 72.4% / 97.8% |
+
+Adding the 248 near-identical integration CRUD actions leaves `EmbeddingGemma 2 (unprefixed)` #1 on Tool Search (`0.9167` MRR) and #1 on fine-grained `C2-Full` Centroid classification (`94.7%` baseline; **`86.1%` local coverage at `98.6%` local accuracy** at `Δ = 0.02`).
 
 ---
 
@@ -139,7 +184,7 @@ We evaluate two prototype-source regimes:
 
 ### 4.3 Margin-Threshold Sweep Results (Coverage, Accuracy & LLM Escalation Reduction)
 
-All `Cascade Acc` columns below are **modeled projections** assuming `95%` LLM accuracy on escalated items (no live LLM calls were executed in this benchmark):
+All `Proj. Casc95` columns in Tables A–B show theoretical upper-bound projections assuming `95%` escalated LLM accuracy; **Section 4.4 below replaces this assumption with actual live LLM measurements** (`gemini-2.5-flash-lite` and `gpt-4o-mini`, zero-shot vs few-shot RAG escalation) across all 153 MJ Prompts:
 $$\text{CascadeAcc}_{95} = \frac{\text{LocalCorrect} + 0.95 \times \text{EscalatedCount}}{N}$$
 
 #### Table A — `C1` Actions → 9 Root Categories (`345` items, 5-fold `1-NN`)
@@ -168,12 +213,25 @@ $$\text{CascadeAcc}_{95} = \frac{\text{LocalCorrect} + 0.95 \times \text{Escalat
 | **0.075** | 23.2% / 100.0% / 76.8% / **96.2%** | **78.7% / 97.2% / 21.3% / 96.7%** | 43.8% / 100.0% / 56.2% / **97.2%** | 13.3% / 100.0% / 86.7% / **95.7%** | 53.3% / 100.0% / 46.7% / **97.7%** |
 | **0.100** | 11.6% / 100.0% / 88.4% / **95.6%** | 74.3% / 97.9% / 25.7% / **97.2%** | 30.7% / 100.0% / 69.3% / **96.5%** | 10.0% / 100.0% / 90.0% / **95.5%** | 30.0% / 100.0% / 70.0% / **96.5%** |
 
-### 4.4 Cost, Latency & Operational Takeaways for MJ
+### 4.4 Live LLM Validation (`C3` All `153` Real MJ Prompts) & Linux `x64` Verification
 
-- **Measured local resolution vs escalation**: Across `C1`, `C2`, `C3`, and `C5`, calibrating the margin threshold (`0.02–0.04` for `EmbeddingGemma 2` / `gte-small`, `0.075–0.10` for `all-mpnet-base-v2` / `all-MiniLM-L6-v2`) resolves **~73–89%** of items locally in **~2–50 ms** at **97–100% precision on locally resolved items** (or `93.0%` at `95.3%` precision for `mpnet` at `Δ = 0.04`), leaving **~11–27%** of ambiguous boundary items for LLM escalation.
-- **Modeled Unit Economics (illustrative, not measured against a live LLM)**: Assuming a lightweight LLM classifier costs `~$0.001` and `~800 ms` per call (`$10.00` per 10,000 items), an **80% local-resolution cascade** would reduce modeled LLM spend to **`$2.00`** and mean per-item latency from `800 ms` to **`~180 ms`** (`0.8 × 25 ms + 0.2 × 800 ms`). Actual savings and end-to-end accuracy must be measured in shadow mode against MJ's real `AIDecisionRunner` / `TagEngine` LLM prompts in Spike 1.
-- **Linux `q8` quantization caveat (`all-mpnet-base-v2`)**: Prior benchmarks (`EMBEDDINGGEMMA2-BENCHMARK.md`, `plans/embeddinggemma-2-local-embeddings.md`) observed `0.79–0.81` cosine distortion on Linux `x64`/`arm64` for `all-mpnet-base-v2` `q8` vs `0.99` on macOS. Any margin thresholds calibrated on macOS for `all-mpnet-base-v2` MUST be re-calibrated on Linux before enabling auto-apply.
-- **Integration Fit with `TagEngine`**: `TagEngine.ResolveTag` (`packages/AI/Knowledge/TagEngine/src/TagEngine.ts`) currently compares only `top1 >= threshold` against `[suggestThreshold, threshold)`. Adding `top1 - top2 >= margin` before bypassing `tag-match-decision.ts` prevents high-scoring near-ties (e.g., `"Continuing Education"` vs `"Certification"` at `0.871` vs `0.865`) from silently auto-applying without LLM review.
+To replace modeled cost/accuracy assumptions with real measurements, we classified **all `153` real MJ Prompts (`C3`, `12` categories)** end-to-end against live **`gemini-2.5-flash-lite`** (`$0.10`/`$0.40` per 1M in/out tokens) and **`gpt-4o-mini`** (`$0.15`/`$0.60`), comparing pure LLM, pure local 5-fold 1-NN, zero-shot LLM escalation, and **few-shot RAG LLM escalation** (passing the top-5 nearest labeled neighbor examples into the escalated LLM prompt):
+
+| Configuration (`C3`: `153` MJ Prompts, `12` categories) | Local Cov | Escalated LLM Acc | **End-to-End Acc** | Mean Latency | Speedup vs LLM | Measured Cost / 10k Items |
+|---|---:|---:|---:|---:|---:|---:|
+| Zero-shot `gemini-2.5-flash-lite` alone | 0.0% | 51.0% | 51.0% | 343.3 ms | 1.0× | `$0.1379` |
+| Zero-shot `gpt-4o-mini` alone | 0.0% | 36.6% | 36.6% | 589.2 ms | 1.0× | `$0.2186` |
+| Local `all-mpnet-base-v2` 1-NN alone (`$0`) | 100.0% | — | 86.9% | 19.5 ms | 17.6×–30.2× | `$0.0000` |
+| Local `EmbeddingGemma 2 (noprefix)` 1-NN alone (`$0`) | 100.0% | — | 88.2% | 98.7 ms | 3.5×–6.0× | `$0.0000` |
+| Cascade: `mpnet` (`Δ=0.05`) → **zero-shot** `gemini-2.5-flash-lite` | 78.4% | 42.4% | 83.7% | 96.7 ms | 3.6× | `$0.0284` **(-79.4%)** |
+| Cascade: `mpnet` (`Δ=0.05`) → **zero-shot** `gpt-4o-mini` | 78.4% | 48.5% | 85.0% | 150.5 ms | 3.9× | `$0.0455` **(-79.2%)** |
+| **Cascade: `mpnet` (`Δ=0.05`) → few-shot RAG `gemini-2.5-flash-lite` (top-5 neighbors)** | **78.4%** *(95.0% local acc)* | **75.8%** *(+33.4 pp)* | **90.9%** | **85.4 ms** | **4.0×** | **`$0.0764`** *(-44.6% vs zero-shot; ~5× vs 100% few-shot)* |
+
+**Key operational findings from live LLM & Linux `x64` runs**:
+1. **Zero-shot escalation is a trap on internal taxonomies — pass top-k neighbors on escalation**: On MJ's internal prompt categories, zero-shot LLMs scored only `36.6–51.0%` overall (`42.4–48.5%` on the 33 ambiguous escalated items), pulling cascade accuracy *below* local-only 1-NN. Injecting the top-5 nearest neighbor examples from the embedding index into the escalated LLM prompt lifted escalated accuracy to **`75.8%`** and overall accuracy to **`90.9%`** — beating both pure local (`86.9%`) and pure LLM (`51.0%`) while still resolving `78.4%` of items locally in `19.5 ms` at `$0`.
+2. **Real classifier LLM cost is much smaller than `$10`/10k, while relative savings (`60–79%` call reduction, `3.6×–4.0×` latency speedup) hold**: Cheap modern models (`gemini-2.5-flash-lite`, `gpt-4o-mini`) cost `$0.14–$0.22` per 10k short classification prompts; the bigger operational wins are **4× lower latency** and **+40 pp accuracy over zero-shot LLMs** via local exemplar grounding.
+3. **Real `linux-x64` Docker verification (`node:22-slim`, `@huggingface/transformers@4.3.1`, `q8`)**: Re-running `C3` (`153` Prompts) inside `linux/amd64` Docker showed **`EmbeddingGemma 2 (q8)` is bit-for-bit identical across `linux-x64` and `darwin-arm64`** (`88.24%` 1-NN, `58.17%` coverage at `Δ=0.05`, `98.88%` local accuracy, **`779.5 MB` peak RSS**). `all-mpnet-base-v2 (q8)` scored `88.24%` 1-NN (`79.74%` coverage / `95.90%` local accuracy at `Δ=0.05`, `310.7 MB` peak RSS) — confirming relative top1−top2 margin ordering survives Linux `q8` execution, while `EmbeddingGemma 2` eliminates cross-OS drift altogether.
+4. **Integration Fit with `TagEngine`**: `TagEngine.ResolveTag` (`packages/AI/Knowledge/TagEngine/src/TagEngine.ts`) currently compares only `top1 >= threshold` against `[suggestThreshold, threshold)`. Adding `top1 - top2 >= margin` before bypassing `tag-match-decision.ts` — and passing the top-k neighbor tags/examples into the escalated decision prompt — directly captures both the latency/cost win and the accuracy lift.
 
 ---
 
@@ -220,11 +278,11 @@ Using `EmbeddingGemma 2` (`prefixed` for retrieval, plus classification cascade 
 
 **Decision (`Guardrail G2`)**: Keep **768-d** mandatory for all multimodal and schema/entity indexes. While `256-d` retains acceptable quality for compact English tool routing (`0.9003` MRR, 3× storage reduction), `128-d` suffers severe retrieval degradation (`-12` to `-20` MRR points on MJ text/schema corpora and `-13` pts on upstream multimodal/audio benchmarks) and collapses cosine margin separation in classification cascades.
 
-### 5.3 Environment & Hardware Caveats
+### 5.3 Environment & Hardware Notes
 
-1. **Multimodal Runtime Caveat vs Production `LocalEmbedding`**: In this sandbox, `@huggingface/transformers@4.3.1` successfully downloaded and executed `onnx-community/embeddinggemma-2-ONNX` text, vision, and audio ONNX graphs (`AutoProcessor` + `AutoModel`) directly on CPU. However, MJ's production driver ([`embeddingRuntime.ts`](../packages/AI/Providers/LocalEmbeddings/src/models/embeddingRuntime.ts)) currently strips `vision_config` and `audio_config` via `textOnly()`, and `LocalEmbedding` inherits `BaseEmbeddings.GetFileCapabilities() = null`.
-2. **Audio Media Coverage**: Seven `.mp3`/`.mp4` fixtures exist in MJ (including `packages/ContentPipeline/engine/src/evaluation/gold-set/fixtures/sample-audio-clip.mp3`, `packages/TestingFramework/integration-test-suite/fixtures/multimodal-decision/cooking-recipe-clip.mp3`, and `cloud-db-demo.mp4`), but this pass measured audio encoder latency (`108–703 ms`) and RSS (`~1.97–2.11 GB` peak) only on synthetic 16 kHz mono `Float32Array` waveforms (`1s` and `10s`). Semantic speech/video retrieval quality against MJ's checked-in audio/video fixtures remains untested and should be evaluated before enabling audio/video encoders.
-3. **Hardware & OS Differences (`darwin-arm64` vs `linux-x64`)**: All runs executed on a 64 GB Apple M5 Max laptop (`darwin-arm64`). Production MJAPI containers run on `linux-x64` / `linux-arm64` with slower per-vCPU throughput, smaller container RAM limits (`4–8 GB`), glibc heap retention (`MALLOC_MMAP_THRESHOLD_=131072`, documented in [`packages/AI/Providers/LocalEmbeddings/README.md`](../packages/AI/Providers/LocalEmbeddings/README.md)), and `all-mpnet-base-v2` `q8` cosine distortion (`0.79–0.81` vs `0.99` on macOS). Re-run isolated RSS and margin-calibration benchmarks on target Linux x64 containers before deploying multimodal encoders or `mpnet` cascades in production.
+1. **Multimodal Runtime vs Production `LocalEmbedding`**: `@huggingface/transformers@4.3.1` executes `onnx-community/embeddinggemma-2-ONNX` text, vision, and audio ONNX graphs (`AutoProcessor` + `AutoModel`) directly on CPU, whereas MJ's production driver ([`embeddingRuntime.ts`](../packages/AI/Providers/LocalEmbeddings/src/models/embeddingRuntime.ts)) currently strips `vision_config` and `audio_config` via `textOnly()` and returns `GetFileCapabilities() = null`.
+2. **Audio & Video Coverage**: All 6 audio-bearing checked-in MJ `.mp3`/`.mp4` fixtures were decoded via `ffmpeg` and benchmarked end-to-end (Section 3.3B–C), achieving `9/9` (`100%`) R@1 on spoken EN/ES/FR queries and `5/5` (`1.000` MRR) on 4–5s timestamp slice moment search at `2.22 GB` peak full-multimodal RSS. Longer recordings (`> 30 s`) still require `FfmpegMediaClipProcessor` windowing (`<= 15–30 s` clips) and worker-level RAM caps.
+3. **Platform Verification (`darwin-arm64` + `linux-x64` Docker)**: Primary multi-corpus and multimodal timings ran on Apple M5 Max (`darwin-arm64`), and text-only `q8` accuracy, margin calibration, and RSS were verified in a real `linux/amd64` `node:22-slim` Docker container (`EmbeddingGemma 2`: `779.5 MB` peak RSS, bit-for-bit identical `88.24%` 1-NN / `58.17%` cov / `98.88%` acc at `Δ = 0.05`). Production `linux-x64` multimodal (`vision`/`audio`) RSS under concurrent worker load should still be load-tested during Spike 3 with `MALLOC_MMAP_THRESHOLD_=131072`.
 
 ---
 
