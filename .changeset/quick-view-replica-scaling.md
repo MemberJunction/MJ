@@ -11,6 +11,7 @@
 "@memberjunction/ng-clustering": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-entity-viewer": patch
+"@memberjunction/ng-graph-view": patch
 "@memberjunction/ng-kanban": patch
 "@memberjunction/ng-map-view": patch
 "@memberjunction/redis-provider": patch
@@ -106,3 +107,5 @@ Index pending reads within a bounded view batch. Recheck live matches before joi
 Skip unused cache fingerprints and storage metadata on uncached view batches. Preserve callback registration, cache eligibility and post-processing for every result.
 
 Determine scatter plot dimensionality once per drawing pass and sort projected points by precomputed depth. Keep stable ties, custom point styling and in-place edits.
+
+Look up graph edge endpoints once per drawing pass, with a direct path for single edges and fresh coordinates after layout changes.
