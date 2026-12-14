@@ -236,6 +236,27 @@ describe('ProviderBase dataset cache — the category every call site shares', (
         expect(await provider.KeysIn(ProviderBase.DatasetCacheCategory)).toHaveLength(0);
     });
 
+    it('keeps the original filter key through storage reads and a request in flight', async () => {
+        const filters = [{ ItemCode: 'Entities', Filter: "Name='A'" }];
+        const original = filters.map(filter => ({ ...filter }));
+        const changed = [{ ItemCode: 'Entities', Filter: "Name='B'" }];
+        class PendingProvider extends TestProvider {
+            public override async GetDatasetByName(_name?: string, sent?: DatasetItemFilterType[]): Promise<DatasetResultType> {
+                expect(sent).toEqual(original);
+                filters[0].Filter = "Name='C'";
+                expect(sent).toEqual(original);
+                return dataset(2);
+            }
+        }
+        const source = new PendingProvider();
+        const pending = source.GetAndCacheDatasetByName(DATASET, filters);
+        filters[0].Filter = changed[0].Filter;
+        await pending;
+        expect((await source.GetCachedDataset(DATASET, original))?.Results[0].Results).toHaveLength(2);
+        expect(await source.GetCachedDataset(DATASET, changed)).toBeUndefined();
+        expect(await source.GetCachedDataset(DATASET, filters)).toBeUndefined();
+    });
+
     it('keys datasets by their item filters, so two filter sets do not share a slot', async () => {
         const filters: DatasetItemFilterType[] = [{ ItemCode: 'Entities', Filter: "Name='X'" }];
         await provider.CacheDataset(DATASET, null, dataset(2));

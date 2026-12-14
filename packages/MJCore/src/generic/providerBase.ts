@@ -8739,6 +8739,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param itemFilters 
      */
     public async GetAndCacheDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider): Promise<DatasetResultType> {
+        // The key, request (including schema retries) and write must agree even if
+        // the caller edits a filter while local storage or the server is responding.
+        if (itemFilters) itemFilters = itemFilters.map(filter => ({ ItemCode: filter.ItemCode, Filter: filter.Filter }));
         const ls = this.LocalStorageProvider;
         const key = ls ? this.GetDatasetCacheKey(datasetName, itemFilters) : null;
         const dateKey = key ? key + '_date' : null;
