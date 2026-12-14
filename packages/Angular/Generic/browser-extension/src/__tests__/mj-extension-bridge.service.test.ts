@@ -69,5 +69,50 @@ describe('MJExtensionBridgeService', () => {
         expect(ack.ZeroBlipGuaranteed).toBe(true);
         expect(sentMessages.length).toBe(1);
         expect(sentMessages[0].Payload?.ActivePlaybook?.PlaybookID).toBe('hubspot-oauth-setup');
+        expect(sentMessages[0].Payload?.RunPrivacyMode).toBe('EphemeralPayload');
+    });
+
+    it('propagates RunPrivacyMode: EphemeralPayload by default on RequestSessionHandoff and preserves explicit Standard mode', async () => {
+        const service = new MJExtensionBridgeService();
+        const sentMessages: ExtensionExternalMessageRequest[] = [];
+        const mockTransport: IMJExtensionExternalTransport = {
+            SendExternalMessage: async <TResponse>(
+                _extId: string,
+                msg: ExtensionExternalMessageRequest
+            ): Promise<TResponse> => {
+                sentMessages.push(msg);
+                const ack: ExtensionSessionHandoffAck = {
+                    Accepted: true,
+                    ActiveTopology: msg.Payload?.Topology ?? 'topology-a-shared-daemon',
+                    ZeroBlipGuaranteed: true,
+                    ExtensionVersion: '6.3.0',
+                    BrandSlug: 'acme-assist',
+                    RunPrivacyMode: msg.Payload?.RunPrivacyMode ?? 'EphemeralPayload',
+                };
+                return ack as unknown as TResponse;
+            },
+        };
+        service.SetTransport(mockTransport);
+
+        const defaultAck = await service.RequestSessionHandoff('ext-id-123', {
+            Topology: 'topology-a-shared-daemon',
+            SessionID: 'sess-default-1',
+            ConversationID: 'conv-default-1',
+            AgentID: 'agent-default',
+            HostOrigin: 'https://portal.acme.example.com',
+        });
+        expect(sentMessages[0].Payload?.RunPrivacyMode).toBe('EphemeralPayload');
+        expect(defaultAck.RunPrivacyMode).toBe('EphemeralPayload');
+
+        const standardAck = await service.RequestSessionHandoff('ext-id-123', {
+            Topology: 'topology-b-warm-resume',
+            SessionID: 'sess-std-1',
+            ConversationID: 'conv-std-1',
+            AgentID: 'agent-default',
+            HostOrigin: 'https://portal.acme.example.com',
+            RunPrivacyMode: 'Standard',
+        });
+        expect(sentMessages[1].Payload?.RunPrivacyMode).toBe('Standard');
+        expect(standardAck.RunPrivacyMode).toBe('Standard');
     });
 });

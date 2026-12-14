@@ -43,11 +43,16 @@ import {
 } from '../index.js';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import {
+    type EntitySearchResult,
+    type FullTextSearchParams,
+    type FullTextSearchResult,
+    type IRunViewProvider,
     Metadata,
     type ProviderConfigDataBase,
     RunView,
     type RunViewParams,
     type RunViewResult,
+    type SearchEntityParams,
     UserInfo,
 } from '@memberjunction/core';
 
@@ -1122,7 +1127,7 @@ describe('@memberjunction/browser-extension-core', () => {
         });
 
         it('normalizes RunPrivacyMode across Topology B continuity callbacks and state defaults (ADV-9)', async () => {
-            const globalObj = globalThis as Record<string, object | undefined>;
+            const globalObj = globalThis as Record<string, unknown>;
             const prevProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'];
             try {
                 globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = { RunPrivacyMode: 'EphemeralPayload' };
@@ -1179,7 +1184,7 @@ describe('@memberjunction/browser-extension-core', () => {
                     Success: true,
                     Results: [],
                     TotalRowCount: 0,
-                    UserViewGridState: undefined,
+                    RowCount: 0,
                     ExecutionTime: 1,
                     ErrorMessage: '',
                 }),
@@ -1188,10 +1193,23 @@ describe('@memberjunction/browser-extension-core', () => {
                         Success: true,
                         Results: [],
                         TotalRowCount: 0,
-                        UserViewGridState: undefined,
+                        RowCount: 0,
                         ExecutionTime: 1,
                         ErrorMessage: '',
                     })),
+                FullTextSearch: async (
+                    _params: FullTextSearchParams,
+                    _contextUser?: UserInfo
+                ): Promise<FullTextSearchResult> => ({
+                    Success: true,
+                    Results: [],
+                    TotalCount: 0,
+                    EntitiesSearched: 0,
+                    ElapsedMs: 1,
+                }),
+                SearchEntity: async (_params: SearchEntityParams): Promise<EntitySearchResult[]> => [],
+                SearchEntities: async (params: SearchEntityParams[]): Promise<EntitySearchResult[][]> =>
+                    params.map(() => []),
             };
             const contextUser = new UserInfo(null, {
                 ID: 'user-ctx-1',

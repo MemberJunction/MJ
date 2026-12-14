@@ -99,12 +99,10 @@ describe('@memberjunction/ng-browser-extension DOM Components', () => {
                 {
                     RuleName: 'Account Candidate',
                     TargetEntityName: 'Accounts',
-                    ExtractedPageSignals: {},
                     ProposedFields: [],
                 },
             ],
-            TotalFacetsResolved: 0,
-            ElapsedMs: 12,
+            ResolvedAtIso: new Date().toISOString(),
         };
         drawerComp.BraidedContext = contextPayload;
         drawerFixture.detectChanges();

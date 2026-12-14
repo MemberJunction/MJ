@@ -3,16 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
 import type { GraphQLDataProvider, GraphQLProviderConfigData } from '@memberjunction/graphql-dataprovider';
 
 interface MockGraphQLProviderShape {
     sessionId: string;
-    CurrentUser: {
-        ID: string;
-        Name: string;
-        Email: string;
-        UserRoles: [];
-    };
+    CurrentUser: UserInfo;
     Entities: [];
 }
 
@@ -24,7 +20,7 @@ function createMockGraphQLProvider(
 ): GraphQLDataProvider {
     const mock: MockGraphQLProviderShape = {
         sessionId,
-        CurrentUser: { ID: id, Name: name, Email: email, UserRoles: [] },
+        CurrentUser: new UserInfo(null, { ID: id, Name: name, Email: email, IsActive: true }),
         Entities: [],
     };
     return mock as Partial<GraphQLDataProvider> as GraphQLDataProvider;
