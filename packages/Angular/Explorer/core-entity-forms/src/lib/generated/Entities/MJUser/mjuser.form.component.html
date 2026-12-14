@@ -4345,6 +4345,106 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Brand Kit Versions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBrandKitVersions"
+        SectionName="Brand Kit Versions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBrandKitVersions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Brand Kit Versions','PublishedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Brand Kit Versions','PublishedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJBrandKitVersions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBrandKitVersions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Public Endpoints Section -->
+    <mj-collapsible-panel
+        SectionKey="mJPublicEndpoints"
+        SectionName="Public Endpoints"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJPublicEndpoints')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Public Endpoints','CreatedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Public Endpoints','CreatedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJPublicEndpoints')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJPublicEndpoints', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Split Test Groups Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSplitTestGroups"
+        SectionName="Split Test Groups"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSplitTestGroups')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Groups','CreatedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Split Test Groups','CreatedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJSplitTestGroups')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSplitTestGroups', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Page Versions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJPageVersions"
+        SectionName="Page Versions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJPageVersions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Page Versions','PublishedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Page Versions','PublishedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJPageVersions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJPageVersions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         
