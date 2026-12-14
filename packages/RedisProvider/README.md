@@ -207,6 +207,12 @@ lookup within a two-tier provider. Waiting readers check L1 again after the look
 invalidation and expiry supersede a pending snapshot. If a result exceeds the L1 budget or
 its expiry cannot be verified, each caller retrieves a separate copy. A miss remains retryable.
 
+Provider-owned scaffolding stays mutable. It bypasses L1 so concurrent owners receive
+independent copies. Shared objects go through the same recursive freeze as local cache
+writes, including children of shallow-frozen objects. L1 size accounting estimates array
+sizes from up to nine evenly spaced rows, including the first, middle and last. This
+bounds the work per admission, but unusual rows between samples can skew the estimate.
+
 Promotion requires `EVAL`, `TYPE`, `PTTL` and the applicable read command (`GET` or `HGETALL`).
 If Redis denies the script, the affected read misses. The provider then reads directly from
 Redis without promoting those responses for the rest of its lifetime. Restart the provider
@@ -218,6 +224,12 @@ can be on another cluster node. Standalone clients send both without waiting for
 Readers treat missing, malformed, duplicate or unordered rows as a cache miss. If two primary
 keys produce the same hash field after normalization, the writer stores the complete result
 in the existing JSON string format.
+
+A hash delta checks Redis's remaining TTL in the same Lua call. Shortening the lease
+or adding expiry to a persistent key sends a full replacement notification so peers drop
+any longer-lived copy. Other deltas stay compact. A resolved zero TTL clears the previous
+expiry with `PERSIST`. Expiring full writes that request a compact notification check
+`PTTL` within the write transaction. A denied check falls back to full notifications.
 
 Event-driven invalidation stays the primary freshness mechanism. The TTL bounds how long an entry written by
 something that never publishes (direct SQL, another application) can be served, and gives a `volatile-*`

@@ -16,7 +16,7 @@ import type {
     CachedRunViewData,
     ILocalStorageProvider,
 } from '@memberjunction/core';
-import { CacheCategory, LocalCacheManager, LogError } from '@memberjunction/core';
+import { LocalCacheManager, LogError } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     RedisLocalStorageProvider,
@@ -95,15 +95,9 @@ export function DeepFreeze<T>(obj: T, visited: WeakSet<object> = new WeakSet()):
     }
 }
 
-/** A Redis round trip creates new objects. Establish the local freeze proof before sharing them in L1. */
-function freezeL1Payload<T>(value: T, category: string): T {
-    if ((category === CacheCategory.RunViewCache || category === CacheCategory.RunQueryCache) &&
-        value !== null && typeof value === 'object' && 'results' in value &&
-        !('providerInternalScaffolding' in value && value.providerInternalScaffolding)) {
-        return LocalCacheManager.FreezeSharedCachePayload(value);
-    }
-    return DeepFreeze(value);
-}
+// Eight equal intervals include both ends and the midpoint. The fixed sample
+// bounds work on large slots and avoids extrapolating from a sparse first row.
+const ROW_SAMPLE_INTERVALS = 8;
 
 /**
  * Fast approximate byte size estimator for L1 heap budget management.
@@ -115,8 +109,12 @@ function estimateSizeBytes(value: unknown): number {
     if (typeof value === 'boolean') return 4;
     if (Array.isArray(value)) {
         if (value.length === 0) return 32;
-        const sampleSize = estimateSizeBytes(value[0]);
-        return 32 + sampleSize * value.length;
+        const intervals = Math.min(ROW_SAMPLE_INTERVALS, value.length - 1);
+        let bytes = estimateSizeBytes(value[0]);
+        for (let i = 1; i <= intervals; ++i) {
+            bytes += estimateSizeBytes(value[Math.floor(i * (value.length - 1) / intervals)]);
+        }
+        return 32 + Math.ceil(bytes * value.length / (intervals + 1));
     }
     if (typeof value === 'object') {
         const obj = value as Record<string, unknown>;
@@ -152,6 +150,25 @@ function rowsMatch(
         }
     }
     return true;
+}
+
+/** Return null when a delta cannot identify a single normalized key safely. */
+function uniqueRowIndex(
+    rows: Array<Record<string, unknown>>,
+    key: Record<string, unknown>,
+    fields: string[]
+): number | null {
+    // The legacy composite field format does not escape its separator.
+    if (fields.some(field => key[field] == null || (fields.length > 1 && String(key[field]).includes('\u001f')))) {
+        return null;
+    }
+    let match = -1;
+    for (let i = 0; i < rows.length; ++i) {
+        if (!rowsMatch(rows[i], key, fields)) continue;
+        if (match !== -1) return null;
+        match = i;
+    }
+    return match;
 }
 
 /**
@@ -402,8 +419,14 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         );
 
         if (!applied) {
-            // Redis slot had expired, was cold, or was stored as string: fall back to full SetItem
-            await this._redis.SetItem(fingerprint, updatedSlotValue, 'RunViewCache', options);
+            // A cold or incompatible slot gives no proof that a peer can patch
+            // its old copy. Preserve the storage options and invalidate it in full.
+            const fullWrite = options && { ...options };
+            if (fullWrite) {
+                delete fullWrite.pubSubAction;
+                delete fullWrite.pubSubData;
+            }
+            await this._redis.SetItem(fingerprint, updatedSlotValue, 'RunViewCache', fullWrite);
         }
         return true;
     }
@@ -608,7 +631,13 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
         }
 
         const l1Key = this.buildL1Key(key, category);
-        const frozen = freezeL1Payload(value, category);
+        // Provider-owned scaffolding stays mutable and private to its caller.
+        if (value && typeof value === 'object' && 'providerInternalScaffolding' in value &&
+            value.providerInternalScaffolding === true) {
+            if (source === 'write') this.deleteL1Entry(l1Key);
+            return;
+        }
+        const frozen = LocalCacheManager.FreezeSharedCachePayload(value);
         const sizeBytes = estimateSizeBytes(frozen);
 
         if (sizeBytes > this._maxL1Bytes) {
@@ -727,19 +756,22 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             }
 
             // Copy-on-Write: shallow copy results array
-            let nextResults = (currentData.results as Array<Record<string, unknown>>).slice();
+            const nextResults = (currentData.results as Array<Record<string, unknown>>).slice();
 
             // 1. Process deletedPrimaryKeys
             if (Array.isArray(delta.deletedPrimaryKeys)) {
                 for (const delPk of delta.deletedPrimaryKeys) {
-                    nextResults = nextResults.filter(row => !rowsMatch(row, delPk, pkFields));
+                    const idx = uniqueRowIndex(nextResults, delPk, pkFields);
+                    if (idx === null) return this.deleteL1Entry(l1Key);
+                    if (idx >= 0) nextResults.splice(idx, 1);
                 }
             }
 
             // 2. Process upsertedRows
             if (Array.isArray(delta.upsertedRows)) {
                 for (const rawRow of delta.upsertedRows) {
-                    const idx = nextResults.findIndex(row => rowsMatch(row, rawRow, pkFields));
+                    const idx = uniqueRowIndex(nextResults, rawRow, pkFields);
+                    if (idx === null) return this.deleteL1Entry(l1Key);
                     if (idx >= 0) {
                         nextResults[idx] = rawRow;
                     } else {
@@ -765,7 +797,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             if (delta.schemaHash !== undefined) {
                 updatedData.schemaHash = delta.schemaHash;
             }
-            const frozenUpdated = freezeL1Payload(updatedData, CacheCategory.RunViewCache);
+            const frozenUpdated = LocalCacheManager.FreezeSharedCachePayload(updatedData);
 
             // Update in-place in L1
             const oldSize = entry.SizeBytes;

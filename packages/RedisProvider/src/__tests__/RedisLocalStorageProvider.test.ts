@@ -118,9 +118,14 @@ function createMockRedisInstance() {
             const s = sets.get(setKey);
             return Promise.resolve(s ? Array.from(s) : []);
         }),
+        multi() { return this.pipeline(); },
         pipeline: vi.fn(() => {
             const ops: Array<() => unknown> = [];
             const pipe = {
+                pttl: vi.fn((key: string) => {
+                    ops.push(() => !store.has(key) ? -2 : ttls.has(key) ? ttls.get(key)! * 1000 : -1);
+                    return pipe;
+                }),
                 set: vi.fn((key: string, value: string) => {
                     ops.push(() => { store.set(key, value); });
                     return pipe;

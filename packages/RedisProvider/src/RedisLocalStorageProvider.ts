@@ -15,7 +15,7 @@
  */
 
 import Redis from 'ioredis';
-import type { RedisOptions } from 'ioredis';
+import type { ChainableCommander, RedisOptions } from 'ioredis';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'crypto';
 import { ILocalStorageProvider, LogStatus, LogError } from '@memberjunction/core';
@@ -439,9 +439,8 @@ type SlotDeadlines = Map<string, number | null>;
  */
 const APPLY_RUNVIEW_ROW_DELTA_SCRIPT = `
 local fullKey = KEYS[1]
-if redis.call('HEXISTS', fullKey, '__meta__') == 0 then
-  return 0
-end
+local slotType = redis.call('TYPE', fullKey)
+if (type(slotType) == 'table' and slotType.ok or slotType) ~= 'hash' then return 0 end
 local metaRaw = redis.call('HGET', fullKey, '__meta__')
 if not metaRaw then
   return 0
@@ -480,13 +479,19 @@ for _, item in ipairs(p.upserts) do
 end
 if #meta.rowOrder ~= p.rowCount then return 0 end
 
+-- Compare durations on Redis's clock. A peer can keep its earlier local
+-- deadline only if this mutation does not shorten the authoritative one.
+local previous = redis.call('PTTL', fullKey)
+if ttl == 0 and previous >= 0 then redis.call('PERSIST', fullKey) end
+
 for _, k in ipairs(p.delKeys) do redis.call('HDEL', fullKey, k) end
 for _, item in ipairs(p.upserts) do redis.call('HSET', fullKey, item.k, item.v) end
 
 redis.call('HSET', fullKey, '__meta__', cjson.encode(meta))
 
-if ttl and ttl > 0 then
+if ttl > 0 then
   redis.call('EXPIRE', fullKey, ttl)
+  if previous == -1 or previous > ttl * 1000 then return 2 end
 end
 
 return 1
@@ -572,6 +577,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private _client: Redis;
     private _keyPrefix: string;
     private _defaultTTLSeconds: number;
+    private _leaseProbeDenied = false;
     private _categoryTTLSeconds: Readonly<Record<string, number>>;
     /** A restricted Redis deployment can still serve ordinary reads without populating L1. */
     private _slotScriptsUnavailable = false;
@@ -1261,24 +1267,20 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             }
 
             const { ttlSeconds, group } = this.resolveWriteOptions(options, cat);
-            const pipeline = this._client.pipeline();
-            if (ttlSeconds > 0) {
-                pipeline.setex(redisKey, ttlSeconds, serialized);
+            const writeOpts = typeof options === 'object' ? options : undefined;
+            let rowDeltaPayload = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
+            if (cat === 'RunViewCache' && rowDeltaPayload !== null && ttlSeconds > 0) {
+                rowDeltaPayload = await this.writeRunViewSnapshot(key, ttlSeconds, group, rowDeltaPayload, 'string',
+                    tx => tx.setex(redisKey, ttlSeconds, serialized));
             } else {
-                pipeline.set(redisKey, serialized);
+                const pipeline = this._client.pipeline();
+                if (ttlSeconds > 0) pipeline.setex(redisKey, ttlSeconds, serialized);
+                else pipeline.set(redisKey, serialized);
+                if (group) {
+                    pipeline.eval(ADD_TO_GROUP_SCRIPT, 1, this.buildGroupSetKey(cat, group), key, ttlSeconds);
+                }
+                this.logPipelineErrors(await pipeline.exec(), `SetItem "${key}"`);
             }
-            if (group) {
-                pipeline.eval(ADD_TO_GROUP_SCRIPT, 1, this.buildGroupSetKey(cat, group), key, ttlSeconds);
-            }
-            this.logPipelineErrors(await pipeline.exec(), `SetItem "${key}"`);
-
-            // Publish cache change event for cross-server invalidation. When the caller supplied
-            // a compact row-delta override (`pubSubAction: 'row_delta'`), Redis still stores the
-            // full serialized snapshot at `redisKey`, while pub/sub broadcasts only the delta.
-            const writeOpts = typeof options === 'object' && options !== null ? options : undefined;
-            // A 'row_delta' is only meaningful with its compact payload; without one, receivers would
-            // reject the shape and reload, so publish the ordinary full 'set' instead.
-            const rowDeltaPayload = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
             const pubAction: CacheChangedEvent['Action'] = rowDeltaPayload !== null ? 'row_delta' : 'set';
             const pubPayload = rowDeltaPayload ?? serialized;
             this.publishChange(key, cat, pubAction, pubPayload);
@@ -2003,7 +2005,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     public async ApplyRunViewRowDelta<T = unknown>(
         fingerprint: string,
         deltaPayloadJson: string,
-        _updatedSlotValue: T,
+        updatedSlotValue: T,
         options?: ExtendedWriteOptions
     ): Promise<boolean> {
         if (!this._config.useHashForRunViewSlots || typeof (this._client as unknown as { hset?: unknown }).hset !== 'function') {
@@ -2070,14 +2072,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 String(ttlSeconds)
             );
 
-            if (Number(res) === 1) {
-                if (group) {
-                    await this.registerRunViewGroup(fingerprint, group, ttlSeconds);
-                }
-                this.publishChange(fingerprint, cat, 'row_delta', deltaPayloadJson);
-                return true;
-            }
-            return false;
+            // 0 means incompatible, 1 is patchable, 2 committed a shorter lease.
+            if (res !== 1 && res !== 2) return false;
+            if (group) await this.registerRunViewGroup(fingerprint, group, ttlSeconds);
+            if (res === 2) this.publishChange(fingerprint, cat, 'set', JSON.stringify(updatedSlotValue));
+            else this.publishChange(fingerprint, cat, 'row_delta', deltaPayloadJson);
+            return true;
         } catch (err) {
             if (this._enableLogging) {
                 LogError(`Redis ApplyRunViewRowDelta failed for "${fingerprint}": ${(err as Error).message}`);
@@ -2171,27 +2171,16 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             const metaJson = JSON.stringify(meta);
             const { ttlSeconds, group } = this.resolveWriteOptions(options, cat);
 
-            // A plain pipeline can be split across socket reads. Expose all rows and
-            // their expiry together, even when the result needs several HSETs.
-            const transaction = this._client.multi();
-            transaction.del(redisKey);
-            const chunkSize = 1000 * 2; // up to 1,000 field/value pairs per HSET
-            transaction.hset(redisKey, '__meta__', metaJson, ...rowFieldPairs.slice(0, chunkSize));
-            for (let i = chunkSize; i < rowFieldPairs.length; i += chunkSize) {
-                transaction.hset(redisKey, ...rowFieldPairs.slice(i, i + chunkSize));
-            }
-            if (ttlSeconds > 0) transaction.expire(redisKey, ttlSeconds);
-
-            // Queue group registration after EXEC on the same connection without
-            // waiting a round trip. A cluster may route the group to a different
-            // master, so wait for a successful transaction before registering there.
-            const register = () => group && this.registerRunViewGroup(key, group, ttlSeconds);
-            const [replies] = await Promise.all([transaction.exec(), this._client.isCluster ? null : register()]);
-            this.logPipelineErrors(replies, `SetItem (Hash) "${key}"`);
-            if (!replies || replies.some(([error]) => error)) return;
-            if (this._client.isCluster) await register();
-
-            const rowDeltaPayload = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
+            const compact = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
+            const rowDeltaPayload = await this.writeRunViewSnapshot(key, ttlSeconds, group, compact, 'hash', tx => {
+                tx.del(redisKey);
+                const chunkSize = 1000 * 2; // up to 1,000 field/value pairs per HSET
+                tx.hset(redisKey, '__meta__', metaJson, ...rowFieldPairs.slice(0, chunkSize));
+                for (let i = chunkSize; i < rowFieldPairs.length; i += chunkSize) {
+                    tx.hset(redisKey, ...rowFieldPairs.slice(i, i + chunkSize));
+                }
+                if (ttlSeconds > 0) tx.expire(redisKey, ttlSeconds);
+            });
             const pubAction: CacheChangedEvent['Action'] = rowDeltaPayload !== null ? 'row_delta' : 'set';
             const pubPayload = rowDeltaPayload ?? JSON.stringify(value);
             this.publishChange(key, cat, pubAction, pubPayload);
@@ -2200,6 +2189,47 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 LogError(`Redis SetItem (Hash) failed for key "${key}": ${(err as Error).message}`);
             }
         }
+    }
+
+    /**
+     * Keep the hash replacement atomic across chunks. When a full write requests
+     * a compact event, compare the prior lease inside the same transaction.
+     * A peer with a longer lease needs a full invalidation instead of a patch.
+     */
+    private async writeRunViewSnapshot(
+        key: string, ttlSeconds: number, group: string | undefined, compact: string | null,
+        format: 'hash' | 'string', enqueue: (tx: ChainableCommander) => void
+    ): Promise<string | null> {
+        const check = compact !== null && ttlSeconds > 0 && this._enablePubSub && this.publishModeFor('RunViewCache') === 'full';
+        const probe = check && !this._leaseProbeDenied;
+        const tx = format === 'hash' || probe ? this._client.multi() : this._client.pipeline();
+        if (probe) tx.pttl(this.buildKey(key, 'RunViewCache'));
+        enqueue(tx);
+        // Group keys can belong to a different cluster master. On standalone
+        // Redis the same connection queues registration after EXEC in one trip.
+        const register = () => group && this.registerRunViewGroup(key, group, ttlSeconds);
+        try {
+            const [replies] = await Promise.all([tx.exec(), this._client.isCluster ? null : register()]);
+            if (!replies) throw new Error('Redis transaction aborted');
+            for (const [error] of replies) if (error) throw error;
+            if (this._client.isCluster) await register();
+            if (!check) return compact;
+            const previous = probe ? replies[0][1] : null;
+            return typeof previous === 'number' && previous !== -1 && previous <= ttlSeconds * 1000 ? compact : null;
+        } catch (error) {
+            // An ACL can reject PTTL while queuing MULTI. Redis aborts that
+            // transaction. Retry without a probe and always invalidate in full.
+            if (!probe || !this.leaseProbeDenied(error)) throw error;
+            this._leaseProbeDenied = true;
+            return this.writeRunViewSnapshot(key, ttlSeconds, group, null, format, enqueue);
+        }
+    }
+
+    private leaseProbeDenied(error: unknown): boolean {
+        if (!(error instanceof Error)) return false;
+        if (/NOPERM|no permissions|unknown command.*(pttl|multi)/i.test(error.message)) return true;
+        return 'previousErrors' in error && Array.isArray(error.previousErrors) &&
+            error.previousErrors.some(cause => this.leaseProbeDenied(cause));
     }
 
     private readsRunViewHashes(category: string): boolean {

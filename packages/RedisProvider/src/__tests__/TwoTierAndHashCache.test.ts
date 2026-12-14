@@ -312,6 +312,10 @@ vi.mock('ioredis', () => {
             public pipeline = vi.fn(() => {
                 const ops: Array<() => unknown> = [];
                 const pipe = {
+                    pttl: vi.fn((key: string) => {
+                        ops.push(() => mockState.ttls.has(key) ? mockState.ttls.get(key)! * 1000 : -1);
+                        return pipe;
+                    }),
                     set: vi.fn((key: string, value: string) => {
                         ops.push(() => { mockState.store.set(key, value); });
                         return pipe;
@@ -473,6 +477,26 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             expect(await redis.GetItem('written', 'RunViewCache')).toEqual(slot);
             expect(redis.Client.publish).toHaveBeenCalledTimes(1);
             expect(redis.Client.publish).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('"Action":"set"'));
+            await redis.Disconnect();
+        });
+
+        it('falls back to full notifications when Redis denies the transactional expiry check', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', enablePubSub: true, enableLogging: false });
+            const blocked = redis.Client.multi();
+            vi.spyOn(blocked, 'exec').mockRejectedValueOnce(Object.assign(new Error('EXECABORT'), {
+                previousErrors: [new Error('NOPERM pttl')],
+            }));
+            const multi = vi.spyOn(redis.Client, 'multi').mockClear().mockReturnValueOnce(blocked);
+            const slot = { results: [{ ID: 1 }], maxUpdatedAt: '' };
+            const hints = { pubSubAction: 'row_delta' as const, pubSubData: '{}', TTLSeconds: 1 };
+            await redis.SetItem('first', slot, 'RunViewCache', hints);
+            await redis.SetItem('next', slot, 'RunViewCache', hints);
+            expect(await redis.GetItem('first', 'RunViewCache')).toEqual(slot);
+            expect(await redis.GetItem('next', 'RunViewCache')).toEqual(slot);
+            expect(multi).toHaveBeenCalledTimes(1);
+            expect(redis.Client.publish).toHaveBeenCalledTimes(2);
+            expect(redis.Client.publish).toHaveBeenNthCalledWith(1, expect.any(String), expect.stringContaining('"Action":"set"'));
+            expect(redis.Client.publish).toHaveBeenNthCalledWith(2, expect.any(String), expect.stringContaining('"Action":"set"'));
             await redis.Disconnect();
         });
 
@@ -803,6 +827,98 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
                 peer.Dispose();
             }
         );
+
+        it('leaves private scaffolding mutable and out of L1 on writes, concurrent reads and delta application', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const category = 'RunViewCache';
+            const initial = { results: [{ ID: 1, Name: 'first' }], maxUpdatedAt: '' };
+            await peer.SetItem('private', initial, category);
+            const slot = { ...initial, results: [{ ID: 1, Name: 'mutable' }], providerInternalScaffolding: true };
+            await peer.SetItem('private', slot, category);
+            expect.soft(peer.HasL1Key('private', category)).toBe(false);
+            expect.soft(Object.isFrozen(slot.results[0])).toBe(false);
+            const [one, many] = await Promise.all([
+                peer.GetItem<typeof slot>('private', category),
+                peer.GetItems<typeof slot>(['private'], category),
+            ]);
+            expect(one).toEqual(slot);
+            expect(many.get('private')).toEqual(slot);
+            expect(one).not.toBe(many.get('private'));
+            one!.results[0].Name = 'private edit';
+            expect(many.get('private')!.results[0].Name).toBe('mutable');
+            expect(peer.L1EntryCount).toBe(0);
+
+            const updated = { ...slot, results: [{ ID: 1, Name: 'delta' }] };
+            const delta: CacheRowDeltaPayload = {
+                primaryKeyFields: ['ID'], upsertedRows: updated.results, deletedPrimaryKeys: [],
+                rowCount: 1, totalRowCount: 1, maxUpdatedAt: '',
+            };
+            await peer.ApplyRunViewRowDelta('private', JSON.stringify(delta), updated);
+            expect(Object.isFrozen(updated.results[0])).toBe(false);
+            expect(peer.L1EntryCount).toBe(0);
+            peer.Dispose();
+        });
+
+        it('walks children below a shallow-frozen DatasetCache root before sharing', async () => {
+            const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider({ keyPrefix: 'test' }));
+            const data = Object.freeze({ tables: [{ rows: [{ detail: { label: 'read only' } }] }] });
+            await peer.SetItem('tables', data, 'DatasetCache');
+            expect(await peer.GetItem('tables', 'DatasetCache')).toBe(data);
+            expect(Object.isFrozen(data.tables[0].rows[0].detail)).toBe(true);
+            peer.Dispose();
+        });
+
+        it('accounts for a short first row in an otherwise large array', async () => {
+            const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider({ keyPrefix: 'test' }), {
+                MaxL1Bytes: 1024 * 1024,
+            });
+            const payload = 'x'.repeat(20_000);
+            const results = Array.from({ length: 1000 }, (_, ID) => ({ ID, Template: ID === 0 ? null : payload }));
+            const write = vi.spyOn(peer.RedisProvider, 'SetItem').mockResolvedValue();
+            await peer.SetItem('templates', { results }, 'RunViewCache');
+            expect(write).toHaveBeenCalledOnce();
+            expect(peer.CurrentL1Bytes).toBe(0);
+            peer.Dispose();
+        });
+
+        it.each([
+            { fields: ['ID'], rows: [{ ID: 'Abc' }, { ID: 'abc' }] },
+            { fields: ['A', 'B'], rows: [{ A: 'org', B: 'Abc' }, { A: 'ORG', B: 'abc' }] },
+            { fields: ['A', 'B'], rows: [{ A: 'a\u001fb', B: 'c' }, { A: 'a', B: 'b\u001fc' }] },
+        ])('invalidates an ambiguous peer update even when the row count still matches ($fields)', async ({ fields, rows }) => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const changes = vi.spyOn(redis, 'OnCacheChanged');
+            const peer = new TwoTierCacheStorageProvider(redis);
+            await peer.SetItem('ambiguous', { results: rows }, 'RunViewCache', { PrimaryKeyFields: fields });
+            const delta: CacheRowDeltaPayload = {
+                primaryKeyFields: fields, upsertedRows: [{ ...rows[1], Name: 'updated' }], deletedPrimaryKeys: [],
+                rowCount: 2, totalRowCount: 2, maxUpdatedAt: '',
+            };
+            changes.mock.calls[0][0]({
+                Category: 'RunViewCache', CacheKey: 'ambiguous', Action: 'row_delta', Timestamp: Date.now(),
+                SourceServerId: 'peer', Data: JSON.stringify(delta),
+            });
+            expect(peer.HasL1Key('ambiguous', 'RunViewCache')).toBe(false);
+            peer.Dispose();
+        });
+
+        it('drops stale delta hints when an incompatible slot requires a full rewrite', async () => {
+            const redis = new RedisLocalStorageProvider({ keyPrefix: 'test', useHashForRunViewSlots: true });
+            const peer = new TwoTierCacheStorageProvider(redis);
+            const write = vi.spyOn(redis, 'SetItem');
+            const updated = { results: [{ ID: 'abc' }], maxUpdatedAt: '' };
+            const delta = JSON.stringify({
+                primaryKeyFields: ['ID'], deletedPrimaryKeys: [{ ID: 'Abc' }], upsertedRows: [],
+                rowCount: 1, totalRowCount: 1, maxUpdatedAt: '',
+            });
+            const normal = { PrimaryKeyFields: ['ID'], TTLSeconds: 30, IndexGroup: 'items' };
+            const hints = { ...normal, pubSubAction: 'row_delta' as const, pubSubData: delta };
+            await peer.ApplyRunViewRowDelta('resolved', delta, updated, hints);
+            expect(write).toHaveBeenCalledWith('resolved', updated, 'RunViewCache', normal);
+            expect(hints.pubSubAction).toBe('row_delta');
+            peer.Dispose();
+        });
 
         it('coalesces eight same-key reads, sharing only the frozen L1 entry', async () => {
             const redis = new RedisLocalStorageProvider({ keyPrefix: 'test' });

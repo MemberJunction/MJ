@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import Redis from 'ioredis';
+import type { CacheChangedEvent } from '@memberjunction/core';
 import { RedisLocalStorageProvider } from '../RedisLocalStorageProvider.js';
 import { TwoTierCacheStorageProvider } from '../TwoTierCacheStorageProvider.js';
 import { ClearSharedCacheCategories } from '../SharedCacheClear.js';
@@ -154,6 +155,75 @@ describeRedis('Integration: index groups and TTL', () => {
         } finally {
             await raw.del(redisKey);
             await tiered.Disconnect();
+        }
+    });
+
+    it('invalidates peers on shortened delta leases and persists hashes on a zero TTL', async () => {
+        const options = { url: REDIS_URL, keyPrefix: prefix, useHashForRunViewSlots: true, enableLogging: false };
+        const seed = new RedisLocalStorageProvider(options);
+        const hash = new RedisLocalStorageProvider({ ...options, enablePubSub: true });
+        const text = new RedisLocalStorageProvider({ ...options, enablePubSub: true, useHashForRunViewSlots: false });
+        const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider({ ...options, enablePubSub: true }));
+        const initial = { results: [{ ID: 1, Name: 'old' }], maxUpdatedAt: '' };
+        const changed = { results: [{ ID: 1, Name: 'new' }], maxUpdatedAt: '' };
+        const delta = JSON.stringify({
+            deletedPrimaryKeys: [], upsertedRows: changed.results, primaryKeyFields: ['ID'],
+            maxUpdatedAt: '', rowCount: 1, totalRowCount: 1,
+        });
+        const short = ['shorter', 'was-persistent', 'full-hash', 'full-text'];
+        const keys = [...short, 'persistent', 'ordinary', 'same-hash', 'same-text'];
+        const received = new Map<string, CacheChangedEvent>();
+        const unsubscribe = peer.OnCacheChanged(event => received.set(event.CacheKey, event));
+        try {
+            await peer.RedisProvider.StartListening();
+            // Both clients share a process UUID here. Replace only the event origin
+            // and send the actual writer payload over Redis to exercise the peer.
+            for (const writer of [hash, text]) {
+                vi.spyOn(writer.Client, 'publish').mockImplementation((channel, message) => {
+                    const event = JSON.parse(String(message)) as CacheChangedEvent;
+                    return raw.publish(channel, JSON.stringify({ ...event, SourceServerId: 'other-process' }));
+                });
+            }
+            await Promise.all(keys.map(key => (key.endsWith('-text') ? provider : seed)
+                .SetItem(key, initial, CAT, key === 'was-persistent' ? 0 : 60)));
+            const before = await peer.GetItems(keys, CAT);
+            for (const key of keys) expect(before.get(key)).toMatchObject(initial);
+            // An old string writer is compatible. The Lua script returns false
+            // without emitting WRONGTYPE or touching the stored value.
+            const evaluate = vi.spyOn(hash.Client, 'eval');
+            expect(await hash.ApplyRunViewRowDelta('full-text', delta, changed)).toBe(false);
+            await expect(evaluate.mock.results[0].value).resolves.toBe(0);
+            const compact = { TTLSeconds: 1, pubSubAction: 'row_delta' as const, pubSubData: delta };
+            await Promise.all([
+                hash.SetItem('same-hash', changed, CAT, { ...compact, TTLSeconds: 60 }),
+                text.SetItem('same-text', changed, CAT, { ...compact, TTLSeconds: 60 }),
+                hash.SetItem('full-hash', changed, CAT, compact),
+                text.SetItem('full-text', changed, CAT, compact),
+                ...['shorter', 'was-persistent', 'persistent', 'ordinary'].map(async key => {
+                    const TTLSeconds = key === 'persistent' ? 0 : key === 'ordinary' ? 60 : 1;
+                    expect(await hash.ApplyRunViewRowDelta(key, delta, changed, { TTLSeconds })).toBe(true);
+                }),
+            ]);
+            await vi.waitFor(() => expect(received.size).toBe(keys.length));
+            expect.soft(await raw.pttl(`${prefix}:${CAT}:persistent`)).toBe(-1);
+            for (const key of ['ordinary', 'same-text', 'same-hash']) {
+                expect(received.get(key)).toMatchObject({ Action: 'row_delta', Data: delta });
+                expect(peer.HasL1Key(key, CAT)).toBe(true);
+                expect(await peer.GetItem(key, CAT)).toMatchObject(changed);
+            }
+            for (const key of short) {
+                expect.soft(received.get(key)?.Action, key).toBe('set');
+                expect.soft(peer.HasL1Key(key, CAT), key).toBe(false);
+            }
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            for (const key of short) {
+                expect(await raw.pttl(`${prefix}:${CAT}:${key}`)).toBe(-2);
+                expect.soft(await peer.GetItem(key, CAT), key).toBeNull();
+            }
+        } finally {
+            unsubscribe();
+            await raw.del(...keys.map(key => `${prefix}:${CAT}:${key}`));
+            await Promise.all([seed.Disconnect(), hash.Disconnect(), text.Disconnect(), peer.Disconnect()]);
         }
     });
 
