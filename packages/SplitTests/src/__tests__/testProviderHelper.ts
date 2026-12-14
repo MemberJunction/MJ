@@ -27,6 +27,8 @@ export interface InMemorySplitTestProviderOptions {
   IgnoreMachineEventSqlFilter?: boolean;
   /** When true, enforces unique (SplitTestID, SubjectKey) on MJ: Split Test Assignments saves. */
   EnforceUniqueAssignments?: boolean;
+  /** When true, emulates SQL Server case-insensitive collation on SubjectKey uniqueness and equality filters. */
+  CaseInsensitiveSubjectKeyUniqueness?: boolean;
   /** Optional async hook invoked right before persisting a row (useful for deterministic race tests). */
   BeforeSaveHook?: (entityName: string, state: RowRecord) => Promise<void> | void;
   /** Optional entity names whose RunView calls should fail with Success: false. */
@@ -203,18 +205,19 @@ function evaluateSqlFilter(
   row: RowRecord,
   filter: string | undefined,
   ignoreMachineEventFilter: boolean,
+  caseInsensitiveSubjectKey: boolean = false,
 ): boolean {
   if (!filter || filter.trim().length === 0) return true;
   const cleaned = stripOuterParens(filter);
 
   const orParts = splitTopLevel(cleaned, 'OR');
   if (orParts.length > 1) {
-    return orParts.some((part) => evaluateSqlFilter(row, part, ignoreMachineEventFilter));
+    return orParts.some((part) => evaluateSqlFilter(row, part, ignoreMachineEventFilter, caseInsensitiveSubjectKey));
   }
 
   const andParts = splitTopLevel(cleaned, 'AND');
   if (andParts.length > 1) {
-    return andParts.every((part) => evaluateSqlFilter(row, part, ignoreMachineEventFilter));
+    return andParts.every((part) => evaluateSqlFilter(row, part, ignoreMachineEventFilter, caseInsensitiveSubjectKey));
   }
 
   const inMatch = cleaned.match(/^(\[?[A-Za-z0-9_]+\]?)\s+IN\s*\((.+)\)$/i);
@@ -245,6 +248,9 @@ function evaluateSqlFilter(
       return true;
     }
     const expected = parseSqlLiteral(eqMatch[2]);
+    if (caseInsensitiveSubjectKey && field.toLowerCase() === 'subjectkey') {
+      return String(row[field] ?? '').toLowerCase() === String(expected).toLowerCase();
+    }
     return valuesEqualLoose(row[field], expected);
   }
 
@@ -304,11 +310,18 @@ function createEntityProxy(
         options.EnforceUniqueAssignments &&
         entityName === 'MJ: Split Test Assignments'
       ) {
+        const incomingSubjectKey = String(state['SubjectKey'] ?? '');
         const conflict = rows.find(
-          (r, rowIdx) =>
-            rowIdx !== idx &&
-            String(r['SplitTestID'] ?? '').toLowerCase() === String(state['SplitTestID'] ?? '').toLowerCase() &&
-            String(r['SubjectKey'] ?? '') === String(state['SubjectKey'] ?? ''),
+          (r, rowIdx) => {
+            if (rowIdx === idx) return false;
+            if (String(r['SplitTestID'] ?? '').toLowerCase() !== String(state['SplitTestID'] ?? '').toLowerCase()) {
+              return false;
+            }
+            const existingKey = String(r['SubjectKey'] ?? '');
+            return options.CaseInsensitiveSubjectKeyUniqueness
+              ? existingKey.toLowerCase() === incomingSubjectKey.toLowerCase()
+              : existingKey === incomingSubjectKey;
+          },
         );
         if (conflict) {
           recordObj['LatestResult'] = {
@@ -443,7 +456,12 @@ export function CreateInMemorySplitTestProvider(
     }
     const rows = tables.get(entityName) ?? [];
     let matched = rows.filter((row) =>
-      evaluateSqlFilter(row, params.ExtraFilter, options.IgnoreMachineEventSqlFilter === true),
+      evaluateSqlFilter(
+        row,
+        params.ExtraFilter,
+        options.IgnoreMachineEventSqlFilter === true,
+        options.CaseInsensitiveSubjectKeyUniqueness === true,
+      ),
     );
 
     if (params.OrderBy) {

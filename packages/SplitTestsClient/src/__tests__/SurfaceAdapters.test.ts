@@ -61,15 +61,36 @@ describe('@memberjunction/split-tests-client', () => {
   });
 
   describe('Carryover URL and canonical SubjectKey helpers', () => {
-    it('formats canonical subject keys for Visitor, Principal, and User, lowercasing UUID RecordIDs while preserving non-UUID case', () => {
+    it('formats collation-independent canonical subject keys for Visitor, Principal, and User', () => {
       expect(FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: 'VIS-ABC' })).toBe('v:vis-abc');
+
+      // Pure lowercase non-UUID keys remain clean and readable
       expect(
         FormatCanonicalSubjectKey({
           SubjectKind: 'Principal',
           EntityID: 'ENT-1',
-          RecordID: 'Key-Alpha',
+          RecordID: 'key-alpha',
         }),
-      ).toBe('p:ent-1:Key-Alpha');
+      ).toBe('p:ent-1:key-alpha');
+
+      // Mixed/upper-case non-UUID keys carry a lowercase case-sensitive hash suffix so CI SQL collations never collide
+      const mixedKey = FormatCanonicalSubjectKey({
+        SubjectKind: 'Principal',
+        EntityID: 'ENT-1',
+        RecordID: 'Key-Alpha',
+      });
+      const upperKey = FormatCanonicalSubjectKey({
+        SubjectKind: 'Principal',
+        EntityID: 'ENT-1',
+        RecordID: 'KEY-ALPHA',
+      });
+      expect(mixedKey).toMatch(/^p:ent-1:key-alpha~[0-9a-f]{16}$/);
+      expect(upperKey).toMatch(/^p:ent-1:key-alpha~[0-9a-f]{16}$/);
+      expect(mixedKey).toBe(mixedKey.toLowerCase());
+      expect(mixedKey.toLowerCase()).not.toBe('p:ent-1:key-alpha');
+      expect(mixedKey.toLowerCase()).not.toBe(upperKey.toLowerCase());
+
+      // UUID RecordIDs collapse case-insensitively
       expect(
         FormatCanonicalSubjectKey({
           SubjectKind: 'Principal',
@@ -77,7 +98,13 @@ describe('@memberjunction/split-tests-client', () => {
           RecordID: 'AABBCCDD-1122-3344-5566-778899AABBCC',
         }),
       ).toBe('p:10000000-0000-0000-0000-000000000012:aabbccdd-1122-3344-5566-778899aabbcc');
-      expect(FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'Usr-9' })).toBe('u:Usr-9');
+
+      const mixedUserKey = FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'Usr-9' });
+      const lowerUserKey = FormatCanonicalSubjectKey({ SubjectKind: 'User', RecordID: 'usr-9' });
+      expect(lowerUserKey).toBe('u:usr-9');
+      expect(mixedUserKey).toMatch(/^u:usr-9~[0-9a-f]{16}$/);
+      expect(mixedUserKey.toLowerCase()).not.toBe(lowerUserKey.toLowerCase());
+
       expect(
         FormatCanonicalSubjectKey({
           SubjectKind: 'User',

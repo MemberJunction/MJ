@@ -780,6 +780,83 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(1);
   });
 
+  it('keeps non-UUID RecordIDs differing only by case distinct under case-insensitive SQL SubjectKey uniqueness', async () => {
+    const provider = CreateInMemorySplitTestProvider({
+      EnforceUniqueAssignments: true,
+      CaseInsensitiveSubjectKeyUniqueness: true,
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'CI Collation Case Keys Test',
+        Slug: 'ci-collation-case-keys-test',
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'treatment', Name: 'Treatment', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    const upper = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'Acct-AbC' },
+      },
+      opts,
+    );
+    const mixed = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'Acct-abc' },
+      },
+      opts,
+    );
+    const lower = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'acct-abc' },
+      },
+      opts,
+    );
+
+    // All three must persist as distinct assignments without colliding under CI collation
+    expect(upper.WasExisting).toBe(false);
+    expect(mixed.WasExisting).toBe(false);
+    expect(lower.WasExisting).toBe(false);
+    expect(new Set([upper.AssignmentID, mixed.AssignmentID, lower.AssignmentID]).size).toBe(3);
+    expect(
+      new Set([
+        upper.SubjectKey.toLowerCase(),
+        mixed.SubjectKey.toLowerCase(),
+        lower.SubjectKey.toLowerCase(),
+      ]).size,
+    ).toBe(3);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(3);
+
+    // Re-calling Assign for each exact-case key returns its own sticky assignment
+    const stickyUpper = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'Acct-AbC' },
+      },
+      opts,
+    );
+    const stickyMixed = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'Acct-abc' },
+      },
+      opts,
+    );
+    expect(stickyUpper.WasExisting).toBe(true);
+    expect(stickyUpper.AssignmentID).toBe(upper.AssignmentID);
+    expect(stickyMixed.WasExisting).toBe(true);
+    expect(stickyMixed.AssignmentID).toBe(mixed.AssignmentID);
+  });
+
   it('overrides pre-partitioned treatment subjects to control after guardrail kill while preserving persisted assignment for analysis', async () => {
     const provider = CreateInMemorySplitTestProvider();
     const contextUser = CreateTestContextUser();

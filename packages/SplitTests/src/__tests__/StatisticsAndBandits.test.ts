@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { FormatCanonicalSubjectKey } from '@memberjunction/split-tests-client';
 
 import {
   type BanditArmState,
@@ -685,7 +686,11 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
         SubjectKind: 'Principal',
         EntityID: entityId,
         RecordID: recId,
-        SubjectKey: `p:${entityId}:${recId}`,
+        SubjectKey: FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: entityId,
+          RecordID: recId,
+        }),
         AssignmentSource: 'Audience Partition',
         AssignedAt: exposedAt,
         FirstExposedAt: exposedAt,
@@ -792,7 +797,11 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
         SubjectKind: 'Principal',
         EntityID: entityId,
         RecordID: recId,
-        SubjectKey: `p:${entityId}:${recId}`,
+        SubjectKey: FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: entityId,
+          RecordID: recId,
+        }),
         AssignmentSource: 'Audience Partition',
         AssignedAt: t0,
         FirstExposedAt: t0,
@@ -1224,7 +1233,11 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
         SubjectKind: 'Principal',
         EntityID: entityId,
         RecordID: recId,
-        SubjectKey: `p:${entityId}:${recId}`,
+        SubjectKey: FormatCanonicalSubjectKey({
+          SubjectKind: 'Principal',
+          EntityID: entityId,
+          RecordID: recId,
+        }),
         AssignmentSource: 'Audience Partition',
         AssignedAt: t0,
         FirstExposedAt: t0,

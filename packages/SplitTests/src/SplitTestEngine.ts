@@ -3130,21 +3130,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private normalizeSubjectMapKey(subjectKey: string): string {
-    if (subjectKey.startsWith('v:')) {
-      return subjectKey.toLowerCase();
-    }
-    if (subjectKey.startsWith('p:') || subjectKey.startsWith('u:')) {
-      const firstColon = subjectKey.indexOf(':');
-      const secondColon = subjectKey.indexOf(':', firstColon + 1);
-      if (secondColon > firstColon) {
-        const entitySegment = subjectKey.slice(firstColon + 1, secondColon);
-        const recordSegment = subjectKey.slice(secondColon + 1);
-        return `${subjectKey.slice(0, firstColon + 1)}${entitySegment.toLowerCase()}:${this.normalizeRecordIdMapKey(recordSegment)}`;
-      }
-      const bareRecord = subjectKey.slice(firstColon + 1);
-      return `${subjectKey.slice(0, firstColon + 1)}${this.normalizeRecordIdMapKey(bareRecord)}`;
-    }
-    return subjectKey;
+    return subjectKey.toLowerCase();
   }
 
   private extractNumericProperty(rawJson: string | null, propertyPath: string): number {

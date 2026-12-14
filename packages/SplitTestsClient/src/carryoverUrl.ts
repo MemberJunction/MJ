@@ -4,18 +4,60 @@ import type { ParsedCarryoverTokenParts, SplitTestSubjectRef } from './types';
 export const SPLIT_TEST_CARRYOVER_QUERY_PARAM = 'mj_stg';
 
 const UUID_RECORD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CASE_HASH_SEPARATOR = '~';
+const MAX_RECORD_ID_PREFIX_LEN = 160; // Leaves room for prefix + EntityID UUID + 16-char hex digest inside SQL nvarchar(255)
+const FNV1A_SEED_A = 0x811c9dc5; // 32-bit FNV-1a offset basis for primary case-sensitive digest half
+const FNV1A_SEED_B = 0x9e3779b9; // Independent golden-ratio seed for secondary 32-bit digest half
+const FNV1A_PRIME_A = 0x01000193; // Standard 32-bit FNV-1a prime (16777619)
+const FNV1A_PRIME_B = 0x85ebca6b; // Independent mixing prime for secondary 32-bit lane
+
+function computeCaseSensitiveHex64(value: string): string {
+  let h1 = FNV1A_SEED_A;
+  let h2 = FNV1A_SEED_B;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, FNV1A_PRIME_A) >>> 0;
+    h2 ^= code + i;
+    h2 = Math.imul(h2, FNV1A_PRIME_B) >>> 0;
+  }
+  h1 ^= h1 >>> 16;
+  h2 ^= h2 >>> 16;
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
 
 function canonicalizeRecordIdSegment(recordId: string): string {
-  return UUID_RECORD_ID_PATTERN.test(recordId) ? recordId.toLowerCase() : recordId;
+  if (UUID_RECORD_ID_PATTERN.test(recordId)) {
+    return recordId.toLowerCase();
+  }
+  const lowered = recordId.toLowerCase();
+  if (
+    recordId === lowered &&
+    !recordId.includes(CASE_HASH_SEPARATOR) &&
+    recordId.length <= MAX_RECORD_ID_PREFIX_LEN
+  ) {
+    return recordId;
+  }
+  const prefix = lowered.length > MAX_RECORD_ID_PREFIX_LEN
+    ? lowered.slice(0, MAX_RECORD_ID_PREFIX_LEN)
+    : lowered;
+  return `${prefix}${CASE_HASH_SEPARATOR}${computeCaseSensitiveHex64(recordId)}`;
 }
 
 /**
- * Formats a canonical deduplication key matching `SplitTestAssignment.SubjectKey`.
+ * Formats a collation-independent, always-lowercase canonical deduplication key matching
+ * `SplitTestAssignment.SubjectKey` across both case-insensitive (SQL Server) and
+ * case-sensitive (PostgreSQL) database collations.
  *
  * Format:
  * - Visitor: `v:<visitorId>` (lowercased)
- * - Principal: `p:<entityId>:<recordId>` (`entityId` lowercased; UUID-shaped `recordId` lowercased, non-UUID case-preserved)
- * - User: `u:<entityId>:<recordId>` (when `EntityID` is supplied) or `u:<recordId>` (UUID-shaped `recordId` lowercased, non-UUID case-preserved)
+ * - Principal: `p:<entityId>:<canonicalRecordId>`
+ * - User: `u:<entityId>:<canonicalRecordId>` (when `EntityID` is supplied) or `u:<canonicalRecordId>`
+ *
+ * UUID-shaped `RecordID` values are lowercased directly. All-lowercase non-UUID keys without `~`
+ * are preserved as-is; mixed/uppercase (or `~`-containing / long) non-UUID keys are lowercased and
+ * suffixed with `~<16-hex-digest>` computed over the exact-case `RecordID` so keys differing only
+ * by letter case never collide under case-insensitive SQL unique indexes.
  */
 export function FormatCanonicalSubjectKey(subject: SplitTestSubjectRef): string {
   switch (subject.SubjectKind) {
