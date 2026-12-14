@@ -19,13 +19,24 @@ import { LogError, LogStatus, ResolveMJAPIURL, type PublicAuthProviderCatalog, t
  * precisely what has to happen before any of those exist. This is the same documented
  * exception the auth SDKs already rely on for their own session storage.
  */
-const SELECTED_PROVIDER_KEY = 'mj_auth_selected_provider';
+const SELECTED_PROVIDER: StorageSlot = { area: 'localStorage', key: 'mj_auth_selected_provider' };
 
 /**
- * Storage key set when a picker choice requires a page reload, so the reloaded app knows
- * to go straight into the provider's login flow instead of showing the picker again.
+ * Set when a picker choice requires a page reload, so the reloaded app goes straight into the
+ * provider's login flow instead of showing the picker again.
+ *
+ * Kept in `sessionStorage`, not `localStorage`: it is a hand-off from one page load to the next
+ * in the SAME tab. `sessionStorage` survives `location.reload()` but is private to the tab and
+ * ends with it, so another tab on the origin can neither start the login nor use the request
+ * up, and a request left by a load that never settled it cannot fire days later.
  */
-const PENDING_LOGIN_KEY = 'mj_auth_pending_login';
+const PENDING_LOGIN: StorageSlot = { area: 'sessionStorage', key: 'mj_auth_pending_login' };
+
+/** A picker value and the web storage that holds it. */
+interface StorageSlot {
+  area: 'localStorage' | 'sessionStorage';
+  key: string;
+}
 
 /** How long to wait for the catalog before falling back to the compiled configuration. */
 const DEFAULT_FETCH_TIMEOUT_MS = 5000;
@@ -167,8 +178,9 @@ export class AuthProviderCatalog {
    *
    * Precedence: the user's persisted choice, then the row flagged `IsDefault`, then the
    * first by sequence. A persisted choice that no longer exists in the catalog (the admin
-   * disabled it) is discarded rather than honoured, so a removed provider cannot strand a
-   * returning user on a login screen that can never succeed.
+   * disabled it) is ignored rather than honoured, so a removed provider cannot strand a
+   * returning user on a login screen that can never succeed ({@link SettleStoredState} then
+   * forgets it).
    *
    * A pure read: it never writes storage, so every caller on one page load gets the same
    * answer. A page load resolves more than once — `PreloadActiveAuthProvider()` to import the
@@ -190,7 +202,7 @@ export class AuthProviderCatalog {
       active,
       choices,
       showPicker: choices.length > 1,
-      autoLogin: Boolean(selected) && this.readStorage(PENDING_LOGIN_KEY) === '1'
+      autoLogin: Boolean(selected) && this.readStorage(PENDING_LOGIN) === '1'
     };
   }
 
@@ -210,12 +222,12 @@ export class AuthProviderCatalog {
     if (resolution.choices.length === 0) {
       return;
     }
-    this.removeStorage(PENDING_LOGIN_KEY);
+    this.removeStorage(PENDING_LOGIN);
 
     const selectedName = this.GetSelectedProviderName();
-    if (selectedName && !this.findSelected(resolution.choices)) {
+    if (selectedName && !resolution.choices.some((p) => p.name === selectedName)) {
       LogStatus(`[Auth] Previously selected provider '${selectedName}' is no longer available; falling back to the default.`);
-      this.ClearSelection();
+      this.removeStorage(SELECTED_PROVIDER);
     }
   }
 
@@ -229,25 +241,25 @@ export class AuthProviderCatalog {
    * simply calls `login()`.
    */
   public static Select(provider: PublicAuthProviderInfo, activeProviderName: string | null): { requiresReload: boolean } {
-    this.writeStorage(SELECTED_PROVIDER_KEY, provider.name);
+    this.writeStorage(SELECTED_PROVIDER, provider.name);
 
     if (activeProviderName && provider.name === activeProviderName) {
       return { requiresReload: false };
     }
 
-    this.writeStorage(PENDING_LOGIN_KEY, '1');
+    this.writeStorage(PENDING_LOGIN, '1');
     return { requiresReload: true };
   }
 
   /** The provider name persisted by a previous picker choice, if any. */
   public static GetSelectedProviderName(): string | null {
-    return this.readStorage(SELECTED_PROVIDER_KEY);
+    return this.readStorage(SELECTED_PROVIDER);
   }
 
   /** Forgets the persisted choice so the next load resolves the default again. */
   public static ClearSelection(): void {
-    this.removeStorage(SELECTED_PROVIDER_KEY);
-    this.removeStorage(PENDING_LOGIN_KEY);
+    this.removeStorage(SELECTED_PROVIDER);
+    this.removeStorage(PENDING_LOGIN);
   }
 
   /** The persisted picker choice, if the given choices still publish it. */
@@ -257,28 +269,28 @@ export class AuthProviderCatalog {
   }
 
   // ── Storage access ────────────────────────────────────────────────────────
-  // Wrapped because localStorage throws on access in some privacy modes and in
+  // Wrapped because web storage throws on access in some privacy modes and in
   // sandboxed iframes. Auth must degrade to "ask every time", never crash.
 
-  private static readStorage(key: string): string | null {
+  private static readStorage(slot: StorageSlot): string | null {
     try {
-      return window.localStorage.getItem(key);
+      return window[slot.area].getItem(slot.key);
     } catch {
       return null;
     }
   }
 
-  private static writeStorage(key: string, value: string): void {
+  private static writeStorage(slot: StorageSlot, value: string): void {
     try {
-      window.localStorage.setItem(key, value);
+      window[slot.area].setItem(slot.key, value);
     } catch {
       /* Non-fatal: the choice simply won't survive this page load. */
     }
   }
 
-  private static removeStorage(key: string): void {
+  private static removeStorage(slot: StorageSlot): void {
     try {
-      window.localStorage.removeItem(key);
+      window[slot.area].removeItem(slot.key);
     } catch {
       /* Non-fatal. */
     }

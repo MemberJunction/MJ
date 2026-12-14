@@ -24,27 +24,41 @@ const CATALOG: PublicAuthProviderInfo[] = [
 ];
 const ENVIRONMENT = { AUTH_TYPE: 'test-sso-primary', GRAPHQL_URI: 'http://localhost:4000/' };
 
-/** Browser globals both phases read: localStorage (picker state), the URL hash and sessionStorage (magic link). */
-function installBrowser(): Record<string, string> {
-  const store: Record<string, string> = {};
-  vi.stubGlobal('window', {
-    location: { hash: '' },
-    sessionStorage: { getItem: () => null },
-    localStorage: {
-      getItem: (k: string) => (k in store ? store[k] : null),
-      setItem: (k: string, v: string) => {
-        store[k] = v;
-      },
-      removeItem: (k: string) => {
-        delete store[k];
-      }
+/** A Storage over a plain record, so a test can hand the same record to several tabs. */
+function storageOver(store: Record<string, string>): Partial<Storage> {
+  return {
+    getItem: (k: string) => (k in store ? store[k] : null),
+    setItem: (k: string, v: string) => {
+      store[k] = v;
+    },
+    removeItem: (k: string) => {
+      delete store[k];
     }
-  });
-  return store;
+  };
 }
 
-/** The resolution `ForRoot` hands to the app through `MJ_AUTH_PROVIDER_RESOLUTION`. */
-function publishedResolution(catalog: PublicAuthProviderInfo[]): AuthProviderResolution {
+/**
+ * Makes `window` one browser tab: its own sessionStorage, the origin's shared localStorage, and
+ * its URL hash. Both phases read all three (picker state, and the magic-link session check).
+ */
+function openTab(sharedLocal: Record<string, string>, hash = ''): void {
+  vi.stubGlobal('window', {
+    location: { hash },
+    sessionStorage: storageOver({}),
+    localStorage: storageOver(sharedLocal)
+  });
+}
+
+/** Points `window` back at a tab opened earlier, keeping that tab's sessionStorage. */
+function switchTo(tab: object): void {
+  vi.stubGlobal('window', tab);
+}
+
+/**
+ * The resolution `ForRoot` hands to the app through `MJ_AUTH_PROVIDER_RESOLUTION`. With no
+ * catalog, `ForRoot` reads the one `Preload()` stored, as `AppModule` does.
+ */
+function publishedResolution(catalog: PublicAuthProviderInfo[] | undefined): AuthProviderResolution {
   const providers = (AuthServicesModule.ForRoot(ENVIRONMENT, catalog).providers ?? []) as Provider[];
   for (const p of providers) {
     if (typeof p === 'object' && !Array.isArray(p) && 'provide' in p && p.provide === MJ_AUTH_PROVIDER_RESOLUTION && 'useValue' in p) {
@@ -62,7 +76,7 @@ async function loadPage(catalog: PublicAuthProviderInfo[]): Promise<AuthProvider
 
 describe('login picker across a reload (MJ #7633)', () => {
   beforeEach(() => {
-    installBrowser();
+    openTab({});
     // ForRoot reports the unregistered test drivers; that noise is not under test.
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -99,5 +113,44 @@ describe('login picker across a reload (MJ #7633)', () => {
 
     expect(AuthProviderCatalog.GetSelectedProviderName()).toBe('secondary');
     expect((await loadPage(CATALOG)).autoLogin).toBe(true);
+  });
+
+  it('runs the same way through the production path: Preload, then both phases read the preloaded catalog', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ providers: CATALOG }) })));
+    AuthProviderCatalog.Select(CATALOG[1], CATALOG[0].name);
+
+    await AuthProviderCatalog.Preload(ENVIRONMENT.GRAPHQL_URI);
+    await PreloadActiveAuthProvider(ENVIRONMENT);
+    const resolution = publishedResolution(undefined);
+
+    expect(resolution.active?.name).toBe('secondary');
+    expect(resolution.autoLogin).toBe(true);
+  });
+
+  it('never starts an SSO login on a magic-link load — the magic-link provider has no interactive login', async () => {
+    const shared: Record<string, string> = {};
+    openTab(shared);
+    AuthProviderCatalog.Select(CATALOG[1], CATALOG[0].name);
+
+    openTab(shared, '#token=guest-jwt');
+    const resolution = await loadPage(CATALOG);
+
+    expect(resolution.autoLogin).toBe(false);
+  });
+
+  it('keeps the reload request in the tab that made it: another tab neither starts the login nor uses it up', async () => {
+    const shared: Record<string, string> = {};
+    openTab(shared);
+    const tabA = window;
+    AuthProviderCatalog.Select(CATALOG[1], CATALOG[0].name);
+
+    openTab(shared);
+    const tabBLoad = await loadPage(CATALOG);
+    switchTo(tabA);
+    const tabAReload = await loadPage(CATALOG);
+
+    expect(tabBLoad.active?.name).toBe('secondary');
+    expect(tabBLoad.autoLogin).toBe(false);
+    expect(tabAReload.autoLogin).toBe(true);
   });
 });

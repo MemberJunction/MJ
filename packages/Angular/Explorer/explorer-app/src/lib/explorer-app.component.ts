@@ -523,18 +523,30 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
    * Resumes the login flow after a picker choice forced a reload, so switching providers reads
    * as a single action. `AuthServicesModule.ForRoot` consumes the request when it publishes the
    * resolution, so this fires on that one page load only.
+   *
+   * It starts a login only when the session restored at startup left the user signed out: the
+   * providers' `login()` does not check for an active session, so calling it anyway would send a
+   * signed-in user through a needless redirect.
    */
   private startAutoLoginIfPending(): void {
-    if (this.authResolution?.autoLogin) {
-      this.SigningIn = true;
-      this.AuthBase.login().subscribe({
-        error: (error: unknown) => {
-          this.SigningIn = false;
-          LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
-          this.cdr.detectChanges();
-        }
-      });
+    if (!this.authResolution?.autoLogin) {
+      return;
     }
+    this.AuthBase.isAuthenticated()
+      .pipe(take(1))
+      .subscribe((authenticated: boolean) => {
+        if (authenticated) {
+          return;
+        }
+        this.SigningIn = true;
+        this.AuthBase.login().subscribe({
+          error: (error: unknown) => {
+            this.SigningIn = false;
+            LogError(`[Auth] Automatic sign-in after provider switch failed: ${error instanceof Error ? error.message : String(error)}`);
+            this.cdr.detectChanges();
+          }
+        });
+      });
   }
 
   /**
@@ -764,10 +776,6 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     this.IsOAuthCallback = window.location.pathname.startsWith('/oauth/callback');
     this.IsStandaloneRoute = IsStandaloneRoute(window.location.pathname, new URL(document.baseURI).pathname);
 
-    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
-    // so switching providers stays a single user action.
-    this.startAutoLoginIfPending();
-
     // Track route changes to hide chat overlay on Conversations workspace
     this.router.events
       .pipe(
@@ -835,6 +843,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       this.ErrorMessage = 'Environment configuration is incomplete. See errors above.';
       return;
     }
+
+    // Resume sign-in when a picker choice required a provider switch (and therefore a reload),
+    // so switching providers stays a single user action.
+    this.startAutoLoginIfPending();
 
     // Always run auth setup - this restores the user's session
     // For OAuth callback, once authenticated, the OAuthCallbackComponent handles the code exchange

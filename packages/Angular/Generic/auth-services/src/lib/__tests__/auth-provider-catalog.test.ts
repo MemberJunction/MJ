@@ -16,7 +16,11 @@ vi.mock('@memberjunction/core', async () => ({
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import { AuthProviderCatalog } from '../auth-provider-catalog';
 
-/** In-memory localStorage stand-in; the catalog reads/writes through `window.localStorage`. */
+/**
+ * In-memory web storage stand-in. The catalog keeps the selection in `window.localStorage` and
+ * the one-shot reload request in `window.sessionStorage`; `impl` overrides both, so a test can
+ * make all storage throw. Returns the localStorage record.
+ */
 function installStorage(impl?: Partial<Storage>): Record<string, string> {
   const store: Record<string, string> = {};
   const storage: Partial<Storage> = {
@@ -29,8 +33,21 @@ function installStorage(impl?: Partial<Storage>): Record<string, string> {
     },
     ...impl
   };
-  vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('window', { localStorage: storage, sessionStorage: { ...memoryStorage(), ...impl } });
   return store;
+}
+
+function memoryStorage(): Partial<Storage> {
+  const store: Record<string, string> = {};
+  return {
+    getItem: (k: string) => (k in store ? store[k] : null),
+    setItem: (k: string, v: string) => {
+      store[k] = v;
+    },
+    removeItem: (k: string) => {
+      delete store[k];
+    }
+  };
 }
 
 function provider(overrides: Partial<PublicAuthProviderInfo> & { name: string }): PublicAuthProviderInfo {
