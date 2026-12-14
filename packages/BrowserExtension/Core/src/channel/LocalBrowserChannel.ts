@@ -836,17 +836,23 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         isSuperseded?: () => boolean,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        const isCancelled = (): boolean => Boolean(isSuperseded?.() || executionGuard?.IsCancelled?.());
-        const effectiveGuard: BrowserExecutionGuard | undefined =
-            isSuperseded || executionGuard
-                ? {
-                      IsCancelled: isCancelled,
-                      ExpectedTabId: executionGuard?.ExpectedTabId,
-                      ExpectedUrl: executionGuard?.ExpectedUrl,
-                  }
-                : undefined;
+        const startDowngradeEpoch = this.policyDowngradeEpoch;
+        const declaredVerb = this.GetDescriptor().Verbs.find(
+            (v) => v.Name.toLowerCase() === verb.trim().toLowerCase()
+        );
+        const isCallerCancelled = (): boolean =>
+            Boolean(isSuperseded?.() || executionGuard?.IsCancelled?.());
+        const isAuthorizationDowngraded = (): boolean =>
+            startDowngradeEpoch !== this.policyDowngradeEpoch ||
+            this.evaluateLadderDecision(verb, actor) !== null ||
+            (actor === 'agent' && declaredVerb !== undefined && this.RefuseVerbForExposure(declaredVerb) !== null);
+        const effectiveGuard: BrowserExecutionGuard = {
+            IsCancelled: (): boolean => isCallerCancelled() || isAuthorizationDowngraded(),
+            ExpectedTabId: executionGuard?.ExpectedTabId,
+            ExpectedUrl: executionGuard?.ExpectedUrl,
+        };
 
-        if (isCancelled()) {
+        if (isCallerCancelled()) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -854,10 +860,6 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             };
         }
 
-        const startDowngradeEpoch = this.policyDowngradeEpoch;
-        const declaredVerb = this.GetDescriptor().Verbs.find(
-            (v) => v.Name.toLowerCase() === verb.trim().toLowerCase()
-        );
         if (declaredVerb && actor === 'agent') {
             const refusal = this.RefuseVerbForExposure(declaredVerb);
             if (refusal) {
@@ -874,7 +876,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             return policyDenial;
         }
 
-        if (isCancelled()) {
+        if (isCallerCancelled()) {
             return {
                 Success: false,
                 ErrorCode: 'operation_superseded',
@@ -917,11 +919,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             case 'Navigate':
                 return this.handleNavigate(args, actor, effectiveGuard);
             case 'GetPageContext':
-                return this.handleGetPageContext(args);
+                return this.handleGetPageContext(args, effectiveGuard);
             case 'GetPageText':
-                return this.handleGetPageText(args);
+                return this.handleGetPageText(args, effectiveGuard);
             case 'DescribePage':
-                return this.handleDescribePage(args);
+                return this.handleDescribePage(args, effectiveGuard);
             case 'ClickElement':
                 return this.handleClickElement(args, actor, effectiveGuard);
             case 'FillInput':
@@ -996,10 +998,20 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleGetPageContext(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleGetPageContext(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const refresh = args['refresh'] !== false;
         if (refresh || !this.lastPageState) {
             const pageRes = await this.adapter!.GetPageState();
+            if (executionGuard?.IsCancelled?.()) {
+                return {
+                    Success: false,
+                    ErrorCode: 'operation_superseded',
+                    Error: 'GetPageContext was superseded or downgraded during execution.',
+                };
+            }
             if (!pageRes.Success || !pageRes.Data) {
                 return {
                     Success: false,
@@ -1008,6 +1020,12 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 };
             }
             this.lastPageState = pageRes.Data;
+        } else if (executionGuard?.IsCancelled?.()) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: 'GetPageContext was superseded or downgraded before execution.',
+            };
         }
 
         const snap = this.lastPageState;
@@ -1038,8 +1056,18 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleGetPageText(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleGetPageText(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const pageRes = await this.adapter!.GetPageState();
+        if (executionGuard?.IsCancelled?.()) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: 'GetPageText was superseded or downgraded during execution.',
+            };
+        }
         if (!pageRes.Success || !pageRes.Data) {
             return {
                 Success: false,
@@ -1061,8 +1089,18 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
-    private async handleDescribePage(args: JSONObject): Promise<RealtimeChannelVerbResult> {
+    private async handleDescribePage(
+        args: JSONObject,
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult> {
         const pageRes = await this.adapter!.GetPageState();
+        if (executionGuard?.IsCancelled?.()) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: 'DescribePage was superseded or downgraded during execution.',
+            };
+        }
         if (!pageRes.Success || !pageRes.Data) {
             return {
                 Success: false,
