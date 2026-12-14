@@ -1190,4 +1190,64 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('clears DiscoveredProviders when selected server B fails even if brand-default server A is reachable (ADV-7)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultServerUrl: 'https://brand-default-a.example.com/graphql',
+        };
+        panel.ConnectedServerUrl = 'https://selected-b.example.com/graphql';
+        panel.DiscoveredProviders = [
+            {
+                Name: 'Stale Prior Entry',
+                DisplayName: 'Stale Prior Entry',
+                Type: 'msal',
+                ClientId: 'stale-cid',
+            },
+        ];
+
+        const requestedUrls: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                requestedUrls.push(url);
+                if (url.startsWith('https://brand-default-a.example.com')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            providers: [
+                                {
+                                    name: 'Brand Default A MSAL',
+                                    driverClass: 'msal',
+                                    displayName: 'Brand Default A',
+                                    sequence: 1,
+                                    isDefault: true,
+                                    clientId: 'default-a-cid',
+                                },
+                            ],
+                        }),
+                    };
+                }
+                return { ok: false, status: 503, json: async () => ({}) };
+            })
+        );
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.ConnectedServerUrl).toBe('https://selected-b.example.com/graphql');
+            expect(panel.DiscoveredProviders).toEqual([]);
+            expect(requestedUrls).toEqual(['https://selected-b.example.com/auth/providers']);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -2486,30 +2486,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.BrandProfile.DefaultServerUrl,
       this.ManagedPolicy
     );
+    if (!serverPolicy.ServerUrlAllowed && serverPolicy.EffectiveServerUrl) {
+      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+    }
     const mdmEnforcingServerUrl = Boolean(
       this.ManagedPolicy?.LockedServerUrl?.trim() ||
         (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
     );
-    const rawCandidates = [
-      serverPolicy.EffectiveServerUrl || '',
-      this.ConnectedServerUrl,
-      this.BrandProfile.DefaultServerUrl || '',
-      ...(this.ManagedPolicy?.AllowedServerUrls ?? []),
-      ...(mdmEnforcingServerUrl ? [] : ['http://localhost:4000']),
-    ];
-    const bases: string[] = [];
-    for (const candidate of rawCandidates) {
-      const trimmed = candidate?.trim();
-      if (!trimmed || !this.isServerUrlAllowedByMdm(trimmed)) {
-        continue;
-      }
-      const base = trimmed.replace(/\/graphql\/?$/, '').replace(/\/+$/, '');
-      if (base && !bases.includes(base)) {
-        bases.push(base);
-      }
-    }
+    const effectiveServerUrl =
+      serverPolicy.EffectiveServerUrl || (mdmEnforcingServerUrl ? '' : 'http://localhost:4000');
+    const trimmed = effectiveServerUrl.trim();
+    const base =
+      trimmed && this.isServerUrlAllowedByMdm(trimmed)
+        ? trimmed.replace(/\/graphql\/?$/, '').replace(/\/+$/, '')
+        : '';
 
-    for (const base of bases) {
+    if (base) {
       try {
         const resp = await fetch(`${base}/auth/providers`);
         if (isDiscoveryStale()) {
@@ -2557,7 +2549,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           }
         }
       } catch {
-        // Try next candidate server base
+        // Selected server unreachable; clear stale catalog below
       }
     }
     if (isDiscoveryStale()) {
