@@ -38,7 +38,6 @@ import { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationNa
 import { ClientTabInvalidationMultiplexer, TabMultiplexerEnvironment, CacheInvalidationEventData } from "./ClientTabInvalidationMultiplexer";
 import {
     SharedTabKernelClient,
-    type KernelRunViewSlotAcquisition,
     type SharedTabKernelCatchUpPayload,
     type SharedWorkerFactory,
 } from "./SharedTabKernelClient";
@@ -242,6 +241,15 @@ interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
     forceRefresh: boolean;
     callers: QueuedEntityRecordNameRequest[];
 }
+
+/** RunView and RunViews carry columnar tuples or legacy rows alongside the result metadata. */
+type RunViewWireResult = Omit<RunViewResult, 'Results'> & {
+    EntityID?: string;
+    Columns?: string[] | null;
+    PrimaryKeyColumnIndices?: number[] | null;
+    RowsJSON?: string | null;
+    Results?: Array<Record<string, unknown>> | null;
+};
 
 /** The RunQueriesWithCacheCheck response as it arrives over GraphQL. */
 interface RunQueriesCacheCheckGQLResponse {
@@ -1473,114 +1481,100 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         isCacheable: (result: TResult) => boolean
     ): Promise<TResult[]> {
         const results = new Array<TResult>(items.length);
-        const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
-
-        await Promise.all(
-            items.map(async (item, index) => {
-                if (!item.Eligible) {
-                    return;
-                }
-                slots[index] = await kernel.AcquireRunViewSlot<TResult>(
-                    item.CacheKey,
-                    item.EntityNames,
-                    true,
-                    true
-                );
-            })
-        );
-
-        const executeIndices: number[] = [];
-        const executeEpochs = new Map<number, { RequestId: string; Epoch: number }>();
-        const waitPromises: Array<Promise<void>> = [];
-
-        for (let i = 0; i < items.length; i++) {
-            const slot = slots[i];
-            if (!slot) {
-                executeIndices.push(i);
-                continue;
+        // One worker request per eligible key, even if the transport goes away
+        // during acquisition. Audited, bypassed and other ineligible calls stay distinct.
+        const firstByKey = new Map<string, number>();
+        const duplicates = new Map<number, number>();
+        const slots = await Promise.all(items.map((item, index) => {
+            if (!item.Eligible) return null;
+            const first = firstByKey.get(item.CacheKey);
+            if (first !== undefined) {
+                duplicates.set(index, first);
+                return null;
             }
-            if (slot.Outcome === 'l1_hit') {
-                results[i] = CloneKernelValue(slot.Data as TResult);
-            } else if (slot.Outcome === 'execute') {
-                executeIndices.push(i);
-                executeEpochs.set(i, { RequestId: slot.RequestId, Epoch: slot.Epoch });
-            } else if (slot.Outcome === 'wait' && slot.WaitForCoalescedOrFailover) {
-                const followUpFn = slot.WaitForCoalescedOrFailover;
-                const reqId = slot.RequestId;
-                waitPromises.push(
-                    followUpFn().then(
-                        (followUp) => {
-                            if (followUp.Outcome === 'coalesced_result') {
-                                results[i] = CloneKernelValue(followUp.Data as TResult);
-                            } else {
-                                executeIndices.push(i);
-                                executeEpochs.set(i, { RequestId: reqId, Epoch: followUp.Epoch });
-                            }
-                        },
-                        (err) => {
-                            if (!kernel.IsKernelConnected) {
-                                executeIndices.push(i);
-                            } else {
-                                throw err;
-                            }
-                        }
-                    )
-                );
-            } else {
-                executeIndices.push(i);
-            }
-        }
+            firstByKey.set(item.CacheKey, index);
+            return kernel.AcquireRunViewSlot<TResult>(item.CacheKey, item.EntityNames, true, true);
+        }));
 
-        if (waitPromises.length > 0) {
-            await Promise.all(waitPromises);
-        }
-
-        if (executeIndices.length > 0) {
-            executeIndices.sort((a, b) => a - b);
+        const dispatch = async (indices: number[]): Promise<void> => {
             try {
-                const subsetResults = await executeSubset(executeIndices);
-                for (let k = 0; k < executeIndices.length; k++) {
-                    const origIndex = executeIndices[k];
-                    const itemResult = subsetResults[k];
-                    results[origIndex] = itemResult;
-
-                    const execMeta = executeEpochs.get(origIndex);
-                    const itemMeta = items[origIndex];
-                    if (execMeta && itemMeta.Eligible) {
-                        // A failed view still goes to the tabs waiting on it, but is never written
-                        // to L1: the server fails every view of a batch it could not run, so the
-                        // failure may belong to another view, and caching it would answer the
-                        // caller's own re-run and later tabs with it (#6278).
+                const fresh = await executeSubset(indices);
+                for (const [offset, index] of indices.entries()) {
+                    const result = fresh[offset];
+                    results[index] = result;
+                    const slot = slots[index];
+                    if (slot) {
+                        // Failed views reach waiters but must never populate L1 (#6278).
                         kernel.CompleteRunViewSlot(
-                            execMeta.RequestId,
-                            itemMeta.CacheKey,
-                            itemMeta.EntityNames,
-                            itemResult !== undefined && itemResult !== null && isCacheable(itemResult),
-                            execMeta.Epoch,
-                            { Success: true, Data: itemResult }
+                            slot.RequestId, items[index].CacheKey, items[index].EntityNames,
+                            result != null && isCacheable(result), slot.Epoch, { Success: true, Data: result }
                         );
                     }
                 }
             } catch (err) {
-                const errMsg = err instanceof Error ? err.message : String(err);
-                for (const origIndex of executeIndices) {
-                    const execMeta = executeEpochs.get(origIndex);
-                    const itemMeta = items[origIndex];
-                    if (execMeta && itemMeta.Eligible) {
+                const message = err instanceof Error ? err.message : String(err);
+                for (const index of indices) {
+                    const slot = slots[index];
+                    if (slot) {
                         kernel.CompleteRunViewSlot(
-                            execMeta.RequestId,
-                            itemMeta.CacheKey,
-                            itemMeta.EntityNames,
-                            true,
-                            execMeta.Epoch,
-                            { Success: false, ErrorMessage: errMsg }
+                            slot.RequestId, items[index].CacheKey, items[index].EntityNames,
+                            false, slot.Epoch, { Success: false, ErrorMessage: message }
                         );
                     }
                 }
                 throw err;
             }
+        };
+
+        // Disposal rejects every pending waiter together. Batch those retries (or
+        // simultaneous promotions) without waiting for unrelated owners to finish.
+        let retries: number[] = [];
+        let retryBatch: Promise<void> | undefined;
+        const retry = (index: number): Promise<void> => {
+            retries.push(index);
+            return retryBatch ??= Promise.resolve().then(() => {
+                const indices = retries;
+                retries = [];
+                retryBatch = undefined;
+                return dispatch(indices);
+            });
+        };
+
+        const owned: number[] = [];
+        const pending: Promise<void>[] = [];
+        for (const [index, slot] of slots.entries()) {
+            if (duplicates.has(index)) continue;
+            // The kernel client already hands each hit and waiter its own deep copy.
+            if (slot?.Outcome === 'l1_hit') {
+                results[index] = slot.Data as TResult;
+            } else if (slot?.Outcome === 'wait' && slot.WaitForCoalescedOrFailover) {
+                pending.push(slot.WaitForCoalescedOrFailover().then(
+                    followUp => {
+                        if (followUp.Outcome === 'coalesced_result') {
+                            results[index] = followUp.Data as TResult;
+                            return;
+                        }
+                        // Another tab may already be waiting on this promoted slot.
+                        slots[index] = { Outcome: 'execute', RequestId: slot.RequestId, Epoch: followUp.Epoch };
+                        return retry(index);
+                    },
+                    err => {
+                        if (kernel.IsKernelConnected) throw err;
+                        slots[index] = null;
+                        return retry(index);
+                    }
+                ));
+            } else {
+                owned.push(index);
+            }
         }
 
+        // A peer executing an overlapping batch may be waiting for one of our results.
+        if (owned.length) pending.push(dispatch(owned));
+        await Promise.all(pending);
+        for (const [index, first] of duplicates) {
+            results[index] = CloneKernelValue(results[first]);
+        }
         return results;
     }
 
@@ -1691,8 +1685,6 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     }));
                 }
 
-                const fieldList = this.getViewRunTimeFieldList(e, viewEntity, params, dynamicView);
-
                 // Build aggregate fields for response if aggregates requested
                 const aggregateResponseFields = params.Aggregates && params.Aggregates.length > 0
                     ? `
@@ -1753,12 +1745,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             });
                         }
 
-                        const rawResult = viewData[qName];
-                        const decodedRows: T[] = this.decodeRunViewWireRows<T>(rawResult);
-                        if (decodedRows.length > 0) {
+                        const result = this.decodeRunViewResult<T>(viewData[qName]);
+                        if (result.Results.length > 0) {
                             const codeNameDiffFields = e.Fields.filter(f => f.CodeName !== f.Name && f.CodeName !== undefined);
                             if (codeNameDiffFields.length > 0) {
-                                for (const row of decodedRows) {
+                                for (const row of result.Results) {
                                     const rec = row as Record<string, unknown>;
                                     for (const f of codeNameDiffFields) {
                                         if (f.CodeName in rec && !(f.Name in rec)) {
@@ -1768,8 +1759,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                                 }
                             }
                         }
-                        rawResult.Results = decodedRows;
-                        return rawResult;
+                        return result;
                     }
                     return null;
                 };
@@ -1778,6 +1768,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     ? await this.getReadySharedTabKernel()
                     : null;
                 if (kernel) {
+                    // Only the single-view kernel key depends on the expanded field list.
+                    const fieldList = this.getViewRunTimeFieldList(e, viewEntity, params, dynamicView);
                     const cacheKey = CanonicalizeKernelRequestKey('rv', { qName, innerParams, fieldList });
                     const entityNames = this.collectEntityNamesForKernel(e.Name);
                     return await kernel.ExecuteWithKernelCoalescing<RunViewResult<T> | null>(
@@ -1829,11 +1821,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         try {
             let innerParams: any[] = [];
             let entityInfos: EntityInfo[] = [];
-            let fieldList: string[] = [];
 
             for(const param of params){
-                    let qName: string = ''
-                    let paramType: string = ''
                     const innerParam: any = {}
                     let entity: string | null = null;
                     let viewEntity: MJUserViewEntityExtended | null = null;
@@ -1842,8 +1831,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         entity = viewEntity.Get("Entity");
                     }
                     else {
-                        const {entityName, v} = await this.getEntityNameAndUserView(param, contextUser)
-                        viewEntity = v;
+                        const {entityName} = await this.getEntityNameAndUserView(param, contextUser)
                         entity = entityName;
                     }
 
@@ -1855,22 +1843,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
                     entityInfos.push(e);
                     let dynamicView: boolean = false;
-                    const graphQLTypeName = getGraphQLTypeNameBase(e);
 
                     if (param.ViewID) {
-                        qName = `Run${graphQLTypeName}ViewByID`;
-                        paramType = 'RunViewByIDInput';
                         innerParam.ViewID = param.ViewID;
                     }
                     else if (param.ViewName) {
-                        qName = `Run${graphQLTypeName}ViewByName`;
-                        paramType = 'RunViewByNameInput';
                         innerParam.ViewName = param.ViewName;
                     }
                     else {
                         dynamicView = true;
-                        qName = `Run${graphQLTypeName}DynamicView`;
-                        paramType = 'RunDynamicViewInput';
                         innerParam.EntityName = param.EntityName;
                     }
 
@@ -1937,7 +1918,6 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
                     innerParam.WireFormat = 'columnar';
                     innerParams.push(innerParam);
-                    fieldList.push(...this.getViewRunTimeFieldList(e, viewEntity, param, dynamicView));
             }
 
             // Check if any view in the batch has aggregates
@@ -1970,21 +1950,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             }`;
 
             const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewResult<T>[] | null> => {
-                const viewData: unknown = await this.ExecuteGQL(query, {input: subsetInnerParams} );
-                if (viewData && viewData["RunViews"]) {
-                    const results: RunViewResult<T>[] = viewData["RunViews"];
-                    for (const result of results) {
-                        result.Results = this.decodeRunViewWireRows<T>(result as unknown as {
-                            Columns?: string[] | null;
-                            RowsJSON?: string | null;
-                            Results?: Array<Record<string, unknown>> | null;
-                        });
-                    }
-
-                    return results;
-                }
-
-                return null;
+                const viewData: { RunViews?: RunViewWireResult[] } = await this.ExecuteGQL(query, {input: subsetInnerParams});
+                return viewData?.RunViews?.map(result => this.decodeRunViewResult<T>(result)) ?? null;
             };
 
             const kernel = params.length > 0 ? await this.getReadySharedTabKernel() : null;
@@ -3703,37 +3670,31 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     /**
-     * Decodes a RunView / RunViews GraphQL payload from either columnar wire format
-     * (`Columns` + `RowsJSON`) or legacy row format (`Results[].Data` JSON strings / plain objects).
+     * Keep only decoded rows in the provider and shared worker caches. Retaining RowsJSON
+     * alongside Results also copies the entire wire string on every cross-tab read.
      */
-    private decodeRunViewWireRows<T>(payload: {
-        Columns?: string[] | null;
-        RowsJSON?: string | null;
-        Results?: Array<Record<string, unknown>> | null;
-    } | null | undefined): T[] {
-        if (!payload) {
+    private decodeRunViewResult<T>({ RowsJSON, Results, ...metadata }: RunViewWireResult): RunViewResult<T> {
+        const rows = RowsJSON != null
+            ? DeserializeColumnarRows<T>(metadata.Columns, RowsJSON, col => SharedFieldMapper.ReverseMapFieldName(col))
+            : this.decodeLegacyRunViewRows<T>(Results);
+        return { ...metadata, Results: rows };
+    }
+
+    /** Older servers may return Results[].Data JSON strings or plain objects. */
+    private decodeLegacyRunViewRows<T>(results: RunViewWireResult['Results']): T[] {
+        if (!Array.isArray(results)) {
             return [];
         }
-        if (payload.RowsJSON !== undefined && payload.RowsJSON !== null) {
-            return DeserializeColumnarRows<T>(
-                payload.Columns,
-                payload.RowsJSON,
-                (col) => SharedFieldMapper.ReverseMapFieldName(col),
-            );
-        }
-        if (!Array.isArray(payload.Results)) {
-            return [];
-        }
-        return payload.Results.map((entry) => {
+        return results.map((entry) => {
             if (entry && typeof entry === 'object' && typeof entry['Data'] === 'string') {
-                const parsed = JSON.parse(entry['Data'] as string) as Record<string, unknown>;
+                const parsed: T = JSON.parse(entry['Data']);
                 this.ConvertBackToMJFields(parsed);
-                return parsed as unknown as T;
+                return parsed;
             }
             if (entry && typeof entry === 'object') {
                 this.ConvertBackToMJFields(entry);
             }
-            return entry as unknown as T;
+            return entry as T;
         });
     }
 

@@ -24,6 +24,11 @@ import {
     SharedTabKernelHost,
 } from '../SharedTabKernelHost';
 import {
+    PostKernelHostMessage,
+    WrapNativeMessagePortForKernel,
+    type KernelRunViewAcquireAckMessage,
+} from '../SharedTabKernelProtocol';
+import {
     SharedTabKernelClient,
     CloneKernelValue,
     type KernelPortMessageEventLike,
@@ -999,6 +1004,262 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
 
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─
 
+    function resultReply() {
+        return {
+            Type: 'kernel_rv_acquire_ack', Outcome: 'l1_hit', ScopeKey: 'test', RequestId: 'hit',
+            Data: { Results: [{ Name: 'Ada' }], AggregateResults: [{ value: 1 }] },
+        } satisfies KernelRunViewAcquireAckMessage;
+    }
+
+    it('uses the native port snapshot for L1 replies and retains recursive fallback for proxies from custom owners', async () => {
+        const { port1, port2 } = new MessageChannel();
+        const hostPort = WrapNativeMessagePortForKernel(port1);
+        const deliver = (reply: KernelRunViewAcquireAckMessage) => new Promise<KernelRunViewAcquireAckMessage>(resolve => {
+            port2.onmessage = event => resolve(event.data);
+            PostKernelHostMessage(hostPort, reply);
+        });
+        const clone = vi.spyOn(globalThis, 'structuredClone');
+        try {
+            const reply = resultReply();
+            const delivered = deliver(reply);
+            expect(clone).not.toHaveBeenCalledWith(reply.Data);
+            reply.Data.Results[0].Name = 'changed';
+            reply.Data.AggregateResults[0].value = 9;
+            expect(await delivered).toEqual(resultReply());
+
+            const proxied = { ...reply, Outcome: 'coalesced_result' as const, Data: new Proxy({ Name: 'Ada' }, {}) };
+            expect(await deliver(proxied)).toEqual({ ...proxied, Data: { Name: 'Ada' } });
+            expect(clone).toHaveBeenCalledWith(proxied.Data);
+        } finally {
+            clone.mockRestore();
+            port1.close();
+            port2.close();
+        }
+    });
+
+    it.each(['structural', 'decorated wrapper', 'decorated port'])('isolates the cached reply before a %s sender can observe it', (kind) => {
+        const { port1, port2 } = new MessageChannel();
+        const capture = vi.fn<(message: ReturnType<typeof resultReply>) => void>();
+        const port = WrapNativeMessagePortForKernel(kind === 'structural' ? { postMessage: capture } : port1);
+        try {
+            if (kind === 'decorated wrapper') port.PostMessage = capture;
+            if (kind === 'decorated port') port1.postMessage = capture;
+            const reply = resultReply();
+            PostKernelHostMessage(port, reply);
+            expect(capture).toHaveBeenCalledWith(reply);
+            const observed = capture.mock.calls[0][0].Data;
+            observed.Results[0].Name = 'changed';
+            observed.AggregateResults[0].value = 9;
+            expect(reply).toEqual(resultReply());
+        } finally {
+            port1.close();
+            port2.close();
+        }
+    });
+
+    async function createRunViewTabs(count: number) {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+        const tabs = Array.from({ length: count }, (_, index) => {
+            const tab = createTestTabProvider({ sessionId: `columnar-${index}`, kernelEnv: createKernelWorkerEnv(host) });
+            providersToDispose.push(tab);
+            tab.SubscribeToCacheInvalidation();
+            return tab;
+        });
+        await Promise.all(tabs.map((tab) => tab.SharedTabKernel!.WaitUntilReady()));
+        return { tabs, host };
+    }
+
+    // Both ports and the scripted network run entirely on microtasks. A pending read
+    // at the next task boundary has no further work queued to deliver its response.
+    function expectMicrotaskCompletion<T>(read: Promise<T>): Promise<T> {
+        return Promise.race([read, new Promise<never>((_, reject) => {
+            setImmediate(() => reject(new Error('Read stalled after all worker messages were delivered')));
+        })]);
+    }
+
+    it('dispatches cold [Users, Roles, Users] once per key and gives both Users slots independent rows', async () => {
+        const { tabs: [tab] } = await createRunViewTabs(1);
+        const response = (name: string) => ({
+            Success: true, Columns: ['Name'], RowsJSON: JSON.stringify([[name]]), RowCount: 1, TotalRowCount: 1,
+        });
+        GraphQLWire.EnqueueResponse({ RunViews: [response('Ada'), response('Admin')] });
+        const users = { EntityName: 'Users' };
+        const views = await expectMicrotaskCompletion(tab.CallInternalRunViews<{ Name: string }>([
+            users, { EntityName: 'Roles' }, users,
+        ]));
+        expect(GraphQLWire.Requests).toHaveLength(1);
+        expect(GraphQLWire.LastInput).toMatchObject([users, { EntityName: 'Roles' }]);
+        views[0].Results[0].Name = 'changed';
+        expect(views.map(view => view.Results[0].Name)).toEqual(['changed', 'Admin', 'Ada']);
+    });
+
+    it('dispatches repeated cold cache checks once and restores the index of each isolated result', async () => {
+        const { tabs: [tab] } = await createRunViewTabs(1);
+        const params = { params: { EntityName: 'Users' } };
+        GraphQLWire.EnqueueResponse({ RunViewsWithCacheCheck: {
+            success: true,
+            results: [{ viewIndex: 0, status: 'stale', Columns: ['Name'], RowsJSON: '[["Ada"]]' }],
+        } });
+        const batch = await expectMicrotaskCompletion(tab.RunViewsWithCacheCheck<{ Name: string }>([params, params]));
+        expect(GraphQLWire.LastInput).toHaveLength(1);
+        expect(batch.results.map(item => item.viewIndex)).toEqual([0, 1]);
+        batch.results[1].results![0].Name = 'changed';
+        expect(batch.results[0].results![0].Name).toBe('Ada');
+    });
+
+    it('propagates a cold duplicate decode failure to every tab and lets the next batch retry', async () => {
+        const { tabs: [owner, waiter] } = await createRunViewTabs(2);
+        const users = { EntityName: 'Users' };
+        const read = (tab: WireTestGraphQLProvider) => tab.CallInternalRunViews<{ Name: string }>([users, users]);
+        GraphQLWire.EnqueueResponse({ RunViews: [{ Success: true, Columns: ['Name'], RowsJSON: '[[' }] });
+        const [first, second] = await expectMicrotaskCompletion(Promise.allSettled([read(owner), read(waiter)]));
+        if (first.status !== 'rejected' || second.status !== 'rejected') {
+            throw new Error('Both tabs should have received a decoding error');
+        }
+        expect(first.reason).toBeInstanceOf(SyntaxError);
+        expect(second.reason.message).toBe(first.reason.message);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+
+        GraphQLWire.EnqueueResponse({ RunViews: [{ Success: true, Columns: ['Name'], RowsJSON: '[["Ada"]]' }] });
+        const retry = await expectMicrotaskCompletion(read(waiter));
+        expect(retry.map(view => view.Results[0].Name)).toEqual(['Ada', 'Ada']);
+        expect(GraphQLWire.Requests).toHaveLength(2);
+    });
+
+    it('promotes the single waiter representing two duplicate views when the original tab closes', async () => {
+        const { tabs: [owner, waiter], host } = await createRunViewTabs(2);
+        const users = { EntityName: 'Users' };
+        const read = () => waiter.CallInternalRunViews<{ Name: string }>([users, users]);
+        const response = (name: string) => ({
+            RunViews: [{ Success: true, Columns: ['Name'], RowsJSON: JSON.stringify([[name]]) }],
+        });
+        let finishOriginal!: () => void;
+        GraphQLWire.EnqueueResponder(() => new Promise(resolve => {
+            finishOriginal = () => resolve(response('late'));
+        }));
+        GraphQLWire.EnqueueResponse(response('promoted'));
+        const original = owner.CallInternalRunViews([users]);
+        const waiting = read();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(host.GetStats().RunViewCoalescedCount).toBe(1);
+        await owner.SharedTabKernel!.Dispose();
+        const promoted = await expectMicrotaskCompletion(waiting);
+        expect(GraphQLWire.LastInput).toHaveLength(1);
+        expect(promoted.map(view => view.Results[0].Name)).toEqual(['promoted', 'promoted']);
+        finishOriginal();
+        await original;
+        expect(await read()).toEqual(promoted);
+        expect(GraphQLWire.Requests).toHaveLength(2);
+    });
+
+    it.each(['owner', 'waiter'])('batches pending views once per key when the %s disconnects mid-batch', async (departing) => {
+        const { tabs: [owner, waiter] } = await createRunViewTabs(2);
+        const users = { EntityName: 'Users' };
+        const roles = { EntityName: 'Roles' };
+        const entities = { EntityName: 'Entities' };
+        const bypass = { ...users, BypassCache: true };
+        const response = (...names: string[]) => ({
+            RunViews: names.map(name => ({ Success: true, Columns: ['Name'], RowsJSON: JSON.stringify([[name]]) })),
+        });
+        let release!: () => void;
+        GraphQLWire.EnqueueResponder(() => new Promise(resolve => {
+            release = () => resolve(response('late user', 'late role'));
+        }));
+        const original = owner.CallInternalRunViews([users, roles]);
+        await new Promise<void>(resolve => setImmediate(resolve));
+
+        GraphQLWire.EnqueueResponse(response('Entity', 'first bypass', 'second bypass'));
+        const waiting = waiter.CallInternalRunViews<{ Name: string }>([users, entities, roles, users, bypass, bypass, roles]);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(GraphQLWire.LastInput).toMatchObject([entities, users, users]);
+        // Provide enough responses to count the requests even if every waiting slot dispatches separately.
+        for (let i = 0; i < 4; i++) GraphQLWire.EnqueueResponse(response('Ada', 'Admin'));
+        await (departing === 'owner' ? owner : waiter).SharedTabKernel!.Dispose();
+        const recovered = await expectMicrotaskCompletion(waiting);
+        release();
+        await original;
+        expect(GraphQLWire.Requests).toHaveLength(3);
+        expect(GraphQLWire.LastInput).toMatchObject([users, roles]);
+        recovered[0].Results[0].Name = 'changed';
+        expect(recovered.map(view => view.Results[0].Name)).toEqual([
+            'changed', 'Entity', 'Admin', 'Ada', 'first bypass', 'second bypass', 'Admin',
+        ]);
+    });
+
+    it.each(['success', 'error', 'failover', 'dispose'])('captures early %s before a waiter starts reading', async (outcome) => {
+        const { tabs: [first, second] } = await createRunViewTabs(2);
+        const owner = first.SharedTabKernel!;
+        const waiter = second.SharedTabKernel!;
+        const primary = await owner.AcquireRunViewSlot('key', ['Users'], true, true);
+        const slot = await waiter.AcquireRunViewSlot('key', ['Users'], true, true);
+        expect(slot.Outcome).toBe('wait');
+        if (outcome === 'failover') {
+            await owner.Dispose();
+        } else if (outcome === 'dispose') {
+            await waiter.Dispose();
+        } else {
+            owner.CompleteRunViewSlot(primary.RequestId, 'key', ['Users'], true, primary.Epoch, outcome === 'success'
+                ? { Success: true, Data: { Name: 'Ada' } }
+                : { Success: false, ErrorMessage: 'original failure' });
+        }
+        // Delay consumption as if another slot in this batch is still being acquired.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const result = expectMicrotaskCompletion(slot.WaitForCoalescedOrFailover!());
+        if (outcome === 'success') {
+            await expect(result).resolves.toMatchObject({ Outcome: 'coalesced_result', Data: { Name: 'Ada' } });
+        } else if (outcome === 'failover') {
+            await expect(result).resolves.toMatchObject({ Outcome: 'execute', Epoch: primary.Epoch });
+        } else {
+            await expect(result).rejects.toThrow(outcome === 'dispose' ? 'disposed' : 'original failure');
+        }
+    });
+
+    it('gives each batch caller an isolated decoded result and reuses the client copy on a warm hit', async () => {
+        const { tabs, host } = await createRunViewTabs(3);
+        const aggregate = { expression: 'COUNT(*)', alias: 'total' };
+        const metadata = {
+            Success: true, RowCount: 1, TotalRowCount: 12, ExecutionTime: 3, UserViewRunID: 'view-run',
+            Columns: ['ID', 'Profile'], PrimaryKeyColumnIndices: [0],
+            AggregateResults: [{ ...aggregate, value: 12 }], AggregateExecutionTime: 2,
+        };
+        const row = { ID: 'u-1', Profile: { Names: ['Ada'] } };
+        const expected = { ...metadata, Results: [row] };
+        GraphQLWire.EnqueueResponse({
+            RunViews: [{ ...structuredClone(metadata), RowsJSON: JSON.stringify([[row.ID, row.Profile]]) }],
+        });
+        const read = (tab: WireTestGraphQLProvider) => tab.CallInternalRunViews<typeof row>([
+            { EntityName: 'Users', Aggregates: [aggregate] },
+        ]);
+
+        const [[owner], [waiter], [sibling]] = await Promise.all(tabs.map(read));
+        expect(host.GetStats().RunViewCoalescedCount).toBe(2);
+        owner.Results[0].Profile.Names.push('owner change');
+        owner.AggregateResults![0].value = 21;
+        expect(waiter).toStrictEqual(expected);
+        waiter.Results[0].Profile.Names[0] = 'waiter change';
+        waiter.AggregateResults![0].value = 34;
+        expect(sibling).toStrictEqual(expected);
+
+        const acquire = vi.spyOn(tabs[1].SharedTabKernel!, 'AcquireRunViewSlot');
+        const [warm] = await read(tabs[1]);
+        const hit = acquire.mock.settledResults[0];
+        acquire.mockRestore();
+        expect(hit.type).toBe('fulfilled');
+        if (hit.type === 'fulfilled') {
+            expect(hit.value.Outcome).toBe('l1_hit');
+            expect(warm).toBe(hit.value.Data);
+        }
+        expect(warm).toStrictEqual(expected);
+        warm.Results.splice(0);
+        warm.AggregateResults!.splice(0);
+        expect(await read(tabs[2])).toStrictEqual([expected]);
+        expect(GraphQLWire.Requests).toHaveLength(1);
+    });
+
     it('coalesces 10 concurrent RunView/RunViewsWithCacheCheck requests to 1 backend query, splits partial batches, isolates mutations, and invalidates on mutation', async () => {
         const wsRegistry = new FakeWsServerRegistry();
         const host = new SharedTabKernelHost({
@@ -1057,6 +1318,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(concurrentResults).toHaveLength(10);
         for (const r of concurrentResults) {
             expect(r.Results[0].Name).toBe('Ada Lovelace');
+            expect(r).not.toHaveProperty('RowsJSON');
         }
 
         // Copy-on-read isolation: mutating Tab 0's result MUST NOT corrupt Tab 1 or Worker L1
@@ -1167,6 +1429,16 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
             expect(r.results[0].viewIndex).toBe(0);
             expect(r.results[0].results?.[0].Name).toBe('Contacts');
         }
+        ccResults[1].results[0].viewIndex = 7;
+        ccResults[1].results[0].results![0].Name = 'waiter change';
+        expect(ccResults[2].results[0]).toMatchObject({ viewIndex: 0, results: [{ Name: 'Contacts' }] });
+        const cached = await tabs[2].RunViewsWithCacheCheck<{ ID: string; Name: string }>([
+            { params: { EntityName: 'Entities' } },
+            { params: { EntityName: 'Entities' } },
+        ]);
+        cached.results[0].results![0].Name = 'first slot change';
+        expect(cached.results[1]).toMatchObject({ viewIndex: 1, results: [{ Name: 'Contacts' }] });
+        expect(GraphQLWire.Requests).toHaveLength(1);
 
         // BypassCache=true always goes to server directly
         GraphQLWire.EnqueueResponse({

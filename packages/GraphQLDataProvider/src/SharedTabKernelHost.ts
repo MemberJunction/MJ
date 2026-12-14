@@ -13,6 +13,7 @@ import { BrowserIndexedDBStorageProvider, BrowserStorageProviderBase } from './s
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
+    PostKernelHostMessage,
     WrapGraphQLWsClient,
     WrapNativeSharedWorkerGlobalScope,
     type KernelCatchUpDelegateResultMessage,
@@ -514,7 +515,7 @@ export class SharedTabKernelHost {
             return;
         }
         try {
-            port.PostMessage(message);
+            PostKernelHostMessage(port, message);
         } catch {
             // Port closed; will be cleaned up on disconnect/heartbeat sweep
         }
@@ -1644,7 +1645,7 @@ export class SharedTabKernelHost {
                         RequestId: msg.RequestId,
                         ScopeKey: scope.ScopeKey,
                         Outcome: 'l1_hit',
-                        Data: CloneKernelValue(cached.Value),
+                        Data: cached.Value,
                     });
                     return;
                 }
@@ -1733,7 +1734,7 @@ export class SharedTabKernelHost {
                     RequestId: waiter.RequestId,
                     ScopeKey: scope.ScopeKey,
                     Outcome: 'coalesced_result',
-                    Data: CloneKernelValue(msg.Data),
+                    Data: msg.Data,
                 });
             } else {
                 this.sendToPort(waiterTab.Port, {

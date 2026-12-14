@@ -1,9 +1,12 @@
 ---
 "@memberjunction/core": patch
 "@memberjunction/generic-database-provider": patch
+"@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-agents": patch
 "@memberjunction/redis-provider": patch
 "@memberjunction/server": patch
 ---
 
 Reduce repeated work on cached view reads and reuse eligible immutable results on Redis peers. Keep delayed Redis reads from repopulating invalidated entries. Streamline telemetry analysis, narrow dataset status reads and remove duplicate current-user console messages. The Create Agent dialog and slide-in now load just the fields used to select prompts and actions.
+
+Avoid retaining encoded row strings alongside decoded results in the browser. Coalesce duplicate shared-tab reads without blocking their owner, and preserve Redis expiry on promoted results. Reuse normalized and encoded rows on eligible columnar reads while retaining per-request filtering.

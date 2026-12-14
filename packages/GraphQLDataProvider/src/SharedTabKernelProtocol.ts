@@ -507,16 +507,45 @@ interface NativeDomSharedWorkerGlobalScope {
     removeEventListener?(type: string, listener: (ev: NativeDomConnectEvent) => void): void;
 }
 
+// A structural port may hand the message straight to its peer. Only trust our
+// own wrapper's exact sender and the same realm's original MessagePort method.
+const nativeSenders = new WeakMap<TabPortLike['PostMessage'], MessagePort>();
+const nativePostMessage = typeof MessagePort !== 'undefined' ? MessagePort.prototype.postMessage : undefined;
+
+/** Sends a host reply, isolating each RunView result at the port boundary. */
+export function PostKernelHostMessage(port: TabPortLike, message: KernelHostToClientMessage): void {
+    if (message.Type !== 'kernel_rv_acquire_ack' || !('Data' in message)) {
+        port.PostMessage(message);
+        return;
+    }
+
+    const nativePort = nativeSenders.get(port.PostMessage);
+    if (nativePort && nativePostMessage && nativePort.postMessage === nativePostMessage) {
+        try {
+            // postMessage synchronously snapshots the payload without transferring ownership.
+            nativePostMessage.call(nativePort, message);
+            return;
+        } catch (err) {
+            // A custom owner may have supplied a proxy. Keep CloneKernelValue's
+            // recursive fallback for values the platform cannot clone directly.
+            if (!err || typeof err !== 'object' || !('name' in err) || err.name !== 'DataCloneError') throw err;
+        }
+    }
+    port.PostMessage({ ...message, Data: CloneKernelValue(message.Data) });
+}
+
 /**
  * Wraps a browser `MessagePort` into {@link TabPortLike}.
  */
 export function WrapNativeMessagePortForKernel(nativePort: unknown): TabPortLike {
     const port = nativePort as NativeDomMessagePort;
     const listenerMap = new Map<(ev: KernelPortMessageEventLike) => void, (ev: NativeDomMessageEvent) => void>();
+    const send = (message: unknown): void => port.postMessage(message);
+    if (typeof MessagePort !== 'undefined' && nativePort instanceof MessagePort) {
+        nativeSenders.set(send, nativePort);
+    }
     return {
-        PostMessage: (message: unknown): void => {
-            port.postMessage(message);
-        },
+        PostMessage: send,
         Start: (): void => {
             if (typeof port.start === 'function') {
                 port.start();

@@ -467,9 +467,23 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
 
         const requestId = uuidv4();
         let ack: KernelRunViewAcquireAckMessage;
+        let followUp: Promise<KernelRunViewAcquireAckMessage | Error>;
         try {
             ack = await new Promise<KernelRunViewAcquireAckMessage>((resolve, reject) => {
-                this._pendingRunViewAcquires.set(requestId, { Resolve: resolve, Reject: reject });
+                this._pendingRunViewAcquires.set(requestId, {
+                    Resolve: reply => {
+                        if (reply.Outcome === 'wait') {
+                            // The owner can finish while the caller is still acquiring other slots.
+                            // Re-arm synchronously. Record disposal as a value until the caller awaits
+                            // the reply, so teardown cannot cause an unhandled promise rejection.
+                            followUp = new Promise(settle => {
+                                this._pendingRunViewAcquires.set(requestId, { Resolve: settle, Reject: settle });
+                            });
+                        }
+                        resolve(reply);
+                    },
+                    Reject: reject,
+                });
                 this._port!.PostMessage({
                     Type: 'kernel_rv_acquire',
                     RequestId: requestId,
@@ -482,6 +496,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 });
             });
         } catch {
+            this._pendingRunViewAcquires.delete(requestId);
             return { Outcome: 'execute', RequestId: requestId, Epoch: 0 };
         }
 
@@ -504,37 +519,28 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             throw new Error(ack.ErrorMessage || 'Coalesced RunView execution failed');
         }
 
-        // Outcome === 'wait': register follow-up listener for either coalesced_result or execute failover
-        const waitForFollowUp = (): Promise<KernelRunViewSlotFollowUp<T>> => {
-            return new Promise<KernelRunViewSlotFollowUp<T>>((resolve, reject) => {
-                this._pendingRunViewAcquires.set(requestId, {
-                    Resolve: (followAck) => {
-                        if (followAck.Outcome === 'coalesced_result' || followAck.Outcome === 'l1_hit') {
-                            resolve({
-                                Outcome: 'coalesced_result',
-                                Epoch: followAck.Epoch ?? 0,
-                                Data: CloneKernelValue(followAck.Data) as T,
-                            });
-                        } else if (followAck.Outcome === 'execute') {
-                            resolve({
-                                Outcome: 'execute',
-                                Epoch: followAck.Epoch ?? 0,
-                            });
-                        } else {
-                            reject(new Error(followAck.ErrorMessage || 'Coalesced RunView execution failed'));
-                        }
-                    },
-                    Reject: reject,
-                });
-            });
-        };
-
         return {
             Outcome: 'wait',
             RequestId: requestId,
             Epoch: 0,
-            WaitForCoalescedOrFailover: waitForFollowUp,
+            WaitForCoalescedOrFailover: () => this.readRunViewFollowUp<T>(followUp),
         };
+    }
+
+    private async readRunViewFollowUp<T>(
+        reply: Promise<KernelRunViewAcquireAckMessage | Error>
+    ): Promise<KernelRunViewSlotFollowUp<T>> {
+        const ack = await reply;
+        if (ack instanceof Error) {
+            throw ack;
+        }
+        if (ack.Outcome === 'execute') {
+            return { Outcome: 'execute', Epoch: ack.Epoch ?? 0 };
+        }
+        if (ack.Outcome === 'coalesced_result' || ack.Outcome === 'l1_hit') {
+            return { Outcome: 'coalesced_result', Epoch: ack.Epoch ?? 0, Data: CloneKernelValue(ack.Data) as T };
+        }
+        throw new Error(ack.ErrorMessage || 'Coalesced RunView execution failed');
     }
 
     /**
