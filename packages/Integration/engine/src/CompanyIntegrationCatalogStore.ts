@@ -223,6 +223,7 @@ export class CompanyIntegrationCatalogStore {
                 ExtraFilter: filter,
                 ResultType: 'entity_object',
                 BypassCache: true,
+                IgnoreMaxRows: true,
                 Telemetry: { Exempt: true, Reason: 'Per-connection catalog read inside a run; a cached answer predates the write it must observe' },
             },
             this.contextUser

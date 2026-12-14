@@ -192,6 +192,8 @@ export interface PkPickOptions {
     MinRowsForSignificance?: number;
     /** A naming-rank tiebreaker, used ONLY to choose among multiple equally-unique columns. */
     NameRank?: (columnName: string) => number;
+    /** Optional source object name used by the default tie-breaker to recognize `<object>id` columns. */
+    ObjectName?: string;
     /**
      * Whether the scan that produced these stats SAW THE WHOLE STREAM (#A4). Default true. When false
      * (the scan was time-budget-truncated), "non-null on every row + near-unique" was observed over only a
@@ -418,6 +420,27 @@ function subsetKeyness(rowSamples: Array<Record<string, string>>, cols: string[]
  * ({@link subsetKeyness}) applied to the subset's combined tuple — no arbitrary distinct-ratio. If NO
  * size yields a provable key, returns null (the object is honestly keyless — never a fabricated key).
  */
+/**
+ * Scores a column name for breaking ties among statistically equal primary-key candidates.
+ * Prefers `<objectName>id` and canonical ID names, and penalizes volatile, timestamp, and lookup columns.
+ */
+export function DefaultPkNameRank(columnName: string, objectName?: string): number {
+    const lower = columnName.toLowerCase();
+    if (objectName) {
+        const obj = objectName.toLowerCase();
+        if (lower === `${obj}id` || lower === `${obj}_id`) return 100;
+    }
+    if (/^(id|uuid|guid|pk)$/.test(columnName)) return 80;
+    if (/^_.*_value$/.test(lower)) return -50;
+    if (/^(versionnumber|rowversion|etag|timestamp)$/.test(lower)) return -50;
+    if (/^(createdon|modifiedon|createdat|updatedat|overriddencreatedon|created_at|updated_at|lastmodifieddate|systemmodstamp)$/.test(lower)) return -50;
+    if (/^(address\d+_|parent|owner|owning|created|modified)/.test(lower)) return -10;
+    if (/(^|_)(id|uuid|guid|pk)$/.test(lower) && columnName !== 'ID') return 60;
+    if (/^[a-z0-9_]+id$/.test(lower) && columnName !== 'ID') return 60;
+    if (/^(id|uuid|guid|pk)$/.test(lower)) return 40;
+    return 0;
+}
+
 export function PickKeyFromStats(
     columns: DiscoveredColumnStat[],
     rowSamples: Array<Record<string, string>>,
@@ -426,24 +449,29 @@ export function PickKeyFromStats(
     const minRows = opts.MinRowsForSignificance ?? PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE;
     const maxK = opts.MaxKeyColumns ?? 3;
     const maxCandidates = opts.MaxCandidates ?? 15;
+    const rank = opts.NameRank ?? ((name: string) => DefaultPkNameRank(name, opts.ObjectName));
     if (rowSamples.length < minRows) {
         return { Fields: null, Reason: `Insufficient sample — ${rowSamples.length} rows (< ${minRows} for significance).` };
     }
-    // A key column must be non-null on EVERY row; rank by cardinality, cap the candidate set so the
-    // per-size subset enumeration stays cheap (C(maxCandidates, k) for k ≤ maxK).
+    // A key column must be non-null on EVERY row; rank by cardinality then name rank so true ID
+    // columns stay inside the candidate cap on wide tables.
     const candidates = columns
         .filter(c => c.TotalRows > 0 && c.Occurrences === c.TotalRows)
-        .sort((a, b) => b.DistinctNonNull - a.DistinctNonNull)
+        .sort((a, b) => b.DistinctNonNull - a.DistinctNonNull || rank(b.Key) - rank(a.Key) || a.Key.localeCompare(b.Key))
         .slice(0, maxCandidates)
         .map(c => c.Key);
     if (candidates.length === 0) {
         return { Fields: null, Reason: 'No fully-non-null column to anchor a key.' };
     }
     for (let k = 1; k <= Math.min(maxK, candidates.length); k++) {
-        let best: { subset: string[]; Dhat: number; isKey: boolean } | null = null;
+        let best: { subset: string[]; Dhat: number; rank: number; isKey: boolean } | null = null;
         for (const subset of combinations(candidates, k)) {
             const v = subsetKeyness(rowSamples, subset, minRows);
-            if (!best || v.Dhat > best.Dhat) best = { subset, Dhat: v.Dhat, isKey: v.isKey };
+            const subsetRank = subset.reduce((sum, name) => sum + rank(name), 0);
+            const better = !best
+                || v.Dhat > best.Dhat + 1e-9
+                || (Math.abs(v.Dhat - best.Dhat) <= 1e-9 && subsetRank > best.rank);
+            if (better) best = { subset, Dhat: v.Dhat, rank: subsetRank, isKey: v.isKey };
         }
         if (best && best.isKey) {
             return { Fields: best.subset, Reason: `Provable ${k}-column key {${best.subset.join(', ')}} — Chao1 domain D̂≈${Math.round(best.Dhat)} ≫ n=${rowSamples.length} (unsaturated).` };

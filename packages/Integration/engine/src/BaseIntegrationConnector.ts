@@ -996,7 +996,7 @@ export abstract class BaseIntegrationConnector {
                     deadlineMs,
                     watchKey,
                 ),
-                { Discovery: { TimeBudgetMs: timeBudgetMs }, ReadOnly: true },
+                { Discovery: { TimeBudgetMs: timeBudgetMs }, Pk: { ObjectName: objectName }, ReadOnly: true },
             );
             // NOTE — the fleet patch adds a describe-surface fallback here when the stream yields
             // zero fields, because an EMPTY table was persisted FIELDLESS ("No fields found for this

@@ -128,7 +128,7 @@ function catalogEntitiesRegistered(): boolean {
 }
 
 async function readRows<T>(params: RunViewParams, user: UserInfo): Promise<T[]> {
-    const res = await new RunView().RunView<T>({ ...params, BypassCache: true, Telemetry: TELEMETRY }, user);
+    const res = await new RunView().RunView<T>({ ...params, BypassCache: true, IgnoreMaxRows: true, Telemetry: TELEMETRY }, user);
     // A failed read is an ERROR, never an empty catalog: [] here reads downstream as "this
     // connection has no objects" or "this object has no columns", on a run that reports success.
     if (!res?.Success) {
