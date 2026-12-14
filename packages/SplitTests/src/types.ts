@@ -251,7 +251,10 @@ export interface AssignSubjectResult {
   WasPromoted: boolean;
   /**
    * True when the effective serving variant was overridden by a non-`Running` lifecycle status
-   * (`Killed`/`Paused`/`Draft`/`Scheduled`/unknown -> control; `Promoted`/`Completed` -> winner or control).
+   * (`Killed`/`Paused`/`Draft`/`Scheduled`/unknown -> control; `Completed` -> winner or control;
+   * `Promoted` -> winner or control). Persisted holdout subjects remain suppressed in holdout
+   * (`IsHoldout = true`, `LifecycleOverridden = false`) for every non-`Running` status except
+   * `Promoted` with a resolved `WinnerVariantID`, which releases holdout into the promoted winner.
    */
   LifecycleOverridden: boolean;
   /**

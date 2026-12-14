@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { PagesSurfaceAdapter } from '@memberjunction/split-tests-client';
+import { CommsSurfaceAdapter, PagesSurfaceAdapter } from '@memberjunction/split-tests-client';
 
 import {
   BuildCarryoverURL,
@@ -1045,5 +1045,93 @@ describe('SplitTestEngine Assign, RecordExposure, Visitor Promotion & Cross-Chan
     // None of the non-Running tests may persist assignments or exposure engagement events
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(0);
     expect(provider.GetTableRows('MJ: Engagement Events')).toHaveLength(0);
+  });
+});
+
+describe('lifecycle override must not expose holdout subjects', () => {
+  it('keeps a persisted holdout recipient suppressed when the test is Paused', async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `41000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Holdout Pause', Slug: 'holdout-pause', TargetKind: 'Email', HoldoutPct: 20,
+        AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: ids },
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const holdoutRow = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['SplitTestVariantID'] === created.VariantIDsByKey['holdout'])!;
+    provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!['Status'] = 'Paused';
+
+    const res = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      new CommsSurfaceAdapter(),
+      { PrincipalEntityID: TEST_ENTITY_IDS.Contacts, PrincipalRecordID: String(holdoutRow['RecordID']), OutboundLinks: [] },
+      { SplitTestID: created.SplitTestID },
+      opts,
+    );
+    expect(res.Assignment.PersistedVariantKey).toBe('holdout');
+    expect(res.Assignment.IsHoldout).toBe(true);
+    expect(res.Applied.SuppressSend).toBe(true);
+  });
+
+  it('keeps persisted holdout subjects suppressed across Killed, Draft, Scheduled, Completed, unknown, and winnerless Promoted, and releases only on Promoted with WinnerVariantID', async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `41100000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`);
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Holdout Lifecycle Matrix',
+        Slug: 'holdout-lifecycle-matrix',
+        TargetKind: 'Email',
+        HoldoutPct: 20,
+        AudienceSource: { Kind: 'adhoc', EntityName: 'Contacts', RecordIDs: ids },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const holdoutRow = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['SplitTestVariantID'] === created.VariantIDsByKey['holdout'])!;
+    const testRow = provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!;
+
+    for (const status of ['Paused', 'Killed', 'Draft', 'Scheduled', 'Completed', 'Archived', 'Promoted']) {
+      testRow['Status'] = status;
+      testRow['WinnerVariantID'] = null;
+      const res = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+        new CommsSurfaceAdapter(),
+        { PrincipalEntityID: TEST_ENTITY_IDS.Contacts, PrincipalRecordID: String(holdoutRow['RecordID']), OutboundLinks: [] },
+        { SplitTestID: created.SplitTestID, RecordExposureImmediately: true },
+        opts,
+      );
+      expect(res.Assignment.VariantKey).toBe('holdout');
+      expect(res.Assignment.PersistedVariantKey).toBe('holdout');
+      expect(res.Assignment.IsHoldout).toBe(true);
+      expect(res.Assignment.LifecycleOverridden).toBe(false);
+      expect(res.Applied.SuppressSend).toBe(true);
+    }
+
+    // Explicitly promoting a WinnerVariantID releases holdout subjects into the promoted winner rollout
+    testRow['Status'] = 'Promoted';
+    testRow['WinnerVariantID'] = created.VariantIDsByKey['alt'];
+    const promotedRes = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      new CommsSurfaceAdapter(),
+      { PrincipalEntityID: TEST_ENTITY_IDS.Contacts, PrincipalRecordID: String(holdoutRow['RecordID']), OutboundLinks: [] },
+      { SplitTestID: created.SplitTestID },
+      opts,
+    );
+    expect(promotedRes.Assignment.VariantKey).toBe('alt');
+    expect(promotedRes.Assignment.PersistedVariantKey).toBe('holdout');
+    expect(promotedRes.Assignment.IsHoldout).toBe(false);
+    expect(promotedRes.Assignment.LifecycleOverridden).toBe(true);
+    expect(promotedRes.Applied.SuppressSend).toBe(false);
   });
 });

@@ -195,6 +195,7 @@ interface LifecycleServingPolicy {
   IsActive: boolean;
   EffectiveVariant: MJSplitTestVariantEntity | null;
   AllowCarryoverToken: boolean;
+  ReleaseHoldoutToEffectiveVariant: boolean;
 }
 const MS_PER_HOUR = 60 * 60 * 1000; // Milliseconds per hour for attribution window comparisons
 const ALLOWED_GOAL_KINDS: readonly MJSplitTestGoalEntity['GoalKind'][] = [
@@ -369,12 +370,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         throw new Error(`Existing assignment '${existing.ID}' references missing variant '${existing.SplitTestVariantID}'.`);
       }
       if (!lifecyclePolicy.IsActive && lifecyclePolicy.EffectiveVariant) {
-        // Keep the persisted assignment row intact for post-hoc analysis, but serve the lifecycle-governed variant.
+        // Keep the persisted assignment row intact for post-hoc analysis.
+        // Holdout subjects stay suppressed in holdout for Paused/Killed/Draft/Scheduled/Completed/unknown
+        // statuses and are only released when Status === 'Promoted' has a resolved WinnerVariantID.
         const carryoverAttempted = Boolean(input.CarryoverToken?.trim());
-        return this.buildAssignResult(splitTest, existing, lifecyclePolicy.EffectiveVariant, group, {
+        const keepHoldout = existingVariant.IsHoldout && !lifecyclePolicy.ReleaseHoldoutToEffectiveVariant;
+        const effectiveVariant = keepHoldout ? existingVariant : lifecyclePolicy.EffectiveVariant;
+        return this.buildAssignResult(splitTest, existing, effectiveVariant, group, {
           WasExisting: true,
           WasPromoted: false,
-          LifecycleOverridden: true,
+          LifecycleOverridden: !keepHoldout,
           PersistedVariant: existingVariant,
           AllowCarryoverToken: lifecyclePolicy.AllowCarryoverToken,
           CarryoverTokenStatus: carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided',
@@ -1847,8 +1852,19 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           IsActive: true,
           EffectiveVariant: null,
           AllowCarryoverToken: true,
+          ReleaseHoldoutToEffectiveVariant: false,
         };
-      case 'Promoted':
+      case 'Promoted': {
+        const winner = splitTest.WinnerVariantID
+          ? variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''))
+          : undefined;
+        return {
+          IsActive: false,
+          EffectiveVariant: winner ?? control,
+          AllowCarryoverToken: false,
+          ReleaseHoldoutToEffectiveVariant: winner != null,
+        };
+      }
       case 'Completed': {
         const winner = splitTest.WinnerVariantID
           ? variants.find((v) => UUIDsEqual(v.ID, splitTest.WinnerVariantID ?? ''))
@@ -1857,6 +1873,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           IsActive: false,
           EffectiveVariant: winner ?? control,
           AllowCarryoverToken: false,
+          ReleaseHoldoutToEffectiveVariant: false,
         };
       }
       case 'Killed':
@@ -1867,6 +1884,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           IsActive: false,
           EffectiveVariant: control,
           AllowCarryoverToken: false,
+          ReleaseHoldoutToEffectiveVariant: false,
         };
       default:
         // Fail safe to control without persisting assignment/exposure if CodeGen adds a future status.
@@ -1874,6 +1892,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           IsActive: false,
           EffectiveVariant: control,
           AllowCarryoverToken: false,
+          ReleaseHoldoutToEffectiveVariant: false,
         };
     }
   }

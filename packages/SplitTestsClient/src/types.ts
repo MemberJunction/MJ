@@ -133,7 +133,9 @@ export interface SplitTestAssignmentSummary {
   /**
    * True when the effective serving variant was overridden by a non-`Running`
    * split test lifecycle status (e.g. `Killed`/`Paused`/`Draft`/`Scheduled` -> control,
-   * `Promoted`/`Completed` -> winner or control).
+   * `Completed`/`Promoted` -> winner or control). Persisted holdout subjects remain in
+   * holdout (`IsHoldout = true`, `LifecycleOverridden = false`) unless the test is
+   * `Promoted` with a resolved `WinnerVariantID`.
    */
   LifecycleOverridden?: boolean;
   /**
