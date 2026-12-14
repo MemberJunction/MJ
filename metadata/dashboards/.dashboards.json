@@ -126,6 +126,23 @@
   },
   {
     "fields": {
+      "Name": "Security Center",
+      "Description": "Unified entity, field, and role-based access control workbench — entity permissions, field-level security rules, and effective-access simulation",
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "CategoryID": null,
+      "Type": "Code",
+      "Scope": "App",
+      "ApplicationID": "@lookup:MJ: Applications.Name=Admin",
+      "DriverClass": "SecurityCenter",
+      "UIConfigDetails": "{}",
+      "EnvironmentID": "@lookup:MJ: Environments.Name=Default"
+    },
+    "primaryKey": {
+      "ID": "C40227A3-AE72-425A-B2D6-0652D922DDAE"
+    }
+  },
+  {
+    "fields": {
       "Name": "Application Management",
       "Description": "Dashboard for managing applications and application entities within MemberJunction",
       "UserID": "@lookup:MJ: Users.Name=System",

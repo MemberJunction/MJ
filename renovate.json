@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "MJ follows the shared policy in renovate/default.json; see guides/DEPENDENCY_SECURITY_GUIDE.md.",
+    "github-actions is off here only because Dependabot already keeps this repository's Actions current (.github/dependabot.yml). Turn it on and drop Dependabot's github-actions block together, never both.",
+    "ignorePaths is not merged with the inherited value, so the config:recommended defaults are restated before MJ's own entries."
+  ],
+  "extends": ["local>MemberJunction/MJ//renovate/default"],
+  "github-actions": {
+    "enabled": false
+  },
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "Demos/**",
+    "experiments/**"
+  ]
+}

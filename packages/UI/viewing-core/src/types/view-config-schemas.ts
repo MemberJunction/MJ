@@ -692,6 +692,17 @@ export function SafeFormatCurrency(
   if (!Number.isFinite(value)) {
     return '—';
   }
+  const formatter = CreateCurrencyFormatter(currencyCode, fallbackLocale, maximumFractionDigits);
+  return formatter ? formatter(value) : value.toLocaleString(fallbackLocale);
+}
+
+/** Prepare a single currency formatter for a column. An unavailable formatter
+ * signals the same plain localized number fallback as SafeFormatCurrency. */
+export function CreateCurrencyFormatter(
+  currencyCode?: string | null,
+  fallbackLocale: string = 'en-US',
+  maximumFractionDigits?: number
+): ((value: number) => string) | undefined {
   const resolvedCode = IsValidIsoCurrencyCode(currencyCode) ? currencyCode.trim().toUpperCase() : 'USD';
   try {
     const options: Intl.NumberFormatOptions = {
@@ -701,9 +712,16 @@ export function SafeFormatCurrency(
         ? { maximumFractionDigits: Math.max(0, Math.min(20, Math.floor(maximumFractionDigits))) }
         : {}),
     };
-    return new Intl.NumberFormat(fallbackLocale, options).format(value);
+    const formatter = new Intl.NumberFormat(fallbackLocale, options);
+    return value => {
+      try {
+        return formatter.format(value);
+      } catch {
+        return value.toLocaleString(fallbackLocale);
+      }
+    };
   } catch {
-    return value.toLocaleString(fallbackLocale);
+    return undefined;
   }
 }
 

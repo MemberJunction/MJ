@@ -169,6 +169,37 @@ describe('GenericDatabaseProvider startup validation & query audit caching on Co
         vi.restoreAllMocks();
     });
 
+    it('compares canonical rollout settings and preserves the complete validation check on changes', async () => {
+        const provider = new StartupCachingTestProvider('sqlserver');
+        provider.SeedEntities([buildModelsEntity(null), buildConvEntity(FILTER_ID)]);
+        provider.SeedFilters([
+            new RowLevelSecurityFilterInfo({ ID: FILTER_ID, Name: 'Own', FilterText: "UserID = '{{UserID}}'" }),
+        ]);
+        const run = () => provider.Config(new ProviderConfigDataBase({}));
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'sensitive', EntityOverrides: { 'MJ: AI Models': 'off', 'MJ: Conversations': 'on' },
+        });
+        await run();
+        expect(validateRLSMockState.calls).toBe(1);
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'sensitive', AllowBootstrapEntities: false,
+            EntityOverrides: { 'MJ: Conversations': 'on', 'MJ: AI Models': 'off' },
+        });
+        await run();
+        expect(validateRLSMockState.calls).toBe(1);
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'sensitive', EntityOverrides: { 'MJ: Conversations': 'off', 'MJ: AI Models': 'off' },
+        });
+        await run();
+        expect(validateRLSMockState.calls).toBe(2);
+        provider.ConfigureRLSEnforcementRollout({
+            Mode: 'sensitive', AllowBootstrapEntities: true,
+            EntityOverrides: { 'MJ: Conversations': 'off', 'MJ: AI Models': 'off' },
+        });
+        await run();
+        expect(validateRLSMockState.calls).toBe(3);
+    });
+
     it('skips redundant ValidateRLSRolloutAtStartup across metadata-only Config refreshes and re-validates on RLS changes', async () => {
         const provider = new StartupCachingTestProvider('sqlserver');
         provider.SeedEntities([buildModelsEntity(null), buildConvEntity(FILTER_ID)]);

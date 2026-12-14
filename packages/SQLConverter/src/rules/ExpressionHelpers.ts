@@ -1648,7 +1648,7 @@ export function CastBooleanInsertValues(
   sql: string,
   tableColumns: Map<string, Map<string, string>>,
 ): string {
-  const re = /INSERT\s+INTO\s+(?:\w+\.)?"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
+  const re = /INSERT\s+INTO\s+(?:"?\w+"?\.)?"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
   let out = '';
   let cursor = 0;
   let m: RegExpExecArray | null;
@@ -1696,7 +1696,7 @@ function booleanColumnPositions(
   return positions;
 }
 
-/** Index just past the statement-terminating `;` at or after `from`, string- and paren-aware. */
+/** Index just past the statement-terminating `;` at or after `from`, string-, comment- and paren-aware. */
 function endOfStatement(sql: string, from: number): number {
   let depth = 0;
   let inStr = false;
@@ -1704,7 +1704,11 @@ function endOfStatement(sql: string, from: number): number {
     const c = sql[i];
     if (inStr) {
       if (c === "'") { if (sql[i + 1] === "'") i++; else inStr = false; }
-    } else if (c === "'") inStr = true;
+      continue;
+    }
+    if (c === '/' && sql[i + 1] === '*') { const e = sql.indexOf('*/', i + 2); i = e === -1 ? sql.length : e + 1; continue; }
+    if (c === '-' && sql[i + 1] === '-') { const e = sql.indexOf('\n', i); i = e === -1 ? sql.length : e; continue; }
+    if (c === "'") inStr = true;
     else if (c === '(') depth++;
     else if (c === ')') depth--;
     else if (c === ';' && depth <= 0) return i + 1;
@@ -1717,18 +1721,36 @@ function rewriteValuesTuples(text: string, boolPos: Set<number>): string {
   let out = '';
   let i = 0;
   while (i < text.length) {
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const e = text.indexOf('*/', i + 2);
+      const stop = e === -1 ? text.length : e + 2;
+      out += text.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (text[i] === '-' && text[i + 1] === '-') {
+      const e = text.indexOf('\n', i);
+      const stop = e === -1 ? text.length : e + 1;
+      out += text.slice(i, stop);
+      i = stop;
+      continue;
+    }
     if (text[i] !== '(') { out += text[i++]; continue; }
-    // Capture a balanced, string-aware tuple starting at i.
+    // Capture a balanced, string- and comment-aware tuple starting at i.
     let depth = 0, inStr = false, j = i;
     for (; j < text.length; j++) {
       const c = text[j];
       if (inStr) {
         if (c === "'") { if (text[j + 1] === "'") j++; else inStr = false; }
-      } else if (c === "'") inStr = true;
+        continue;
+      }
+      if (c === '/' && text[j + 1] === '*') { const e = text.indexOf('*/', j + 2); j = e === -1 ? text.length : e + 1; continue; }
+      if (c === '-' && text[j + 1] === '-') { const e = text.indexOf('\n', j); j = e === -1 ? text.length : e; continue; }
+      if (c === "'") inStr = true;
       else if (c === '(') depth++;
       else if (c === ')') { depth--; if (depth === 0) { j++; break; } }
     }
-    out += rewriteTuple(text.slice(i, j), boolPos);
+    out += depth === 0 ? rewriteTuple(text.slice(i, j), boolPos) : text.slice(i, j);
     i = j;
   }
   return out;
@@ -1739,12 +1761,16 @@ function rewriteTuple(tuple: string, boolPos: Set<number>): string {
   return '(' + rewriteListItems(tuple.slice(1, -1), boolPos) + ')';
 }
 
+const SQL_TRIVIA = String.raw`(?:\s+|/\*[\s\S]*?\*/|--[^\n]*)*`;
+const BOOLEAN_ZERO_ITEM = new RegExp(`^(${SQL_TRIVIA})0(${SQL_TRIVIA})$`);
+const BOOLEAN_ONE_ITEM = new RegExp(`^(${SQL_TRIVIA})1(${SQL_TRIVIA})$`);
+
 /** Rewrite `0`/`1` → `FALSE`/`TRUE` at boolean positions in a comma-separated value list. */
 function rewriteListItems(list: string, boolPos: Set<number>): string {
   const vals = splitTopLevelValues(list);
   for (let k = 0; k < vals.length; k++) {
     if (!boolPos.has(k)) continue;
-    vals[k] = vals[k].replace(/^(\s*)0(\s*)$/, '$1FALSE$2').replace(/^(\s*)1(\s*)$/, '$1TRUE$2');
+    vals[k] = vals[k].replace(BOOLEAN_ZERO_ITEM, '$1FALSE$2').replace(BOOLEAN_ONE_ITEM, '$1TRUE$2');
   }
   return vals.join(',');
 }

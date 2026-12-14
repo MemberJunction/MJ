@@ -1,5 +1,6 @@
 import { Injectable, ComponentRef, ApplicationRef, createComponent, EnvironmentInjector } from '@angular/core';
 import { Observable, Subject } from 'rxjs';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { CreateAgentConfig, CreateAgentResult } from '../components/create-agent-panel.component';
 import { CreateAgentDialogComponent } from '../components/create-agent-dialog.component';
 import { CreateAgentSlideInComponent } from '../components/create-agent-slidein.component';
@@ -58,9 +59,10 @@ export class CreateAgentService {
     /**
      * Opens the create agent dialog.
      * @param config Configuration options for the dialog
+     * @param provider Optional MJ connection for all picker and entity operations
      * @returns Observable that emits when the dialog closes
      */
-    public OpenDialog(config: CreateAgentConfig = {}): Observable<CreateAgentDialogResult> {
+    public OpenDialog(config: CreateAgentConfig = {}, provider?: IMetadataProvider | null): Observable<CreateAgentDialogResult> {
         // Close any existing dialog
         this.closeDialog();
 
@@ -72,6 +74,7 @@ export class CreateAgentService {
         });
 
         // Set inputs
+        this.dialogRef.instance.Provider = provider ?? null;
         this.dialogRef.instance.Config = config;
 
         // Listen for events
@@ -103,9 +106,10 @@ export class CreateAgentService {
     /**
      * Opens the create agent slide-in panel.
      * @param config Configuration options for the slide-in
+     * @param provider Optional MJ connection for all picker and entity operations
      * @returns Observable that emits when the slide-in closes
      */
-    public OpenSlideIn(config: CreateAgentConfig = {}): Observable<CreateAgentDialogResult> {
+    public OpenSlideIn(config: CreateAgentConfig = {}, provider?: IMetadataProvider | null): Observable<CreateAgentDialogResult> {
         // Close any existing slide-in
         this.closeSlideIn();
 
@@ -117,6 +121,7 @@ export class CreateAgentService {
         });
 
         // Set inputs
+        this.slideInRef.instance.Provider = provider ?? null;
         this.slideInRef.instance.Config = config;
 
         // Listen for events
@@ -149,28 +154,30 @@ export class CreateAgentService {
      * Convenience method to open dialog for creating a sub-agent.
      * @param parentAgentId The ID of the parent agent
      * @param parentAgentName The name of the parent agent (for display)
+     * @param provider Optional MJ connection for all picker and entity operations
      * @returns Observable that emits when the dialog closes
      */
-    public OpenSubAgentDialog(parentAgentId: string, parentAgentName: string): Observable<CreateAgentDialogResult> {
+    public OpenSubAgentDialog(parentAgentId: string, parentAgentName: string, provider?: IMetadataProvider | null): Observable<CreateAgentDialogResult> {
         return this.OpenDialog({
             ParentAgentId: parentAgentId,
             ParentAgentName: parentAgentName,
             Title: 'Create Sub-Agent'
-        });
+        }, provider);
     }
 
     /**
      * Convenience method to open slide-in for creating a sub-agent.
      * @param parentAgentId The ID of the parent agent
      * @param parentAgentName The name of the parent agent (for display)
+     * @param provider Optional MJ connection for all picker and entity operations
      * @returns Observable that emits when the slide-in closes
      */
-    public OpenSubAgentSlideIn(parentAgentId: string, parentAgentName: string): Observable<CreateAgentDialogResult> {
+    public OpenSubAgentSlideIn(parentAgentId: string, parentAgentName: string, provider?: IMetadataProvider | null): Observable<CreateAgentDialogResult> {
         return this.OpenSlideIn({
             ParentAgentId: parentAgentId,
             ParentAgentName: parentAgentName,
             Title: 'Create Sub-Agent'
-        });
+        }, provider);
     }
 
     /**

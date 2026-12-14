@@ -1130,6 +1130,10 @@
 
 /* Mobile */
 @media (max-width: 768px) {
+  .home-overview {
+    padding: var(--mj-space-4) var(--mj-space-4) 96px;
+  }
+
   .pin-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: var(--mj-space-3);
