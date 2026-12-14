@@ -1974,8 +1974,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
   private activeScanSeq = 0;
+  private activeDomainHostname: string | null = null;
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
+  private requestedExposureMode: RealtimeChannelExposure = 'state';
+  private requestedSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
 
   public get AgentTabLabel(): string {
     return this.BrandProfile.AgentTabLabel || 'Agent';
@@ -2183,17 +2186,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const select = event.target as HTMLSelectElement | null;
     const val = select?.value;
     if (val === 'state' || val === 'pixels' || val === 'none') {
+      this.requestedExposureMode = val;
       const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
       this.ExposureMode = clamped;
       this.browserChannel.ApplyExposure({
         User: clamped,
       });
       this.persistDomainPreferences({ Exposure: clamped });
-      if (clamped === 'none') {
+      if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
-        this.PageSnapshot = null;
-        this.PageDossier = null;
-        this.browserChannel.ClearPageSnapshot();
+        this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else {
         void this.ScanActiveTab();
@@ -2246,6 +2248,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       requested === 'ActWithApproval' ||
       requested === 'ActSupervised'
     ) {
+      const prevSuppressed = this.isPerceptionSuppressed();
+      this.requestedSupportPermissionLevel = requested;
       const resolved = SupportPermissionLadder.Resolve({
         UserRequestedLevel: requested,
         EnterpriseCeiling: this.SupportPermissionCeiling,
@@ -2256,7 +2260,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         OrgCeilingLevel: this.SupportPermissionCeiling,
       });
       this.persistDomainPreferences({ SupportPermissionLevel: resolved.EffectiveLevel });
-      this.rebuildAgentAppContext();
+      if (this.isPerceptionSuppressed()) {
+        this.activeScanSeq += 1;
+        this.clearPagePerceptionState({ keepDomainHostname: true });
+        this.rebuildAgentAppContext();
+      } else if (prevSuppressed) {
+        this.rebuildAgentAppContext();
+        void this.ScanActiveTab();
+      } else {
+        this.rebuildAgentAppContext();
+      }
       if (resolved.ClampedByOrgCeiling) {
         this.showToast(
           `Organization MDM policy clamps support permission to "${resolved.EffectiveLevel}".`
@@ -2339,10 +2352,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.activeScanSeq += 1;
     this.authDiscoverySeq += 1;
     this.DiscoveredProviders = [];
-    this.PageSnapshot = null;
-    this.PageDossier = null;
-    this.MatchedEntityId = null;
-    this.browserChannel.ClearPageSnapshot();
+    this.clearPagePerceptionState({ keepDomainHostname: false });
+    this.ActiveTabId = null;
     const chromeApi = this.getChromeApi();
     chromeApi?.storage?.local?.remove('mj_ext_auth_session');
     this.rebuildAgentAppContext();
@@ -2781,37 +2792,88 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private extractHostnameSafe(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      return new URL(rawUrl.trim()).hostname.toLowerCase() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveCurrentDomainHostname(): string | null {
+    return (
+      this.PageSnapshot?.Hostname ||
+      this.activeDomainHostname ||
+      this.extractHostnameSafe(this.ActiveTabUrl) ||
+      null
+    );
+  }
+
+  private isPerceptionSuppressed(): boolean {
+    return (
+      this.ExposureMode === 'none' ||
+      this.SupportPermissionLevel === 'Disabled' ||
+      this.SupportPermissionCeiling === 'Disabled'
+    );
+  }
+
+  private clearPagePerceptionState(options?: { keepDomainHostname?: boolean }): void {
+    this.PageSnapshot = null;
+    this.PageDossier = null;
+    this.MatchedEntityId = null;
+    this.ActiveTabUrl = '';
+    this.ActiveHostLabel = 'Ready';
+    if (!options?.keepDomainHostname) {
+      this.activeDomainHostname = null;
+    }
+    this.browserChannel.ClearPageSnapshot();
+  }
+
   private isScanStaleOrPaused(scanSeq: number): boolean {
-    return scanSeq !== this.activeScanSeq || this.ExposureMode === 'none';
+    return scanSeq !== this.activeScanSeq || this.isPerceptionSuppressed();
   }
 
   public async ScanActiveTab(): Promise<void> {
     const scanSeq = ++this.activeScanSeq;
-    if (this.ExposureMode === 'none') {
-      this.PageSnapshot = null;
-      this.PageDossier = null;
-      this.browserChannel.ClearPageSnapshot();
+    if (this.isPerceptionSuppressed()) {
+      this.clearPagePerceptionState({ keepDomainHostname: true });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return;
     }
 
-    const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+    const tabResult = await this.sendToActiveTabWithMeta<BrowserPageStateSnapshot>(
+      'MJ_CS_GET_PAGE_STATE',
+      {}
+    );
     if (this.isScanStaleOrPaused(scanSeq)) {
       return;
     }
+
+    const snap = tabResult.Response;
     if (!snap || !snap.Url) {
+      this.ActiveTabId = tabResult.TabId;
+      this.clearPagePerceptionState({ keepDomainHostname: false });
       this.rebuildAgentAppContext();
       this.cdr.markForCheck();
       return;
     }
 
-    const prevHostname = this.PageSnapshot?.Hostname ?? null;
-    const isInitialOrHostChange = prevHostname === null || prevHostname !== snap.Hostname;
-    const isNavigation = prevHostname !== null && prevHostname !== snap.Hostname;
+    const nextHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
+    const prevHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
+    const isInitialOrHostChange =
+      this.PageSnapshot === null || prevHostname === null || prevHostname !== nextHostname;
+    const isNavigation =
+      this.PageSnapshot !== null && prevHostname !== null && prevHostname !== nextHostname;
 
+    // Commit tab identity and snapshot together only after sequence & perception checks pass
+    this.ActiveTabId = tabResult.TabId;
     this.PageSnapshot = snap;
     this.ActiveTabUrl = snap.Url;
+    this.activeDomainHostname = nextHostname;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
 
     if (isInitialOrHostChange) {
@@ -3134,28 +3196,38 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
       },
       GetPageState: async () => {
-        if (this.ExposureMode === 'none') {
+        if (this.isPerceptionSuppressed()) {
           return {
             Success: false,
-            ErrorCode: 'exposure_restricted',
-            ErrorMessage: 'Browser tab perception is paused (Exposure: none).',
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
+            ErrorMessage:
+              this.SupportPermissionLevel === 'Disabled'
+                ? 'Browser tab perception is suppressed while SupportPermissionLevel is Disabled.'
+                : 'Browser tab perception is paused (Exposure: none).',
             BackendUsed: activeConcreteBackend(),
             EscalatedToDebugger: false,
           };
         }
         const scanSeq = this.activeScanSeq;
-        const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        const tabResult = await this.sendToActiveTabWithMeta<BrowserPageStateSnapshot>(
+          'MJ_CS_GET_PAGE_STATE',
+          {}
+        );
         if (this.isScanStaleOrPaused(scanSeq)) {
           return {
             Success: false,
-            ErrorCode: 'exposure_restricted',
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
             ErrorMessage: 'Browser tab perception was paused or superseded while reading page state.',
             BackendUsed: activeConcreteBackend(),
             EscalatedToDebugger: false,
           };
         }
-        if (snap) {
+        const snap = tabResult.Response;
+        if (snap && snap.Url) {
+          this.ActiveTabId = tabResult.TabId;
           this.PageSnapshot = snap;
+          this.ActiveTabUrl = snap.Url;
+          this.activeDomainHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
           void this.browserChannel.UpdatePageSnapshot(snap);
           return { Success: true, Data: snap, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
         }
@@ -3281,7 +3353,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private applyMdmPolicyPrecedence(): void {
-    const hostname = this.PageSnapshot?.Hostname || '';
+    const hostname = this.resolveCurrentDomainHostname() || '';
     const savedDomain = hostname
       ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
       : null;
@@ -3292,9 +3364,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       UserRuntimeOverride: savedDomain?.ControlBackend ?? this.ControlBackendMode,
       AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
       ManagedPolicy: this.ManagedPolicy,
-      UserRequestedExposure: savedDomain?.Exposure ?? this.ExposureMode,
+      UserRequestedExposure: savedDomain?.Exposure ?? this.requestedExposureMode,
       UserRequestedSupportPermission:
-        savedDomain?.SupportPermissionLevel ?? this.SupportPermissionLevel,
+        savedDomain?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel,
       BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       RequestedServerUrl: this.ConnectedServerUrl,
     });
@@ -3331,16 +3403,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.browserChannel.ApplyExposure({
       User: this.ExposureMode,
     });
-    if (this.ExposureMode === 'none') {
-      this.activeScanSeq += 1;
-      this.PageSnapshot = null;
-      this.PageDossier = null;
-      this.browserChannel.ClearPageSnapshot();
-    }
     this.browserChannel.SetSupportPermissionPolicy({
       UserRequestedLevel: this.SupportPermissionLevel,
       OrgCeilingLevel: this.SupportPermissionCeiling,
     });
+    if (this.isPerceptionSuppressed()) {
+      this.activeScanSeq += 1;
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+    }
     this.rebuildAgentAppContext();
     this.cdr.markForCheck();
   }
@@ -3350,7 +3420,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     Exposure?: RealtimeChannelExposure;
     SupportPermissionLevel?: SupportPermissionLevel;
   }): void {
-    const hostname = this.PageSnapshot?.Hostname || 'default';
+    const hostname = this.resolveCurrentDomainHostname() || 'default';
     DomainPolicyPreferencesStore.Instance.SetDomainPolicy(hostname, update);
   }
 
@@ -3377,15 +3447,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     this.MatchedEntityId = resolvedEntityId;
 
-    const snap = this.ExposureMode === 'none' ? null : this.PageSnapshot;
-    const dossier = this.ExposureMode === 'none' ? null : this.PageDossier;
+    const perceptionSuppressed = this.isPerceptionSuppressed();
+    const snap = perceptionSuppressed ? null : this.PageSnapshot;
+    const dossier = perceptionSuppressed ? null : this.PageDossier;
 
-    const basePromptInstructions = [
-      `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
-      `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and Matched${this.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '')}Record below directly without asking the user what URL or page they are looking at.`,
-      'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
-      ...this.dynamicAgentPromptInstructions,
-    ].join(' ');
+    const basePromptInstructions = perceptionSuppressed
+      ? [
+          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel.`,
+          this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+            ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
+            : 'Browser tab perception and tools are currently paused by the user (Exposure: none).',
+          ...this.dynamicAgentPromptInstructions,
+        ].join(' ')
+      : [
+          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
+          `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and Matched${this.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '')}Record below directly without asking the user what URL or page they are looking at.`,
+          'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
+          ...this.dynamicAgentPromptInstructions,
+        ].join(' ');
 
     const additionalContext: Record<string, unknown> = {
       Surface: 'BrowserExtensionSidePanel',
@@ -3460,14 +3539,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       },
       ActiveNavItem: {
         Name:
-          this.ExposureMode === 'none'
-            ? 'Page Context Paused'
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Support Permission Disabled'
+              : 'Page Context Paused'
             : dossier
               ? `${dossier.DisplayName} (${this.ActiveHostLabel})`
               : this.ActiveHostLabel,
         Description:
-          this.ExposureMode === 'none'
-            ? 'User paused browser tab perception (Exposure: none).'
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Support permission is Disabled; browser perception is suppressed.'
+              : 'User paused browser tab perception (Exposure: none).'
             : snap?.Title
               ? `${snap.Title} — ${snap.Url}`
               : this.ActiveTabUrl || 'Browser Extension Side Panel',
@@ -3490,15 +3573,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             ? { EntityName: dossier.MatchedEntityName, RecordIDs: [dossier.MatchedRecordID] }
             : null,
         FreeText:
-          this.ExposureMode === 'none'
-            ? 'Browser tab perception is paused by the user.'
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Browser tab perception is disabled by Support Permission policy.'
+              : 'Browser tab perception is paused by the user.'
             : snap?.Url
               ? `Active browser tab: "${snap.Title || this.ActiveHostLabel}" (${snap.Url}) with ${this.GroundedElementCount} grounded interactive elements.`
               : 'No http/https browser tab currently focused.',
       },
       AdditionalContext: additionalContext,
       Capabilities: {
-        Tools: this.ExposureMode === 'none' ? [] : BROWSER_EXTENSION_TOOL_MANIFEST,
+        Tools: perceptionSuppressed ? [] : BROWSER_EXTENSION_TOOL_MANIFEST,
       },
     });
 
@@ -3506,6 +3591,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private refreshContextualQuickActionsAndPlaybooks(): void {
+    if (this.isPerceptionSuppressed()) {
+      this.ContextualQuickActions = [];
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      return;
+    }
     const actions: ContextualQuickActionItem[] = [];
     const pageLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel;
     const urlContext = this.ActiveTabUrl ? ` (${this.ActiveTabUrl})` : '';
@@ -3627,14 +3719,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       const reqId = detail.RequestId;
-      if (this.ExposureMode === 'none') {
+      if (this.isPerceptionSuppressed()) {
         document.dispatchEvent(
           new CustomEvent('mj-ext-response', {
             detail: {
               RequestId: reqId,
               Result: {
                 Success: false,
-                ErrorMessage: 'Browser tab perception is paused by the user (Exposure: none).',
+                ErrorCode:
+                  this.SupportPermissionLevel === 'Disabled'
+                    ? 'support_permission_disabled'
+                    : 'exposure_restricted',
+                ErrorMessage:
+                  this.SupportPermissionLevel === 'Disabled'
+                    ? 'Browser tab perception is disabled (SupportPermissionLevel: Disabled).'
+                    : 'Browser tab perception is paused by the user (Exposure: none).',
               },
             },
           })
@@ -3747,8 +3846,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     chromeApi.storage?.onChanged?.addListener((_changes, areaName) => {
       if (areaName === 'managed') {
+        const prevSuppressed = this.isPerceptionSuppressed();
         void this.loadManagedPolicyFromChromeStorage().then(() => {
           this.applyMdmPolicyPrecedence();
+          if (prevSuppressed && !this.isPerceptionSuppressed()) {
+            void this.ScanActiveTab();
+          }
         });
       }
     });
@@ -4839,16 +4942,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
-  private async sendToActiveTab<TResponse>(
+  private async sendToActiveTabWithMeta<TResponse>(
     type: string,
     payload: Record<string, string | number | boolean | undefined>
-  ): Promise<TResponse | null> {
+  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
     const chromeApi = this.getChromeApi();
     if (!chromeApi?.tabs) {
-      return null;
+      return { TabId: null, TabUrl: null, Response: null };
     }
 
-    let tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
     let targetTab = tabs.find(
       (t) => t.url && (t.url.startsWith('http://') || t.url.startsWith('https://'))
     );
@@ -4859,16 +4962,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       );
     }
     if (!targetTab?.id) {
-      return null;
+      return { TabId: null, TabUrl: null, Response: null };
     }
 
-    this.ActiveTabId = targetTab.id;
     try {
-      return await chromeApi.tabs.sendMessage<TResponse>(
+      const response = await chromeApi.tabs.sendMessage<TResponse>(
         targetTab.id,
         { Type: type, Payload: payload },
         { frameId: 0 }
       );
+      return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: response };
     } catch {
       if (chromeApi.scripting && targetTab.url && /^https?:\/\//.test(targetTab.url)) {
         try {
@@ -4876,17 +4979,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             target: { tabId: targetTab.id },
             files: ['content-script.js'],
           });
-          return await chromeApi.tabs.sendMessage<TResponse>(
+          const response = await chromeApi.tabs.sendMessage<TResponse>(
             targetTab.id,
             { Type: type, Payload: payload },
             { frameId: 0 }
           );
+          return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: response };
         } catch {
-          return null;
+          return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: null };
         }
       }
-      return null;
+      return { TabId: targetTab.id, TabUrl: targetTab.url ?? null, Response: null };
     }
+  }
+
+  private async sendToActiveTab<TResponse>(
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>
+  ): Promise<TResponse | null> {
+    const result = await this.sendToActiveTabWithMeta<TResponse>(type, payload);
+    if (result.TabId !== null) {
+      this.ActiveTabId = result.TabId;
+    }
+    return result.Response;
   }
 
   private isServerUrlAllowedByMdm(candidateUrl: string): boolean {

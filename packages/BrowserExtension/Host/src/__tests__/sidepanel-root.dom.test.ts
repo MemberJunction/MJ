@@ -314,6 +314,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             component.ManagedPolicy = null;
             component.ExposureCeiling = null;
             component.ExposureMode = 'state';
+            component.SupportPermissionCeiling = null;
+            component.SupportPermissionLevel = 'ActSupervised';
             component.IsSignedIn = true;
 
             let resolvePreSignOut!: (snap: BrowserPageStateSnapshot) => void;
@@ -675,6 +677,157 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             panel.OnLaunchOAuthProvider(validated.OAuthProviders![2]);
             await vi.waitFor(() => expect(openedUrls.length).toBe(3));
             expect(openedUrls[2]).toContain('https://sso.acme.example.com/oauth2/v1/authorize');
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('clears prior perception on Disabled support permission and restores when permission returns (ADV-3)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const snap: BrowserPageStateSnapshot = {
+            Url: 'https://portal.example.com/accounts',
+            Hostname: 'portal.example.com',
+            Title: 'Portal Accounts',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Account overview content',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const sendMessage = vi.fn(async () => snap);
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [{ id: 7, url: snap.Url }], sendMessage },
+        });
+        try {
+            await panel.ScanActiveTab();
+            expect(panel.PageSnapshot?.Url).toBe(snap.Url);
+            expect(panel.AgentAppContext.AdditionalContext?.['VisiblePageExcerpt']).toContain('Account overview');
+            expect(panel.AgentAppContext.Capabilities?.Tools?.length).toBe(5);
+
+            // Enforce only SupportPermissionCeiling = Disabled (ExposureMode stays 'state')
+            panel.ManagedPolicy = { LockedSupportPermissionCeiling: 'Disabled' };
+            Reflect.apply(Reflect.get(panel, 'applyMdmPolicyPrecedence') as () => void, panel, []);
+            expect(panel.ExposureMode).toBe('state');
+            expect(panel.SupportPermissionLevel).toBe('Disabled');
+            expect(panel.PageSnapshot).toBeNull();
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.ActiveTabUrl).toBe('');
+            expect(panel.AgentAppContext.AdditionalContext?.['VisiblePageExcerpt']).toBeUndefined();
+            expect(panel.AgentAppContext.AdditionalContext?.['ActiveBrowserTab']).toBeUndefined();
+            expect(panel.AgentAppContext.Capabilities?.Tools).toEqual([]);
+
+            // Restore support permission ceiling -> perception resumes cleanly
+            panel.ManagedPolicy = { LockedSupportPermissionCeiling: 'SeeOnly' };
+            Reflect.apply(Reflect.get(panel, 'applyMdmPolicyPrecedence') as () => void, panel, []);
+            await panel.ScanActiveTab();
+            expect(panel.SupportPermissionLevel).toBe('SeeOnly');
+            expect(panel.PageSnapshot?.Url).toBe(snap.Url);
+            expect(panel.AgentAppContext.Capabilities?.Tools?.length).toBe(5);
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('prevents outdated tab queries from overwriting ActiveTabId and clears stale state on unavailable tabs (ADV-6)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const tab1Snap: BrowserPageStateSnapshot = {
+            Url: 'https://tab1.example.com/',
+            Hostname: 'tab1.example.com',
+            Title: 'Tab 1',
+            ViewportWidth: 800,
+            ViewportHeight: 600,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Tab 1 excerpt',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const tab2Snap: BrowserPageStateSnapshot = {
+            ...tab1Snap,
+            Url: 'https://tab2.example.com/',
+            Hostname: 'tab2.example.com',
+            Title: 'Tab 2',
+            VisibleTextExcerpt: 'Tab 2 excerpt',
+        };
+
+        let resolveTab1Query!: (tabs: Array<{ id: number; url: string }>) => void;
+        let queryCall = 0;
+        let currentMode: 'reversed' | 'unavailable' = 'reversed';
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(() => {
+                    if (currentMode === 'unavailable') {
+                        return Promise.resolve([]);
+                    }
+                    queryCall += 1;
+                    if (queryCall === 1) {
+                        return new Promise<Array<{ id: number; url: string }>>((resolve) => {
+                            resolveTab1Query = resolve;
+                        });
+                    }
+                    return Promise.resolve([{ id: 2, url: tab2Snap.Url }]);
+                }),
+                sendMessage: vi.fn(async (tabId: number) => (tabId === 1 ? tab1Snap : tab2Snap)),
+            },
+        });
+
+        try {
+            // Start Scan 1 (tabs.query pends on tab 1), then start & finish Scan 2 (tab 2)
+            const scan1 = panel.ScanActiveTab();
+            await Promise.resolve();
+            const scan2 = panel.ScanActiveTab();
+            await scan2;
+
+            expect(panel.ActiveTabId).toBe(2);
+            expect(panel.PageSnapshot?.Url).toBe(tab2Snap.Url);
+
+            // Now resolve older Scan 1 query for tab 1 -> ActiveTabId and PageSnapshot MUST remain on tab 2
+            resolveTab1Query([{ id: 1, url: tab1Snap.Url }]);
+            await scan1;
+
+            expect(panel.ActiveTabId).toBe(2);
+            expect(panel.PageSnapshot?.Url).toBe(tab2Snap.Url);
+            expect(panel.ActiveHostLabel).toBe('tab2.example.com');
+
+            // Switch to unavailable tab (no http/https tab / null snapshot) -> clears obsolete state
+            currentMode = 'unavailable';
+            await panel.ScanActiveTab();
+
+            expect(panel.ActiveTabId).toBeNull();
+            expect(panel.PageSnapshot).toBeNull();
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.ActiveTabUrl).toBe('');
+            expect(panel.ActiveHostLabel).toBe('Ready');
+            expect(panel.AgentAppContext.AdditionalContext?.['ActiveBrowserTab']).toBeUndefined();
+            expect(panel.AgentAppContext.AdditionalContext?.['ExtractedPageSignals']).toBeUndefined();
         } finally {
             vi.unstubAllGlobals();
             panel.ngOnDestroy();

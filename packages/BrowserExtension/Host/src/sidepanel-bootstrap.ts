@@ -84,7 +84,12 @@ export class ExtensionSidePanelController {
      */
     public async RefreshPageContext(
         snapshot: BrowserPageStateSnapshot
-    ): Promise<BraidedPageContextPayload> {
+    ): Promise<BraidedPageContextPayload | null> {
+        if (this.SupportPermissionLevel === 'Disabled' || this.Channel.Exposure === 'none') {
+            this.latestContext = null;
+            this.Channel.ClearPageSnapshot();
+            return null;
+        }
         this.latestContext = await BrowserContextEngine.Instance.ResolveBraidedContext(snapshot);
         return this.latestContext;
     }
@@ -134,6 +139,10 @@ export class ExtensionSidePanelController {
             UserRequestedLevel: this.supportPermissionLevel,
             OrgCeilingLevel: sanitizedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
+        if (this.supportPermissionLevel === 'Disabled' || resolution.EffectiveExposure === 'none') {
+            this.latestContext = null;
+            this.Channel.ClearPageSnapshot();
+        }
         return resolution;
     }
 
@@ -157,6 +166,10 @@ export class ExtensionSidePanelController {
             UserRequestedLevel: this.supportPermissionLevel,
             OrgCeilingLevel: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
         });
+        if (this.supportPermissionLevel === 'Disabled') {
+            this.latestContext = null;
+            this.Channel.ClearPageSnapshot();
+        }
         return this.supportPermissionLevel;
     }
 
