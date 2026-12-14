@@ -679,8 +679,10 @@ The first four were hit producing v6.1.0-edge.2's counterparts; 5 and 6 producin
    sharing one test — *is the SQL Server mechanism even expressible on PostgreSQL, and if the change
    still matters there, what delivers it?*
    - `spRecompileAllViews_Dependency_Order` — built on `sp_refreshview` and
-     `sys.sql_expression_dependencies`, neither of which exists on PostgreSQL. `migrations-pg/v5/R__RefreshMetadata.pg-only.sql`
-     already lists the procedure among those it deliberately does not call, so nothing invokes it.
+     `sys.sql_expression_dependencies`, neither of which exists on PostgreSQL. The PostgreSQL
+     `spRecompileAllViews` is CodeGen output (`providers/postgresql/metadataSupportObjects.ts`),
+     installed and called by `migrations-pg/v5/R__RefreshMetadata.pg-only.sql`; it cannot rebuild a
+     view on PostgreSQL, so it warns about base views that miss columns instead.
    - `Heal_SPs_IncludedSchemaNames` — the five metadata-support procedures it heals are **CodeGen
      output** on PostgreSQL (`providers/postgresql/metadataSupportObjects.ts`), not migration
      content, and the same PR that added the migration added the new parameter to that generator.

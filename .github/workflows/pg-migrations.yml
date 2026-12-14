@@ -44,6 +44,7 @@ on:
     paths:
       - 'migrations-pg/**'
       - 'packages/SQLConverter/**'
+      - 'packages/CodeGenLib/src/Database/providers/postgresql/**'
       - 'scripts/check-pg-migration-content.mjs'
       - 'scripts/sync-pg-metadata-support-objects.mjs'
       - 'scripts/pg-migrate-only-invariants.sql'
@@ -659,15 +660,18 @@ jobs:
 
           PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -f scripts/pg-migrate-only-invariants.sql
 
-          FIELDS_SQL='SELECT e."Name" || '"'"' | '"'"' || ef."Name" FROM __mj."EntityField" ef JOIN __mj."Entity" e ON e."ID" = ef."EntityID"'
+          # Every EntityField attribute the schema decides, not just the row list: R__RefreshMetadata and
+          # V202612131200 repair attributes (Sequence, AllowsNull, DefaultValue), and a drift in one of
+          # them on an upgraded install is exactly what #6570 was.
+          FIELDS_SQL='SELECT concat_ws('"'"' | '"'"', e."Name", ef."Name", ef."Sequence", ef."Type", ef."Length", ef."Precision", ef."Scale", ef."AllowsNull", ef."DefaultValue", ef."IsVirtual", ef."IsComputed", ef."IsPrimaryKey", ef."IsUnique", ef."RelatedEntityID", ef."RelatedEntityFieldName") FROM __mj."EntityField" ef JOIN __mj."Entity" e ON e."ID" = ef."EntityID"'
           PGDATABASE=mj_pg_ci psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/fresh.txt"
           PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/upgraded.txt"
           if ! diff "$WORK_DIR/fresh.txt" "$WORK_DIR/upgraded.txt" > "$WORK_DIR/fields.diff"; then
-            echo "::error::An install upgraded from $FROM_TAG has different EntityField rows than a fresh install (< fresh only, > upgraded only):"
+            echo "::error::An install upgraded from $FROM_TAG has different EntityField metadata than a fresh install (< fresh only, > upgraded only):"
             cat "$WORK_DIR/fields.diff"
             exit 1
           fi
-          echo "::notice::Upgrade from $FROM_TAG: $(wc -l < "$WORK_DIR/fresh.txt") EntityField rows, the same as a fresh install; migrate-only invariants pass"
+          echo "::notice::Upgrade from $FROM_TAG: $(wc -l < "$WORK_DIR/fresh.txt") EntityField rows, the same metadata as a fresh install; migrate-only invariants pass"
 
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report

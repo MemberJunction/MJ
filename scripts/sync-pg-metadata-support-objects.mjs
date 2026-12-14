@@ -52,8 +52,17 @@ function splitTarget(text) {
     return [text.slice(0, bodyStart), text.slice(bodyStart, end), text.slice(end)];
 }
 
+/** Accepts no argument or `--check` alone; anything else is refused, so a mistyped flag never rewrites the file. */
+function parseArgs(argv) {
+    const unknown = argv.filter((a) => a !== '--check');
+    if (unknown.length > 0) {
+        throw new Error(`Unknown argument(s): ${unknown.join(' ')}. Usage: node scripts/sync-pg-metadata-support-objects.mjs [--check]`);
+    }
+    return { check: argv.includes('--check') };
+}
+
 async function main() {
-    const check = process.argv.includes('--check');
+    const { check } = parseArgs(process.argv.slice(2));
     const current = readFileSync(TARGET, 'utf8');
     const [before, section, after] = splitTarget(current);
     const expected = await buildSection();

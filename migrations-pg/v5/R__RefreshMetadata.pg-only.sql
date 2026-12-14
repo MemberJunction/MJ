@@ -30,6 +30,26 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- 0. Keep the grants on the objects section 1 recreates
+--
+-- Section 1 drops and recreates the view and functions, and a recreated object starts with the
+-- default ACL. Grants made on them earlier would be lost on every migrate: V202612031300 gives
+-- mj_rls_bypass SELECT on every __mj table and view, and v5.30-v5.33 installs granted the cdp_*
+-- roles SELECT on the view and EXECUTE on the sync routines. So the non-default ACL of every
+-- __mj view and function is saved here, and section 1b puts it back on each object section 1
+-- reset. A function is matched by name, because its signature can change between versions.
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS pg_temp."_mj_saved_acl";
+CREATE TEMP TABLE "_mj_saved_acl" AS
+SELECT 'view'::text AS kind, c.relname::text AS name, c.relacl AS acl
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = '__mj' AND c.relkind = 'v' AND c.relacl IS NOT NULL
+UNION ALL
+SELECT 'function', p.proname::text, p.proacl
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+ WHERE n.nspname = '__mj' AND p.proacl IS NOT NULL;
+
+-- ----------------------------------------------------------------------------
 -- 1. CodeGen's metadata support objects
 --
 -- The vwSQLColumnsAndEntityFields introspection view and the field-sync routines were
@@ -1268,6 +1288,46 @@ $rav$;
 -- <<< END GENERATED: CodeGen metadata support objects
 
 -- ----------------------------------------------------------------------------
+-- 1b. Put the saved grants back (see section 0)
+--
+-- Only an object whose ACL is back to the default, and that had a non-default one before, is
+-- touched, so an object section 1 did not recreate keeps its ACL as it is. For a function the
+-- PUBLIC EXECUTE that a new function gets is revoked first; the saved ACL grants it again if it
+-- had it.
+-- ----------------------------------------------------------------------------
+DO $restore_acl$
+DECLARE
+  v_obj RECORD;
+  v_entry RECORD;
+  v_on TEXT;
+BEGIN
+  FOR v_obj IN
+    SELECT s.kind, s.acl, format('TABLE %I.%I', '__mj', c.relname) AS target, c.relowner AS owner
+      FROM "_mj_saved_acl" s
+      JOIN pg_class c ON c.relname = s.name AND c.relkind = 'v' AND c.relacl IS NULL
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = '__mj'
+     WHERE s.kind = 'view'
+    UNION ALL
+    SELECT s.kind, s.acl, 'FUNCTION ' || p.oid::regprocedure::text, p.proowner
+      FROM "_mj_saved_acl" s
+      JOIN pg_proc p ON p.proname = s.name AND p.proacl IS NULL
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = '__mj'
+     WHERE s.kind = 'function'
+  LOOP
+    IF v_obj.kind = 'function' THEN
+      EXECUTE format('REVOKE EXECUTE ON %s FROM PUBLIC', v_obj.target);
+    END IF;
+    FOR v_entry IN SELECT * FROM aclexplode(v_obj.acl) a WHERE a.grantee <> v_obj.owner LOOP
+      EXECUTE format('GRANT %s ON %s TO %s%s', v_entry.privilege_type, v_obj.target,
+                     CASE WHEN v_entry.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(v_entry.grantee)) END,
+                     CASE WHEN v_entry.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+    END LOOP;
+  END LOOP;
+END
+$restore_acl$;
+DROP TABLE pg_temp."_mj_saved_acl";
+
+-- ----------------------------------------------------------------------------
 -- 2. Stale base views
 --
 -- SQL Server's R__RefreshMetadata opens with spRecompileAllViews, which heals every view whose
@@ -1285,7 +1345,7 @@ $rav$;
 -- ----------------------------------------------------------------------------
 DO $$
 BEGIN
-  PERFORM ${flyway:defaultSchema}."spRecompileAllViews"('sys,information_schema,staging'::text);
+  PERFORM __mj."spRecompileAllViews"('sys,information_schema,staging'::text);
 END $$;
 
 -- ----------------------------------------------------------------------------
@@ -1300,9 +1360,9 @@ END $$;
 -- ----------------------------------------------------------------------------
 DO $$
 BEGIN
-  PERFORM ${flyway:defaultSchema}."spUpdateExistingEntitiesFromSchema"('sys,staging');
-  PERFORM ${flyway:defaultSchema}."spUpdateSchemaInfoFromDatabase"('sys,staging');
-  PERFORM ${flyway:defaultSchema}."spDeleteUnneededEntityFields"('sys,staging');
-  PERFORM ${flyway:defaultSchema}."spUpdateExistingEntityFieldsFromSchema"('sys,staging');
-  PERFORM ${flyway:defaultSchema}."spSetDefaultColumnWidthWhereNeeded"('sys,staging');
+  PERFORM __mj."spUpdateExistingEntitiesFromSchema"('sys,staging');
+  PERFORM __mj."spUpdateSchemaInfoFromDatabase"('sys,staging');
+  PERFORM __mj."spDeleteUnneededEntityFields"('sys,staging');
+  PERFORM __mj."spUpdateExistingEntityFieldsFromSchema"('sys,staging');
+  PERFORM __mj."spSetDefaultColumnWidthWhereNeeded"('sys,staging');
 END $$;

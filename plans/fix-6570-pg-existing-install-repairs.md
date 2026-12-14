@@ -1,7 +1,7 @@
 # #6570 — PostgreSQL: existing installs need six data repairs
 
 Working notes. Branch `fix/6570-pg-existing-install-repairs` from `origin/next` @ `e2e3ca37d0` (2026-12-13).
-Throwaway PG: docker `pg-6570` (postgres:17) on `127.0.0.1:15670`.
+Reproduced on a throwaway PostgreSQL 17 container with private databases.
 
 ## 1. Understand
 
@@ -25,7 +25,7 @@ hand-written `.pg-only.sql` repairs ship in normal PRs (precedent: PR #6565,
 
 ## 4. Reproduce (live, 2026-12-13)
 
-Three private databases on `pg-6570` (PG 17, `max_locks_per_transaction=2048` — the 5.46 baseline
+Three private databases (PG 17, `max_locks_per_transaction=2048` — the 5.46 baseline
 runs out of lock slots at the default when three migrates run at once):
 
 | DB | Path | History rows |
@@ -34,7 +34,7 @@ runs out of lock slots at the default when three migrates run at once):
 | `mj_up626` | empty → `v6.2.6` `migrations-pg` (git archive) → `next` | 270 |
 | `mj_upedge0` | empty → `v6.3.0-edge.0` → `next` | 269 |
 
-Checks: `scratchpad/check-items.sql`, `scratchpad/dryrun-sync.sql`, `scratchpad/uq-scan.sql`.
+Checks were ad-hoc catalog queries; the durable form is `scripts/pg-migrate-only-invariants.sql`.
 
 | # | Result on all three DBs |
 |---|---|
@@ -47,7 +47,7 @@ Checks: `scratchpad/check-items.sql`, `scratchpad/dryrun-sync.sql`, `scratchpad/
 
 New findings:
 
-- **Parked Sequences (fresh and upgraded):** 37 entities, ~430 EntityField rows at `Sequence >= 100000`
+- **Parked Sequences (fresh and upgraded):** 37 entities, 419 EntityField rows at `Sequence >= 100000`
   (e.g. `MJ: AI Prompt Runs` 107 of 111). CodeGen's baked SQL parks existing fields at +100000 before
   inserting new ones and relies on R__RefreshMetadata to renumber (`manage-metadata.ts:642`,
   `:7354`). SQL Server's R__ does (`spUpdateExistingEntityFieldsFromSchema`); PostgreSQL's does not.
@@ -113,4 +113,16 @@ Item 3: converted before the converter learned `NULLS NOT DISTINCT` (it emits it
   spRecompileAllViews missing; 25 NULLS-DISTINCT indexes; the stale baseline sync itself fails with
   `value too long for type character varying(255)`), green after the fix.
 - CI (`pg-migrations.yml`): generator `--check`; invariants after the fresh apply; upgrade leg from the
-  latest stable tag (vX.Y.Z) that must match the fresh install's EntityField rows and pass the invariants.
+  latest stable tag (vX.Y.Z) that must match the fresh install's EntityField metadata (rows and every
+  schema-derived attribute) and pass the invariants.
+
+## 11. Review round 1 (PR #7674)
+
+Reproduced and fixed: `UQ_OpenApp_Schema` folded to lower case on pre-v5.34 installs (case-insensitive
+match); a foreign key on one of the 25 constraints aborted the migrate (now a WARNING); a write between
+the duplicate check and the new index aborted it (table locked first); the shape guard missed DESC,
+opclass, collation, method and deferrable (now checked); R__ dropped the grants on the objects it
+recreates (ACL saved and restored); invariant check 3 flagged INCLUDE columns and trusted OR
+predicates; check 4 was one-directional; check 5 omitted three columns the sync writes; the 6c diff
+compared row names only; `push.paths` missed the CodeGen PG provider; the generator accepted any flag;
+the Open App AllowsNull heal had the same virtual-entity defect as the old R__.

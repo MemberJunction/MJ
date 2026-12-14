@@ -23,13 +23,26 @@
 --    SQL Server. They were converted before the converter emitted NULLS NOT DISTINCT
 --    (SQLConverter ExpressionHelpers.ts). Names, columns and predicates are kept.
 --    - An index already NULLS NOT DISTINCT is left alone.
+--    - The name is matched case-insensitively: V202602171919 created UQ_OpenApp_Schema unquoted,
+--      so a database installed before the v5.34 baseline has it as uq_openapp_schema. The index
+--      is recreated under the name a fresh install has.
+--    - The table is locked against writes (SHARE ROW EXCLUSIVE, held until the migration commits)
+--      before the duplicate check, so a row written during the migration cannot slip in between
+--      the check and the new index.
 --    - If the table already holds rows that the new index would refuse, the index is left as it
 --      is and a WARNING names it and the number of duplicate keys. No row is changed or deleted:
 --      which duplicate to keep is the owner's decision. Re-run this block by hand after resolving
---      them. The WARNING goes to the PostgreSQL server log (log_min_messages defaults to warning);
---      `mj migrate` does not print server messages. scripts/pg-migrate-only-invariants.sql lists
---      every index still left this way.
---    - An index of an unexpected shape (INCLUDE columns, expressions) is left alone with a WARNING.
+--      them.
+--    - If a foreign key depends on the index (a customer or Open App table can reference one of
+--      these columns), the index is left as it is with a WARNING; dropping it would need the
+--      foreign key dropped too, which is the owner's call.
+--    - An index of any other shape than CREATE takes back unchanged (INCLUDE columns,
+--      expressions, DESC or NULLS FIRST/LAST, a non-btree method, a non-default operator class or
+--      collation, a deferrable constraint) is left alone with a WARNING, so nothing a customer
+--      changed is lost.
+--    WARNINGs go to the PostgreSQL server log (log_min_messages defaults to warning); `mj migrate`
+--    does not print server messages. scripts/pg-migrate-only-invariants.sql lists every index
+--    still left NULLS DISTINCT.
 --    NULLS NOT DISTINCT needs PostgreSQL 15 or later, as do the converter's own counterparts
 --    (for example V202612041000).
 --
@@ -73,6 +86,7 @@ $restore_pruned_hierarchy_fields$;
 DO $unique_nulls_not_distinct$
 DECLARE
   v_name TEXT;
+  v_actual_name TEXT;
   v_index_oid OID;
   v_table TEXT;
   v_cols TEXT;
@@ -111,20 +125,35 @@ BEGIN
   ] LOOP
     -- SELECT INTO with no row sets every target to NULL, so nothing carries over between names.
     SELECT i.indexrelid,
+           c.relname,
            format('%I.%I', tn.nspname, tc.relname),
            (SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY k.ord)
               FROM unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum),
            pg_get_expr(i.indpred, i.indrelid),
            i.indnullsnotdistinct,
-           (i.indnatts = i.indnkeyatts AND i.indexprs IS NULL AND NOT (0 = ANY (i.indkey::int2[])))
-      INTO v_index_oid, v_table, v_cols, v_predicate, v_nulls_not_distinct, v_plain_shape
+           -- Only a shape that CREATE below rebuilds exactly: plain key columns, ascending btree,
+           -- default operator classes and collations, not deferrable.
+           (i.indnatts = i.indnkeyatts
+            AND i.indexprs IS NULL
+            AND NOT (0 = ANY (i.indkey::int2[]))
+            AND (SELECT am.amname FROM pg_am am WHERE am.oid = c.relam) = 'btree'
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o(opt) WHERE o.opt <> 0)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indclass::oid[]) oc(opc)
+                              JOIN pg_opclass op ON op.oid = oc.opc WHERE NOT op.opcdefault)
+            AND NOT EXISTS (SELECT 1 FROM unnest(i.indcollation::oid[], i.indkey::int2[]) x(coll, attnum)
+                              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = x.attnum
+                             WHERE x.coll <> 0 AND x.coll <> a.attcollation)
+            AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid AND con.condeferrable))
+      INTO v_index_oid, v_actual_name, v_table, v_cols, v_predicate, v_nulls_not_distinct, v_plain_shape
       FROM pg_index i
       JOIN pg_class c ON c.oid = i.indexrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
       JOIN pg_class tc ON tc.oid = i.indrelid
       JOIN pg_namespace tn ON tn.oid = tc.relnamespace
-     WHERE n.nspname = '__mj' AND c.relname = v_name AND i.indisunique;
+     WHERE n.nspname = '__mj' AND lower(c.relname) = lower(v_name) AND i.indisunique
+     ORDER BY (c.relname = v_name) DESC
+     LIMIT 1;
 
     IF v_index_oid IS NULL THEN
       RAISE NOTICE 'Unique index % not found; skipped.', v_name;
@@ -134,30 +163,38 @@ BEGIN
       CONTINUE;
     END IF;
     IF NOT v_plain_shape THEN
-      RAISE WARNING 'Unique index % has INCLUDE columns or expressions; left NULLS DISTINCT. Recreate it by hand with NULLS NOT DISTINCT.', v_name;
+      RAISE WARNING 'Unique index % has a shape this migration does not rebuild (INCLUDE columns, expressions, sort options, a non-default operator class or collation, or a deferrable constraint); left NULLS DISTINCT. Recreate it by hand with NULLS NOT DISTINCT.', v_actual_name;
       CONTINUE;
     END IF;
 
+    EXECUTE format('LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE', v_table);
     -- GROUP BY puts NULLs in one group, which is exactly what NULLS NOT DISTINCT will enforce.
     EXECUTE format('SELECT count(*) FROM (SELECT 1 FROM %s%s GROUP BY %s HAVING count(*) > 1) d',
                    v_table, CASE WHEN v_predicate IS NULL THEN '' ELSE ' WHERE ' || v_predicate END, v_cols)
        INTO v_duplicate_keys;
     IF v_duplicate_keys > 0 THEN
       RAISE WARNING 'Unique index % on % left NULLS DISTINCT: % key(s) of (%) already have more than one row. Resolve them, then recreate the index with NULLS NOT DISTINCT.',
-                    v_name, v_table, v_duplicate_keys, v_cols;
+                    v_actual_name, v_table, v_duplicate_keys, v_cols;
       CONTINUE;
     END IF;
 
     SELECT con.conname INTO v_constraint
       FROM pg_constraint con WHERE con.conindid = v_index_oid AND con.contype = 'u';
-    IF v_constraint IS NOT NULL THEN
-      EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', v_table, v_constraint);
-      EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I UNIQUE NULLS NOT DISTINCT (%s)', v_table, v_constraint, v_cols);
-    ELSE
-      EXECUTE format('DROP INDEX %I.%I', '__mj', v_name);
-      EXECUTE format('CREATE UNIQUE INDEX %I ON %s (%s) NULLS NOT DISTINCT%s',
-                     v_name, v_table, v_cols, CASE WHEN v_predicate IS NULL THEN '' ELSE ' WHERE ' || v_predicate END);
-    END IF;
+    BEGIN
+      IF v_constraint IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', v_table, v_constraint);
+        EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I UNIQUE NULLS NOT DISTINCT (%s)', v_table, v_name, v_cols);
+      ELSE
+        EXECUTE format('DROP INDEX %I.%I', '__mj', v_actual_name);
+        EXECUTE format('CREATE UNIQUE INDEX %I ON %s (%s) NULLS NOT DISTINCT%s',
+                       v_name, v_table, v_cols, CASE WHEN v_predicate IS NULL THEN '' ELSE ' WHERE ' || v_predicate END);
+      END IF;
+    EXCEPTION WHEN dependent_objects_still_exist THEN
+      -- The drop is rolled back with this block, so the original index stays in place.
+      RAISE WARNING 'Unique index % on % left NULLS DISTINCT: a foreign key depends on it (%). Recreate it with NULLS NOT DISTINCT together with that foreign key.',
+                    v_actual_name, v_table, SQLERRM;
+      CONTINUE;
+    END;
     RAISE NOTICE 'Unique index % on % now treats NULLs as equal.', v_name, v_table;
   END LOOP;
 END
