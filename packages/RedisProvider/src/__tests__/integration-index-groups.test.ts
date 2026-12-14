@@ -170,7 +170,7 @@ describeRedis('Integration: index groups and TTL', () => {
             deletedPrimaryKeys: [], upsertedRows: changed.results, primaryKeyFields: ['ID'],
             maxUpdatedAt: '', rowCount: 1, totalRowCount: 1,
         });
-        const short = ['shorter', 'was-persistent', 'full-hash', 'full-text'];
+        const short = ['cold-text', 'cold-hash', 'shorter', 'was-persistent', 'full-hash', 'full-text'];
         const keys = [...short, 'persistent', 'ordinary', 'same-hash', 'same-text'];
         const received = new Map<string, CacheChangedEvent>();
         const unsubscribe = peer.OnCacheChanged(event => received.set(event.CacheKey, event));
@@ -188,6 +188,8 @@ describeRedis('Integration: index groups and TTL', () => {
                 .SetItem(key, initial, CAT, key === 'was-persistent' ? 0 : 60)));
             const before = await peer.GetItems(keys, CAT);
             for (const key of keys) expect(before.get(key)).toMatchObject(initial);
+            // Losing the shared key does not evict an existing peer's local copy.
+            await raw.del(`${prefix}:${CAT}:cold-text`, `${prefix}:${CAT}:cold-hash`);
             // An old string writer is compatible. The Lua script returns false
             // without emitting WRONGTYPE or touching the stored value.
             const evaluate = vi.spyOn(hash.Client, 'eval');
@@ -195,6 +197,8 @@ describeRedis('Integration: index groups and TTL', () => {
             await expect(evaluate.mock.results[0].value).resolves.toBe(0);
             const compact = { TTLSeconds: 1, pubSubAction: 'row_delta' as const, pubSubData: delta };
             await Promise.all([
+                text.SetItem('cold-text', changed, CAT, compact),
+                hash.SetItem('cold-hash', changed, CAT, compact),
                 hash.SetItem('same-hash', changed, CAT, { ...compact, TTLSeconds: 60 }),
                 text.SetItem('same-text', changed, CAT, { ...compact, TTLSeconds: 60 }),
                 hash.SetItem('full-hash', changed, CAT, compact),

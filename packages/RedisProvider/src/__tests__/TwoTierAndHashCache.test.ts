@@ -869,6 +869,24 @@ describe('TwoTierAndHashCache (Wave 4.4)', () => {
             peer.Dispose();
         });
 
+        it('charges every dataset table including large rows between sample positions', async () => {
+            const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider({ keyPrefix: 'test' }), {
+                MaxL1Bytes: 16 * 1024,
+            });
+            const empty = { Results: [{ Results: [] }] };
+            const write = vi.spyOn(peer.RedisProvider, 'SetItem').mockResolvedValue();
+            await peer.SetItem('catalog', empty, 'DatasetCache');
+            expect(peer.HasL1Key('catalog', 'DatasetCache')).toBe(true);
+            const Results = Array.from({ length: 17 }, (_, index) => ({
+                Results: index === 1 ? [{ Name: 'x'.repeat(32 * 1024) }] : [],
+            }));
+            await peer.SetItem('catalog', { Results }, 'DatasetCache');
+            expect(write).toHaveBeenCalledTimes(2);
+            expect(peer.CurrentL1Bytes).toBe(0);
+            expect(peer.HasL1Key('catalog', 'DatasetCache')).toBe(false);
+            peer.Dispose();
+        });
+
         it('accounts for a short first row in an otherwise large array', async () => {
             const peer = new TwoTierCacheStorageProvider(new RedisLocalStorageProvider({ keyPrefix: 'test' }), {
                 MaxL1Bytes: 1024 * 1024,

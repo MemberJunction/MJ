@@ -2215,7 +2215,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             if (this._client.isCluster) await register();
             if (!check) return compact;
             const previous = probe ? replies[0][1] : null;
-            return typeof previous === 'number' && previous !== -1 && previous <= ttlSeconds * 1000 ? compact : null;
+            // A missing key (-2) can still have an unexpired copy on a peer.
+            return typeof previous === 'number' && previous >= 0 && previous <= ttlSeconds * 1000 ? compact : null;
         } catch (error) {
             // An ACL can reject PTTL while queuing MULTI. Redis aborts that
             // transaction. Retry without a probe and always invalidate in full.

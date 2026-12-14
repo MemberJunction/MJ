@@ -132,6 +132,23 @@ function estimateSizeBytes(value: unknown): number {
 }
 
 /**
+ * ProviderBase stores a dataset as Results[] of tables, each with its own
+ * Results[] of rows. Tables have unrelated sizes, so sample only within each
+ * table. Keep the flat scalar estimate for the timestamp companion entry.
+ */
+function estimateDatasetBytes(value: unknown): number {
+    let bytes = estimateSizeBytes(value);
+    if (!value || typeof value !== 'object' || !('Results' in value) || !Array.isArray(value.Results)) {
+        return bytes;
+    }
+    for (const table of value.Results) {
+        bytes += estimateSizeBytes(table);
+        if (table && Array.isArray(table.Results)) bytes += estimateSizeBytes(table.Results);
+    }
+    return bytes;
+}
+
+/**
  * Matches two record rows by primary key fields using NormalizeUUID / UUIDsEqual.
  */
 function rowsMatch(
@@ -638,7 +655,7 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
             return;
         }
         const frozen = LocalCacheManager.FreezeSharedCachePayload(value);
-        const sizeBytes = estimateSizeBytes(frozen);
+        const sizeBytes = category === 'DatasetCache' ? estimateDatasetBytes(frozen) : estimateSizeBytes(frozen);
 
         if (sizeBytes > this._maxL1Bytes) {
             // An oversized write still supersedes the prior value. An oversized read
