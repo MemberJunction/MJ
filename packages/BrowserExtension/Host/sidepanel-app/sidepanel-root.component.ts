@@ -1976,6 +1976,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private boundForwardListener: ((ev: Event) => void) | null = null;
   private activeScanSeq = 0;
   private activeDomainHostname: string | null = null;
+  private tabActivatedEpoch = 0;
+  private domainPreferenceWriteSeqByField: {
+    Exposure: number;
+    ControlBackend: number;
+    SupportPermissionLevel: number;
+  } = {
+    Exposure: 0,
+    ControlBackend: 0,
+    SupportPermissionLevel: 0,
+  };
   private authDiscoverySeq = 0;
   private lastAppliedDiscoveryKey = '';
   private sessionHydrationSeq = 0;
@@ -2132,6 +2142,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public ngOnDestroy(): void {
+    this.tabActivatedEpoch += 1;
+    this.domainPreferenceWriteSeqByField.Exposure += 1;
+    this.domainPreferenceWriteSeqByField.ControlBackend += 1;
+    this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
     if (this.boundForwardListener && typeof document !== 'undefined') {
       document.removeEventListener('mj-ext-command', this.boundForwardListener);
       this.boundForwardListener = null;
@@ -2200,13 +2214,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.browserChannel.ApplyExposure({
         User: clamped,
       });
-      this.persistDomainPreferences({ Exposure: clamped });
+      const prefPromise = this.persistDomainPreferences({ Exposure: clamped });
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else {
-        void this.ScanActiveTab();
+        const triggerScanSeq = ++this.activeScanSeq;
+        void prefPromise.then(() => {
+          if (triggerScanSeq === this.activeScanSeq) {
+            return this.scanActiveTabInternal(triggerScanSeq);
+          }
+          return;
+        });
       }
       if (clamped !== val) {
         this.showToast(
@@ -2233,7 +2253,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       });
       this.ControlBackendMode = resolution.EffectiveMode;
-      this.persistDomainPreferences({ ControlBackend: resolution.EffectiveMode });
+      void this.persistDomainPreferences({ ControlBackend: resolution.EffectiveMode });
       this.rebuildAgentAppContext();
       if (resolution.LockedByLayer === 'enterprise-safety-ceiling') {
         this.showToast(
@@ -2267,14 +2287,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         UserRequestedLevel: requested,
         OrgCeilingLevel: this.SupportPermissionCeiling,
       });
-      this.persistDomainPreferences({ SupportPermissionLevel: resolved.EffectiveLevel });
+      const prefPromise = this.persistDomainPreferences({ SupportPermissionLevel: resolved.EffectiveLevel });
       if (this.isPerceptionSuppressed()) {
         this.activeScanSeq += 1;
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.rebuildAgentAppContext();
       } else if (prevSuppressed) {
+        const triggerScanSeq = ++this.activeScanSeq;
         this.rebuildAgentAppContext();
-        void this.ScanActiveTab();
+        void prefPromise.then(() => {
+          if (triggerScanSeq === this.activeScanSeq) {
+            return this.scanActiveTabInternal(triggerScanSeq);
+          }
+          return;
+        });
       } else {
         this.rebuildAgentAppContext();
       }
@@ -2361,6 +2387,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.activeScanSeq += 1;
     this.authDiscoverySeq += 1;
     this.sessionHydrationSeq += 1;
+    this.tabActivatedEpoch += 1;
+    this.domainPreferenceWriteSeqByField.Exposure += 1;
+    this.domainPreferenceWriteSeqByField.ControlBackend += 1;
+    this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
+    this.IsConnectingProvider = false;
     this.DiscoveredProviders = [];
     this.clearPagePerceptionState({ keepDomainHostname: false });
     this.ActiveTabId = null;
@@ -2946,7 +2977,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async ScanActiveTab(): Promise<void> {
-    const scanSeq = ++this.activeScanSeq;
+    await this.scanActiveTabInternal();
+  }
+
+  private async scanActiveTabInternal(existingScanSeq?: number): Promise<void> {
+    const scanSeq = existingScanSeq ?? ++this.activeScanSeq;
     const outcome = await this.readActiveTabPageSnapshot(scanSeq);
     if (outcome.Status !== 'ok') {
       return;
@@ -3483,13 +3518,85 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
   }
 
-  private persistDomainPreferences(update: {
+  private async persistDomainPreferences(update: {
     ControlBackend?: BrowserControlBackendMode;
     Exposure?: RealtimeChannelExposure;
     SupportPermissionLevel?: SupportPermissionLevel;
-  }): void {
-    const hostname = this.resolveCurrentDomainHostname() || 'default';
-    DomainPolicyPreferencesStore.Instance.SetDomainPolicy(hostname, update);
+  }): Promise<void> {
+    const fieldTokens: {
+      Exposure?: number;
+      ControlBackend?: number;
+      SupportPermissionLevel?: number;
+    } = {};
+    if (update.Exposure !== undefined) {
+      fieldTokens.Exposure = ++this.domainPreferenceWriteSeqByField.Exposure;
+    }
+    if (update.ControlBackend !== undefined) {
+      fieldTokens.ControlBackend = ++this.domainPreferenceWriteSeqByField.ControlBackend;
+    }
+    if (update.SupportPermissionLevel !== undefined) {
+      fieldTokens.SupportPermissionLevel = ++this.domainPreferenceWriteSeqByField.SupportPermissionLevel;
+    }
+
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startActiveTabId = this.ActiveTabId;
+    const startDomainHostname = this.activeDomainHostname;
+    const target = await this.resolveActiveTabTarget();
+    if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target) {
+      return;
+    }
+    const resolvedHostname = this.extractHostnameSafe(target.TabUrl);
+    if (!resolvedHostname) {
+      return;
+    }
+    if (
+      (this.ActiveTabId !== null &&
+        this.ActiveTabId !== startActiveTabId &&
+        this.ActiveTabId !== target.TabId) ||
+      (this.activeDomainHostname !== null &&
+        this.activeDomainHostname !== startDomainHostname &&
+        this.activeDomainHostname !== resolvedHostname)
+    ) {
+      return;
+    }
+
+    const filteredUpdate: {
+      ControlBackend?: BrowserControlBackendMode;
+      Exposure?: RealtimeChannelExposure;
+      SupportPermissionLevel?: SupportPermissionLevel;
+    } = {};
+    if (
+      update.Exposure !== undefined &&
+      fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+    ) {
+      filteredUpdate.Exposure = update.Exposure;
+    }
+    if (
+      update.ControlBackend !== undefined &&
+      fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
+    ) {
+      filteredUpdate.ControlBackend = update.ControlBackend;
+    }
+    if (
+      update.SupportPermissionLevel !== undefined &&
+      fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+    ) {
+      filteredUpdate.SupportPermissionLevel = update.SupportPermissionLevel;
+    }
+
+    if (
+      filteredUpdate.Exposure === undefined &&
+      filteredUpdate.ControlBackend === undefined &&
+      filteredUpdate.SupportPermissionLevel === undefined
+    ) {
+      return;
+    }
+
+    if (this.ActiveTabId === startActiveTabId || this.ActiveTabId === null) {
+      this.ActiveTabId = target.TabId;
+      this.activeDomainHostname = resolvedHostname;
+    }
+    DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
   }
 
   /**
@@ -3929,6 +4036,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     });
     chromeApi.tabs?.onActivated?.addListener(() => {
+      this.tabActivatedEpoch += 1;
       void this.ScanActiveTab();
     });
     chromeApi.tabs?.onUpdated?.addListener((_tabId, changeInfo, tab) => {
