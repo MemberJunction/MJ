@@ -418,4 +418,41 @@ describe('@memberjunction/browser-extension-host', () => {
         expect(controller.Channel.Exposure).toBe('pixels');
         expect(controller.SupportPermissionLevel).toBe('ActSupervised');
     });
+
+    it('preserves the newest handoff across delayed daemon initialization', async () => {
+        const sw = ExtensionServiceWorkerRuntime.Instance;
+        sw.Initialize({ BrandSlug: 'demo', Version: '1.0.0' });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const ensure = vi.spyOn(WebExtensionBrowserBridge, 'EnsureAudioDaemonHost').mockImplementationOnce(async () => {
+            await gate;
+            return WebExtensionBrowserBridge.EnsureAudioDaemonHost();
+        });
+        const handoff = (id: string) =>
+            sw.HandleExternalMessage({
+                Type: 'MJ_EXT_SESSION_HANDOFF',
+                Payload: {
+                    Topology: 'topology-a-shared-daemon',
+                    SessionID: id,
+                    ConversationID: id,
+                    AgentID: 'agent',
+                    HostOrigin: 'https://example.org',
+                    RunPrivacyMode: id === 'old' ? 'Standard' : 'EphemeralPayload',
+                },
+            });
+        try {
+            const old = handoff('old');
+            await handoff('new');
+            release();
+            const staleAck = await old;
+            expect(ExtensionOffscreenAudioDaemon.Instance.RecordZeroBlipNavigation().ActiveSessionID).toBe('new');
+            expect(staleAck).toMatchObject({ Accepted: false });
+        } finally {
+            release();
+            ensure.mockRestore();
+            ExtensionOffscreenAudioDaemon.Instance.StopSession();
+        }
+    });
 });

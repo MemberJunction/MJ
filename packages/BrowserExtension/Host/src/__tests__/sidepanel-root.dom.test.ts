@@ -3152,16 +3152,19 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             await panel.OnDiscoverAuthProviders();
             expect(panel.AdditionalDiscoveredProviders).toHaveLength(4);
 
-            // Launch discovered domain-only Okta, Cognito, Auth0, and explicit-endpoint custom OIDC
+            // Launch discovered domain-only Okta, Cognito, Auth0, and explicit-endpoint custom OIDC sequentially
+            // so async PKCE key generation preserves assertion order deterministically
             for (const entry of panel.AdditionalDiscoveredProviders) {
+                const countBefore = launchedUrls.length;
                 panel.OnLaunchCatalogProvider(entry);
+                await vi.waitFor(() => expect(launchedUrls).toHaveLength(countBefore + 1));
             }
             // Launch configured domain-only Okta and Cognito via the same resolver
             for (const cfg of panel.EffectiveOAuthProviders) {
+                const countBefore = launchedUrls.length;
                 panel.OnLaunchOAuthProvider(cfg);
+                await vi.waitFor(() => expect(launchedUrls).toHaveLength(countBefore + 1));
             }
-
-            await vi.waitFor(() => expect(launchedUrls).toHaveLength(6));
 
             expect(launchedUrls[0]).toContain('https://dev-12345.okta.com/oauth2/v1/authorize');
             expect(launchedUrls[1]).toContain('https://acme-portal.auth.us-east-1.amazoncognito.com/oauth2/authorize');
@@ -3169,6 +3172,383 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(launchedUrls[3]).toContain('https://idp.explicit.example.com/auth/start');
             expect(launchedUrls[4]).toContain('https://configured-org.okta.com/oauth2/v1/authorize');
             expect(launchedUrls[5]).toContain('https://configured-pool.auth.us-west-2.amazoncognito.com/oauth2/authorize');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels a playbook click superseded during supervision', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const sendMessage = vi.fn(async () => ({ Success: true }));
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: 1, active: true, url: 'https://app.example.com/' }],
+                sendMessage,
+            },
+        });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            let release!: (decision: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        release = resolve;
+                    })
+            );
+            const book = (Id: string) => ({
+                Id,
+                Name: Id,
+                Description: Id,
+                Steps: [
+                    {
+                        StepId: 's',
+                        Title: 'Click',
+                        Instruction: 'Click',
+                        Kind: 'ClickElement' as const,
+                        TargetSelector: '#go',
+                    },
+                ],
+            });
+            panel.SelectPlaybook(book('A'));
+            const pending = panel.OnExecutePlaybookStep({
+                PlaybookID: 'A',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            panel.SelectPlaybook(book('B'));
+            release({ Allow: true });
+            await pending;
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('cancels a pending playbook click when perception is suppressed during supervision', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const sendMessage = vi.fn(async () => ({ Success: true }));
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: 1, active: true, url: 'https://app.example.com/' }],
+                sendMessage,
+            },
+        });
+        try {
+            panel['configureBrowserChannelAdapter']();
+            let release!: (decision: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        release = resolve;
+                    })
+            );
+            const book = {
+                Id: 'pb-suppress',
+                Name: 'Suppress Book',
+                Description: 'Suppress test',
+                Steps: [
+                    {
+                        StepId: 's',
+                        Title: 'Click',
+                        Instruction: 'Click',
+                        Kind: 'ClickElement' as const,
+                        TargetSelector: '#go',
+                    },
+                ],
+            };
+            panel.SelectPlaybook(book);
+            const pending = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-suppress',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            panel.OnExposureChange({ target: { value: 'none' } } as unknown as Event);
+            release({ Allow: true });
+            await pending;
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            // Also verify SupportPermissionLevel='Disabled' during supervision cancels dispatch
+            panel.OnExposureChange({ target: { value: 'state' } } as unknown as Event);
+            let release2!: (decision: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise<{ Allow: boolean }>((resolve) => {
+                        release2 = resolve;
+                    })
+            );
+            panel.SelectPlaybook(book);
+            const pending2 = panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-suppress',
+                StepID: 's',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            panel.OnSupportPermissionChange({ target: { value: 'Disabled' } } as unknown as Event);
+            release2({ Allow: true });
+            await pending2;
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('scopes conversation hydration to conversation ID and generation and keeps duplicate handoffs idempotent', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let releaseConvA!: () => void;
+        const convAGate = new Promise<void>((resolve) => {
+            releaseConvA = resolve;
+        });
+        let releaseConvB!: () => void;
+        const convBGate = new Promise<void>((resolve) => {
+            releaseConvB = resolve;
+        });
+        let convBFetchCount = 0;
+
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            const urlStr = typeof input === 'string' ? input : input.toString();
+            const bodyStr = typeof init?.body === 'string' ? init.body : '';
+            if (urlStr.includes('/graphql') && bodyStr.includes('__typename')) {
+                return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+            }
+            if (urlStr.includes('/graphql') && bodyStr.includes('RunViewsQuery')) {
+                if (bodyStr.includes('MJ: Applications')) {
+                    return new Response(
+                        JSON.stringify({ data: { RunViews: [{ Success: true, TotalRowCount: 0, Results: [] }] } }),
+                        { status: 200 }
+                    );
+                }
+                if (bodyStr.includes("ID = 'conv-a'")) {
+                    await convAGate;
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    { Success: true, TotalRowCount: 1, Results: [{ ID: 'conv-a', Name: 'Conversation A' }] },
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [{ ID: 'm-a1', Role: 'AI', Message: 'Stale A message' }],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200 }
+                    );
+                }
+                if (bodyStr.includes("ID = 'conv-b'")) {
+                    convBFetchCount += 1;
+                    await convBGate;
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    { Success: true, TotalRowCount: 1, Results: [{ ID: 'conv-b', Name: 'Conversation B' }] },
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [{ ID: 'm-b1', Role: 'User', Message: 'Fresh B message' }],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200 }
+                    );
+                }
+            }
+            return new Response(JSON.stringify({ data: {} }), { status: 200 });
+        });
+
+        let runtimeListener:
+            | ((msg: { Type: string; Payload?: Record<string, unknown> }, sender: object, reply: (r: object) => void) => void)
+            | null = null;
+        let storageListener:
+            | ((changes: Record<string, { newValue?: Record<string, unknown> }>, area: string) => void)
+            | null = null;
+
+        vi.stubGlobal('chrome', {
+            runtime: {
+                onMessage: {
+                    addListener: (
+                        fn: (
+                            msg: { Type: string; Payload?: Record<string, unknown> },
+                            sender: object,
+                            reply: (r: object) => void
+                        ) => void
+                    ) => {
+                        runtimeListener = fn;
+                    },
+                },
+            },
+            storage: {
+                local: { set: vi.fn(), get: (_k: string[], cb: (items: object) => void) => cb({}) },
+                onChanged: {
+                    addListener: (
+                        fn: (changes: Record<string, { newValue?: Record<string, unknown> }>, area: string) => void
+                    ) => {
+                        storageListener = fn;
+                    },
+                },
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            graphqlTestMocks.setupClientOverride = async () => {
+                throw new Error('Lightweight mode');
+            };
+            panel.ConnectedServerUrl = 'https://api.example.com/graphql';
+            const initialHydration = panel['applyAuthenticatedSession']({
+                Provider: 'Bearer Token',
+                IdToken: 'token-1',
+                GraphQLUrl: 'https://api.example.com/graphql',
+                ActiveConversationId: 'conv-a',
+            });
+
+            // Wait until conv-a lightweight fetch is in flight
+            await vi.waitFor(() => {
+                expect(panel.ActiveConversationId).toBe('conv-a');
+                expect(panel.IsConnectingProvider).toBe(false);
+            });
+
+            // Tokenless handoff switches to conv-b, followed by duplicate storage.onChanged delivery for conv-b
+            runtimeListener!(
+                {
+                    Type: 'MJ_EXT_HOST_SYNC',
+                    Payload: { ConversationID: 'conv-b', RunPrivacyMode: 'EphemeralPayload' },
+                },
+                {},
+                vi.fn()
+            );
+            expect(panel.ActiveConversationId).toBe('conv-b');
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+            expect(panel.ActiveConversationName).toBeNull();
+
+            storageListener!(
+                {
+                    mj_ext_handoff_session: {
+                        newValue: { ConversationID: 'conv-b', RunPrivacyMode: 'EphemeralPayload' },
+                    },
+                },
+                'local'
+            );
+
+            // Resolve conv-a late AFTER conv-b is active -> conv-a messages must be discarded
+            releaseConvA();
+            await initialHydration;
+            expect(panel.ActiveConversationId).toBe('conv-b');
+            expect(panel.SyncedLightweightMessages).toEqual([]);
+            expect(panel.ActiveConversationName).toBeNull();
+
+            // Resolve conv-b -> duplicate handoff must NOT have cancelled conv-b's load
+            releaseConvB();
+            await vi.waitFor(() => expect(panel.SyncedLightweightMessages).toHaveLength(1));
+            expect(convBFetchCount).toBe(1);
+            expect(panel.ActiveConversationName).toBe('Conversation B');
+            expect(panel.SyncedLightweightMessages[0].Message).toBe('Fresh B message');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            releaseConvA();
+            releaseConvB();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('restricts configured OAuth fallback to exact type and ClientId match across endpoints, scopes, and redirectUri', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            UseChromeIdentityRedirect: false,
+            OAuthProviders: [
+                {
+                    Type: 'okta',
+                    DisplayName: 'Explicit Configured Okta',
+                    ClientId: 'cfg-okta-explicit',
+                    AuthorizationEndpoint: 'https://cfg-explicit.example.com/oauth2/authorize',
+                    TokenEndpoint: 'https://cfg-explicit.example.com/oauth2/token',
+                    Scopes: ['openid', 'cfg:custom'],
+                    RedirectUri: 'https://cfg-explicit.example.com/callback',
+                },
+            ],
+        };
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+
+        const launchedUrls: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        {
+                            name: 'Discovered Okta Domain Only',
+                            driverClass: 'okta',
+                            displayName: 'Discovered Okta',
+                            clientId: 'disc-okta-domain-only',
+                            domain: 'tenant-discovered.okta.com',
+                        },
+                    ],
+                }),
+            }))
+        );
+        vi.stubGlobal('chrome', {
+            runtime: {
+                getURL: (p: string) => `chrome-extension://ext-disc/${p}`,
+            },
+            windows: {
+                create: vi.fn(async (opts: { url: string }) => {
+                    launchedUrls.push(opts.url);
+                    return { id: launchedUrls.length };
+                }),
+            },
+        });
+
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.AdditionalDiscoveredProviders).toHaveLength(1);
+            await panel.OnLaunchOAuthPopup('okta', panel.AdditionalDiscoveredProviders[0]);
+
+            expect(launchedUrls).toHaveLength(1);
+            const parsed = new URL(launchedUrls[0]);
+            expect(parsed.origin).toBe('https://tenant-discovered.okta.com');
+            expect(parsed.pathname).toBe('/oauth2/v1/authorize');
+            expect(parsed.searchParams.get('client_id')).toBe('disc-okta-domain-only');
+            expect(parsed.searchParams.get('scope')).toBe('openid profile email');
+            expect(parsed.searchParams.get('redirect_uri')).toBe('chrome-extension://ext-disc/oauth-callback');
+            expect(launchedUrls[0]).not.toContain('cfg-explicit.example.com');
         } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();

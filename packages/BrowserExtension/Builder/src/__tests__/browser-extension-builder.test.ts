@@ -4,6 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
 import {
+    ValidateBrandProfileSchema,
+} from '@memberjunction/browser-extension-core';
+import {
     ExtensionBrandBuilder,
     RunMjExtBuildCli,
     ValidateExtensionBrandProfile,
@@ -587,6 +590,106 @@ describe('@memberjunction/browser-extension-builder', () => {
         }
     });
 
+    it('propagates rejected worker handoffs through the generated content script', async () => {
+        const builder = new ExtensionBrandBuilder();
+        const profile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+        const script = builder['generateContentScriptBundle'](profile);
+        const win: { top?: object } = {};
+        win.top = win;
+        type Listener = (msg: object, sender: object, reply: (ack: object) => void) => boolean;
+        let listener!: Listener;
+        let sendMode: 'reject-obj' | 'reject-throw' | 'accept' = 'reject-obj';
+        const runtime = {
+            onMessage: { addListener: (fn: Listener) => { listener = fn; } },
+            sendMessage: async () => {
+                if (sendMode === 'reject-obj') {
+                    return { Accepted: false, ErrorMessage: 'write failed' };
+                }
+                if (sendMode === 'reject-throw') {
+                    throw new Error('runtime channel closed');
+                }
+                return { Accepted: true };
+            },
+        };
+        const domListeners: Record<string, Array<(ev: { detail?: object }) => void>> = {};
+        const dispatchedResponses: Array<{ RequestId?: string; Result?: Record<string, unknown> }> = [];
+        class FakeCustomEvent {
+            public readonly type: string;
+            public readonly detail: unknown;
+            public constructor(type: string, init?: { detail?: unknown }) {
+                this.type = type;
+                this.detail = init?.detail;
+            }
+        }
+        vm.runInNewContext(script, {
+            window: win,
+            chrome: { runtime },
+            CustomEvent: FakeCustomEvent,
+            document: {
+                documentElement: { getAttribute: vi.fn(), setAttribute: vi.fn() },
+                addEventListener: (name: string, fn: (ev: { detail?: object }) => void) => {
+                    domListeners[name] = domListeners[name] ?? [];
+                    domListeners[name].push(fn);
+                },
+                dispatchEvent: (ev: { detail?: { RequestId?: string; Result?: Record<string, unknown> } }) => {
+                    if (ev?.detail) {
+                        dispatchedResponses.push(ev.detail);
+                    }
+                },
+            },
+        });
+
+        const ack = await new Promise<object>((resolve) =>
+            listener(
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's', ConversationID: 'c', Topology: 'topology-b-warm-resume' },
+                },
+                {},
+                resolve
+            )
+        );
+        expect(ack).toMatchObject({ Accepted: false, ZeroBlipGuaranteed: false, ErrorMessage: 'write failed' });
+
+        // Verify DOM mj-ext-command -> mj-ext-response also awaits and propagates failures & topology-derived ZeroBlipGuaranteed
+        sendMode = 'reject-throw';
+        for (const fn of domListeners['mj-ext-command'] ?? []) {
+            fn({
+                detail: {
+                    RequestId: 'dom-req-fail',
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's2', ConversationID: 'c2', Topology: 'topology-a-shared-daemon' },
+                },
+            });
+        }
+        await vi.waitFor(() => expect(dispatchedResponses).toHaveLength(1));
+        expect(dispatchedResponses[0].Result).toMatchObject({
+            Accepted: false,
+            ZeroBlipGuaranteed: false,
+            ErrorMessage: 'runtime channel closed',
+        });
+
+        sendMode = 'accept';
+        for (const fn of domListeners['mj-ext-command'] ?? []) {
+            fn({
+                detail: {
+                    RequestId: 'dom-req-warm',
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: { SessionID: 's3', ConversationID: 'c3', Topology: 'topology-b-warm-resume' },
+                },
+            });
+        }
+        await vi.waitFor(() => expect(dispatchedResponses).toHaveLength(2));
+        expect(dispatchedResponses[1].Result).toMatchObject({
+            Accepted: true,
+            ActiveTopology: 'topology-b-warm-resume',
+            ZeroBlipGuaranteed: false,
+        });
+    });
+
     it('packages relative HeaderLogoUrl assets into unpacked dir and ZIP, rejects missing/unsafe paths, and retains URL/data-URI logos (Finding 11)', () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-header-logo-'));
         try {
@@ -694,6 +797,20 @@ describe('@memberjunction/browser-extension-builder', () => {
                 CreateZipArchive: false,
             });
             expect(dataUriBuilt.BrandProfile.HeaderLogoUrl).toBe('data:image/svg+xml;base64,PHN2Zy8+');
+
+            // 7. In-memory profile with explicit BrandSourceDir forwards relative HeaderLogoUrl to every browser target & ZIP
+            const inMemoryMultiOut = path.join(tmpDir, 'in-memory-multi-out');
+            const inMemoryMulti = builder.BuildMultiBrowserExtension({
+                BrandSource: { ...baseProfile, BrandSlug: 'inmem-logo-multi' },
+                BrandSourceDir: brandDir,
+                OutputRootDir: inMemoryMultiOut,
+                TargetBrowsers: ['chrome', 'firefox'],
+                CreateZipArchive: true,
+            });
+            expect(fs.existsSync(path.join(inMemoryMulti.chrome.UnpackedDir, logoRelPath))).toBe(true);
+            expect(fs.existsSync(path.join(inMemoryMulti.firefox.UnpackedDir, logoRelPath))).toBe(true);
+            expect(fs.readFileSync(inMemoryMulti.chrome.ZipPath!).includes(Buffer.from(logoRelPath, 'utf8'))).toBe(true);
+            expect(fs.readFileSync(inMemoryMulti.firefox.ZipPath!).includes(Buffer.from(logoRelPath, 'utf8'))).toBe(true);
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
@@ -712,6 +829,46 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(
                 builder.StampManifest({ ...profile, UseChromeIdentityRedirect: false }, target).permissions
             ).not.toContain('identity');
+        }
+    });
+
+    it('enforces equivalent ThemeSeeds finite-number and range bounds across Core ValidateBrandProfileSchema and StampManifest', () => {
+        const builder = new ExtensionBrandBuilder();
+        const baseProfile = builder.LoadBrandProfileFromMetadata({
+            MetadataDir: REPO_METADATA_DIR,
+            ApplicationName: 'Data Explorer',
+        });
+
+        const validBoundarySeeds = [
+            { primary: '#0076B6', neutralChroma: 0, vibrancy: 0.5, radius: 0, depth: 0 },
+            { primary: '#0076B6', neutralChroma: 1, vibrancy: 2, radius: 24, depth: 3 },
+        ];
+        for (const seeds of validBoundarySeeds) {
+            const coreValidated = ValidateBrandProfileSchema({
+                ...baseProfile,
+                ThemeSeeds: seeds,
+            });
+            expect(() => builder.StampManifest(coreValidated, 'chrome')).not.toThrow();
+        }
+
+        const invalidSeeds: Array<Record<string, unknown>> = [
+            { primary: '#0076B6', neutralChroma: -0.01 },
+            { primary: '#0076B6', neutralChroma: 1.01 },
+            { primary: '#0076B6', neutralChroma: Number.POSITIVE_INFINITY },
+            { primary: '#0076B6', vibrancy: 0.49 },
+            { primary: '#0076B6', vibrancy: 2.01 },
+            { primary: '#0076B6', vibrancy: Number.NaN },
+            { primary: '#0076B6', radius: -1 },
+            { primary: '#0076B6', radius: 25 },
+            { primary: '#0076B6', radius: Number.NEGATIVE_INFINITY },
+            { primary: '#0076B6', depth: -0.1 },
+            { primary: '#0076B6', depth: 3.1 },
+            { primary: '#0076B6', depth: Number.POSITIVE_INFINITY },
+        ];
+        for (const seeds of invalidSeeds) {
+            const candidate = { ...baseProfile, ThemeSeeds: seeds };
+            expect(() => ValidateBrandProfileSchema(candidate)).toThrow();
+            expect(() => ValidateExtensionBrandProfile(candidate)).toThrow();
         }
     });
 });

@@ -1406,5 +1406,56 @@ describe('@memberjunction/browser-extension-core', () => {
                 mdSpy.mockRestore();
             }
         });
+
+        it('enforces finite-number and range bounds on ThemeSeeds in ValidateBrandProfileSchema', () => {
+            const validBase: ExtensionBrandProfile = {
+                BrandSlug: 'bounds-test',
+                BrandName: 'Bounds Test Agent',
+                ShortName: 'Bounds',
+                Version: '1.0.0',
+                Description: 'Boundary test brand profile fixture',
+                AssistantDisplayName: 'Bounds',
+                Tagline: 'Bounds check',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: {
+                    primary: '#0076B6',
+                    neutralChroma: 0,
+                    vibrancy: 0.5,
+                    radius: 0,
+                    depth: 0,
+                },
+                Icons: {
+                    Icon16: 'icons/16.png',
+                    Icon32: 'icons/32.png',
+                    Icon48: 'icons/48.png',
+                    Icon128: 'icons/128.png',
+                },
+            };
+            expect(ValidateBrandProfileSchema(validBase).ThemeSeeds.vibrancy).toBe(0.5);
+            expect(
+                ValidateBrandProfileSchema({
+                    ...validBase,
+                    ThemeSeeds: { primary: '#0076B6', neutralChroma: 1, vibrancy: 2, radius: 24, depth: 3 },
+                }).ThemeSeeds.depth
+            ).toBe(3);
+
+            for (const badSeeds of [
+                { primary: '#0076B6', neutralChroma: Number.POSITIVE_INFINITY },
+                { primary: '#0076B6', neutralChroma: -0.01 },
+                { primary: '#0076B6', neutralChroma: 1.01 },
+                { primary: '#0076B6', vibrancy: 0.49 },
+                { primary: '#0076B6', vibrancy: 2.01 },
+                { primary: '#0076B6', radius: -1 },
+                { primary: '#0076B6', radius: 24.5 },
+                { primary: '#0076B6', depth: -1 },
+                { primary: '#0076B6', depth: 3.5 },
+            ]) {
+                expect(() => ValidateBrandProfileSchema({ ...validBase, ThemeSeeds: badSeeds })).toThrow();
+            }
+        });
     });
 });
