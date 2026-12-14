@@ -17,10 +17,10 @@ export class MJVisitorFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
+            { sectionKey: 'mJVisitors', sectionName: 'Visitors', isExpanded: false },
             { sectionKey: 'mJSplitTestAssignmentsVisitorID', sectionName: 'Split Test Assignments (Visitor ID)', isExpanded: false },
             { sectionKey: 'mJSplitTestAssignmentsPromotedFromVisitorID', sectionName: 'Split Test Assignments (Promoted From Visitor ID)', isExpanded: false },
-            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false },
-            { sectionKey: 'mJVisitors', sectionName: 'Visitors', isExpanded: false }
+            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false }
         ]);
     }
 }

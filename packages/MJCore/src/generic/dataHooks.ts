@@ -248,6 +248,113 @@ export function ClearPostRunViewProtectedEntities(): void {
     }
 }
 
+const DECLARED_QUERY_RELATIONS_KEY = '__mj_declaredQueryRelations';
+
+/**
+ * A database view or table function that is not an entity, declared by the package that owns it
+ * so saved queries may read it.
+ *
+ * The saved-query relation gate refuses, for a non-Owner caller, any relation it cannot map to an
+ * entity: an unknown view could wrap a `PostRunView`-protected entity and hand its rows out with no
+ * server read filter. A declaration closes that gap by saying what the object reads, so the gate
+ * checks those entities instead of the object's name. A declaration that lists a protected entity
+ * is refused at run time, so no declaration can open a path around a protected entity's filter.
+ */
+export interface DeclaredQueryRelation {
+    /** The object's schema. Queries must name the object with this schema to match. */
+    SchemaName: string;
+    /** The view or table-function name, without schema or quotes. */
+    ObjectName: string;
+    /**
+     * Every entity, by name, whose rows the object reads. Empty for an object that reads no entity
+     * data, such as Flyway's history table or a system catalog.
+     */
+    ReadsEntities: readonly string[];
+}
+
+function declaredQueryRelationKey(schemaName: string, objectName: string): string {
+    return `${schemaName.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+}
+
+function sameEntityList(a: readonly string[], b: readonly string[]): boolean {
+    const normalize = (list: readonly string[]): string => list.map(n => n.trim().toLowerCase()).sort().join('\u0000');
+    return normalize(a) === normalize(b);
+}
+
+/**
+ * Declares a non-entity view or table function that saved queries may read; see
+ * {@link DeclaredQueryRelation}. Call it at module load from the package that ships the object.
+ *
+ * Declaring the same object again with the same entity list does nothing (a module loaded twice).
+ * A second declaration with a different list throws: a later one silently replacing the first
+ * could drop an entity from the list and hide what the object reads.
+ *
+ * @throws Error when a name is blank, an entity name is blank, or the object is already declared
+ * with a different entity list.
+ */
+export function RegisterDeclaredQueryRelation(relation: DeclaredQueryRelation): void {
+    const schemaName = relation.SchemaName?.trim();
+    const objectName = relation.ObjectName?.trim();
+    if (!schemaName || !objectName) {
+        throw new Error('RegisterDeclaredQueryRelation: SchemaName and ObjectName are required');
+    }
+    if (!Array.isArray(relation.ReadsEntities) || relation.ReadsEntities.some(n => typeof n !== 'string' || !n.trim())) {
+        throw new Error(`RegisterDeclaredQueryRelation: '${schemaName}.${objectName}' needs ReadsEntities as a list of entity names (empty if it reads none)`);
+    }
+    const gos = globalStore();
+    if (!gos) {
+        return;
+    }
+    let map = gos[DECLARED_QUERY_RELATIONS_KEY] as Map<string, DeclaredQueryRelation> | undefined;
+    if (!map) {
+        map = new Map<string, DeclaredQueryRelation>();
+        gos[DECLARED_QUERY_RELATIONS_KEY] = map;
+    }
+    const key = declaredQueryRelationKey(schemaName, objectName);
+    const declared: DeclaredQueryRelation = {
+        SchemaName: schemaName,
+        ObjectName: objectName,
+        ReadsEntities: relation.ReadsEntities.map(n => n.trim()),
+    };
+    const existing = map.get(key);
+    if (existing) {
+        if (!sameEntityList(existing.ReadsEntities, declared.ReadsEntities)) {
+            throw new Error(
+                `RegisterDeclaredQueryRelation: '${schemaName}.${objectName}' is already declared as reading ` +
+                `[${existing.ReadsEntities.join(', ')}]; refusing a second declaration reading [${declared.ReadsEntities.join(', ')}]`,
+            );
+        }
+        return;
+    }
+    map.set(key, declared);
+}
+
+/**
+ * The declaration for `schemaName.objectName` (case-insensitive, quotes already stripped), or
+ * `undefined` when the object is not declared.
+ */
+export function GetDeclaredQueryRelation(schemaName: string, objectName: string): DeclaredQueryRelation | undefined {
+    if (!schemaName?.trim() || !objectName?.trim()) {
+        return undefined;
+    }
+    const map = globalStore()?.[DECLARED_QUERY_RELATIONS_KEY] as Map<string, DeclaredQueryRelation> | undefined;
+    return map?.get(declaredQueryRelationKey(schemaName, objectName));
+}
+
+/** Every declared query relation, in declaration order. */
+export function GetDeclaredQueryRelations(): DeclaredQueryRelation[] {
+    const map = globalStore()?.[DECLARED_QUERY_RELATIONS_KEY] as Map<string, DeclaredQueryRelation> | undefined;
+    return map ? Array.from(map.values()) : [];
+}
+
+/** Removes every declared query relation. For testing only. */
+export function ClearDeclaredQueryRelations(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[DECLARED_QUERY_RELATIONS_KEY] = new Map<string, DeclaredQueryRelation>();
+    }
+}
+
 function getOrCreateSingleRecordReadCheckerMap(): Map<string, SingleRecordReadAuthorizationChecker> | null {
     const gos = globalStore();
     if (!gos) {

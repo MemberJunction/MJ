@@ -35674,6 +35674,14 @@ export class MJCompanyIntegration_ {
     @MaxLength(36)
     ScheduledJobID?: string;
         
+    @Field({nullable: true, description: "Optional SQL-safe lowercase slug identifying this connector instance within its Integration (e.g., sidecar, bluecypress, pushingsend). Unique per IntegrationID when set."}) 
+    @MaxLength(50)
+    InstanceCode?: string;
+        
+    @Field({nullable: true, description: "Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema."}) 
+    @MaxLength(20)
+    StorageMode?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(50)
     Company?: string;
@@ -35794,6 +35802,12 @@ export class CreateMJCompanyIntegrationInput {
     @Field({ nullable: true })
     ScheduledJobID: string | null;
 
+    @Field({ nullable: true })
+    InstanceCode: string | null;
+
+    @Field({ nullable: true })
+    StorageMode?: string;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -35887,6 +35901,12 @@ export class UpdateMJCompanyIntegrationInput {
 
     @Field({ nullable: true })
     ScheduledJobID?: string | null;
+
+    @Field({ nullable: true })
+    InstanceCode?: string | null;
+
+    @Field({ nullable: true })
+    StorageMode?: string;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

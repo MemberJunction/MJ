@@ -8,6 +8,7 @@
 import pdfParse from 'pdf-parse';
 import mammoth from 'mammoth';
 import ExcelJS from 'exceljs';
+import { IsOle2Document, ParseLegacyDocBytes, ParsePresentationBytes } from './officeLegacy.js';
 
 /** Text extracted from a document, with whatever the format could say about itself. */
 export interface ParsedDocument {
@@ -68,10 +69,23 @@ export async function ParsePdf(bytes: Uint8Array | Buffer): Promise<ParsedDocume
     };
 }
 
-/** Extract the raw text of a Word document, without its formatting. */
+/** Extract the raw text of a Word document (`.docx` via mammoth, or legacy binary `.doc` via OLE2 piece table). */
 export async function ParseWord(bytes: Uint8Array | Buffer): Promise<ParsedDocument> {
-    const result = await mammoth.extractRawText({ buffer: toBuffer(bytes) });
+    const buf = toBuffer(bytes);
+    if (IsOle2Document(buf)) {
+        return { Text: ParseLegacyDocBytes(buf) };
+    }
+    const result = await mammoth.extractRawText({ buffer: buf });
     return { Text: result.value?.trim() ?? '' };
+}
+
+/** Extract text (and slide count when available) from a PowerPoint presentation (`.pptx` or legacy `.ppt`). */
+export async function ParsePresentation(bytes: Uint8Array | Buffer): Promise<ParsedDocument> {
+    const parsed = ParsePresentationBytes(toBuffer(bytes));
+    return {
+        Text: parsed.Text,
+        ...(parsed.Pages > 0 ? { Pages: parsed.Pages } : {}),
+    };
 }
 
 /** Convert a Word document to HTML, keeping its structure. */

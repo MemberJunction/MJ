@@ -233,3 +233,51 @@ describe('mj rls reconcile --check-grants / --rebuild-grants / --commit-model', 
     await expect(blocked.cmd.run()).rejects.toThrow(/Anchor cutover verification failed/);
   });
 });
+
+function rlsResult(): Record<string, unknown> {
+  return {
+    Success: true,
+    PoliciesApplied: [],
+    PoliciesSkippedUnchanged: [],
+    PoliciesDropped: [],
+    FailedApplyEntities: [],
+    Warnings: [],
+  };
+}
+
+describe('mj rls reconcile policy compile', () => {
+  beforeEach(() => {
+    // clearAllMocks keeps queued one-shot values; a mode-'off' case never consumes its exemption answer.
+    mockCheckDBLoginRLSExemption.mockReset();
+    mockReconcileRLSEnforcement.mockReset();
+  });
+
+  it.each([
+    { name: 'configured mode', argv: [] as string[], configured: 'sensitive' as const, mode: 'sensitive', drops: true },
+    { name: '--mode off as an explicit recovery', argv: ['--mode', 'off'], configured: 'sensitive' as const, mode: 'off', drops: true },
+    { name: "configured 'off' with no --mode", argv: [] as string[], configured: 'off' as const, mode: 'off', drops: false },
+  ])('$name: compiles in mode $mode with AllowDropPolicies=$drops', async ({ argv, configured, mode, drops }) => {
+    mockConfigInfo.rlsEnforcement = { mode: configured, bypassRoleName: 'mj_rls_bypass' };
+    mockCheckDBLoginRLSExemption.mockResolvedValueOnce({ IsLoginExempt: true });
+    mockReconcileRLSEnforcement.mockResolvedValueOnce(rlsResult());
+
+    const { cmd } = createCommandWithMockIo(argv);
+    await cmd.run();
+
+    const [, , config, , , options] = mockReconcileRLSEnforcement.mock.calls[0];
+    expect(config).toMatchObject({ mode, bypassRoleName: 'mj_rls_bypass', classifyFilters: true });
+    expect(options).toEqual({ AllowDropPolicies: drops });
+    expect(mockDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to compile for a login that is not exempt from the policies, and compiles nothing', async () => {
+    mockConfigInfo.rlsEnforcement = { mode: 'sensitive', bypassRoleName: 'mj_rls_bypass' };
+    mockCheckDBLoginRLSExemption.mockResolvedValueOnce({ IsLoginExempt: false, ErrorMessage: 'login codegen is not in mj_rls_bypass' });
+
+    const { cmd } = createCommandWithMockIo([]);
+
+    await expect(cmd.run()).rejects.toThrow(/login codegen is not in mj_rls_bypass/);
+    expect(mockReconcileRLSEnforcement).not.toHaveBeenCalled();
+    expect(mockDispose).toHaveBeenCalledTimes(1);
+  });
+});

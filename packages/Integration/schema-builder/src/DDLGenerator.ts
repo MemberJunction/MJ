@@ -8,8 +8,24 @@ import type { DatabasePlatform, TargetColumnConfig, TargetTableConfig, ColumnMod
 /** Characters allowed in identifiers (schema, table, column names). */
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Standard column recording which CompanyIntegration instance owns a row. */
+export const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
+
+/**
+ * Returns Soft PK columns ordered for index creation, placing `__mj_integration_InstanceCode`
+ * first when present so single-instance scans and lookups seek directly by instance code.
+ */
+export function OrderSoftPrimaryKeyIndexColumns(pkFields: string[]): string[] {
+    const idx = pkFields.findIndex(f => f.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase());
+    if (idx <= 0) {
+        return [...pkFields];
+    }
+    return [pkFields[idx], ...pkFields.slice(0, idx), ...pkFields.slice(idx + 1)];
+}
+
 /** Names of the standard `__mj_integration_*` tracking columns on every integration table. */
 export type StandardIntegrationColumnName =
+    | '__mj_integration_InstanceCode'
     | '__mj_integration_SyncStatus'
     | '__mj_integration_LastSyncedAt'
     | '__mj_integration_LastSyncedSnapshot'
@@ -25,6 +41,7 @@ export type StandardIntegrationColumnName =
 
 /** Standard descriptions for the `__mj_integration_*` tracking columns on every integration table. */
 export const STANDARD_COLUMN_DESCRIPTIONS: Readonly<Record<StandardIntegrationColumnName, string>> = Object.freeze({
+    '__mj_integration_InstanceCode': 'Instance code of the CompanyIntegration connection that owns this row (e.g., sidecar, bluecypress, pushingsend). Part of the composite Soft PK in Shared storage mode; tracking column in Per Instance mode.',
     '__mj_integration_SyncStatus': 'Current per-record sync status: Active, Archived, Error, or Conflict (both sides changed the same field; the record awaits resolution per the entity map ConflictResolution policy).',
     '__mj_integration_LastSyncedAt': 'Timestamp of the last successful sync for this record',
     '__mj_integration_LastSyncedSnapshot': 'The external record values as of the last successful sync, serialized as JSON. The last-known external state, kept independent of local edits, used to detect changes without a watermark and as the common ancestor for field-level merge (combine) on bidirectional push.',
@@ -98,8 +115,9 @@ export class DDLGenerator {
         const indexedTuples = new Set<string>();
 
         if (config.PrimaryKeyFields && config.PrimaryKeyFields.length > 0) {
-            config.PrimaryKeyFields.forEach(f => ValidateIdentifier(f, 'pk column'));
-            const tupleKey = config.PrimaryKeyFields.map(f => f.toLowerCase()).join(',');
+            const pkIndexCols = OrderSoftPrimaryKeyIndexColumns(config.PrimaryKeyFields);
+            pkIndexCols.forEach(f => ValidateIdentifier(f, 'pk column'));
+            const tupleKey = pkIndexCols.map(f => f.toLowerCase()).join(',');
             if (!indexedTuples.has(tupleKey)) {
                 indexedTuples.add(tupleKey);
                 softIndexes.push(
@@ -107,7 +125,7 @@ export class DDLGenerator {
                         schema: config.SchemaName,
                         tableName: config.TableName,
                         indexName: `IX_${config.SchemaName}_${config.TableName}_PK`,
-                        columns: config.PrimaryKeyFields,
+                        columns: pkIndexCols,
                         unique: false,
                     })
                 );
@@ -344,6 +362,7 @@ export class DDLGenerator {
         const q = platform === 'sqlserver' ? QuoteSqlServer : QuotePostgres;
         if (platform === 'sqlserver') {
             return [
+                `    ${q('__mj_integration_InstanceCode')} NVARCHAR(50) NULL`,
                 `    ${q('__mj_integration_SyncStatus')} NVARCHAR(50) NOT NULL DEFAULT 'Active'`,
                 `    ${q('__mj_integration_LastSyncedAt')} DATETIMEOFFSET NULL`,
                 `    ${q('__mj_integration_LastSyncedSnapshot')} NVARCHAR(MAX) NULL`,
@@ -359,6 +378,7 @@ export class DDLGenerator {
             ];
         }
         return [
+            `    ${q('__mj_integration_InstanceCode')} VARCHAR(50) NULL`,
             `    ${q('__mj_integration_SyncStatus')} VARCHAR(50) NOT NULL DEFAULT 'Active'`,
             `    ${q('__mj_integration_LastSyncedAt')} TIMESTAMPTZ NULL`,
             `    ${q('__mj_integration_LastSyncedSnapshot')} TEXT NULL`,

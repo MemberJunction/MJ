@@ -1620,7 +1620,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (26 classes)
+// @memberjunction/content-pipeline (29 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -1633,6 +1633,7 @@ import {
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
@@ -1643,11 +1644,13 @@ import {
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
+    PresentationExtractor,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
     WordExtractor,
+    XmlExtractor,
 } from '@memberjunction/content-pipeline';
 
 // @memberjunction/task-graph (17 classes)
@@ -1696,7 +1699,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (154 classes)
+// @memberjunction/core-entities-server (158 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1735,15 +1738,19 @@ import {
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -3470,6 +3477,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
@@ -3480,11 +3488,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
+    PresentationExtractor,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
     WordExtractor,
+    XmlExtractor,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
@@ -3507,13 +3517,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TeamsMessagingExtension,
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
-    AgentRunSweepScheduledJobDriver,
-    AgentScheduledJobDriver,
-    EvaluateSampledAgentRunsDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    AgentRunSweepScheduledJobDriver,
+    AgentScheduledJobDriver,
+    EvaluateSampledAgentRunsDriver,
     IntegrationDiscoveryScheduledJobDriver,
     IntegrationSyncScheduledJobDriver,
     MaterializationRefreshScheduledJobDriver,
@@ -3560,15 +3570,19 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJAgentChannelEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
     MJArtifactWorkingStateEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
     MJCollectionEntityServer,
@@ -3707,6 +3721,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioControlExperimentSessionServerOperation,
     PredictiveStudioCreateScoringProcessServerOperation,
     PredictiveStudioGetModelEvidenceServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
     PredictiveStudioModelDevAgent,
@@ -3714,10 +3732,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPipelineBuilderAgent,
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioPromoteModelServerOperation,
     PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
@@ -3911,6 +3925,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ObjectExistsAction,
     OpenAgentChannelAction,
     PDFExtractorAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ParallelExecuteAction,
     PasswordStrengthAction,
     PerplexitySearchAction,
@@ -3918,10 +3936,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
     ProposeCanonDomainsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
@@ -4067,7 +4081,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1726;
+export const CLASS_REGISTRATIONS_COUNT = 1733;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

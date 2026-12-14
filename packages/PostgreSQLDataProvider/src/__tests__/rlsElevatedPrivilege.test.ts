@@ -47,8 +47,13 @@ describe('PostgreSQLDataProvider superuser and table-owner elevated privilege de
         // Table owners are distinct from mj_rls_bypass / BYPASSRLS (CLI guards still check LoginExempt).
         expect(tableOwnerState.LoginExempt).toBe(false);
         expect(capturedSql[0]).toContain("c.relkind IN ('r', 'p')");
-        expect(capturedSql[0]).toContain("n.nspname NOT LIKE 'pg!_%' ESCAPE '!'");
         expect(capturedSql[0]).toContain("pg_has_role(current_user, r.rolname, 'MEMBER')");
+        // Only tables row security protects count: owning an unrelated table cannot weaken a policy.
+        expect(capturedSql[0]).toContain('c.relrowsecurity');
+        expect(capturedSql[0]).toContain("p.polrelid = c.oid AND p.polname LIKE 'pol_rls_%'");
+        // MJ view-layer RLS wrappers count too: their owner can replace the view without the filter.
+        expect(capturedSql[0]).toContain("c.relkind = 'v'");
+        expect(capturedSql[0]).toContain("u.relname = c.relname || '_Unfiltered'");
 
         const superuserState = await PostgreSQLDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
             makeRunner({

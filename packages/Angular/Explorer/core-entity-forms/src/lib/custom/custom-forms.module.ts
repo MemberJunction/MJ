@@ -144,6 +144,7 @@ import { EntityFormChromeEditorComponent } from "../panels/form-chrome/entity-fo
 import { EntityRelationshipFormRolePanel } from "../panels/form-chrome/entity-relationship-form-role.panel";
 import { EntityCloneConfigEditorComponent } from "../panels/record-clone/entity-clone-config-editor.component";
 import { EntityFieldSecurityPanelComponent } from "../panels/field-security/entity-field-security-panel.component";
+import { EntityPermissionMatrixComponent } from "../panels/entity-permissions/entity-permission-matrix.component";
 import { ClonePlanTreeComponent } from "@memberjunction/ng-record-clone";
 import { ResourcePermissionsModule } from "@memberjunction/ng-resource-permissions";
 import { MLModelFormComponentExtended, LoadMLModelFormComponentExtended } from "./MLModels/ml-model-form.component";
@@ -251,6 +252,7 @@ LoadGraphOverlayConfigurationPanel();
         EntityRelationshipFormRolePanel,
         EntityCloneConfigEditorComponent,
         EntityFieldSecurityPanelComponent,
+        EntityPermissionMatrixComponent,
         MJFileFormComponentExtended,
         MJContentItemFormComponentExtended,
         MJContentSourceFormComponentExtended,

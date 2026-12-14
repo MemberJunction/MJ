@@ -116,25 +116,25 @@
          RELATED ENTITY PANELS
          ======================================== -->
 
-    <!-- Brands Section -->
+    <!-- Pages Section -->
     <mj-collapsible-panel
-        SectionKey="mJBrands"
-        SectionName="Brands"
+        SectionKey="mJPages"
+        SectionName="Pages"
         Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJBrands')"
+        [BadgeCount]="GetSectionRowCount('mJPages')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Brands','ParentBrandID')"
-                [NewRecordValues]="NewRecordValues('MJ: Brands','ParentBrandID')"
-                [AllowLoad]="IsSectionExpanded('mJBrands')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Pages','BrandID')"
+                [NewRecordValues]="NewRecordValues('MJ: Pages','BrandID')"
+                [AllowLoad]="IsSectionExpanded('mJPages')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJBrands', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJPages', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -166,25 +166,25 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Pages Section -->
+    <!-- Brands Section -->
     <mj-collapsible-panel
-        SectionKey="mJPages"
-        SectionName="Pages"
+        SectionKey="mJBrands"
+        SectionName="Brands"
         Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJPages')"
+        [BadgeCount]="GetSectionRowCount('mJBrands')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Pages','BrandID')"
-                [NewRecordValues]="NewRecordValues('MJ: Pages','BrandID')"
-                [AllowLoad]="IsSectionExpanded('mJPages')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Brands','ParentBrandID')"
+                [NewRecordValues]="NewRecordValues('MJ: Brands','ParentBrandID')"
+                [AllowLoad]="IsSectionExpanded('mJBrands')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJPages', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJBrands', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

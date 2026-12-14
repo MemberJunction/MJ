@@ -239,6 +239,9 @@ export interface ComputerUseTestConfig {
      */
     generation?: { temperature?: number; effortLevel?: number };
 
+    /** Judge generation overrides: `temperature` and `effortLevel` (1–100) of the judge prompt. */
+    judgeGeneration?: { temperature?: number; effortLevel?: number };
+
     /**
      * Element-grounded perception. When true, each step the engine
      * extracts the page's interactive elements into an indexed list, renders it

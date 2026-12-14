@@ -84,7 +84,7 @@ import { AIPromptRunner } from '../AIPromptRunner';
 import { TEMPLATE_DATA_CAPTURE_FAILED_NOTE } from '../PromptRunDataCapture';
 import { GetToolCallingDecision, GetToolCallingMode } from '../nativeToolCallingGate';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { ChildPromptParam, type StoredPromptRunMessages } from '@memberjunction/ai-core-plus';
 import type { ReferencedVariablesResult } from '@memberjunction/templates';
 import { TestLLM, makeFailedChatResult, makeModelUsage, makeSuccessChatResult } from '@memberjunction/unit-testing';
@@ -161,7 +161,7 @@ beforeEach(() => {
   lastPromptRun = null;
   loadCatalog(buildRealisticCatalog());
   vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-  vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+  StubLLMCreation(testLLM);
   runner = new AIPromptRunner();
 });
 

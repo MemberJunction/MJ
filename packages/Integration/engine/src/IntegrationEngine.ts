@@ -4,18 +4,19 @@ import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogSta
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
 import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
-import type {
-    MJCompanyIntegrationEntity,
-    MJCompanyIntegrationEntityMapEntity,
-    MJCompanyIntegrationFieldMapEntity,
-    MJCompanyIntegrationRunEntity,
-    MJCompanyIntegrationRunDetailEntity,
-    MJCompanyIntegrationRecordMapEntity,
-    MJCompanyIntegrationSyncWatermarkEntity,
-    MJIntegrationEntity,
-    MJIntegrationSourceTypeEntity,
-    MJIntegrationObjectEntity,
-    MJIntegrationObjectFieldEntity,
+import {
+    DeriveIntegrationSchemaName,
+    type MJCompanyIntegrationEntity,
+    type MJCompanyIntegrationEntityMapEntity,
+    type MJCompanyIntegrationFieldMapEntity,
+    type MJCompanyIntegrationRunEntity,
+    type MJCompanyIntegrationRunDetailEntity,
+    type MJCompanyIntegrationRecordMapEntity,
+    type MJCompanyIntegrationSyncWatermarkEntity,
+    type MJIntegrationEntity,
+    type MJIntegrationSourceTypeEntity,
+    type MJIntegrationObjectEntity,
+    type MJIntegrationObjectFieldEntity,
 } from '@memberjunction/core-entities';
 import type {
     ICompanyIntegrationEntityMap,
@@ -49,7 +50,7 @@ import { WatermarkService } from './WatermarkService.js';
 import { SyncLogger } from './SyncLogger.js';
 import { ReadResourcePressure, EvaluatePressure } from './ResourcePressure.js';
 import { RunMemoryControl } from './RunMemoryControl.js';
-import { CONTENT_HASH_COLUMN, ComputeContentHash } from './ContentHash.js';
+import { CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN, ComputeContentHash } from './ContentHash.js';
 import { RecordMapBatch } from './RecordMapBatch.js';
 import { BuildContentHashPrefetchFilter, QuoteTextLiteral } from './prefetchFilter.js';
 import { SerializeKeyValue } from './KeySerialization.js';
@@ -695,6 +696,34 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * drivers skip with a logged reason. Keyed lowercase like activeSyncs.
      */
     private static readonly maintenanceLocks = new Map<string, { Reason: string; AcquiredAt: Date }>();
+    /** Schema-level maintenance locks to prevent concurrent DDL/evolution/sync across connections sharing a schema. */
+    private static readonly schemaMaintenanceLocks = new Map<string, { Reason: string; AcquiredAt: Date }>();
+
+    /**
+     * Acquires a schema-level maintenance lock. Returns false if another maintenance operation
+     * already holds a lock on the same schema.
+     */
+    public static AcquireSchemaMaintenanceLock(schemaName: string, reason: string): boolean {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return false;
+        if (IntegrationEngine.schemaMaintenanceLocks.has(key)) return false;
+        IntegrationEngine.schemaMaintenanceLocks.set(key, { Reason: reason, AcquiredAt: new Date() });
+        return true;
+    }
+
+    /** Releases a schema-level maintenance lock (idempotent). */
+    public static ReleaseSchemaMaintenanceLock(schemaName: string): void {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return;
+        IntegrationEngine.schemaMaintenanceLocks.delete(key);
+    }
+
+    /** Current schema-level maintenance lock, or undefined when none is held. */
+    public static GetSchemaMaintenanceLock(schemaName: string): { Reason: string; AcquiredAt: Date } | undefined {
+        const key = schemaName.trim().toLowerCase();
+        if (!key) return undefined;
+        return IntegrationEngine.schemaMaintenanceLocks.get(key);
+    }
 
     /**
      * Acquires the maintenance lock for a CompanyIntegration. Returns false (does NOT wait) when
@@ -1863,6 +1892,25 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             entityMaps = entityMaps.filter(m => requestedIDs.has(m.ID.toLowerCase()));
         }
 
+        // Refuse to start if any target schema is locked for shared-table maintenance
+        const targetSchemas = new Set<string>();
+        for (const em of entityMaps) {
+            const info = this.lookupEntityInfo(em.EntityID, em.Entity);
+            if (info?.SchemaName) {
+                targetSchemas.add(info.SchemaName.toLowerCase());
+            }
+        }
+        for (const schemaName of targetSchemas) {
+            const schemaLock = IntegrationEngine.GetSchemaMaintenanceLock(schemaName);
+            if (schemaLock) {
+                throw new Error(
+                    `SCHEMA_MAINTENANCE_LOCKED: Schema '${schemaName}' is currently locked for maintenance (${schemaLock.Reason}). Try again once schema evolution completes.`
+                );
+            }
+        }
+
+        await this.validateSharedSchemaSafety(companyIntegration, entityMaps, contextUser);
+
         return {
             companyIntegration,
             entityMaps,
@@ -1872,6 +1920,128 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             fullSync: options?.FullSync ?? await this.resolveScheduledFullSync(companyIntegration, contextUser),
             syncDirection: options?.SyncDirection,
         };
+    }
+
+    /**
+     * Fail-closed guard against cross-connection overwrites in Shared storage mode.
+     * Refuses to sync a Shared-mode connection into an entity already mapped by another
+     * active connection if the entity's primary keys do not include `__mj_integration_InstanceCode`.
+     */
+    protected async validateSharedSchemaSafety(
+        companyIntegration: MJCompanyIntegrationEntity,
+        entityMaps: ICompanyIntegrationEntityMap[],
+        contextUser: UserInfo
+    ): Promise<void> {
+        const storageMode = (companyIntegration.StorageMode ?? 'Shared').trim();
+        if (storageMode !== 'Shared' || entityMaps.length === 0) {
+            return;
+        }
+        const derivedSchema = companyIntegration.Integration
+            ? DeriveIntegrationSchemaName(companyIntegration.Integration, null, 'Shared')
+            : null;
+        const hasInstanceCode = (companyIntegration.InstanceCode ?? '').trim().length > 0;
+
+        const legacyEntities: Array<{ EntityID: string; SchemaName: string; BaseTable: string; Name: string }> = [];
+        for (const em of entityMaps) {
+            const info = this.lookupEntityInfo(em.EntityID, em.Entity);
+            if (!info || !Array.isArray(info.PrimaryKeys) || info.PrimaryKeys.length === 0) continue;
+            // Only guard mirror tables inside this integration's own derived schema so
+            // cross-integration mappings onto shared target entities (e.g. dbo.Contact) are unaffected.
+            if (derivedSchema && info.SchemaName && info.SchemaName.toLowerCase() !== derivedSchema) {
+                continue;
+            }
+            const hasInstanceCodeInPK = info.PrimaryKeys.some(
+                pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+            );
+            if (hasInstanceCodeInPK && !hasInstanceCode) {
+                throw new Error(
+                    `NULL_INSTANCE_CODE_COMPOSITE_PK_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                    `without an InstanceCode because table ${info.SchemaName}.${info.BaseTable} (${info.Name}) includes ` +
+                    `${INSTANCE_CODE_COLUMN} in its primary key. Assign an InstanceCode to this connection first.`
+                );
+            }
+            if (!hasInstanceCodeInPK) {
+                legacyEntities.push({
+                    EntityID: info.ID,
+                    SchemaName: info.SchemaName,
+                    BaseTable: info.BaseTable,
+                    Name: info.Name,
+                });
+            }
+        }
+        if (legacyEntities.length === 0) {
+            return;
+        }
+
+        const entityIdList = Array.from(new Set(legacyEntities.map(e => `'${EscapeSQLString(e.EntityID)}'`))).join(',');
+        const rv = new RunView();
+        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string }>({
+            EntityName: 'MJ: Company Integration Entity Maps',
+            ExtraFilter: `CompanyIntegrationID <> '${EscapeSQLString(companyIntegration.ID)}' AND EntityID IN (${entityIdList}) AND Status='Active' AND SyncEnabled=1`,
+            Fields: ['CompanyIntegrationID', 'EntityID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+            BypassCache: true,
+        }, contextUser);
+
+        const conflictingRow = otherMaps.Success
+            ? otherMaps.Results.find(
+                r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
+            )
+            : undefined;
+        if (conflictingRow) {
+            const conflictId = conflictingRow.EntityID;
+            const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictId)) ?? legacyEntities[0];
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+                `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
+            );
+        }
+    }
+
+    /** Safely resolves an EntityInfo by ID or name across both full and mock metadata providers. */
+    private lookupEntityInfo(entityID?: string | null, entityName?: string | null) {
+        const provider = this.ProviderToUse;
+        if (!provider) return undefined;
+        if (entityID && typeof provider.EntityByID === 'function') {
+            const byId = provider.EntityByID(entityID);
+            if (byId) return byId;
+        }
+        if (entityName && typeof provider.EntityByName === 'function') {
+            const byName = provider.EntityByName(entityName);
+            if (byName) return byName;
+        }
+        if (Array.isArray(provider.Entities)) {
+            return provider.Entities.find(e =>
+                (entityID && UUIDsEqual(e.ID, entityID)) ||
+                (entityName && e.Name?.toLowerCase() === entityName.toLowerCase())
+            );
+        }
+        return undefined;
+    }
+
+    /**
+     * Stamps `__mj_integration_InstanceCode` onto each mapped record before matching so composite-PK
+     * lookups and row saves carry the connection's instance code consistently.
+     */
+    private stampInstanceCodeOnMappedRecords(
+        records: MappedRecord[],
+        companyIntegration: MJCompanyIntegrationEntity,
+        entityMap: ICompanyIntegrationEntityMap
+    ): void {
+        const instanceCode = companyIntegration.InstanceCode?.trim();
+        if (!instanceCode || records.length === 0) return;
+        const entityInfo = this.lookupEntityInfo(entityMap.EntityID, entityMap.Entity);
+        if (!entityInfo) return;
+        const hasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        if (!hasInstanceCol) return;
+        for (const rec of records) {
+            rec.MappedFields[INSTANCE_CODE_COLUMN] = instanceCode;
+        }
     }
 
     /**
@@ -3621,6 +3791,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 this.fieldMappingEngine.Apply(kept, fieldMaps, entityMap.Entity, excludedSourceNames),
                 references, config, entityMap, result, contextUser, logger
             );
+            this.stampInstanceCodeOnMappedRecords(mapped, config.companyIntegration, entityMap);
             // Custom-key stats: aggregate unmapped keys for EVERY mapped record here —
             // before any skip decision — so candidates + sizing stats exist even when the
             // content-hash fast path skips the row (the hash basis deliberately excludes them).
@@ -3652,7 +3823,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // not begun"). Holding the same write-lock for the read keeps the connection single-owner.
             const resolved = partitionReconcile
                 ? []
-                : await this.runWriteForMap(entityMap.ID, () => this.matchEngine.Resolve(mapped, entityMap, fieldMaps, contextUser));
+                : await this.runWriteForMap(entityMap.ID, () =>
+                    this.matchEngine.Resolve(mapped, entityMap, fieldMaps, contextUser, undefined, config.companyIntegration.InstanceCode)
+                );
 
             const beforeApply = result.RecordsCreated + result.RecordsUpdated + result.RecordsSkipped + result.RecordsErrored;
             try {
@@ -4131,7 +4304,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // Full push: load ALL records from the MJ entity. Incremental push: only changed records.
         const changedRecords = config.fullSync
             ? await this.loadAllMJRecords(entityMap, config.companyIntegration, contextUser)
-            : await this.loadChangedMJRecords(entityMap, lastPushAt, contextUser);
+            : await this.loadChangedMJRecords(entityMap, lastPushAt, contextUser, config.companyIntegration);
 
         if (changedRecords.length === 0) {
             console.log(`[IntegrationEngine] Push: no changes for ${entityMap.ExternalObjectName} since ${lastPushAt ?? 'beginning'}`);
@@ -4253,7 +4426,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     private async loadChangedMJRecords(
         entityMap: ICompanyIntegrationEntityMap,
         lastPushAt: string | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        companyIntegration?: MJCompanyIntegrationEntity
     ): Promise<Array<{ RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }>> {
         const rv = new RunView();
 
@@ -4302,20 +4476,63 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // map stores — so it is parsed against all of the entity's PrimaryKeys. Pinning it to the first
         // key column (or a made-up `ID`) handed a composite key to one column as "v1|v2" and failed the load.
         const pkFields = entityInfo.PrimaryKeys;
+        const instanceCode = companyIntegration?.InstanceCode?.trim() || null;
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const instancePKIdx = pkFields.findIndex(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const shouldScopeInstance = entityHasInstanceCol && (instanceCode !== null || instancePKIdx >= 0);
+
+        const scopedChanges: Array<{ RecordID: string; Type: string; ChangedAt: string; Fields: Record<string, unknown> }> = [];
         for (const [recordID, change] of latestByRecord) {
-            if (change.Type === 'Delete') continue; // No fields to load for deletes
+            if (change.Type === 'Delete') {
+                if (shouldScopeInstance) {
+                    if (instancePKIdx >= 0) {
+                        const parts = recordID.split('|');
+                        const expectedPart = instanceCode ?? '';
+                        if ((parts[instancePKIdx] ?? '') !== expectedPart) {
+                            continue;
+                        }
+                    } else if (companyIntegration?.ID) {
+                        const ownerCheck = await rv.RunView<{ ID: string }>({
+                            EntityName: 'MJ: Company Integration Record Maps',
+                            ExtraFilter: `CompanyIntegrationID='${EscapeSQLString(companyIntegration.ID)}' AND EntityID='${EscapeSQLString(entityMap.EntityID)}' AND EntityRecordID='${EscapeSQLString(recordID)}'`,
+                            Fields: ['ID'],
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                            BypassCache: true,
+                        }, contextUser);
+                        if (!ownerCheck.Success || ownerCheck.Results.length === 0) {
+                            continue;
+                        }
+                    }
+                }
+                scopedChanges.push(change);
+                continue;
+            }
             try {
                 const entity = await md.GetEntityObject(entityMap.Entity, contextUser);
                 const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(recordID, pkFields));
                 if (loaded) {
+                    if (shouldScopeInstance) {
+                        const rawVal = entity.Get(INSTANCE_CODE_COLUMN);
+                        const rowInstance = rawVal == null ? null : (String(rawVal).trim() || null);
+                        if (rowInstance !== instanceCode) {
+                            continue;
+                        }
+                    }
                     change.Fields = entity.GetAll();
                 }
             } catch {
                 // Record may have been deleted between change detection and load
             }
+            scopedChanges.push(change);
         }
 
-        return [...latestByRecord.values()];
+        return scopedChanges;
     }
 
     /**
@@ -4337,8 +4554,28 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // NOT silently partial-push (that would advance the watermark past unsent rows → dropped data).
         // NOTE: a true streaming/keyset push refactor is the proper long-term fix; this guard makes the
         // failure mode safe in the meantime without touching the delicate push-watermark clamp logic.
+        const md = this.ProviderToUse;
+        const entityInfo = md.EntityByName(entityMap.Entity);
+        if (!entityInfo) {
+            throw new Error(`Cannot push ${entityMap.Entity}: entity not found in metadata.`);
+        }
+        const instanceCode = companyIntegration.InstanceCode?.trim() || null;
+        const entityHasInstanceCol = (entityInfo.Fields ?? []).some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const hasInstancePK = entityInfo.PrimaryKeys.some(
+            pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        let instanceFilter: string | undefined;
+        if (entityHasInstanceCol && instanceCode !== null) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN}='${EscapeSQLString(instanceCode)}'`;
+        } else if (entityHasInstanceCol && hasInstancePK) {
+            instanceFilter = `${INSTANCE_CODE_COLUMN} IS NULL`;
+        }
+
         const allResult = await rv.RunView<Record<string, unknown>>({
             EntityName: entityMap.Entity,
+            ExtraFilter: instanceFilter,
             ResultType: 'simple',
             MaxRows: FULL_PUSH_MAX_RECORDS + 1,   // +1 so we can detect "exceeded" vs "exactly at cap"
         }, contextUser);
@@ -4374,11 +4611,6 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             );
         }
 
-        const md = this.ProviderToUse;
-        const entityInfo = md.EntityByName(entityMap.Entity);
-        if (!entityInfo) {
-            throw new Error(`Cannot push ${entityMap.Entity}: entity not found in metadata.`);
-        }
         const pkFields = entityInfo.PrimaryKeys;
 
         const now = new Date().toISOString();
@@ -5249,7 +5481,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // (~line 1644). matchEngine.Resolve reads existing MJ rows on the SHARED provider
                 // connection, so when streams run in parallel (syncConcurrency>1) it must not interleave
                 // with another stream's open write transaction (else "Transaction in progress" / dirty read).
-                const resolved = await this.runWriteForMap(entityMap.ID, () => this.matchEngine.Resolve(recs, entityMap, fieldMaps, contextUser));
+                const resolved = await this.runWriteForMap(entityMap.ID, () =>
+                    this.matchEngine.Resolve(recs, entityMap, fieldMaps, contextUser, undefined, config.companyIntegration.InstanceCode)
+                );
                 await this.applyRecords(resolved, config.companyIntegration, entityMap, result, contextUser, logger, this.getSyncConcurrency(config) <= 1, this.getSyncConcurrency(config));
                 appliedRecords += recs.length;
             }
@@ -5684,18 +5918,22 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             const RECONCILED_COLUMN = '__mj_integration_LastReconciledAt';
             if (!entityInfo.Fields.some(f => f.Name === RECONCILED_COLUMN)) return;
             const pkFields = entityInfo.PrimaryKeys ?? [];
-            if (pkFields.length !== 1) return; // single-PK set-based touch only
+            if (pkFields.length === 0) return;
             if (!entityInfo.SchemaName || !entityInfo.BaseTable) return;
 
             const provider = md as DatabaseProviderBase;
             const dialect = provider.Dialect;
             const table = `${dialect.QuoteIdentifier(entityInfo.SchemaName)}.${dialect.QuoteIdentifier(entityInfo.BaseTable)}`;
             const col = dialect.QuoteIdentifier(RECONCILED_COLUMN);
-            const pk = dialect.QuoteIdentifier(pkFields[0].Name);
             const uniqueIds = Array.from(new Set(recordIds));
-            const inList = uniqueIds.map(id => dialect.QuoteStringLiteral(String(id))).join(',');
+            if (uniqueIds.length === 0) return;
+            const whereClause = BuildContentHashPrefetchFilter(
+                pkFields.map(f => f.Name),
+                uniqueIds,
+                dialect
+            );
             const now = dialect.QuoteStringLiteral(new Date().toISOString());
-            const sql = `UPDATE ${table} SET ${col} = ${now} WHERE ${pk} IN (${inList})`;
+            const sql = `UPDATE ${table} SET ${col} = ${now} WHERE ${whereClause}`;
             await provider.ExecuteSQL(sql, undefined, undefined, contextUser);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -6060,7 +6298,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             entity.NewRecord();
             this.setEntityFields(entity, record.MappedFields);
         }
-        this.setStandardIntegrationFields(entity, record);
+        this.setStandardIntegrationFields(entity, record, companyIntegration.InstanceCode);
 
         // A5: Pre-write validation
         this.validateEntity(entity, record.MJEntityName);
@@ -6254,7 +6492,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             return;
         }
 
-        this.setStandardIntegrationFields(entity, record);
+        this.setStandardIntegrationFields(entity, record, companyIntegration.InstanceCode);
 
         // A5: Pre-write validation
         this.validateEntity(entity, record.MJEntityName);
@@ -6778,11 +7016,15 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      */
     private setStandardIntegrationFields(
         entity: { Set(fieldName: string, value: unknown): void; Get(fieldName: string): unknown; Fields?: Array<{ Name: string }> },
-        record: MappedRecord
+        record: MappedRecord,
+        instanceCode?: string | null
     ): void {
         const fieldNames = entity.Fields?.map(f => f.Name) ?? [];
         const hasField = (name: string) => fieldNames.includes(name);
 
+        if (instanceCode?.trim() && hasField(INSTANCE_CODE_COLUMN)) {
+            entity.Set(INSTANCE_CODE_COLUMN, instanceCode.trim());
+        }
         if (hasField('__mj_integration_LastSyncedAt')) {
             entity.Set('__mj_integration_LastSyncedAt', new Date().toISOString());
         }
@@ -6886,20 +7128,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
      * `Complete` is the honest half: paging can still fail part-way, and callers must decide
      * what a partial read means for them rather than acting on it as if it were whole.
      *
-     * **Keyset, not OFFSET.** `AfterKey` is used rather than `StartRow` for two independent
-     * reasons, both of which bite precisely at the volumes this helper exists for:
-     *
-     *  1. `StartRow` + `MaxRows` sets the provider's `usingPagination` flag, which forces a
-     *     `SELECT COUNT(*)` over the whole record-map view *for every page*. Paging 100k
-     *     mappings would issue 20 full counts nobody reads — reintroducing, twenty-fold, the
-     *     speculative-count cost removed elsewhere in this change. Keyset queries deliberately
-     *     do not set that flag.
-     *  2. OFFSET paging assumes the row set does not shift underneath the cursor. This table is
-     *     written by the same sync (`RecordMapBatch`), and on Postgres `ID` defaults to a RANDOM
-     *     uuid, so a concurrent insert can land *before* the cursor and shift every later page —
-     *     silently skipping rows while still reporting `Complete: true`. That is exactly the
-     *     truncation this helper exists to prevent, and the orphan sweep would archive live
-     *     records on the strength of it. Keyset seeks on the last ID seen and cannot shift.
+     * Seek from the last ID so concurrent inserts before that ID cannot shift later pages.
+     * A short page signals completion. Even a keyset read can trigger a separate full-filter
+     * count on every full page, so explicitly skip totals and track RowsRead here.
      *
      * **STREAMING, when the caller can use it.** Paging bounds the QUERY, not the resident set: with
      * every page appended to one array, a table with a million mappings for one (CompanyIntegration,
@@ -6947,6 +7178,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // read. Do NOT add IgnoreMaxRows: it drops MaxRows too, so the first "page" becomes the
                 // whole record map.
                 MaxRows: PAGE_SIZE,
+                SkipTotalRowCount: true,
                 ResultType: 'simple',
                 BypassCache: true, // sync decisions must reflect committed record-map state
             }, contextUser);
