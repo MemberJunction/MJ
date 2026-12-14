@@ -1,0 +1,131 @@
+{
+  "TestId": "6C2C12D7-98C6-4FA4-BB73-9A796CD39CCC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "afc0f360",
+  "RecordedAt": "2026-11-22T18:51:16.806Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are already in the Knowledge Hub app. We need to click 'Visualize' (link [5]) to navigate to the Visualize section and verify checkpoint 'visualize-mode-toggle'.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Visualize",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 520,
+            "YMin": 13,
+            "XMax": 638,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    },
+    {
+      "Instruction": "We arrived at Visualize screen. Checkpoint (1) visualize-mode-toggle requires confirming default mode renders (Clusters rendering 'No data to display' counts), then toggling to Tag Cloud tab and back/",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Tag Cloud",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 986,
+            "YMin": 158,
+            "XMax": 1098,
+            "YMax": 185
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    },
+    {
+      "Instruction": "We clicked 'Tag Cloud' tab, which loaded the Tag Cloud visualization (rendering 'Food Safety', 'Cheese Industry', etc.). This completes checkpoint (1) 'visualize-mode-toggle'. Now we set checkpointRea",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Clusters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 885,
+            "YMin": 158,
+            "XMax": 984,
+            "YMax": 185
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    },
+    {
+      "Instruction": "We are now on the Clusters tab. We reached section (2) cluster-analysis. Let's set checkpointReached to 'cluster-analysis' and click 'Run Clustering' (button index 26) to generate the cluster analysis",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Clustering",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-visualize-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/app-cluster-visualization-resource[1]/div[1]/div[2]/div[2]/mj-cluster-config-panel[1]/div[1]/div[7]/button[1]",
+          "BoundingBox": {
+            "XMin": 293,
+            "YMin": 703,
+            "XMax": 551,
+            "YMax": 738
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Visualize",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "visualize-mode-toggle",
+    "cluster-analysis"
+  ]
+}

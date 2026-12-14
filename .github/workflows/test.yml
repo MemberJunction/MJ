@@ -118,6 +118,8 @@ jobs:
             # The native-ESM import guard + its vitest suite run in this workflow (see the
             # "Native-ESM import guard" step), so changes to them must trigger it.
             .github/scripts/check-esm-imports.mjs
+            # Regression lane and stack-script tests run in the guard-script vitest suite.
+            docker/regression/**
             .github/scripts/check-redis-suites-ran.mjs
             # The shard planner decides what the test matrix runs; a break in it silently
             # narrows or empties the test tier, so it must run its own suite.
