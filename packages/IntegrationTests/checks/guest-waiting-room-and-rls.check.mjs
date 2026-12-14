@@ -468,6 +468,8 @@ export async function runGuestWaitingRoomAndRlsCheck(options = {}) {
     await del('MeetingParticipant', 'ID', createdIds.participants);
     await delByMeeting('MeetingParticipant');
     await del('Meeting', 'ID', createdIds.meetings);
+    await del('UserRole', 'UserID', createdIds.users);
+    await del('RecordChange', 'UserID', createdIds.users);
     await del('User', 'ID', createdIds.users);
     Metadata.Provider = harness.previousMetadataProvider;
     await harness.close();

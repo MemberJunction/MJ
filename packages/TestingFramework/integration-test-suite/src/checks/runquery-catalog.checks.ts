@@ -99,9 +99,19 @@ function isRawToken(strippedSql: string, paramName: string): boolean {
     return new RegExp(`\\{\\{\\s*${escapeRegExp(paramName)}\\s*\\}\\}`).test(strippedSql);
 }
 
-/** True for queries created by OTHER integration bundles (runquery-cache fixtures, etc.). */
-function isIntegrationFixtureQuery(q: MJQueryEntityExtended): boolean {
-    return /integration test/i.test(q.CategoryPath) || /^CacheTest /.test(q.Name);
+/**
+ * True for queries created by OTHER integration bundles (runquery-cache, `zzz-it*`,
+ * `zzz-integrationtest-*`, or `(mj-integration-test — safe to delete)` fixtures).
+ */
+export function IsIntegrationFixtureQuery(q: Pick<MJQueryEntityExtended, 'CategoryPath' | 'Name'>): boolean {
+    const categoryPath = q.CategoryPath ?? '';
+    const name = q.Name ?? '';
+    return /integration test/i.test(categoryPath)
+        || /mj-integration-test/i.test(categoryPath)
+        || /mj-integration-test/i.test(name)
+        || /(?:^|\/)zzz-/i.test(categoryPath)
+        || /^zzz-/i.test(name)
+        || /^CacheTest /.test(name);
 }
 
 /**
@@ -113,7 +123,7 @@ export async function LoadCatalog(ctx: IntegrationCheckContext): Promise<Catalog
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
     const catalog: CatalogQueryClass[] = [];
     for (const q of QueryEngine.Instance.Queries) {
-        if (q.Status !== 'Approved' || isIntegrationFixtureQuery(q)) {
+        if (q.Status !== 'Approved' || IsIntegrationFixtureQuery(q)) {
             continue;
         }
         const strippedSql = StripSqlComments(q.SQL);
