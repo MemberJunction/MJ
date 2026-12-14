@@ -232,3 +232,433 @@ describe('ExtensionBrandBuilder Side Panel Playwright Smoke', () => {
         }
     );
 });
+
+interface MockSentMessage {
+    Type: string;
+    Payload?: Record<string, string | number | boolean | undefined>;
+}
+
+interface MockTestWindow {
+    __sent?: MockSentMessage[];
+    __tabListeners?: Array<
+        (id: number, info: { url: string }, tab: { id: number; active: boolean }) => void
+    >;
+    chrome?: Record<string, object>;
+}
+
+function startStaticUnpackedServer(unpackedDir: string): Promise<{ server: http.Server; port: number }> {
+    const srv = http.createServer((req, rsp) => {
+        const cleanUrl = (req.url ?? '/').split('?')[0];
+        const rel = cleanUrl === '/' ? '/sidepanel.html' : cleanUrl;
+        const fp = path.join(unpackedDir, rel);
+        if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+            const ext = path.extname(fp).toLowerCase();
+            rsp.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+            fs.createReadStream(fp).pipe(rsp);
+        } else {
+            rsp.writeHead(404);
+            rsp.end();
+        }
+    });
+    return new Promise((resolve, reject) => {
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            if (!addr || typeof addr === 'string') {
+                reject(new Error('Failed to bind local HTTP server port'));
+                return;
+            }
+            resolve({ server: srv, port: addr.port });
+        });
+    });
+}
+
+describe('CR-1 Side Panel Browser Tool Bridge Contract & Fail-Closed Permission Gate', () => {
+    it.skipIf(!hasPlaywrightChromium)(
+        'preserves InteractiveElements on GetActiveTabPageState, forwards PressEnter on FillInputOnPage, and blocks unmapped MJ_CS_SCROLL when Disabled',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr1-repro-'));
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'cr1-brand',
+                    BrandName: 'CR1 Agent',
+                    ShortName: 'CR1',
+                    Version: '1.0.0',
+                    Description: 'CR1 verification profile',
+                    AssistantDisplayName: 'CR1',
+                    Tagline: 'CR1 Tagline',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(built.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.__sent = [];
+                    w.chrome = {
+                        storage: {
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) => cb({}),
+                                set: () => {},
+                                remove: () => {},
+                            },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [{ id: 1, active: true, url: 'https://acme.example.com/app' }],
+                            sendMessage: async (_id: number, msg: MockSentMessage) => {
+                                w.__sent?.push(msg);
+                                if (msg.Type === 'MJ_CS_GET_PAGE_STATE') {
+                                    return {
+                                        Url: 'https://acme.example.com/app',
+                                        Title: 'App',
+                                        Hostname: 'acme.example.com',
+                                        ViewportWidth: 1280,
+                                        ViewportHeight: 800,
+                                        InteractiveElements: [
+                                            {
+                                                Index: 0,
+                                                Role: 'textbox',
+                                                Name: 'Search',
+                                                Selector: '#q',
+                                                Disabled: false,
+                                                BoundingBox: { XMin: 0, YMin: 0, XMax: 10, YMax: 10 },
+                                            },
+                                        ],
+                                        VisibleTextExcerpt: 'Hello World',
+                                        OpenGraph: { 'og:title': 'App' },
+                                        SchemaOrgEntities: [],
+                                        MetaTags: {},
+                                        CapturedSignals: {},
+                                        IsAuthOrMfaScreen: false,
+                                        ActiveBackend: 'content-script',
+                                        CapturedAtIso: new Date().toISOString(),
+                                    };
+                                }
+                                return { Success: true };
+                            },
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { onMessage: { addListener: () => {} } },
+                    };
+                });
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                const stateRes = await page.evaluate(
+                    () =>
+                        new Promise<Record<string, string | number | boolean | object | null>>((resolve) => {
+                            document.addEventListener('mj-ext-response', (e: Event) => {
+                                const d = (e as CustomEvent<{ RequestId?: string; Result?: Record<string, string | number | boolean | object | null> }>).detail;
+                                if (d?.RequestId === 'r1' && d.Result) resolve(d.Result);
+                            });
+                            document.dispatchEvent(
+                                new CustomEvent('mj-ext-command', {
+                                    detail: {
+                                        RequestId: 'r1',
+                                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                                        Payload: { CommandType: 'MJ_CS_GET_PAGE_STATE', CommandPayload: {} },
+                                    },
+                                })
+                            );
+                        })
+                );
+                expect(Array.isArray(stateRes['InteractiveElements'])).toBe(true);
+                expect(stateRes['VisibleTextExcerpt']).toBe('Hello World');
+                await page.evaluate(
+                    () =>
+                        new Promise<void>((resolve) => {
+                            document.addEventListener('mj-ext-response', (e: Event) => {
+                                const d = (e as CustomEvent<{ RequestId?: string }>).detail;
+                                if (d?.RequestId === 'r2') resolve();
+                            });
+                            document.dispatchEvent(
+                                new CustomEvent('mj-ext-command', {
+                                    detail: {
+                                        RequestId: 'r2',
+                                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                                        Payload: {
+                                            CommandType: 'MJ_CS_FILL_INPUT',
+                                            CommandPayload: { Selector: '#q', Value: 'abc', PressEnter: true },
+                                        },
+                                    },
+                                })
+                            );
+                        })
+                );
+                const fillSent = await page.evaluate(() =>
+                    (window as MockTestWindow).__sent?.find((m) => m.Type === 'MJ_CS_FILL_INPUT')
+                );
+                expect(fillSent?.Payload?.['PressEnter']).toBe(true);
+                await page.click('#mj-btn-toggle-settings');
+                await page.selectOption('#mj-select-support-permission', 'Disabled');
+                const scrollRes = await page.evaluate(
+                    () =>
+                        new Promise<Record<string, string | number | boolean | object | null>>((resolve) => {
+                            document.addEventListener('mj-ext-response', (e: Event) => {
+                                const d = (e as CustomEvent<{ RequestId?: string; Result?: Record<string, string | number | boolean | object | null> }>).detail;
+                                if (d?.RequestId === 'r3' && d.Result) resolve(d.Result);
+                            });
+                            document.dispatchEvent(
+                                new CustomEvent('mj-ext-command', {
+                                    detail: {
+                                        RequestId: 'r3',
+                                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                                        Payload: {
+                                            CommandType: 'MJ_CS_SCROLL',
+                                            CommandPayload: { Direction: 'down', AmountPx: 200 },
+                                        },
+                                    },
+                                })
+                            );
+                        })
+                );
+                expect(scrollRes['Success']).toBe(false);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+});
+
+describe('CR-2 Active-Tab MFA Guard & Supervisor Context Synchronization', () => {
+    it.skipIf(!hasPlaywrightChromium)(
+        'refuses autonomous agent ClickElementOnPage with auth_screen_paused immediately after ScanActiveTab detects an Auth/MFA screen',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr2-repro-'));
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'cr2-brand',
+                    BrandName: 'CR2 Agent',
+                    ShortName: 'CR2',
+                    Version: '1.0.0',
+                    Description: 'CR2 MFA sync verification',
+                    AssistantDisplayName: 'CR2',
+                    Tagline: 'CR2 Tagline',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(built.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                await page.addInitScript(() => {
+                    (window as MockTestWindow).chrome = {
+                        storage: {
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) => cb({}),
+                                set: () => {},
+                                remove: () => {},
+                            },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                {
+                                    id: 101,
+                                    active: true,
+                                    url: 'https://login.microsoftonline.com/common/oauth2/authorize',
+                                },
+                            ],
+                            sendMessage: async (_id: number, msg: { Type: string }) =>
+                                msg.Type === 'MJ_CS_GET_PAGE_STATE'
+                                    ? {
+                                          Url: 'https://login.microsoftonline.com/common/oauth2/authorize',
+                                          Title: 'Sign in',
+                                          Hostname: 'login.microsoftonline.com',
+                                          ViewportWidth: 1280,
+                                          ViewportHeight: 800,
+                                          InteractiveElements: [
+                                              {
+                                                  Index: 0,
+                                                  Role: 'button',
+                                                  Name: 'Approve MFA',
+                                                  Selector: '#mfa-btn',
+                                                  Disabled: false,
+                                                  BoundingBox: { XMin: 0, YMin: 0, XMax: 10, YMax: 10 },
+                                              },
+                                          ],
+                                          VisibleTextExcerpt: 'MFA',
+                                          OpenGraph: {},
+                                          SchemaOrgEntities: [],
+                                          MetaTags: {},
+                                          CapturedSignals: {},
+                                          IsAuthOrMfaScreen: true,
+                                          ActiveBackend: 'content-script',
+                                          CapturedAtIso: new Date().toISOString(),
+                                      }
+                                    : { Success: true },
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { onMessage: { addListener: () => {} } },
+                    };
+                });
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('.mj-sensitive-banner', { timeout: 10000 });
+                const clickRes = await page.evaluate(
+                    () =>
+                        new Promise<Record<string, string | number | boolean | object | null>>((resolve) => {
+                            document.addEventListener('mj-ext-response', (e: Event) => {
+                                const d = (e as CustomEvent<{ RequestId?: string; Result?: Record<string, string | number | boolean | object | null> }>).detail;
+                                if (d?.RequestId === 'mfa-1' && d.Result) resolve(d.Result);
+                            });
+                            document.dispatchEvent(
+                                new CustomEvent('mj-ext-command', {
+                                    detail: {
+                                        RequestId: 'mfa-1',
+                                        Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                                        Payload: {
+                                            CommandType: 'MJ_CS_CLICK_ELEMENT',
+                                            CommandPayload: { Selector: '#mfa-btn', Index: 0 },
+                                        },
+                                    },
+                                })
+                            );
+                        })
+                );
+                expect(clickRes['Success']).toBe(false);
+                expect(clickRes['ErrorCode']).toBe('auth_screen_paused');
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+});
+
+describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () => {
+    it.skipIf(!hasPlaywrightChromium)(
+        'blocks localhost /auth/providers & Bearer fallback probing under MDM LockedServerUrl and rejects OAuth callbacks with forged state',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr3-repro-'));
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'cr3-brand',
+                    BrandName: 'CR3 Agent',
+                    ShortName: 'CR3',
+                    Version: '1.0.0',
+                    Description: 'CR3 MDM & OAuth verification',
+                    AssistantDisplayName: 'CR3',
+                    Tagline: 'CR3 Tagline',
+                    DefaultServerUrl: 'http://127.0.0.1:59999/graphql',
+                    UseChromeIdentityRedirect: false,
+                    OAuthProviders: [
+                        {
+                            Type: 'auth0',
+                            DisplayName: 'Enterprise Auth0',
+                            ClientId: 'ent-cid',
+                            Domain: 'auth.acme.example.com',
+                            RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                        },
+                    ],
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: outDir,
+                CreateZipArchive: false,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(built.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage();
+                const externalRequests: string[] = [];
+                await page.route('**/*', async (route) => {
+                    const u = route.request().url();
+                    if (u.startsWith(`http://127.0.0.1:${port}/`)) {
+                        await route.continue();
+                        return;
+                    }
+                    externalRequests.push(u);
+                    await route.fulfill({ status: 404, body: 'not found' });
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.__tabListeners = [];
+                    w.chrome = {
+                        storage: {
+                            managed: {
+                                get: (_k: string[] | null, cb: (v: object) => void) =>
+                                    cb({ LockedServerUrl: 'https://locked.mdm.acme.example.com/graphql' }),
+                            },
+                            local: {
+                                get: (_k: string[], cb: (v: object) => void) => cb({}),
+                                set: () => {},
+                                remove: () => {},
+                            },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [],
+                            sendMessage: async () => null,
+                            onActivated: { addListener: () => {} },
+                            onUpdated: {
+                                addListener: (
+                                    fn: (id: number, info: { url: string }, tab: { id: number; active: boolean }) => void
+                                ) => w.__tabListeners?.push(fn),
+                            },
+                        },
+                        windows: { create: async () => ({ id: 55 }), remove: async () => {} },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.click('#mj-auth-advanced-details > summary');
+                await page.click('#mj-btn-discover-catalog');
+                await page.waitForTimeout(200);
+                expect(externalRequests.every((u) => u.startsWith('https://locked.mdm.acme.example.com/'))).toBe(true);
+                await page.click('[data-oauth-provider="auth0"]');
+                const forgedJwt =
+                    'eyJhbGciOiJIUzI1NiJ9.' +
+                    Buffer.from(JSON.stringify({ name: 'Forged User' })).toString('base64url') +
+                    '.sig';
+                await page.evaluate((jwt) => {
+                    const listeners = (window as MockTestWindow).__tabListeners ?? [];
+                    for (const fn of listeners) {
+                        fn(
+                            99,
+                            { url: `https://portal.acme.example.com/oauth-callback?state=WRONG_STATE#id_token=${jwt}` },
+                            { id: 99, active: false }
+                        );
+                    }
+                }, forgedJwt);
+                await page.waitForTimeout(200);
+                expect(await page.locator('.mj-auth-pill-name').count()).toBe(0);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
+});

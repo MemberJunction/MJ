@@ -948,4 +948,53 @@ describe('@memberjunction/browser-extension-core', () => {
             delete (globalThis as Record<string, unknown>)['__MJ_EXTENSION_BRAND_PROFILE__'];
         });
     });
+
+    describe('CR-4 LocalBrowserChannel MDM Exposure & Permission Ceiling Lifecycle', () => {
+        it('clamps subsequent ApplyExposure calls to LockedExposureCeiling and restores permission ceiling when SetManagedPolicy(null) is called', async () => {
+            const channel = new LocalBrowserChannel();
+            channel.SetAdapter({
+                BackendMode: 'content-script',
+                Navigate: async (url) => ({ Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                GetPageState: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                ClickElement: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                FillInput: async () => ({ Success: true, Data: { Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                Scroll: async () => ({ Success: true, Data: { ScrollX: 0, ScrollY: 0 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                HighlightElement: async () => ({ Success: true, Data: { HighlightId: 'h1' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                ClearHighlights: async () => ({ Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                WaitForUserAction: async () => ({ Success: true, Data: { Completed: true, TriggeredBy: 'user' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                CaptureScreenshot: async () => ({ Success: true, Data: { Base64Jpeg: 'SENSITIVE_PIXELS' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                DetachDebugger: async () => {},
+            });
+            channel.SetManagedPolicy({ LockedExposureCeiling: 'state', LockedSupportPermissionCeiling: 'SeeOnly' });
+            channel.ApplyExposure({ Policy: 'pixels', User: 'pixels' });
+            expect(channel.Exposure).toBe('state');
+            expect(await channel.GetLatestFrame()).toBeNull();
+            expect(channel.GetEffectiveSupportPermission()).toBe('SeeOnly');
+            channel.SetManagedPolicy(null);
+            expect(channel.GetEffectiveSupportPermission()).toBe('ActSupervised');
+            expect(channel.Exposure).toBe('pixels');
+        });
+    });
+
+    describe('CR-5 BrandProfileSchema Isomorphic Validator Parity & Protocol Safety', () => {
+        const baseProfile = {
+            BrandSlug: 'acme-safe', BrandName: 'Acme Companion', ShortName: 'Acme', Version: '1.0.0',
+            Description: 'Enterprise white-label browser companion', AssistantDisplayName: 'Acme', Tagline: 'Enterprise Companion',
+            DefaultControlBackend: 'content-script', IncludeDebuggerPermission: false,
+            HostPermissions: ['<all_urls>'], ExternallyConnectableMatches: ['https://acme.example.com/*'],
+            BlockedDomains: [], ThemeSeeds: { primary: '#0f766e' },
+            Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+        };
+
+        it('rejects javascript: OAuth URLs and invalid RunPrivacyMode / DefaultAuthProvider / MinimumChromeVersion / UseChromeIdentityRedirect types', () => {
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, RunPrivacyMode: 'DisableAllPrivacy' })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, DefaultAuthProvider: 'evil-idp' })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, MinimumChromeVersion: 'bad;version' })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, UseChromeIdentityRedirect: 'false' })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'custom-oidc', ClientId: 'cid', AuthorizationEndpoint: 'javascript:alert(1)' }] })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', RedirectUri: 'javascript:alert(1)' }] })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', TokenEndpoint: 'javascript:alert(1)' }] })).toThrow();
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', DisplayName: 123 }] })).toThrow();
+        });
+    });
 });

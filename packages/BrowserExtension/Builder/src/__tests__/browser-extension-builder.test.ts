@@ -412,4 +412,39 @@ describe('@memberjunction/browser-extension-builder', () => {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('propagates RunPrivacyMode in stamped service-worker.js and content-script.js MJ_EXT_SESSION_HANDOFF acknowledgments (CR-6)', () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr6-repro-'));
+        try {
+            const builder = new ExtensionBrandBuilder();
+            const built = builder.BuildBrandedExtension({
+                BrandSource: {
+                    BrandSlug: 'cr6-brand',
+                    BrandName: 'CR6 Agent',
+                    ShortName: 'CR6',
+                    Version: '1.0.0',
+                    Description: 'CR6 handoff privacy check',
+                    AssistantDisplayName: 'CR6',
+                    Tagline: 'CR6 Tagline',
+                    RunPrivacyMode: 'EphemeralPayload',
+                    DefaultControlBackend: 'content-script',
+                    IncludeDebuggerPermission: false,
+                    HostPermissions: ['<all_urls>'],
+                    ExternallyConnectableMatches: ['https://acme.example.com/*'],
+                    BlockedDomains: [],
+                    ThemeSeeds: { primary: '#0f766e' },
+                    Icons: { Icon16: '16.png', Icon32: '32.png', Icon48: '48.png', Icon128: '128.png' },
+                },
+                TargetBrowser: 'chrome',
+                OutputRootDir: tmpDir,
+                CreateZipArchive: false,
+            });
+            const swJs = fs.readFileSync(path.join(built.UnpackedDir, 'service-worker.js'), 'utf8');
+            const csJs = fs.readFileSync(path.join(built.UnpackedDir, 'content-script.js'), 'utf8');
+            expect(swJs).toContain('RunPrivacyMode');
+            expect(csJs).toContain('RunPrivacyMode');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
