@@ -16,6 +16,7 @@ These experiments answer different questions. Neither their percentages nor thei
 | Reuse columnar bodies on warm peers | Medium | High | 4,573 hits in 4,581 cache-check calls on four workers. Two four-worker pairs improved by 37% and 81% on an earlier experimental build. |
 | Reuse normalized rows for ordinary columnar reads | High | High | 7.54 → 0.075 ms warm CPU in a synthetic 1,000 × 81 mapping and encoding step. Cold admission is more expensive. |
 | Stop duplicating decoded rows on shared-tab hits | Medium | High | 6.70 → 3.50 ms CPU per 1,000 × 36 warm read in Node. Serialized size down 35%. |
+| [Build the catalog once](client.md#catalog-startup-and-snapshot-compatibility) | Medium | High | 114.11 → 88.00 ms thread CPU for a synthetic 160 × 30 catalog at 20% access. Full access saved 9.2%. |
 | Ask only for fields the Create Agent picker displays | Low | High | 146,972 → 68,672 Brotli bytes for 821 options. Browser rendering excluded. |
 | Select live dataset status columns explicitly | Low | Medium | 11,870 → 8,604 total socket bytes for the definition query. Six repeat pairs, 33 matching rows. |
 | Skip unnecessary analysis and history copying | Low to medium | Medium | 68.7% less CPU in initial single-view analyzer pairs. A separate full-history follow-up saved another 28.5% against its own control. |
@@ -96,9 +97,27 @@ Across four alternating pairs per case, the 32 windows had 13,236 successful HTT
 
 **How to deploy.** Leave the default for pools that need end-to-end validation. On one test instance with a dedicated read-only login, set `databaseSettings.connectionPool.readOnlyValidation` to `'socket'` and restart. Compare idle recovery behind the actual proxy, successful reads, error rate, p95 and CPU against a query-mode control. Restore `'query'` or remove the option and restart on any regression. The primary pool, CodeGen and PostgreSQL keep their existing behavior. In four local disconnects per mode, the driver replaced a visibly closed socket and the next read succeeded. This does **not** cover a silent remote disconnect.
 
-## One and eight workers under contention
+## One, two, four and eight workers under contention
 
 A short qualification run checked 28,738 completions at two concurrent callers per worker with no response errors or seed mismatches. The host was 97.6–100% occupied across ten windows. For the wide cached view, one worker used 0.89 CPU cores at 127 responses/s and eight workers together received only 2.53 cores at 365 responses/s. Worker CPU cost was almost flat at 7.03 → 6.92 ms per response. The cached page used 1.92 → 1.91 ms. This points to a host limit on **these** reads. A production scaling estimate requires separate machines. Longer per-worker controls and SQL demand measurements are separate. See `scale/verify.jsonl`.
+
+### What the repeated controls reveal
+
+After qualification, **427,568 timed responses over 110 windows** passed GraphQL validation with no errors or cross-worker seed mismatches. Each worker had eight closed-loop callers. A pass includes a solo run for each worker and simultaneous runs on the first two, four and eight processes. Pass two reversed the order. Efficiency equals combined throughput divided by the sum of those exact workers’ solo rates. The percentages below give both passes in order.
+
+| Workload | 2 workers | 4 workers | 8 workers | 8-worker requests/s | 8-worker p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Current user ID | 209 / 112% | 72 / 113% | 58 / 53% | 6,336 / 5,499 | 46 / 59 |
+| Cached 100-row page | 80 / 53% | 81 / 69% | 51 / 71% | 2,177 / 2,038 | 99 / 114 |
+| Cached 1,000 × 81 view | 100 / 119% | 57 / 60% | 41 / 47% | 430 / 493 | 309 / 248 |
+| Live dataset status | 46 / 156% | 64 / 107% | 43 / 38% | 333 / 278 | 364 / 369 |
+| 100-row SQL page | 64 / 92% | 54 / 79% | 52 / 38% | 1,020 / 715 | 112 / 165 |
+
+**Wide cached reads.** Four workers used 1.88 and 1.99 cores together versus 3.58 and 3.26 summed across solo runs. Their CPU cost per response was 6.19 and 6.41 ms versus 6.72 and 6.30 ms solo. Only 12 pool leases were sampled across both simultaneous windows and Redis consumed at most 31 ms CPU in either. The shortfall tracks CPU time received more closely than work per response. This is an accounting observation. The experiment cannot isolate OS scheduling, generator pressure, memory contention or event-loop stalls.
+
+**Live status.** Four servers delivered 324 requests/s on both passes, eight delivered 333 and 278. The p95 roughly doubled from 160–167 to 364–369 ms, with approximately 2.1 SQL leases per API response and rising CPU cost. Adding more workers here deserves a stop condition. Compare matched throughput and latency at fixed offered load, and capture pool wait and SQL CPU before increasing concurrency.
+
+**Limits.** These are stress observations on a single shared host with overlapping work, 85.5–100% occupied. Cells over 100% expose changes in the available capacity between windows. Each window had a 1.3 s warm-up and 5 s sample. HTTP timing ends at body receipt. The load generator also decompresses, parses and checks each response before issuing the next request. The processes already included peer reuse and compact SQL labels. They predate the final legacy-row safeguards and catalog changes. All view requests in this matrix used columnar data and the SQL pool used query validation. This is neither a capacity forecast nor a controlled before/after result. Repeat on reserved hardware with SQL, Redis and generators isolated. Use `node scale/scale-report.cjs reads data` in the extracted kit for exact rates, CPU, leases, memory and network data.
 
 ## Verification and rollout
 

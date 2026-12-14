@@ -49,3 +49,29 @@ node /path/to/client-isolation.cjs c01f03e59720f10811529f26a10304b90adf1089
 cd packages/GraphQLDataProvider
 pnpm exec vitest run src/__tests__/graphQLDataProvider.runView.wire.test.ts src/__tests__/sharedTabKernel.test.ts
 ```
+
+## Catalog startup and snapshot compatibility
+
+**Decision.** Keep one provider-owned graph on a fresh metadata load. Previously, the provider assembled typed entities, passed them through a second constructor and touched every field in the process. Now the default assembly attaches the fresh entities and applications directly. A custom entity post-processor still receives defensive reconstruction. Reading from storage still creates a new graph.
+
+| Synthetic GraphQL catalog | Fields accessed | Before, ms | After, ms | CPU saved | Pairs faster |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 80 entities × 24 fields | 20% | 47.103 | 35.595 | 24.4% | 7/7 |
+| 80 × 24 | 100% | 47.450 | 42.971 | 9.4% | 6/7 |
+| 160 × 30 | 20% | 114.106 | 87.999 | 22.9% | 6/7 |
+| 160 × 30 | 100% | 115.052 | 104.508 | 9.2% | 6/7 |
+
+These are medians of thread CPU in Node 24 against `b7a2890ebe`. The fixture parses a scripted GraphQL response, copies the dataset, builds the metadata, saves a snapshot to a structured-clone store and reads the indicated share of fields. All seven pairs alternate order. The trial excludes real network, IndexedDB, rendering and device startup. These are the final numbers after the ownership and default-value fixes.
+
+A separate five-pair, forced-GC run held the writer, store and 80 × 24 catalog live. The extra JS heap was 7,551,376 → 6,900,504 bytes with partial access (−8.6%), and 7,419,272 → 7,210,880 with all fields accessed (−2.8%). Median CPU for a cold save and an independent warm restore together fell 85.312 → 55.301 ms. The warm step alone went 12.616 → 11.710 ms. GC and timing conditions differ from the table above.
+
+### Tests to keep with it
+
+1. Save an untouched entity, a partly used graph and a fully used graph. Load each with both the previous and candidate readers. All 12 combinations restored the expected metadata in structured, JSON and rewritten snapshots. The old writer could incorrectly memoize both search and inactive-field flags as false on the live object. The candidate lost neither flag.
+2. Edit the returned snapshot and the source dataset separately. Deferred names, values and role permissions must remain isolated. Create a second provider from a custom hook. The original field must still belong to the original provider. Live copies retain value IDs and sequence, while stored snapshots keep the compact value representation.
+3. Compare 14 SQL default shapes × two persistence formats × two access orders. All 56 cases passed, including the literal string `'NULL'` versus the SQL value `NULL`. The parser's original result must survive multiple saves and restores.
+4. Repeat both timing experiments from the [implementation kit](MJAPI-implementation-evidence.zip) after a change to metadata hydration, permission projection or serialization. Prefer reverting the assembly shortcut independently of the snapshot correctness fixes if a new provider depends on a different lifecycle.
+
+## Create Agent in a browser
+
+The compiled Angular picker ran under headless Chrome 159 at 1,360 × 900, 768 × 900 and 390 × 844. Each run reached page two, found and linked prompt and action 1,205, cleared both on provider change, and exercised the 821-item local path. There were six fixture calls and zero browser errors per width. The harness substitutes provider data and unrelated child components. This confirms the real component and bindings under those widths. Full Explorer navigation, physical devices and the paid Docker UI suite have separate validation requirements.
