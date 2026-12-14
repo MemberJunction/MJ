@@ -120,7 +120,7 @@
     "marked-highlight": "^2.2.3",
     "marked-smartypants": "^1.1.11",
     "mathjs": "^15.1.0",
-    "mermaid": "^11.12.2",
+    "mermaid": "^11.16.1",
     "mj_generatedentities": "1.0.0",
     "papaparse": "^5.5.3",
     "pdfjs-dist": "^4.10.38",

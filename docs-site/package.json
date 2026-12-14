@@ -18,7 +18,7 @@
     "@fortawesome/free-solid-svg-icons": "6.7.2",
     "astro": "^5.0.0",
     "mdast-util-to-string": "^4.0.0",
-    "mermaid": "^11.0.0",
+    "mermaid": "^11.16.1",
     "remark-gfm": "^4.0.0",
     "remark-parse": "^11.0.0",
     "remark-stringify": "^11.0.0",
