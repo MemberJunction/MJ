@@ -2,7 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto, { randomUUID } from 'node:crypto';
 import { COMMS_V2_WORLD, countSeededCommsV2WorldRecords } from '../world/comms-v2-world.mjs';
-import { buildCommsV2EntityInfos, runCommsV2ConsentBridgeCheck } from './comms-v2-consent-bridge.check.mjs';
+import {
+    buildCommsV2EntityInfos,
+    runCommsV2ConsentBridgeCheck,
+    runCommsV2ConsentBridgeDbCheck,
+} from './comms-v2-consent-bridge.check.mjs';
 import { UserInfo } from '../../MJCore/dist/index.js';
 
 function sha256(val) {
@@ -395,6 +399,13 @@ function createCommsV2WorldProvider(platformKey) {
             Email: COMMS_V2_WORLD.users[0].Email,
             Type: 'Owner',
             IsActive: true,
+            UserRoles: [
+                {
+                    UserID: COMMS_V2_WORLD.users[0].ID,
+                    RoleID: '99990000-0000-4000-8000-000000000001',
+                    Role: 'Administrator',
+                },
+            ],
         }),
         Authorizations: [],
         AuthorizationRoles: [],
@@ -492,5 +503,102 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
         assert.equal(report.passed, true);
         assert.equal(report.platform, 'postgresql');
         assert.equal(report.assertionsPassed, 6);
+    });
+
+    it('in-memory simulation: exercises runCommsV2ConsentBridgeDbCheck end-to-end on PostgreSQL dialect', async () => {
+        const pgProvider = createCommsV2WorldProvider('postgresql');
+        const usersEntityId = '55555555-5555-4555-8555-5555555555ff';
+        const { EntityInfo } = await import('../../MJCore/dist/index.js');
+        const makeExtraEntity = (id, name) =>
+            new EntityInfo({
+                ID: id,
+                Name: name,
+                DisplayName: name,
+                Status: 'Active',
+                EntityFields: [
+                    { ID: `${id}-pk`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', ReadOnly: false, AllowUpdateAPI: true },
+                ],
+                EntityPermissions: [
+                    {
+                        EntityID: id,
+                        RoleID: '99990000-0000-4000-8000-000000000001',
+                        Role: 'Administrator',
+                        CanRead: true,
+                        CanCreate: true,
+                        CanUpdate: true,
+                        CanDelete: true,
+                    },
+                ],
+            });
+        const extraEntities = [
+            [usersEntityId, 'MJ: Users'],
+            ['55555555-5555-4555-8555-5555555555f1', 'MJ: Communication Providers'],
+            ['55555555-5555-4555-8555-5555555555f2', 'MJ: Communication Provider Message Types'],
+            ['55555555-5555-4555-8555-5555555555f3', 'MJ: Communication Base Message Types'],
+            ['55555555-5555-4555-8555-5555555555f4', 'MJ: Entity Communication Message Types'],
+            ['55555555-5555-4555-8555-5555555555f5', 'MJ: Entity Communication Fields'],
+            ['55555555-5555-4555-8555-5555555555f6', 'MJ: Communication Principals'],
+            ['55555555-5555-4555-8555-5555555555f7', 'MJ: Communication Sender Types'],
+            ['55555555-5555-4555-8555-5555555555f8', 'MJ: Jurisdictions'],
+            ['55555555-5555-4555-8555-5555555555f9', 'MJ: Jurisdiction Members'],
+            ['55555555-5555-4555-8555-5555555555fa', 'MJ: Communication Compliance Regimes'],
+            ['55555555-5555-4555-8555-5555555555fb', 'MJ: Communication Compliance Rule Types'],
+            ['55555555-5555-4555-8555-5555555555fc', 'MJ: Communication Compliance Regime Rules'],
+            ['55555555-5555-4555-8555-5555555555fd', 'MJ: Communication Compliance Regime Jurisdictions'],
+            ['55555555-5555-4555-8555-5555555555fe', 'MJ: Communication Suppression Policies'],
+        ];
+        pgProvider.Entities.push(...extraEntities.map(([id, name]) => makeExtraEntity(id, name)));
+        pgProvider.Tables['MJ: Users'] = [
+            { ID: COMMS_V2_WORLD.users[0].ID, Name: 'Admin A', Email: 'admin-a@meridian.example', Type: 'Owner', IsActive: true },
+            { ID: '66666666-6666-4666-8666-666666666667', Name: 'Admin B', Email: 'admin-b@meridian.example', Type: 'User', IsActive: true },
+        ];
+        pgProvider.Tables['MJ: Communication Base Message Types'] = [
+            { ID: COMMS_V2_WORLD.channels.Email, Name: 'Email', Type: 'Email' },
+        ];
+        pgProvider.Tables['MJ: Communication Providers'] = [
+            {
+                ID: COMMS_V2_WORLD.providers.PrimaryEmail,
+                Name: 'SendGrid',
+                Status: 'Active',
+                SupportsSending: true,
+                RequireVerifiedDomain: false,
+                DeliveryGuarantee: 'At Most Once',
+                MessageTypes: [
+                    {
+                        ID: COMMS_V2_WORLD.providers.PrimaryEmailMessageType,
+                        Name: 'Email',
+                        CommunicationProviderID: COMMS_V2_WORLD.providers.PrimaryEmail,
+                        CommunicationBaseMessageTypeID: COMMS_V2_WORLD.channels.Email,
+                    },
+                ],
+            },
+        ];
+        pgProvider.Tables['MJ: Communication Provider Message Types'] = [
+            {
+                ID: COMMS_V2_WORLD.providers.PrimaryEmailMessageType,
+                Name: 'Email',
+                CommunicationProviderID: COMMS_V2_WORLD.providers.PrimaryEmail,
+                CommunicationBaseMessageTypeID: COMMS_V2_WORLD.channels.Email,
+            },
+        ];
+        pgProvider.Tables['MJ: Communication Senders'] = [
+            {
+                ...COMMS_V2_WORLD.senders[0],
+                Name: 'Default Organization',
+            },
+        ];
+
+        const { CommunicationEngineBase } = await import('../../Communication/base-types/dist/index.js');
+        CommunicationEngineBase.Instance['_loaded'] = false;
+        CommunicationEngineBase.Instance['_provider'] = undefined;
+
+        const report = await runCommsV2ConsentBridgeDbCheck(pgProvider);
+        assert.equal(report.passed, true);
+        assert.equal(report.platform, 'postgresql');
+        assert.equal(report.assertionsPassed, 5);
+        const claimSql = pgProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
+        assert.ok(claimSql, 'PostgreSQL claimDueDeferredLogs SQL must execute');
+        assert.equal(claimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
+        assert.ok(claimSql.sql.includes('$2::timestamptz'), 'PostgreSQL deferral sweep must use $2::timestamptz');
     });
 });

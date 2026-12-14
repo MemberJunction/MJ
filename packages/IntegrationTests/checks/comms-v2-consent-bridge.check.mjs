@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { COMMS_V2_WORLD, countSeededCommsV2WorldRecords } from '../world/comms-v2-world.mjs';
 
 const require = createRequire(import.meta.url);
 const express = require('../../MJServer/node_modules/express');
-import { EntityInfo, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
-import { MJGlobal, RegisterClass, UUIDsEqual } from '../../MJGlobal/dist/index.js';
+import { EntityInfo, RunView, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
+import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
+import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '../../SQLServerDataProvider/dist/index.js';
+import '../../ServerBootstrapLite/dist/index.js';
+import { EscapeSQLString, MJGlobal, RegisterClass, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import {
     BaseCommunicationConsentBridge,
     CommunicationEngineBase,
@@ -16,6 +20,7 @@ import {
     CommsActivityWorker,
     CommunicationEngine,
     CommunicationSendService,
+    ComputeEndpointHash,
     InitiateDoubleOptIn,
     RecordPublicConsent,
     SendToAudience,
@@ -28,14 +33,23 @@ export const INTEGRATION_BRIDGE_STATE = {
     externalDecisions: new Map(),
     bridgeAEvents: [],
     bridgeBEvents: [],
+    extraEntityIDs: new Set(),
 };
+
+function matchesIntegrationBridgeEntity(entityID) {
+    if (UUIDsEqual(entityID, COMMS_V2_WORLD.entities.Contacts)) return true;
+    for (const extra of INTEGRATION_BRIDGE_STATE.extraEntityIDs) {
+        if (UUIDsEqual(entityID, extra)) return true;
+    }
+    return false;
+}
 
 class IntegrationMockConsentBridgeA extends BaseCommunicationConsentBridge {
     get BridgeKey() {
         return 'integration-mock-bridge-a';
     }
     AppliesToEntity(entityID) {
-        return UUIDsEqual(entityID, COMMS_V2_WORLD.entities.Contacts);
+        return matchesIntegrationBridgeEntity(entityID);
     }
     async EvaluateExternalConsent(ctx) {
         return INTEGRATION_BRIDGE_STATE.externalDecisions.get(ctx.Principal.RecordID) ?? { State: 'Unknown' };
@@ -51,7 +65,7 @@ class IntegrationMockConsentBridgeB extends BaseCommunicationConsentBridge {
         return 'integration-mock-bridge-b';
     }
     AppliesToEntity(entityID) {
-        return UUIDsEqual(entityID, COMMS_V2_WORLD.entities.Contacts);
+        return matchesIntegrationBridgeEntity(entityID);
     }
     async EvaluateExternalConsent() {
         return { State: 'Unknown' };
@@ -504,4 +518,601 @@ export async function runCommsV2ConsentBridgeCheck(provider, options = {}) {
         assertionsPassed: assertions.length,
         assertions,
     };
+}
+
+async function createRealPlatformProvider() {
+    const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+    const host = process.env.DB_HOST ?? process.env.PG_HOST ?? 'localhost';
+    const port = Number(process.env.DB_PORT ?? process.env.PG_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
+    const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
+    const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'mj_admin' : 'sa');
+    const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
+    const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
+
+    if (platform === 'postgresql') {
+        const cfg = new PostgreSQLProviderConfigData(
+            { Host: host, Port: port, Database: database, User: user, Password: password },
+            coreSchema,
+            30,
+            undefined,
+            undefined,
+            false,
+        );
+        cfg.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
+        const provider = new PostgreSQLDataProvider();
+        const configured = await provider.Config(cfg);
+        assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
+        return {
+            platform,
+            provider,
+            async close() {
+                if (typeof provider.Dispose === 'function') {
+                    await provider.Dispose();
+                } else if (typeof provider.Close === 'function') {
+                    await provider.Close();
+                } else if (provider.Pool && typeof provider.Pool.end === 'function') {
+                    await provider.Pool.end();
+                }
+            },
+        };
+    }
+
+    const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+    const pool = await new mssql.ConnectionPool({
+        server: host,
+        port,
+        database,
+        user,
+        password,
+        options: {
+            encrypt: false,
+            trustServerCertificate: true,
+        },
+    }).connect();
+    const cfg = new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+    cfg.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
+    const provider = await setupSQLServerClient(cfg, { awaitDeferred: true });
+    return {
+        platform: 'sqlserver',
+        provider,
+        async close() {
+            await pool.close();
+        },
+    };
+}
+
+/**
+ * Real SQL Server / PostgreSQL dual-DBMS integration check verifying all Communications V2
+ * fixes, SendToAudience holdouts/preview, non-destructive SuppressionListService.SyncList,
+ * Consent APIs, Agent Endpoint inheritance + dual-format dispatch, and dynamic ClassFactory
+ * BaseCommunicationConsentBridge loop prevention against a live database.
+ */
+export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
+    INTEGRATION_BRIDGE_STATE.externalDecisions.clear();
+    INTEGRATION_BRIDGE_STATE.bridgeAEvents.length = 0;
+    INTEGRATION_BRIDGE_STATE.bridgeBEvents.length = 0;
+    INTEGRATION_BRIDGE_STATE.extraEntityIDs.clear();
+
+    const conn = providerOverride
+        ? { platform: providerOverride.PlatformKey ?? 'custom', provider: providerOverride, close: async () => {} }
+        : await createRealPlatformProvider();
+    const { provider, platform } = conn;
+    const assertions = [];
+    const record = (name) => assertions.push(name);
+    const createdRecords = [];
+    const track = (entityName, id) => {
+        if (id) createdRecords.push({ entityName, id });
+    };
+
+    try {
+        SetProvider(provider);
+        if (!providerOverride) {
+            await UserCache.Instance.Refresh(provider);
+        }
+
+        const systemUser =
+            UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+            UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+            provider.CurrentUser;
+        assert.ok(systemUser, 'Active Owner/System user is required for live DB integration check');
+
+        if (Object.prototype.hasOwnProperty.call(CommunicationEngineBase.Instance, 'ProviderToUse')) {
+            delete CommunicationEngineBase.Instance.ProviderToUse;
+        }
+        if (Object.prototype.hasOwnProperty.call(CommunicationEngineBase.Instance, 'ContextUser')) {
+            delete CommunicationEngineBase.Instance.ContextUser;
+        }
+        await CommunicationEngine.Instance.Config(true, systemUser, provider);
+        const rv = RunView.FromMetadataProvider(provider);
+
+        const usersEntity = provider.EntityByName('MJ: Users');
+        assert.ok(usersEntity, 'MJ: Users entity metadata must be loaded');
+        INTEGRATION_BRIDGE_STATE.extraEntityIDs.add(usersEntity.ID);
+
+        const [senderRes, channelRes, provRes, usersRes] = await rv.RunViews(
+            [
+                { EntityName: 'MJ: Communication Senders', ExtraFilter: "Name='Default Organization'", MaxRows: 1, ResultType: 'entity_object' },
+                { EntityName: 'MJ: Communication Base Message Types', ExtraFilter: "Type='Email'", MaxRows: 1, ResultType: 'entity_object' },
+                { EntityName: 'MJ: Communication Providers', ExtraFilter: "Name='SendGrid'", MaxRows: 1, ResultType: 'entity_object' },
+                { EntityName: 'MJ: Users', ExtraFilter: "Email IS NOT NULL AND Email <> ''", MaxRows: 2, ResultType: 'simple' },
+            ],
+            systemUser,
+        );
+        assert.equal(senderRes.Success && senderRes.Results.length > 0, true, 'Default Organization sender must exist');
+        assert.equal(channelRes.Success && channelRes.Results.length > 0, true, 'Email base message type must exist');
+        assert.equal(provRes.Success && provRes.Results.length > 0, true, 'SendGrid provider must exist');
+        assert.equal(usersRes.Success && usersRes.Results.length >= 2, true, 'At least 2 users with emails must exist');
+
+        const sender = senderRes.Results[0];
+        const channel = channelRes.Results[0];
+        const commProvider = provRes.Results[0];
+        const [userA, userB] = usersRes.Results;
+        const tag = randomUUID().slice(0, 8);
+
+        const deliveredMessages = [];
+        const mockSendingProvider = {
+            SendSingleMessage: async (msg) => {
+                deliveredMessages.push(msg);
+                return { Success: true, Error: '', Message: msg, ProviderMessageID: `db-msg-${tag}-${deliveredMessages.length}` };
+            },
+        };
+
+        const sendService = new CommunicationSendService();
+        sendService.Configure({
+            BaseTrackingURL: 'https://track.meridian.example',
+            TrackingHMACSecret: `db-hmac-${tag}`,
+        });
+
+        // 1. Live DB per-recipient CorrelationData + portable UTC deferral sweep SQL
+        const deferredAddr = `mj-it-comms-v2-def-${tag}@example.invalid`;
+        const deferredEndpoint = await provider.GetEntityObject('MJ: Communication Endpoints', systemUser);
+        deferredEndpoint.NewRecord();
+        deferredEndpoint.BaseMessageTypeID = channel.ID;
+        deferredEndpoint.NormalizedValue = deferredAddr;
+        deferredEndpoint.ValueHash = ComputeEndpointHash(deferredAddr);
+        deferredEndpoint.Domain = 'example.invalid';
+        deferredEndpoint.Status = 'Active';
+        assert.equal(await deferredEndpoint.Save(), true, deferredEndpoint.LatestResult?.CompleteMessage);
+        track('MJ: Communication Endpoints', deferredEndpoint.ID);
+
+        const scheduledAt = new Date(Date.now() + 600_000);
+        const deferredSend = await sendService.Send(
+            {
+                Envelope: {
+                    SenderID: sender.ID,
+                    ProviderID: commProvider.ID,
+                    ChannelID: channel.ID,
+                    MessageClass: 'Operational',
+                    ScheduledAt: scheduledAt,
+                    CorrelationData: { IntegrationTag: tag, Batch: 'live-db' },
+                },
+                Payload: { Subject: `Deferred ${tag}`, Body: `Deferred body ${tag}` },
+                Recipients: [
+                    {
+                        Endpoint: { CommunicationEndpointID: deferredEndpoint.ID },
+                        CorrelationData: { SplitTestArmID: `arm-${tag}` },
+                    },
+                ],
+            },
+            systemUser,
+            () => mockSendingProvider,
+        );
+        assert.equal(deferredSend.Success, true, deferredSend.ErrorMessage);
+        assert.equal(
+            deferredSend.DeferredCount,
+            1,
+            `Expected DeferredCount=1, got Queued=${deferredSend.QueuedCount} Deferred=${deferredSend.DeferredCount} Blocked=${deferredSend.BlockedCount} Outcomes=${JSON.stringify(
+                (deferredSend.Outcomes ?? []).map((o) => ({ Status: o.Status, Reason: o.Reason, Detail: o.Detail })),
+            )}`,
+        );
+        if (deferredSend.CommunicationRunID) {
+            track('MJ: Communication Runs', deferredSend.CommunicationRunID);
+        }
+
+        const logLookup = await rv.RunView(
+            {
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: `RecipientAddress='${EscapeSQLString(deferredAddr)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(logLookup.Success && logLookup.Results.length === 1, true, 'Deferred log must exist in live DB');
+        const deferredLogRow = logLookup.Results[0];
+        track('MJ: Communication Logs', deferredLogRow.ID);
+        if (deferredLogRow.CommunicationEndpointID) {
+            track('MJ: Communication Endpoints', deferredLogRow.CommunicationEndpointID);
+        }
+        assert.deepEqual(JSON.parse(deferredLogRow.CorrelationData), {
+            IntegrationTag: tag,
+            Batch: 'live-db',
+            SplitTestArmID: `arm-${tag}`,
+        });
+
+        // Sweep with explicit future UTC cutoff so our portable UTC parameter SQL executes cleanly on real DBMS
+        const sweep = await sendService.ProcessDueScheduledLogs(
+            systemUser,
+            () => mockSendingProvider,
+            25,
+            new Date(scheduledAt.getTime() + 60_000),
+        );
+        assert.ok(sweep.Processed >= 1 && sweep.Sent >= 1, `Expected scheduled log to be claimed and sent on ${platform}: ${JSON.stringify(sweep)}`);
+        const afterSweepLookup = await rv.RunView(
+            {
+                EntityName: 'MJ: Communication Logs',
+                ExtraFilter: `ID='${EscapeSQLString(deferredLogRow.ID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(afterSweepLookup.Results[0]?.Status, 'Complete');
+        record(`live-db-correlation-and-portable-deferral-sweep-${platform}`);
+
+        // 2. Live DB InitiateDoubleOptIn, BulkImportConsent, RecordPublicConsent & SyncExternalConsent loop prevention
+        const pref = await provider.GetEntityObject('MJ: Communication Preferences', systemUser);
+        pref.NewRecord();
+        pref.Name = `IT CommsV2 Pref ${tag}`;
+        pref.Description = '(mj-integration-test — safe to delete)';
+        pref.MessageClass = 'Marketing';
+        pref.DefaultState = 'Opted Out';
+        pref.Status = 'Active';
+        pref.CommunicationSenderID = null;
+        assert.equal(await pref.Save(), true, pref.LatestResult?.CompleteMessage);
+        track('MJ: Communication Preferences', pref.ID);
+
+        const doiPrincipalId = randomUUID();
+        const doi = await InitiateDoubleOptIn(
+            {
+                Principal: { EntityID: usersEntity.ID, RecordID: doiPrincipalId },
+                PreferenceID: pref.ID,
+                SenderID: sender.ID,
+                ConfirmationBaseURL: 'https://api.meridian.example',
+                Provider: provider,
+            },
+            systemUser,
+        );
+        assert.equal(doi.Success, true, doi.ErrorMessage);
+        assert.equal(doi.State, 'Pending');
+        assert.ok(doi.ConfirmationToken);
+        track('MJ: Communication Principal Preferences', doi.PrincipalPreferenceID);
+
+        const bulkPrincipalId = randomUUID();
+        const t1 = new Date('2026-09-01T10:00:00Z');
+        const t2 = new Date('2026-09-02T10:00:00Z');
+        const bulk = await BulkImportConsent(
+            {
+                Items: [
+                    {
+                        Principal: { EntityID: usersEntity.ID, RecordID: bulkPrincipalId },
+                        PreferenceID: pref.ID,
+                        SenderID: sender.ID,
+                        State: 'Opted Out',
+                        ConsentAt: t2,
+                        ConsentSource: 'Import',
+                    },
+                    {
+                        Principal: { EntityID: usersEntity.ID, RecordID: bulkPrincipalId },
+                        PreferenceID: pref.ID,
+                        SenderID: sender.ID,
+                        State: 'Opted In',
+                        ConsentAt: t1,
+                        ConsentSource: 'Import',
+                    },
+                ],
+                Provider: provider,
+            },
+            systemUser,
+        );
+        assert.equal(bulk.Success, true, JSON.stringify(bulk.Errors));
+        assert.equal(bulk.AuditEntriesCreated, 2);
+
+        const syncPrincipalId = randomUUID();
+        INTEGRATION_BRIDGE_STATE.bridgeAEvents.length = 0;
+        INTEGRATION_BRIDGE_STATE.bridgeBEvents.length = 0;
+        const syncRes = await SyncExternalConsent(
+            {
+                Principal: { EntityID: usersEntity.ID, RecordID: syncPrincipalId },
+                PreferenceID: pref.ID,
+                SenderID: sender.ID,
+                State: 'Opted Out',
+                ConsentAt: new Date('2026-12-10T00:00:00Z'),
+                Source: 'API',
+                OriginBridgeKey: 'integration-mock-bridge-a',
+            },
+            systemUser,
+            { Provider: provider },
+        );
+        assert.equal(syncRes.Success, true, syncRes.ErrorMessage);
+        assert.equal(syncRes.Applied, true);
+        assert.equal(syncRes.SkippedOriginBridgeKey, 'integration-mock-bridge-a');
+        assert.equal(INTEGRATION_BRIDGE_STATE.bridgeAEvents.length, 0, 'OriginBridgeKey must not be echoed');
+        assert.equal(INTEGRATION_BRIDGE_STATE.bridgeBEvents.length, 1, 'Peer bridge must be notified');
+        track('MJ: Communication Principal Preferences', syncRes.PrincipalPreferenceID);
+
+        const staleSync = await SyncExternalConsent(
+            {
+                Principal: { EntityID: usersEntity.ID, RecordID: syncPrincipalId },
+                PreferenceID: pref.ID,
+                SenderID: sender.ID,
+                State: 'Opted In',
+                ConsentAt: new Date('2026-12-09T00:00:00Z'),
+                Source: 'API',
+                OriginBridgeKey: 'integration-mock-bridge-b',
+            },
+            systemUser,
+            { Provider: provider },
+        );
+        assert.equal(staleSync.Success, true);
+        assert.equal(staleSync.Applied, false);
+        assert.equal(staleSync.Reason, 'StaleTimestamp');
+        record(`live-db-consent-apis-and-bridge-loop-prevention-${platform}`);
+
+        // 3. Live DB SuppressionListService.SyncList non-destructive delta sync
+        const suppSourceList = await provider.GetEntityObject('MJ: Lists', systemUser);
+        suppSourceList.NewRecord();
+        suppSourceList.Name = `IT Supp Source ${tag}`;
+        suppSourceList.Description = '(mj-integration-test — safe to delete)';
+        suppSourceList.EntityID = usersEntity.ID;
+        suppSourceList.UserID = systemUser.ID;
+        assert.equal(await suppSourceList.Save(), true, suppSourceList.LatestResult?.CompleteMessage);
+        track('MJ: Lists', suppSourceList.ID);
+
+        const memberA = randomUUID();
+        const memberB = randomUUID();
+        const ldA = await provider.GetEntityObject('MJ: List Details', systemUser);
+        ldA.NewRecord();
+        ldA.ListID = suppSourceList.ID;
+        ldA.RecordID = memberA;
+        ldA.Status = 'Active';
+        assert.equal(await ldA.Save(), true, ldA.LatestResult?.CompleteMessage);
+        track('MJ: List Details', ldA.ID);
+
+        const ldB = await provider.GetEntityObject('MJ: List Details', systemUser);
+        ldB.NewRecord();
+        ldB.ListID = suppSourceList.ID;
+        ldB.RecordID = memberB;
+        ldB.Status = 'Active';
+        assert.equal(await ldB.Save(), true, ldB.LatestResult?.CompleteMessage);
+        track('MJ: List Details', ldB.ID);
+
+        const managedSuppList = await provider.GetEntityObject('MJ: Communication Suppression Lists', systemUser);
+        managedSuppList.NewRecord();
+        managedSuppList.Name = `IT Managed Supp ${tag}`;
+        managedSuppList.ListID = suppSourceList.ID;
+        managedSuppList.Reason = 'Admin Block';
+        managedSuppList.CommunicationSenderID = sender.ID;
+        managedSuppList.BaseMessageTypeID = channel.ID;
+        managedSuppList.AutoSync = true;
+        managedSuppList.Status = 'Active';
+        assert.equal(await managedSuppList.Save(), true, managedSuppList.LatestResult?.CompleteMessage);
+        track('MJ: Communication Suppression Lists', managedSuppList.ID);
+
+        const manualBlock = await provider.GetEntityObject('MJ: Communication Suppressions', systemUser);
+        manualBlock.NewRecord();
+        manualBlock.EntityID = usersEntity.ID;
+        manualBlock.RecordID = memberA;
+        manualBlock.CommunicationSenderID = sender.ID;
+        manualBlock.BaseMessageTypeID = channel.ID;
+        manualBlock.Reason = 'Admin Block';
+        manualBlock.Source = 'Admin';
+        manualBlock.Status = 'Active';
+        manualBlock.EffectiveAt = new Date();
+        manualBlock.CommunicationSuppressionListID = null;
+        assert.equal(await manualBlock.Save(), true, manualBlock.LatestResult?.CompleteMessage);
+        track('MJ: Communication Suppressions', manualBlock.ID);
+
+        const syncAdd = await SuppressionListService.SyncList(managedSuppList.ID, systemUser, { Provider: provider });
+        assert.equal(syncAdd.Success, true, JSON.stringify(syncAdd.Errors));
+        assert.equal(syncAdd.AddedCount, 2);
+        assert.equal(syncAdd.RevokedCount, 0);
+
+        ldA.Status = 'Disabled';
+        assert.equal(await ldA.Save(), true, ldA.LatestResult?.CompleteMessage);
+
+        const syncRevoke = await SuppressionListService.SyncList(managedSuppList.ID, systemUser, { Provider: provider });
+        assert.equal(syncRevoke.Success, true, JSON.stringify(syncRevoke.Errors));
+        assert.equal(syncRevoke.RevokedCount, 1);
+
+        const manualCheck = await rv.RunView(
+            {
+                EntityName: 'MJ: Communication Suppressions',
+                ExtraFilter: `ID='${EscapeSQLString(manualBlock.ID)}'`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(manualCheck.Results[0]?.Status, 'Active', 'Manual Admin Block must remain untouched');
+        record(`live-db-non-destructive-suppression-sync-${platform}`);
+
+        // 4. Live DB SendToAudience with ExcludeSources, PerRecipientCorrelation, and PreviewOnly
+        const audienceList = await provider.GetEntityObject('MJ: Lists', systemUser);
+        audienceList.NewRecord();
+        audienceList.Name = `IT Audience ${tag}`;
+        audienceList.EntityID = usersEntity.ID;
+        audienceList.UserID = systemUser.ID;
+        assert.equal(await audienceList.Save(), true, audienceList.LatestResult?.CompleteMessage);
+        track('MJ: Lists', audienceList.ID);
+
+        const holdoutList = await provider.GetEntityObject('MJ: Lists', systemUser);
+        holdoutList.NewRecord();
+        holdoutList.Name = `IT Holdout ${tag}`;
+        holdoutList.EntityID = usersEntity.ID;
+        holdoutList.UserID = systemUser.ID;
+        assert.equal(await holdoutList.Save(), true, holdoutList.LatestResult?.CompleteMessage);
+        track('MJ: Lists', holdoutList.ID);
+
+        for (const [listId, recId] of [
+            [audienceList.ID, userA.ID],
+            [audienceList.ID, userB.ID],
+            [holdoutList.ID, userB.ID],
+        ]) {
+            const ld = await provider.GetEntityObject('MJ: List Details', systemUser);
+            ld.NewRecord();
+            ld.ListID = listId;
+            ld.RecordID = recId;
+            ld.Status = 'Active';
+            assert.equal(await ld.Save(), true, ld.LatestResult?.CompleteMessage);
+            track('MJ: List Details', ld.ID);
+        }
+
+        const audiencePreview = await SendToAudience({
+            Source: { kind: 'list', listId: audienceList.ID },
+            ExcludeSources: [{ kind: 'list', listId: holdoutList.ID }],
+            RecipientField: 'Email',
+            PerRecipientCorrelation: (_row, recId) => ({ LiveDbArm: `arm-${recId.slice(0, 8)}` }),
+            PreviewOnly: true,
+            ContextUser: systemUser,
+            Provider: provider,
+        });
+        assert.equal(audiencePreview.PreviewOnly, true);
+        assert.equal(audiencePreview.TotalAudienceSize, 2);
+        assert.equal(audiencePreview.ExcludedCount, 1);
+        assert.equal(audiencePreview.WillReceiveCount, 1);
+        assert.equal(audiencePreview.Results.length, 0);
+        assert.equal(audiencePreview.PreviewRecipients[0]?.CorrelationData?.LiveDbArm, `arm-${userA.ID.slice(0, 8)}`);
+        record(`live-db-send-to-audience-holdout-and-preview-${platform}`);
+
+        // 5. Live DB Agent Endpoint opt-out inheritance + dual-format payload dispatch
+        const agentOwnerId = randomUUID();
+        const agentAddr = `mj-it-agent-${tag}@example.invalid`;
+        const agentEndpoint = await provider.GetEntityObject('MJ: Communication Endpoints', systemUser);
+        agentEndpoint.NewRecord();
+        agentEndpoint.BaseMessageTypeID = channel.ID;
+        agentEndpoint.NormalizedValue = agentAddr;
+        agentEndpoint.ValueHash = ComputeEndpointHash(agentAddr);
+        agentEndpoint.Domain = 'example.invalid';
+        agentEndpoint.Status = 'Active';
+        agentEndpoint.EndpointKind = 'Agent';
+        agentEndpoint.AgentProtocol = 'A2A';
+        agentEndpoint.OwnerPrincipalEntityID = usersEntity.ID;
+        agentEndpoint.OwnerPrincipalRecordID = agentOwnerId;
+        agentEndpoint.AgentMetadataJSON = JSON.stringify({ PreferDualFormat: true });
+        assert.equal(await agentEndpoint.Save(), true, agentEndpoint.LatestResult?.CompleteMessage);
+        track('MJ: Communication Endpoints', agentEndpoint.ID);
+
+        const ownerOptOut = await RecordPublicConsent(
+            {
+                Principal: { EntityID: usersEntity.ID, RecordID: agentOwnerId },
+                PreferenceID: pref.ID,
+                SenderID: sender.ID,
+                State: 'Opted Out',
+                ConsentAt: new Date('2026-12-10T01:00:00Z'),
+                Provider: provider,
+            },
+            systemUser,
+        );
+        assert.equal(ownerOptOut.Success, true, ownerOptOut.ErrorMessage);
+        track('MJ: Communication Principal Preferences', ownerOptOut.PrincipalPreferenceID);
+
+        const agentBlocked = await sendService.EvaluateEligibility(
+            {
+                Envelope: {
+                    SenderID: sender.ID,
+                    ChannelID: channel.ID,
+                    PreferenceID: pref.ID,
+                    MessageClass: 'Marketing',
+                },
+                Recipients: [{ Endpoint: { CommunicationEndpointID: agentEndpoint.ID } }],
+            },
+            systemUser,
+        );
+        assert.equal(agentBlocked.Blocked.length, 1);
+        assert.equal(agentBlocked.Blocked[0].Reason, 'OptedOut');
+
+        const ownerOptIn = await RecordPublicConsent(
+            {
+                Principal: { EntityID: usersEntity.ID, RecordID: agentOwnerId },
+                PreferenceID: pref.ID,
+                SenderID: sender.ID,
+                State: 'Opted In',
+                ConsentAt: new Date('2026-12-10T02:00:00Z'),
+                Provider: provider,
+            },
+            systemUser,
+        );
+        assert.equal(ownerOptIn.Success, true, ownerOptIn.ErrorMessage);
+
+        const beforeAgentCount = deliveredMessages.length;
+        const agentSend = await sendService.Send(
+            {
+                Envelope: {
+                    SenderID: sender.ID,
+                    ProviderID: commProvider.ID,
+                    ChannelID: channel.ID,
+                    PreferenceID: pref.ID,
+                    MessageClass: 'Marketing',
+                },
+                Payload: {
+                    Subject: `Agent Offer ${tag}`,
+                    Body: 'Human fallback',
+                    HTMLBody: '<html><body><p>Human HTML</p></body></html>',
+                    AgentPayload: { Action: 'review-live', Data: { Tag: tag } },
+                },
+                Recipients: [{ Endpoint: { CommunicationEndpointID: agentEndpoint.ID } }],
+            },
+            systemUser,
+            () => mockSendingProvider,
+        );
+        assert.equal(agentSend.Success, true, agentSend.ErrorMessage);
+        assert.equal(agentSend.QueuedCount, 1);
+        if (agentSend.CommunicationRunID) {
+            const agentLogs = await rv.RunView(
+                {
+                    EntityName: 'MJ: Communication Logs',
+                    ExtraFilter: `CommunicationRunID='${EscapeSQLString(agentSend.CommunicationRunID)}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            for (const row of agentLogs.Results ?? []) {
+                track('MJ: Communication Logs', row.ID);
+            }
+            track('MJ: Communication Runs', agentSend.CommunicationRunID);
+        }
+        const agentMsg = deliveredMessages[beforeAgentCount];
+        assert.equal(agentMsg.Headers['X-MJ-Endpoint-Kind'], 'Agent');
+        assert.equal(agentMsg.Headers['X-MJ-Agent-Protocol'], 'A2A');
+        assert.ok(agentMsg.ProcessedHTMLBody.includes('application/ld+json'));
+        assert.ok(agentMsg.ProcessedHTMLBody.includes(tag));
+        record(`live-db-agent-endpoint-inheritance-and-dual-format-${platform}`);
+
+        return {
+            check: 'comms-v2-consent-bridge-db',
+            platform,
+            passed: true,
+            assertionsPassed: assertions.length,
+            assertions,
+        };
+    } finally {
+        INTEGRATION_BRIDGE_STATE.extraEntityIDs.clear();
+        try {
+            const cleanupUser =
+                UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
+                UserCache.Instance?.Users?.find((u) => u.IsActive) ??
+                provider.CurrentUser;
+            // Delete Communication Logs before Runs/Endpoints so FKs release cleanly.
+            const logsFirst = [
+                ...createdRecords.filter((r) => r.entityName === 'MJ: Communication Logs').reverse(),
+                ...createdRecords.filter((r) => r.entityName !== 'MJ: Communication Logs').reverse(),
+            ];
+            for (const rec of logsFirst) {
+                try {
+                    const ent = await provider.GetEntityObject(rec.entityName, cleanupUser);
+                    if (await ent.Load(rec.id)) {
+                        await ent.Delete();
+                    }
+                } catch {
+                    // best-effort cleanup (append-only audit rows keep referenced parents protected)
+                }
+            }
+        } catch {
+            // best-effort cleanup
+        }
+        await conn.close();
+    }
 }
