@@ -1,4 +1,5 @@
 ---
+"@memberjunction/ai-agents": patch
 "@memberjunction/codegen-lib": patch
 "@memberjunction/core-entities": patch
 "@memberjunction/core": patch
@@ -54,3 +55,5 @@ Limit conversation search results to the fields used in the panel. Resolve conve
 Defer construction of generated Zod fields until a schema is first used. Keep regular object schemas and eager construction on hosts without the deferred object factory. Let browser bundlers omit unreferenced schema factories without affecting class registration.
 
 During MJAPI startup, install built-in directive resolvers on the freshly merged GraphQL schema. Keep metadata, subscriptions, argument defaults and the public transformer’s copy behavior intact.
+
+Skip unneeded conversation window counts and recover only the newest agent run after a stalled stream. Read the previous payload only when needed and project just the link field on older runs while validating a chain.
