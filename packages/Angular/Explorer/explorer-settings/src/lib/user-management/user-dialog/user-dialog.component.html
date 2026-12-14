@@ -175,7 +175,10 @@
                     [attr.title]="CanToggleRole(role.ID) ? null : RoleLockReason"
                     (click)="toggleRole(role.ID)">
                     <div class="role-content">
-                      <div class="checkbox-field">
+                      <!-- The checkbox reports through (change). Its clicks stop here: a click on the
+                           label is followed by one the browser forwards to the input, and letting
+                           both reach the card's handler toggled the role twice, back to where it began. -->
+                      <div class="checkbox-field" (click)="$event.stopPropagation()">
                         <input
                           type="checkbox"
                           class="checkbox-input"

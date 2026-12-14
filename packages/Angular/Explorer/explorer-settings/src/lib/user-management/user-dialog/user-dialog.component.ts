@@ -126,8 +126,13 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    // Angular keys a change by the name the parent bound, so each input is looked up under both
+    // its current name and its deprecated alias.
+    const dataChanged = !!(changes['Data'] ?? changes['data']);
+    const visibleChanged = !!(changes['Visible'] ?? changes['visible']);
+
     // Always clear state when data changes to prevent persistence bugs
-    if (changes['data']) {
+    if (dataChanged) {
       this.SelectedRoleIds.clear();
       this.ExistingUserRoles = [];
       
@@ -139,7 +144,7 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     }
     
     // Reset form when dialog becomes visible and not in edit mode
-    if (changes['visible'] && this.Visible && !this.IsEditMode) {
+    if (visibleChanged && this.Visible && !this.IsEditMode) {
       this.resetForm();
     }
   }

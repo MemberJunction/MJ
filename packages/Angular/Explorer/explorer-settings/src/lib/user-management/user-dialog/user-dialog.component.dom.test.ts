@@ -109,6 +109,105 @@ describe('UserDialogComponent (DOM)', () => {
 });
 
 /**
+ * The visible checkbox on a role card is a `<label for>`; the real `<input>` is transparent. A click
+ * on the label is followed by a second click that the browser forwards to the input, and both used
+ * to bubble to the card's own click handler.
+ *
+ * MJExplorer runs on zone.js, where Angular re-renders after EVERY listener — so also between those
+ * two clicks. That pass wrote the first toggle into `input.checked`, the forwarded click flipped it
+ * back, and the role ended where it started: the checkbox did nothing, while a click anywhere else
+ * on the card worked. This harness is zoneless, so the listeners below supply the render pass
+ * zone.js would run after each of the template's click handlers; without them the bug does not
+ * reproduce here. They sit on the elements themselves because the dialog stops clicks from
+ * bubbling any further.
+ */
+describe('UserDialogComponent (DOM) — clicking the role checkbox itself', () => {
+  function renderWithRenderPassPerClick(data: UserDialogData = CREATE) {
+    const fixture = render(data);
+    for (const el of queryAll(fixture, '.role-card, .role-card .checkbox-field')) {
+      el.addEventListener('click', () => fixture.detectChanges());
+    }
+    return fixture;
+  }
+  const checkbox = (f: ReturnType<typeof render>, roleId: string) =>
+    query(f, `label[for="role-${roleId}"] .checkbox-indicator`) as HTMLElement;
+  const isChecked = (f: ReturnType<typeof render>, roleId: string) =>
+    (query(f, `#role-${roleId}`) as HTMLInputElement).checked;
+
+  it('selects the role', () => {
+    const fixture = renderWithRenderPassPerClick();
+    checkbox(fixture, 'r1').click();
+    fixture.detectChanges();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r1']);
+    expect(isChecked(fixture, 'r1')).toBe(true);
+    expect((queryAll(fixture, '.role-card')[0] as HTMLElement).classList.contains('selected')).toBe(true);
+  });
+
+  it('deselects a role that is selected', () => {
+    const fixture = renderWithRenderPassPerClick();
+    (query(fixture, '.role-card .role-name') as HTMLElement).click();
+    expect(isChecked(fixture, 'r1')).toBe(true);
+    checkbox(fixture, 'r1').click();
+    fixture.detectChanges();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
+    expect(isChecked(fixture, 'r1')).toBe(false);
+  });
+
+  it('still toggles from the rest of the card', () => {
+    const fixture = renderWithRenderPassPerClick();
+    const name = query(fixture, '.role-card .role-name') as HTMLElement;
+    name.click();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r1']);
+    expect(isChecked(fixture, 'r1')).toBe(true);
+    name.click();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
+  });
+
+  it('leaves a role the administrator may not assign unchanged', () => {
+    const admin: UserAdminActor = { ID: 'admin-1', IsOwner: false, RoleIDs: ['r2'] };
+    const fixture = renderWithRenderPassPerClick({ mode: 'create', availableRoles: ROLES, actor: admin });
+    checkbox(fixture, 'r1').click();
+    fixture.detectChanges();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
+    expect(isChecked(fixture, 'r1')).toBe(false);
+  });
+});
+
+/**
+ * `data` and `visible` are the deprecated spellings of `Data` and `Visible`. Angular reports a change
+ * under the name the parent bound, so a parent that follows the deprecation notice must get the same
+ * dialog as one that has not migrated yet.
+ */
+describe('UserDialogComponent (DOM) — bound through [Data] and [Visible]', () => {
+  it('loads the user being edited', async () => {
+    const provider = { RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ RoleID: 'r2' }] }) };
+    const target = { ID: 'u1', Name: 'u1@co.com', Email: 'u1@co.com', Type: 'User', IsActive: true } as unknown as MJUserEntity;
+    const fixture = renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Provider: provider, Data: { mode: 'edit', user: target, availableRoles: ROLES, actor: OWNER }, Visible: true },
+    });
+    await new Promise(resolve => setTimeout(resolve));
+
+    expect((query(fixture, '#name') as HTMLInputElement).value).toBe('u1@co.com');
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual(['r2']);
+  });
+
+  it('clears the previous selection when the dialog is reopened to create a user', () => {
+    const fixture = renderComponentFixture(UserDialogComponent, {
+      imports: [CommonModule, FormsModule, ReactiveFormsModule, MJButtonDirective, StubAlert],
+      declarations: [UserDialogComponent],
+      inputs: { Data: CREATE, Visible: true },
+    });
+    fixture.componentInstance.SelectedRoleIds.add('r1');
+
+    fixture.componentRef.setInput('Data', { ...CREATE });
+    fixture.detectChanges();
+    expect([...fixture.componentInstance.SelectedRoleIds]).toEqual([]);
+  });
+});
+
+/**
  * Edit mode loads the user's current roles through `RunView` AFTER the dialog has rendered. Nothing
  * in that load is a change Angular tracks (it adds to a Set), so the component must run change
  * detection itself; before it did, every card stayed unchecked until the admin clicked one (#6590).

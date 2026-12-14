@@ -16,6 +16,7 @@ import {
   RolePermissionSummary,
 } from './role-management-agent-context';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { IsSystemRoleName } from './system-roles';
 
 interface RoleStats {
   totalRoles: number;
@@ -514,10 +515,9 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     };
   }
   
+  /** True for the roles MemberJunction ships, which this screen does not let anyone edit or delete. */
   public IsSystemRole(role: MJRoleEntity): boolean {
-    // System roles typically have certain naming patterns or flags
-    const systemRoleNames = ['Administrator', 'User', 'Guest', 'Developer'];
-    return systemRoleNames.includes(role.Name || '');
+    return IsSystemRoleName(role.Name);
   }
 
   /** @deprecated Use {@link IsSystemRole}. */

@@ -28,6 +28,13 @@ describe('RoleManagementComponent role members', () => {
     expect(c.GetMemberCount({ ID: 'ffffffff-0000-4000-8000-000000000009' })).toBe(0);
   });
 
+  it('labels the roles MemberJunction ships as System and everything else as Custom', () => {
+    const c = Object.create(RoleManagementComponent.prototype) as RoleManagementComponent;
+    const label = (Name: string) => c.GetRoleTypeLabel({ Name } as Parameters<RoleManagementComponent['GetRoleTypeLabel']>[0]);
+    expect(['Developer', 'Integration', 'UI'].map(label)).toEqual(['System', 'System', 'System']);
+    expect(['Administrator', 'User', 'Guest', 'Sales Manager'].map(label)).toEqual(['Custom', 'Custom', 'Custom', 'Custom']);
+  });
+
   it('does not attempt to delete a role that users still hold', async () => {
     const c = makeComponent({ 'role-held': 2 });
     c.SelectedRole = { ID: 'ROLE-HELD', Name: 'Sales' };
