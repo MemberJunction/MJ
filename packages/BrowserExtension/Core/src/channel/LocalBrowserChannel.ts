@@ -605,7 +605,9 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         const effectiveSupportLevel = this.GetEffectiveSupportPermission();
         const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
             EnterpriseCeiling: this.getEffectiveEnterpriseSupportCeiling(),
-            ApprovedByUser: actor === 'user' || args['approvedByUser'] === true,
+            // Only a direct 'user' actor may satisfy explicit approval in ActWithApproval mode;
+            // untrusted agent JSON args['approvedByUser'] must never self-approve.
+            ApprovedByUser: actor === 'user',
         });
         if (!ladderDecision.Allowed) {
             return {
