@@ -141,7 +141,7 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
     if (embedPolicy) {
       res.setHeader('Content-Security-Policy', embedPolicy.CspHeader);
       if (embedPolicy.IsAnonymousEmbed) {
-        const originOrReferer = req.get('origin') ?? req.get('referer');
+        const originOrReferer = req.get('origin')?.trim() || req.get('referer')?.trim();
         if (originOrReferer && !DoesEmbedOriginMatchAllowedDomains(originOrReferer, embedPolicy.AllowedDomains)) {
           res.status(403).json({
             success: false,

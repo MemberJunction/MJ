@@ -522,12 +522,30 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         expect(BuildEmbedFrameAncestorsCsp(rejectedOrigin.allowedFrameDomains ?? [])).toBe('frame-ancestors https://partner.example.com');
         expect(state.invites[0]?.UseCount).toBe(0);
 
+        // Redemption from disallowed Origin fails EVEN IF Referer matches an allowed domain (Origin takes strict precedence)
+        const rejectedOriginSpoofedReferer = await service.RedeemInvite(created.rawToken!, {
+            origin: 'https://rogue.attacker.com',
+            referer: 'https://partner.example.com/embed',
+            ipAddress: '198.51.100.12',
+        });
+        expect(rejectedOriginSpoofedReferer.success).toBe(false);
+        expect(rejectedOriginSpoofedReferer.errorCode).toBe('domain_not_allowed');
+        expect(state.invites[0]?.UseCount).toBe(0);
+
         // Redemption from missing Origin AND missing Referer also fails closed
         const rejectedMissing = await service.RedeemInvite(created.rawToken!, { ipAddress: '198.51.100.12' });
         expect(rejectedMissing.success).toBe(false);
         expect(rejectedMissing.errorCode).toBe('domain_not_allowed');
 
-        // Redemption from allowed Referer/Origin succeeds and returns resolved redirectPath + CSP frame-ancestors
+        // Redemption when Origin is omitted but Referer matches allowed domain succeeds
+        const acceptedViaReferer = await service.RedeemInvite(created.rawToken!, {
+            referer: 'https://partner.example.com/dashboard',
+            ipAddress: '198.51.100.12',
+        });
+        expect(acceptedViaReferer.success).toBe(true);
+        expect(state.invites[0]?.UseCount).toBe(1);
+
+        // Redemption from allowed Origin succeeds and returns resolved redirectPath + CSP frame-ancestors
         const accepted = await service.RedeemInvite(created.rawToken!, {
             origin: 'https://partner.example.com',
             ipAddress: '198.51.100.12',
@@ -537,7 +555,7 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         expect(accepted.redirectPath).toBe(`/embed/Form/${encodeURIComponent(RESOURCE_ID)}`);
         expect(accepted.allowedFrameDomains).toEqual(['https://partner.example.com']);
         expect(BuildEmbedFrameAncestorsCsp(accepted.allowedFrameDomains ?? [])).toBe('frame-ancestors https://partner.example.com');
-        expect(state.invites[0]?.UseCount).toBe(1);
+        expect(state.invites[0]?.UseCount).toBe(2);
     });
 
     it('supports SetInviteExpiry and RevokeInvite via IServerExtensionMagicLinkService and blocks unauthorized callers', async () => {

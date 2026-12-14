@@ -861,9 +861,8 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
             allowedFrameDomains: [],
           });
         }
-        const originAllowed =
-          DoesEmbedOriginMatchAllowedDomains(audit?.origin, allowedFrameDomains) ||
-          DoesEmbedOriginMatchAllowedDomains(audit?.referer, allowedFrameDomains);
+        const candidateOrigin = audit?.origin?.trim() ? audit.origin : audit?.referer;
+        const originAllowed = DoesEmbedOriginMatchAllowedDomains(candidateOrigin, allowedFrameDomains);
         if (!originAllowed) {
           LogError(`[MagicLink] Anonymous-embed invite ${invite.ID} rejected: origin/referer '${audit?.origin ?? audit?.referer ?? '(none)'}' is not in MagicLinkInviteAllowedDomain.`);
           return done({
