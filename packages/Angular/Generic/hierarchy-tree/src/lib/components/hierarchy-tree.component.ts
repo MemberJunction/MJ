@@ -210,6 +210,9 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     private gSelection: d3.Selection<SVGGElement, unknown, null, undefined> | null = null;
     private currentZoomTransform: d3.ZoomTransform = d3.zoomIdentity;
 
+    private isDestroyed = false;
+    private renderTimer?: ReturnType<typeof setTimeout>;
+    private fitTimer?: ReturnType<typeof setTimeout>;
     private resizeObserver: ResizeObserver | null = null;
     private entityInfo: EntityInfo | null = null;
     private previousConfigState: Partial<HierarchyTreeConfig> = {};
@@ -230,6 +233,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     }
 
     public ngAfterViewInit(): void {
+        if (this.isDestroyed) return;
         this.log('[HierarchyTree:ngAfterViewInit] Initializing D3 Zoom & ResizeObserver. svgRef:', !!this.SvgRef?.nativeElement, 'containerRect:', this.SvgContainerRef?.nativeElement?.getBoundingClientRect());
         this.initD3Zoom();
         this.setupResizeObserver();
@@ -298,9 +302,19 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     }
 
     public ngOnDestroy(): void {
-        if (this.resizeObserver) {
-            this.resizeObserver.disconnect();
-        }
+        this.isDestroyed = true;
+        clearTimeout(this.renderTimer);
+        clearTimeout(this.fitTimer);
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
+
+        // A queued D3 transition measures the SVG when it starts, even after DOM removal.
+        this.svgSelection?.interrupt();
+        this.svgSelection?.on('.zoom', null);
+        this.zoomBehavior?.on('zoom', null);
+        this.svgSelection = null;
+        this.gSelection = null;
+        this.zoomBehavior = null;
     }
 
     // --- Configuration Initialization ---
@@ -343,7 +357,8 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
      * Loads records from the server via `RunView` using entity metadata.
      */
     public async loadData(): Promise<void> {
-        if (!this.Config?.EntityName) return;
+        if (this.isDestroyed || !this.Config?.EntityName) return;
+        clearTimeout(this.renderTimer);
 
         this.Loading = true;
         this.ErrorMessage = null;
@@ -388,6 +403,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
             };
             this.log('[HierarchyTree:loadData] Calling RunView with params:', rvParams);
             const result = await rv.RunView(rvParams);
+            if (this.isDestroyed) return;
 
             this.log('[HierarchyTree:loadData] RunView response:', {
                 success: result.Success,
@@ -405,16 +421,28 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
             const rawItems = (result.Results as Record<string, unknown>[]) || [];
             this.BuildTreeFromData(rawItems);
         } catch (err) {
+            if (this.isDestroyed) return;
             this.ErrorMessage = err instanceof Error ? err.message : 'Error loading hierarchy tree.';
             console.error('[HierarchyTree:loadData] Error:', err);
         } finally {
-            this.Loading = false;
-            this.cdr?.detectChanges();
-            setTimeout(() => {
-                this.RenderTree();
-                this.FitToScreen(false);
-            }, 80);
+            if (!this.isDestroyed) {
+                this.Loading = false;
+                this.cdr?.detectChanges();
+                this.scheduleInitialRender();
+            }
         }
+    }
+
+    private scheduleInitialRender(): void {
+        if (this.isDestroyed) return;
+        clearTimeout(this.renderTimer);
+        // Let the host settle its layout before the initial animated fit.
+        this.renderTimer = setTimeout(() => {
+            this.renderTimer = undefined;
+            if (this.isDestroyed) return;
+            this.RenderTree();
+            if (!this.isDestroyed) this.FitToScreen(false);
+        }, 80);
     }
 
     /**
@@ -636,6 +664,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
         if (!this.SvgContainerRef?.nativeElement) return;
 
         this.resizeObserver = new ResizeObserver((entries) => {
+            if (this.isDestroyed) return;
             for (const entry of entries) {
                 if (entry.contentRect.width > 50 && entry.contentRect.height > 50) {
                     if (this.AllNodes.length > 0) {
@@ -651,15 +680,10 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
      * Computes the D3 hierarchy tree layout and updates the SVG rendering.
      */
     public RenderTree(preserveTransform = false): void {
-        if (!this.SvgRef?.nativeElement || !this.gSelection) {
-            if (this.SvgRef?.nativeElement) {
-                this.initD3Zoom();
-            }
-            if (!this.gSelection) {
-                setTimeout(() => this.RenderTree(preserveTransform), 30);
-                return;
-            }
-        }
+        // ngAfterViewInit renders data supplied before the SVG exists. No polling is needed.
+        if (this.isDestroyed || !this.SvgRef?.nativeElement) return;
+        if (!this.gSelection) this.initD3Zoom();
+        if (!this.gSelection) return;
 
         // Reset positions across all nodes
         for (const n of this.AllNodes) {
@@ -1141,9 +1165,14 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
     }
 
     public OnFitToViewClick(): void {
+        if (this.isDestroyed) return;
         this.FitToScreen(false, true);
-        setTimeout(() => {
-            this.FitToScreen(false, true);
+        if (this.isDestroyed) return;
+        clearTimeout(this.fitTimer);
+        // Refit after the 300 ms zoom transition and a layout frame.
+        this.fitTimer = setTimeout(() => {
+            this.fitTimer = undefined;
+            if (!this.isDestroyed) this.FitToScreen(false, true);
         }, 320);
     }
 
@@ -1197,6 +1226,7 @@ export class HierarchyTreeComponent extends BaseAngularComponent implements OnIn
         if (forceAutoScale) {
             this.ZoomLevel = autoScale;
             this.ZoomChange.emit(autoScale);
+            if (this.isDestroyed) return; // A synchronous output handler can close the view.
         }
 
         const tx = visibleWidth / 2 - treeCenterX * scale;

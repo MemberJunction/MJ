@@ -1,5 +1,8 @@
 import '@angular/compiler';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { ElementRef } from '@angular/core';
+import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { select } from 'd3';
 import { HierarchyTreeComponent } from '../lib/components/hierarchy-tree.component';
 import { CancelableHierarchyNodeEvent, CancelableReparentEvent } from '../lib/events/hierarchy-tree.events';
 import { HierarchyNodeData } from '../lib/models/hierarchy-tree.types';
@@ -146,5 +149,106 @@ describe('HierarchyTreeComponent Unit Tests', () => {
         event.Cancel('Permission denied');
         expect(event.IsCanceled).toBe(true);
         expect(event.CancelReason).toBe('Permission denied');
+    });
+});
+
+describe('HierarchyTreeComponent lifecycle', () => {
+    let tree: HierarchyTreeComponent;
+    const detectChanges = vi.fn();
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        detectChanges.mockClear();
+        tree = new HierarchyTreeComponent({
+            detectChanges,
+            markForCheck: vi.fn(),
+            detach: vi.fn(),
+            reattach: vi.fn(),
+            checkNoChanges: vi.fn()
+        });
+        tree.Config = { EntityName: 'TestEntity', ParentField: 'ParentID', NameField: 'Name' };
+        tree.Provider = CreateFakeProvider({ runViewResults: [{ ID: 'root', Name: 'Root', ParentID: null }] });
+    });
+
+    afterEach(() => {
+        tree.ngOnDestroy();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    });
+
+    it('renders and fits loaded data once, then refits after the toolbar zoom settles', async () => {
+        const render = vi.spyOn(tree, 'RenderTree');
+        const fit = vi.spyOn(tree, 'FitToScreen');
+        await tree.loadData();
+        expect(tree.AllNodes).toHaveLength(1);
+        expect(render).not.toHaveBeenCalled();
+        vi.runOnlyPendingTimers();
+        expect(render).toHaveBeenCalledOnce();
+        expect(fit).toHaveBeenCalledExactlyOnceWith(false);
+
+        tree.OnFitToViewClick();
+        expect(fit).toHaveBeenCalledTimes(2);
+        vi.runOnlyPendingTimers();
+        expect(fit).toHaveBeenCalledTimes(3);
+        expect(fit).toHaveBeenLastCalledWith(false, true);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('cancels a pending initial render and toolbar refit when switching away', async () => {
+        const render = vi.spyOn(tree, 'RenderTree');
+        const fit = vi.spyOn(tree, 'FitToScreen');
+        await tree.loadData();
+        tree.OnFitToViewClick();
+        expect(fit).toHaveBeenCalledExactlyOnceWith(false, true);
+        expect(vi.getTimerCount()).toBe(2);
+
+        tree.ngOnDestroy();
+        expect(vi.getTimerCount()).toBe(0);
+        vi.runOnlyPendingTimers();
+        expect(render).not.toHaveBeenCalled();
+        expect(fit).toHaveBeenCalledOnce();
+    });
+
+    it('does not poll for an SVG while the view is unavailable', () => {
+        tree.RenderTree();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a provider response arriving after the view was destroyed', async () => {
+        const pending = tree.loadData();
+        expect(tree.Loading).toBe(true);
+        tree.ngOnDestroy();
+        detectChanges.mockClear();
+        await pending;
+
+        expect(tree.AllNodes).toHaveLength(0);
+        expect(detectChanges).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('interrupts a queued D3 transition and detaches zoom and resize listeners', () => {
+        const disconnect = vi.fn();
+        vi.stubGlobal('ResizeObserver', class {
+            observe = vi.fn();
+            disconnect = disconnect;
+        });
+        // The Node test needs only the event target and canvas lookup used by D3 zoom.
+        const svg = new EventTarget() as SVGSVGElement;
+        svg.querySelector = () => null;
+        tree.SvgRef = new ElementRef(svg);
+        const container = new EventTarget() as HTMLDivElement;
+        container.getBoundingClientRect = vi.fn();
+        tree.SvgContainerRef = new ElementRef(container);
+        tree.ngAfterViewInit();
+        const selection = select(svg);
+        expect(selection.on('wheel.zoom')).toBeDefined();
+        const cancel = vi.fn();
+        selection.transition().on('cancel', cancel);
+
+        tree.ngOnDestroy();
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(selection.on('wheel.zoom')).toBeUndefined();
+        expect(disconnect).toHaveBeenCalledOnce();
     });
 });
