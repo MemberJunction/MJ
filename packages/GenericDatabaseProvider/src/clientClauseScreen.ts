@@ -86,6 +86,26 @@ export interface StatementReads {
     SelectCount: number;
 }
 
+/** One object, by schema and name, that a view or table function reads directly, per the database catalog. */
+export interface DeclaredRelationReference {
+    SchemaName: string;
+    ObjectName: string;
+}
+
+/**
+ * The objects the database catalog says the declared relation `schemaName.objectName` reads
+ * directly, or `undefined` when the catalog was not read for it.
+ */
+export type DeclaredRelationReferenceLookup = (schemaName: string, objectName: string) => readonly DeclaredRelationReference[] | undefined;
+
+/** Options for {@link ClientClauseScreen.ResolveStatementEntities}. */
+export interface ResolveStatementEntitiesOptions {
+    /** Resolve views and table functions declared with `RegisterDeclaredQueryRelation`. Saved queries only. */
+    AllowDeclaredRelations?: boolean;
+    /** What each declared relation reads, from the database catalog; required to admit one over a row-level-security-protected entity. */
+    DeclaredRelationReferences?: DeclaredRelationReferenceLookup;
+}
+
 /** One variant of a clause, with the dialect it would run under. */
 interface ClauseVariant {
     Text: string;
@@ -703,8 +723,10 @@ export class ClientClauseScreen {
      *
      * With `options.AllowDeclaredRelations`, a schema-qualified view or table function that is not
      * an entity but is declared with `RegisterDeclaredQueryRelation` resolves to the entities its
-     * declaration says it reads (all of which must be in `entities`, none `PostRunView`-protected and
-     * none with its base table in `protectedBaseTables`).
+     * declaration says it reads (all of which must be in `entities` and none `PostRunView`-protected).
+     * When one of those entities has its base table in `protectedBaseTables`, the relation is admitted
+     * only if `options.DeclaredRelationReferences` reports, from the database catalog, that it reads
+     * nothing but entity base views of entities it declares (see {@link assertReadsThroughEntityViews}).
      * Only saved queries pass it: an admin wrote and approved their SQL, and the declarations exist
      * for them (#7624). Caller-written SQL, such as an agent's ad-hoc query, leaves it off, so a
      * declaration never widens what that SQL may read.
@@ -715,7 +737,7 @@ export class ClientClauseScreen {
         dialect: SQLParserDialect,
         label = 'SQL',
         protectedBaseTables?: ReadonlySet<string>,
-        options?: { AllowDeclaredRelations?: boolean },
+        options?: ResolveStatementEntitiesOptions,
     ): EntityInfo[] {
         const allowDeclared = options?.AllowDeclaredRelations === true;
         // The hint names a fix only where a declaration would be honored.
@@ -739,7 +761,7 @@ export class ClientClauseScreen {
                     continue;
                 }
                 const declaredReads = allowDeclared && fnName
-                    ? ClientClauseScreen.declaredRelationReads(entities, relation.SchemaName, fnName, label, protectedBaseTables)
+                    ? ClientClauseScreen.declaredRelationReads(entities, relation.SchemaName, fnName, label, protectedBaseTables, options?.DeclaredRelationReferences)
                     : undefined;
                 if (declaredReads) {
                     declaredReads.forEach(add);
@@ -754,7 +776,7 @@ export class ClientClauseScreen {
                 continue;
             }
             const declaredReads = allowDeclared
-                ? ClientClauseScreen.declaredRelationReads(entities, relation.SchemaName, relation.TableName, label, protectedBaseTables)
+                ? ClientClauseScreen.declaredRelationReads(entities, relation.SchemaName, relation.TableName, label, protectedBaseTables, options?.DeclaredRelationReferences)
                 : undefined;
             if (!declaredReads) {
                 const reference = `${relation.SchemaName ? relation.SchemaName + '.' : ''}${relation.TableName}`;
@@ -1780,12 +1802,11 @@ export class ClientClauseScreen {
      * matches: an unqualified name resolves through the session's default schema, so it may not be
      * the object that was declared.
      *
-     * @throws Error when the declaration names an entity this provider does not have, a
-     * `PostRunView`-protected entity, or an entity whose base table is in `protectedBaseTables`.
-     * Raw SQL through the object would skip that entity's server read filter, or, where its Read
-     * row-level security is a filtered view wrapper, read the unfiltered base table: the bypasses
-     * the relation gate and the base-table screen exist to stop. The gate cannot see the object's
-     * body or which RLS layer the database enforces, so it fails closed.
+     * @throws Error when the declaration names an entity this provider does not have or a
+     * `PostRunView`-protected entity (raw SQL through the object would skip that entity's server
+     * read filter), or when it names an entity whose base table is in `protectedBaseTables` and the
+     * catalog does not show the object reading only entity base views
+     * ({@link assertReadsThroughEntityViews}).
      */
     private static declaredRelationReads(
         entities: readonly EntityInfo[],
@@ -1793,6 +1814,7 @@ export class ClientClauseScreen {
         objectName: string,
         label: string,
         protectedBaseTables?: ReadonlySet<string>,
+        referencesOf?: DeclaredRelationReferenceLookup,
     ): EntityInfo[] | undefined {
         const schemaName = ClientClauseScreen.StripIdentifierQuotes(schema ?? '').trim();
         if (ClientClauseScreen.IsUnqualifiedSchema(schemaName)) {
@@ -1804,7 +1826,7 @@ export class ClientClauseScreen {
         }
         const reference = `${declared.SchemaName}.${declared.ObjectName}`;
         const byName = new Map(entities.map((e) => [e.Name.trim().toLowerCase(), e] as const));
-        return declared.ReadsEntities.map((entityName) => {
+        const reads = declared.ReadsEntities.map((entityName) => {
             const entity = byName.get(entityName.trim().toLowerCase());
             if (!entity) {
                 throw new Error(`Invalid ${label}: declared relation '${reference}' reads '${entityName}', which is not an entity on this server`);
@@ -1815,14 +1837,73 @@ export class ClientClauseScreen {
                     'raw SQL through it would skip that filter, so read the entity through its base view instead',
                 );
             }
-            if (ClientClauseScreen.isRLSProtectedBaseTable(entity, protectedBaseTables)) {
-                throw new Error(
-                    `Invalid ${label}: declared relation '${reference}' reads '${entity.Name}', whose rows are protected by row-level security; ` +
-                    'the server cannot confirm the relation applies it, so read the entity through its base view instead',
-                );
-            }
             return entity;
         });
+        const rlsProtected = reads.find((e) => ClientClauseScreen.isRLSProtectedBaseTable(e, protectedBaseTables));
+        if (rlsProtected) {
+            ClientClauseScreen.assertReadsThroughEntityViews(
+                entities, reads, rlsProtected, referencesOf?.(declared.SchemaName, declared.ObjectName), reference, label, protectedBaseTables,
+            );
+        }
+        return reads;
+    }
+
+    /**
+     * Confirms, from the objects the database catalog says a declared relation reads directly
+     * (`references`), that it reads row-level-security-protected entities only through their base
+     * views. A base view carries the entity's row-level security in every enforcement layer: the
+     * native policy on its base table, or the filtered view wrapper, and the column DENYs of
+     * field-level security. The base table read directly, or any other view, may skip all of them.
+     *
+     * Every reference must therefore be an entity base view (or usable alternate base view), or the
+     * base table of an entity that is not protected, and every entity it reaches must be listed in
+     * the declaration, so the declaration and the object's real definition cannot drift apart.
+     *
+     * @throws Error when `references` is undefined (the catalog was not read, e.g. the server login
+     * lacks VIEW DEFINITION, or the object is a function PostgreSQL does not track), or when any
+     * reference breaks the rule above.
+     */
+    private static assertReadsThroughEntityViews(
+        entities: readonly EntityInfo[],
+        declaredReads: readonly EntityInfo[],
+        rlsProtected: EntityInfo,
+        references: readonly DeclaredRelationReference[] | undefined,
+        reference: string,
+        label: string,
+        protectedBaseTables?: ReadonlySet<string>,
+    ): void {
+        if (!references) {
+            throw new Error(
+                `Invalid ${label}: declared relation '${reference}' reads '${rlsProtected.Name}', whose rows are protected by row-level security; ` +
+                'the server could not read what the relation reads from the database catalog (the server login needs VIEW DEFINITION on its schema), ' +
+                'so it cannot confirm the relation reads that entity through its base view',
+            );
+        }
+        const viewAllowList = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
+        const tableAllowList = ClientClauseScreen.buildBaseTableAllowList(entities);
+        const declaredIDs = new Set(declaredReads.map((e) => e.ID || e.Name));
+        for (const ref of references) {
+            const name = `${ref.SchemaName}.${ref.ObjectName}`;
+            const key = name.toLowerCase();
+            const viewEntity = viewAllowList.Qualified.get(key);
+            const tableEntity = viewEntity ? undefined : tableAllowList.Qualified.get(key);
+            if (tableEntity && ClientClauseScreen.isRLSProtectedBaseTable(tableEntity, protectedBaseTables)) {
+                throw new Error(
+                    `Invalid ${label}: declared relation '${reference}' reads the base table '${name}' directly, which skips the row-level security ` +
+                    `of '${tableEntity.Name}'; read it through its base view instead`,
+                );
+            }
+            const reached = viewEntity ?? tableEntity;
+            if (!reached) {
+                throw new Error(
+                    `Invalid ${label}: declared relation '${reference}' reads '${name}', which is not an entity's base view, ` +
+                    'so the server cannot confirm it applies row-level security',
+                );
+            }
+            if (!declaredIDs.has(reached.ID || reached.Name)) {
+                throw new Error(`Invalid ${label}: declared relation '${reference}' reads '${reached.Name}', which its declaration does not list`);
+            }
+        }
     }
 
     /**

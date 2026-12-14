@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook, HookName, RegisterDeclaredQueryRelation, GetDeclaredQueryRelation, ClearDeclaredQueryRelations } from '../generic/dataHooks';
+import { RegisterDataHook, GetDataHooks, ClearAllDataHooks, PreRunViewHook, PostRunViewHook, PreSaveHook, HookName, RegisterDeclaredQueryRelation, GetDeclaredQueryRelation, GetDeclaredQueryRelations, ClearDeclaredQueryRelations } from '../generic/dataHooks';
 
 describe('Data Hooks (RegisterDataHook / GetDataHooks)', () => {
   beforeEach(() => {
@@ -213,5 +213,13 @@ describe('Declared query relations (RegisterDeclaredQueryRelation / GetDeclaredQ
   it('accepts an object that reads no entity data', () => {
     RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
     expect(GetDeclaredQueryRelation('sys', 'columns')?.ReadsEntities).toEqual([]);
+  });
+
+  it('lists every declaration once, in declaration order', () => {
+    expect(GetDeclaredQueryRelations()).toEqual([]);
+    RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'vwFacts', ReadsEntities: ['A'] });
+    RegisterDeclaredQueryRelation({ SchemaName: 'sys', ObjectName: 'columns', ReadsEntities: [] });
+    RegisterDeclaredQueryRelation({ SchemaName: 'APP', ObjectName: 'vwfacts', ReadsEntities: ['a'] });
+    expect(GetDeclaredQueryRelations().map((r) => `${r.SchemaName}.${r.ObjectName}`)).toEqual(['app.vwFacts', 'sys.columns']);
   });
 });

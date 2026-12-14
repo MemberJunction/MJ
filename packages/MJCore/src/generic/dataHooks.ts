@@ -341,6 +341,12 @@ export function GetDeclaredQueryRelation(schemaName: string, objectName: string)
     return map?.get(declaredQueryRelationKey(schemaName, objectName));
 }
 
+/** Every declared query relation, in declaration order. */
+export function GetDeclaredQueryRelations(): DeclaredQueryRelation[] {
+    const map = globalStore()?.[DECLARED_QUERY_RELATIONS_KEY] as Map<string, DeclaredQueryRelation> | undefined;
+    return map ? Array.from(map.values()) : [];
+}
+
 /** Removes every declared query relation. For testing only. */
 export function ClearDeclaredQueryRelations(): void {
     const gos = globalStore();
