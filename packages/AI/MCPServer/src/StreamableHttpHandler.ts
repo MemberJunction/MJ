@@ -166,16 +166,18 @@ async function startSession(
             sessionIdGenerator: () => randomUUID()
         });
 
-        // Connect the server to the transport
-        await mcpServer.connect(transport);
-
-        // Store for future requests (after first request establishes session)
+        // Drop the session from the map when its transport closes. Set before connect(): the MCP
+        // SDK chains an existing onclose handler on connect(), while assigning one afterwards
+        // replaces the SDK's own handler, so the server would never learn its transport closed.
         transport.onclose = () => {
             const sid = transport.sessionId;
             if (sid) {
                 options.Sessions.delete(sid);
             }
         };
+
+        // Connect the server to the transport
+        await mcpServer.connect(transport);
 
         // Handle the current request
         // Pass the parsed body to help the SDK recognize the initialize request
