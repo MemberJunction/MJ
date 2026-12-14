@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T091 - Agent Mention Autocomplete",
-    "Description": "Triggers the agent-mention composer plugin and mention-autocomplete overlay — a distinct interaction from plain text submit, exercising the '@' trigger path only.",
-    "InputDefinition": "{\n  \"goal\": \"Open the Chat application via the app switcher, wait for the workspace, and start a new conversation so the composer is focused. In the message composer, type an '@' character. Confirm a mention autocomplete popup appears listing selectable agents (names, possibly with icons). Optionally type a letter after '@' to see the list filter. Seeing the agent mention picker appear is success — you do NOT need to actually send a message. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Triggers the agent-mention composer plugin and mention-autocomplete overlay \u2014 a distinct interaction from plain text submit, exercising the '@' trigger path only.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Chat application via the app switcher, wait for the workspace, and start a new conversation so the composer is focused. In the message composer, type an '@' character. Confirm a mention autocomplete popup appears listing selectable agents (names, possibly with icons). Optionally type a letter after '@' to see the list filter. Seeing the agent mention picker appear is success \\u2014 you do NOT need to actually send a message. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t091@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Typing '@' in the composer opens a mention autocomplete dropdown/popup\",\n    \"The popup lists one or more agents to choose from (or a clear 'no matches' state after filtering)\",\n    \"The popup is anchored to the composer and dismisses when clicking away or pressing Escape\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t091-agent-mention-autocomplete.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,chat",

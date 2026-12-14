@@ -140,6 +140,7 @@ export {
 // Orchestrator (main entry point for CLI)
 export {
     InstallApp,
+    InstallAppPackages,
     UpgradeApp,
     RemoveApp,
     DisableApp,
@@ -147,7 +148,7 @@ export {
     RemoveAppEntityMetadata,
     SelectCompatiblePublishedVersion,
 } from './install/install-orchestrator.js';
-export type { OrchestratorContext, SelectCompatibleVersionOptions, SelectCompatibleVersionResult } from './install/install-orchestrator.js';
+export type { OrchestratorContext, PackageStepContext, SelectCompatibleVersionOptions, SelectCompatibleVersionResult } from './install/install-orchestrator.js';
 
 // FK-graph teardown (Solution 1) + migration-declared Application extraction (Solution 2)
 export {
