@@ -1648,7 +1648,7 @@ export function CastBooleanInsertValues(
   sql: string,
   tableColumns: Map<string, Map<string, string>>,
 ): string {
-  const re = /INSERT\s+INTO\s+(?:\w+\.)?"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
+  const re = /INSERT\s+INTO\s+(?:"?\w+"?\.)?"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
   let out = '';
   let cursor = 0;
   let m: RegExpExecArray | null;
