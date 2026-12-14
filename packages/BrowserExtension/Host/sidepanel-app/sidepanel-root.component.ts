@@ -3552,6 +3552,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     const snap = tabResult.Response;
     if (!snap || !snap.Url) {
+      const fallbackTabId = tabResult.TabId ?? tabTarget.TabId;
+      const fallbackTabUrl = tabResult.TabUrl ?? tabTarget.TabUrl;
+      const tabChangedBeforeUnavailable =
+        snapshotTabId !== null && fallbackTabId !== null && snapshotTabId !== fallbackTabId;
+      const expectedOnLoadingDestination =
+        !tabChangedBeforeUnavailable &&
+        this.isExpectedPlaybookNavigation(fallbackTabId, fallbackTabUrl);
+      if (expectedOnLoadingDestination) {
+        const loadingHostname = this.extractHostnameSafe(fallbackTabUrl);
+        this.clearPagePerceptionState({
+          keepDomainHostname: true,
+          temporarySnapshotOnly: true,
+          channelReadSeq: options?.channelReadSeq,
+        });
+        this.hasTemporarySnapshotInvalidation = false;
+        this.ActiveTabId = fallbackTabId;
+        this.ActiveTabUrl = fallbackTabUrl;
+        this.activeDomainHostname = loadingHostname;
+        this.ActiveHostLabel = (loadingHostname || 'Web').slice(0, 22);
+        this.rebuildAgentAppContext();
+        this.cdr.markForCheck();
+        return { Status: 'unavailable' };
+      }
       this.ActiveTabId = tabResult.TabId;
       this.clearPagePerceptionState({ keepDomainHostname: false });
       this.rebuildAgentAppContext();
@@ -3980,6 +4003,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ApprovedByUser: true,
       }).Allowed;
 
+    const previousExpectedPlaybookNavigation = this.expectedPlaybookNavigation;
     const expectedNavDestUrl = isNavigateStep
       ? this.normalizeUrlForNavigation((step.NavigateUrl ?? playbook.StartUrl ?? '').trim() || null)
       : null;
@@ -4119,19 +4143,36 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       if (!receipt.Success) {
         if (isNavigateStep && this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
-          this.expectedPlaybookNavigation = null;
+          const currentIdentityUrl = this.getCurrentPageIdentityUrl();
+          const canRestorePrevious =
+            previousExpectedPlaybookNavigation?.PlaybookId === playbook.Id &&
+            previousExpectedPlaybookNavigation.DestinationUrl !== null &&
+            currentIdentityUrl === previousExpectedPlaybookNavigation.DestinationUrl &&
+            (previousExpectedPlaybookNavigation.TabId === null ||
+              this.ActiveTabId === null ||
+              previousExpectedPlaybookNavigation.TabId === this.ActiveTabId);
+          this.expectedPlaybookNavigation = canRestorePrevious
+            ? previousExpectedPlaybookNavigation
+            : null;
         }
         this.showToast(receipt.Error || 'Step blocked by permission policy.');
         this.cdr.markForCheck();
         return;
       }
-      if (!isNavigateStep && this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
-        this.expectedPlaybookNavigation = null;
-      }
-      if (this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1) {
+      const hasMoreSteps = this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1;
+      if (hasMoreSteps) {
         this.ActivePlaybookStepIndex += 1;
       } else {
+        if (this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
+          this.expectedPlaybookNavigation = null;
+        }
         this.showToast(`Completed playbook "${this.SelectedPlaybook.Name}"!`);
+      }
+      if (isNavigateStep) {
+        // Refresh the active tab snapshot / transition page identity to the navigated destination URL
+        // so subsequent steps' execution guards bind ExpectedUrl to the destination without requiring
+        // a manual rescan.
+        await this.scanActiveTabInternal();
       }
       this.cdr.markForCheck();
     } finally {

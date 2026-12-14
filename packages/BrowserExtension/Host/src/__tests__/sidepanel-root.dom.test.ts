@@ -5764,3 +5764,223 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         }
     });
 });
+
+describe('Cross-site multi-step Guided Playbook progression', () => {
+    it('executes Step 1 immediately after Step 0 Navigate and preserves SelectedPlaybook across rescans before Step 2', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let url = 'https://a.example/start';
+        const tab = () => ({ id: 1, active: true, url });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [tab()],
+                get: async () => tab(),
+                update: async (_id: number, updateProps: { url: string }) => {
+                    url = updateProps.url;
+                    return tab();
+                },
+                sendMessage: async (_tabId: number, msg: { Type: string }) => {
+                    if (msg.Type === 'MJ_CS_HIGHLIGHT_ELEMENT') {
+                        return { Success: true };
+                    }
+                    return {
+                        Url: url,
+                        Hostname: new URL(url).hostname,
+                        Title: 'Portal',
+                        InteractiveElements: [],
+                        CapturedSignals: {},
+                    };
+                },
+            },
+        });
+
+        try {
+            panel['configureBrowserChannelAdapter']();
+            panel['allConfiguredPlaybooks'] = [
+                {
+                    Id: 'p-cross-3step',
+                    Name: 'Cross-Site OAuth Setup',
+                    Description: '3-step cross-site playbook',
+                    UrlPatterns: ['a.example'],
+                    Steps: [
+                        {
+                            Kind: 'Navigate',
+                            StepId: 'step-0-nav',
+                            Title: 'Open External OAuth Portal',
+                            Instruction: 'Navigate to external portal',
+                            NavigateUrl: 'https://b.example/oauth',
+                        },
+                        {
+                            Kind: 'HighlightElement',
+                            StepId: 'step-1-highlight',
+                            Title: 'Highlight Create Secret Button',
+                            Instruction: 'Click Create Secret',
+                            TargetSelector: '#create-secret',
+                        },
+                        {
+                            Kind: 'WaitForUserAction',
+                            StepId: 'step-2-wait',
+                            Title: 'Confirm Secret Created',
+                            Instruction: 'Confirm completion',
+                        },
+                    ],
+                },
+            ];
+
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook?.Id).toBe('p-cross-3step');
+
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross-3step',
+                StepID: 'step-0-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross-3step',
+                StepID: 'step-1-highlight',
+                StepIndex: 1,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(2);
+
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook?.Id).toBe('p-cross-3step');
+            expect(panel.ActivePlaybookStepIndex).toBe(2);
+
+            url = 'https://c.example/unrelated';
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook).toBeNull();
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves expectedPlaybookNavigation across transient loading unavailable responses and clears it upon final step completion', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let url = 'https://a.example/start';
+        let contentScriptReady = true;
+        const tab = () => ({ id: 1, active: true, url });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [tab()],
+                get: async () => tab(),
+                update: async (_id: number, updateProps: { url: string }) => {
+                    url = updateProps.url;
+                    // Simulate destination tab still loading when Navigate resolves
+                    contentScriptReady = false;
+                    return tab();
+                },
+                sendMessage: async (_tabId: number, msg: { Type: string }) => {
+                    if (!contentScriptReady) {
+                        return null;
+                    }
+                    if (msg.Type === 'MJ_CS_HIGHLIGHT_ELEMENT') {
+                        return { Success: true };
+                    }
+                    return {
+                        Url: url,
+                        Hostname: new URL(url).hostname,
+                        Title: 'Portal',
+                        InteractiveElements: [],
+                        CapturedSignals: {},
+                    };
+                },
+            },
+        });
+
+        try {
+            panel['configureBrowserChannelAdapter']();
+            panel['allConfiguredPlaybooks'] = [
+                {
+                    Id: 'p-cross-loading',
+                    Name: 'Cross-Site Loading Playbook',
+                    Description: '3-step cross-site playbook',
+                    UrlPatterns: ['a.example'],
+                    Steps: [
+                        {
+                            Kind: 'Navigate',
+                            StepId: 'step-0-nav',
+                            Title: 'Open External OAuth Portal',
+                            Instruction: 'Navigate to external portal',
+                            NavigateUrl: 'https://b.example/oauth',
+                        },
+                        {
+                            Kind: 'HighlightElement',
+                            StepId: 'step-1-highlight',
+                            Title: 'Highlight Create Secret Button',
+                            Instruction: 'Click Create Secret',
+                            TargetSelector: '#create-secret',
+                        },
+                        {
+                            Kind: 'WaitForUserAction',
+                            StepId: 'step-2-wait',
+                            Title: 'Confirm Secret Created',
+                            Instruction: 'Confirm completion',
+                        },
+                    ],
+                },
+            ];
+
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook?.Id).toBe('p-cross-loading');
+
+            // Step 0 Navigate encounters transient null snapshot while destination tab is still loading
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross-loading',
+                StepID: 'step-0-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.SelectedPlaybook?.Id).toBe('p-cross-loading');
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+            expect(panel.ActiveTabUrl).toBe('https://b.example/oauth');
+
+            // Another rescan while content script is still loading also preserves the cross-site playbook
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook?.Id).toBe('p-cross-loading');
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+
+            // Once content script finishes loading, Step 1 executes immediately without a manual rescan
+            contentScriptReady = true;
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross-loading',
+                StepID: 'step-1-highlight',
+                StepIndex: 1,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(2);
+
+            // Final step completion clears expectedPlaybookNavigation
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'p-cross-loading',
+                StepID: 'step-2-wait',
+                StepIndex: 2,
+                ConfirmedByUser: true,
+            });
+            await panel.ScanActiveTab();
+            expect(panel.SelectedPlaybook).toBeNull();
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+});
