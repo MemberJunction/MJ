@@ -1,10 +1,10 @@
-import { BaseEntity, BaseEntityResult, CompositeKey, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, LogError } from "@memberjunction/core";
+import { BaseEntity, BaseEntityResult, CompositeKey, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, LogError, ValidationResult, WellKnownUserSource } from "@memberjunction/core";
 import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { MJResourcePermissionEntity, MJUserEntity } from "../../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissionEngine";
 import { ConversationEngine } from "../../engines/conversations";
 import { CreateShareNotification } from "../Permissions/shareNotification";
-import { CheckShareManagePermission } from "../Permissions/BaseShareEntityExtended";
+import { CheckAuthorizedShareValues, CheckShareManagePermission, RecordAuthorizedShareValues } from "../Permissions/BaseShareEntityExtended";
 
 /** `MJ: Resource Types.ID` for Conversations. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
@@ -23,6 +23,9 @@ const GRANT_FIELDS = [
     'EndSharingAt',
 ] as const;
 
+/** Fields a transaction variable may not change on a row saved by a caller who is not an Owner-type user. */
+const VARIABLE_CHECKED_FIELDS: string[] = ['ID', ...GRANT_FIELDS];
+
 /** `MJ: Resource Types.ID` for Projects (Conversation Folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
 
@@ -38,6 +41,18 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
      * gate that would otherwise block non-admin users from revoking shares.
      */
     private _authorizedByOwnerOverride = false;
+
+    /** Re-check grant fields after transaction-variable substitution (see CheckAuthorizedShareValues). */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        CheckAuthorizedShareValues(this, result);
+        return result;
+    }
+
     /**
      * Relaxes the default role-based Update/Delete gate for three parties
      * who legitimately need to manage a share:
@@ -240,6 +255,7 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
                 if (!this.callerMaySaveGrant(engine, recordOwnerID)) {
                     return this.refuseWrite(this.IsSaved ? 'update' : 'create', 'Only the owner can share this resource.');
                 }
+                RecordAuthorizedShareValues(this, this.callerMayUseVariablesOnGrantFields() ? [] : VARIABLE_CHECKED_FIELDS);
 
                 // we now have our cached state values of newRequest and statusChanged and can proceed with the logic below
                 // after we call super.Save() to actually save the record
@@ -350,6 +366,12 @@ export class MJResourcePermissionEntityExtended extends MJResourcePermissionEnti
     /** `true` when the context user is an Owner-type (administrator or system) user. */
     private callerIsOwnerType(): boolean {
         return this.ContextCurrentUser?.Type?.trim().toLowerCase() === 'owner';
+    }
+
+    /** `true` when a transaction variable may set grant fields on this row: Owner-type callers and the system user. */
+    private callerMayUseVariablesOnGrantFields(): boolean {
+        const user = this.ContextCurrentUser;
+        return this.callerIsOwnerType() || (!!user && WellKnownUserSource.Instance.IsSystemUser(user));
     }
 
     /** Stored (pre-save) value of a field. */
