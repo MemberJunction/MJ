@@ -40,7 +40,7 @@ overrides:
 
 patchedDependencies:
   type-graphql@2.0.0-beta.3:
-    hash: 4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67
+    hash: a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e
     path: patches/type-graphql@2.0.0-beta.3.patch
 
 importers:
@@ -14691,7 +14691,7 @@ importers:
         version: 7.8.2
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       typedi:
         specifier: ^0.10.0
         version: 0.10.0
@@ -17306,7 +17306,7 @@ importers:
         version: 5.2.1
       type-graphql:
         specifier: 2.0.0-beta.3
-        version: 2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
+        version: 2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0)
       ws:
         specifier: ^8.23.0
         version: 8.23.2
@@ -53438,7 +53438,7 @@ snapshots:
 
   type-fest@4.41.0: {}
 
-  type-graphql@2.0.0-beta.3(patch_hash=4d3544a1e64ad80b22832bb91021718c73db40ae6c6ac140b86d22cacaab8c67)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
+  type-graphql@2.0.0-beta.3(patch_hash=a5ab5c4f72676addbc024c31e28dd0ae9d1b222b4fe69b56acd626549138ed7e)(class-validator@0.14.3)(graphql-scalars@1.25.0(graphql@16.12.0))(graphql@16.12.0):
     dependencies:
       '@types/node': 24.10.11
       '@types/semver': 7.7.1

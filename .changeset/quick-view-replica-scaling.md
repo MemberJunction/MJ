@@ -63,3 +63,5 @@ Reuse the original immutable rows on read-only columnar cache hits when the call
 Refresh the chat window once for a successful loaded completion and merge delegated replies from the current snapshot. Use the already loaded detail to validate conversation membership. Keep retry, reconciliation and stale-view checks. Reduce redundant artifact refreshes when a continuation appears.
 
 Share one verified narrow projection per immutable source on repeated read-only requests within the existing server memory budget.
+
+Index TypeGraphQL input definitions per schema build. Retire cached conversion trees after changes, isolate resolver selection by schema and honor the first matching registration in both module formats.
