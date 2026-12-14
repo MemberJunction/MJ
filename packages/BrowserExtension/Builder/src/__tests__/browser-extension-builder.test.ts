@@ -1306,4 +1306,241 @@ describe('@memberjunction/browser-extension-builder', () => {
         expect(await send('new')).toMatchObject({ Accepted: false });
         expect(sendMessage).not.toHaveBeenCalled();
     });
+
+    it('keeps worker generations increasing across restarts', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+        const db: Record<string, unknown> = {};
+        const local = {
+            get: async () => db,
+            set: async (v: object) => {
+                Object.assign(db, v);
+            },
+        };
+        const gens: number[] = [];
+        let survivingPanelLastGen = 0;
+        const survivingPanelAppliedIds: string[] = [];
+        for (const id of ['A', 'B']) {
+            const addListener = vi.fn();
+            const sendMessage = async (m: {
+                Type?: string;
+                Payload: { ConversationID: string; HandoffGeneration: number };
+            }) => {
+                gens.push(m.Payload.HandoffGeneration);
+                if (
+                    m.Type === 'MJ_EXT_HANDOFF_COMMITTED' &&
+                    m.Payload.HandoffGeneration > survivingPanelLastGen
+                ) {
+                    survivingPanelLastGen = m.Payload.HandoffGeneration;
+                    survivingPanelAppliedIds.push(m.Payload.ConversationID);
+                }
+            };
+            vm.runInNewContext(src, {
+                chrome: {
+                    storage: { local },
+                    runtime: { onMessage: { addListener }, sendMessage },
+                },
+            });
+            const ack = await new Promise((resolve) =>
+                addListener.mock.calls[0][0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+            expect(ack).toMatchObject({ Accepted: true });
+        }
+        expect(gens[1]).toBeGreaterThan(gens[0]);
+        expect(survivingPanelAppliedIds).toEqual(['A', 'B']);
+    });
+
+    it('does not bootstrap a rejected handoff after the winner fails', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+        const addListener = vi.fn();
+        const db: Record<string, unknown> = {};
+        const local = {
+            get: async () => db,
+            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
+                if (v.mj_ext_handoff_session.ConversationID === 'B') throw Error('write failed');
+                Object.assign(db, v);
+            },
+        };
+        vm.runInNewContext(src, {
+            chrome: {
+                storage: { local },
+                runtime: { onMessage: { addListener }, sendMessage: async () => {} },
+            },
+        });
+        const send = (id: string) =>
+            new Promise((resolve) =>
+                addListener.mock.calls[0][0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+        await send('original');
+        expect(await Promise.all([send('A'), send('B')])).toMatchObject([
+            { Accepted: false },
+            { Accepted: false },
+        ]);
+        expect(db).toMatchObject({ mj_ext_handoff_session: { ConversationID: 'original' } });
+    });
+
+    it('rolls back gated superseded writes, preserves explicit removal, and avoids overwriting newer successful handoffs', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+        const addListener = vi.fn();
+        let db: Record<string, unknown> = {};
+        let releaseGate!: () => void;
+        let gate: Promise<void> | null = null;
+        let failIds = new Set<string>();
+        const local = {
+            get: async () => db,
+            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
+                const id = v.mj_ext_handoff_session.ConversationID;
+                if (id === 'A-gated' && gate) {
+                    await gate;
+                }
+                if (failIds.has(id)) {
+                    throw new Error(`write failed for ${id}`);
+                }
+                db = { ...db, ...v };
+            },
+            remove: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                for (const key of list) {
+                    delete db[key];
+                }
+            },
+        };
+        vm.runInNewContext(src, {
+            chrome: {
+                storage: { local },
+                runtime: { onMessage: { addListener }, sendMessage: async () => {} },
+            },
+        });
+        const send = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                addListener.mock.calls[0][0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+
+        // 1. Gated superseded write 'A-gated' writes to storage before 'B-fail' arrives and fails -> rolls back to 'original'
+        await send('original');
+        gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+        failIds = new Set(['B-fail']);
+        const pA = send('A-gated');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const pB = send('B-fail');
+        releaseGate();
+        const [ackA, ackB] = await Promise.all([pA, pB]);
+        expect(ackA['Accepted']).toBe(false);
+        expect(ackB['Accepted']).toBe(false);
+        expect(db).toMatchObject({ mj_ext_handoff_session: { ConversationID: 'original' } });
+
+        // 2. Explicit removal followed by gated write + failure -> removes mj_ext_handoff_session instead of restoring 'original'
+        await local.remove('mj_ext_handoff_session');
+        gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+        const pA2 = send('A-gated');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const pB2 = send('B-fail');
+        releaseGate();
+        await Promise.all([pA2, pB2]);
+        expect(db['mj_ext_handoff_session']).toBeUndefined();
+
+        // 3. Failure followed by newer queued success 'C-win' -> rollback does not overwrite 'C-win'
+        await send('original-2');
+        gate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+        const pA3 = send('A-gated');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const pB3 = send('B-fail');
+        const pC3 = send('C-win');
+        releaseGate();
+        const [, , ackC3] = await Promise.all([pA3, pB3, pC3]);
+        expect(ackC3['Accepted']).toBe(true);
+        expect(db).toMatchObject({ mj_ext_handoff_session: { ConversationID: 'C-win' } });
+    });
+
+    it('serializes async worker restart initialization with concurrent incoming handoffs', async () => {
+        const b = new ExtensionBrandBuilder();
+        const src = b['generateServiceWorkerBundle'](
+            b.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            })
+        ).replace("import './brand-config.js';", '');
+        let releaseInit!: () => void;
+        const initGate = new Promise<void>((resolve) => {
+            releaseInit = resolve;
+        });
+        const db: Record<string, unknown> = {
+            mj_ext_handoff_generation: 5,
+            mj_ext_handoff_session: { ConversationID: 'pre-restart', HandoffGeneration: 5 },
+        };
+        const local = {
+            get: async () => {
+                await initGate;
+                return db;
+            },
+            set: async (v: object) => {
+                Object.assign(db, v);
+            },
+        };
+        const addListener = vi.fn();
+        const emitted: Array<{ ConversationID: string; HandoffGeneration: number }> = [];
+        vm.runInNewContext(src, {
+            chrome: {
+                storage: { local },
+                runtime: {
+                    onMessage: { addListener },
+                    sendMessage: async (m: { Payload: { ConversationID: string; HandoffGeneration: number } }) => {
+                        emitted.push(m.Payload);
+                    },
+                },
+            },
+        });
+        const send = (id: string) =>
+            new Promise<Record<string, unknown>>((resolve) =>
+                addListener.mock.calls[0][0](
+                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
+                    {},
+                    resolve
+                )
+            );
+        const first = send('post-1');
+        const second = send('post-2');
+        releaseInit();
+        const [res1, res2] = await Promise.all([first, second]);
+        expect(res1).toMatchObject({ Accepted: false, Superseded: true });
+        expect(res2).toMatchObject({ Accepted: true });
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].ConversationID).toBe('post-2');
+        expect(emitted[0].HandoffGeneration).toBeGreaterThan(5);
+    });
 });
