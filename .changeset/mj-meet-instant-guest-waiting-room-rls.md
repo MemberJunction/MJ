@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/graphql-dataprovider": minor
 "@memberjunction/server": minor
