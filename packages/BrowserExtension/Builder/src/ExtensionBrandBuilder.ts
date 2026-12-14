@@ -1636,6 +1636,64 @@ export class ExtensionBrandBuilder {
     return { Success: true, ConversationID: convId };
   }
 
+  async function handleSessionHandoff(p) {
+    const defaultPrivacyMode = ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')};
+    const resolvedPrivacyMode = (p && (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload'))
+      ? p.RunPrivacyMode
+      : defaultPrivacyMode;
+    const normalizedHandoff = Object.assign({}, p || {}, { RunPrivacyMode: resolvedPrivacyMode });
+    const activeTopology = normalizedHandoff.Topology || 'topology-a-shared-daemon';
+    const zeroBlipGuaranteed = activeTopology === 'topology-a-shared-daemon';
+    if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+      return {
+        Accepted: false,
+        ActiveTopology: activeTopology,
+        ZeroBlipGuaranteed: false,
+        ExtensionVersion: EXTENSION_VERSION,
+        BrandSlug: BRAND_SLUG,
+        RunPrivacyMode: resolvedPrivacyMode,
+        ErrorMessage: 'Extension runtime messaging is unavailable.'
+      };
+    }
+    try {
+      const workerRes = await chrome.runtime.sendMessage({
+        Type: 'MJ_EXT_HOST_SYNC',
+        Payload: normalizedHandoff
+      });
+      if (!workerRes || workerRes.Accepted !== true) {
+        return {
+          Accepted: false,
+          ActiveTopology: activeTopology,
+          ZeroBlipGuaranteed: false,
+          ExtensionVersion: EXTENSION_VERSION,
+          BrandSlug: BRAND_SLUG,
+          RunPrivacyMode: resolvedPrivacyMode,
+          ErrorMessage: workerRes && workerRes.ErrorMessage
+            ? String(workerRes.ErrorMessage)
+            : 'Extension worker rejected or failed to acknowledge session handoff.'
+        };
+      }
+      return {
+        Accepted: true,
+        ActiveTopology: activeTopology,
+        ZeroBlipGuaranteed: zeroBlipGuaranteed,
+        ExtensionVersion: EXTENSION_VERSION,
+        BrandSlug: BRAND_SLUG,
+        RunPrivacyMode: resolvedPrivacyMode
+      };
+    } catch (err) {
+      return {
+        Accepted: false,
+        ActiveTopology: activeTopology,
+        ZeroBlipGuaranteed: false,
+        ExtensionVersion: EXTENSION_VERSION,
+        BrandSlug: BRAND_SLUG,
+        RunPrivacyMode: resolvedPrivacyMode,
+        ErrorMessage: err && err.message ? String(err.message) : String(err)
+      };
+    }
+  }
+
   function handleCommand(cmd) {
     ensureReadyAttributes();
     const p = cmd.Payload || {};
@@ -1661,24 +1719,6 @@ export class ExtensionBrandBuilder {
           BrandSlug: BRAND_SLUG,
           ActiveTopology: 'topology-a-shared-daemon'
         };
-      case 'MJ_EXT_SESSION_HANDOFF': {
-        const defaultPrivacyMode = ${JSON.stringify(profile.RunPrivacyMode ?? 'EphemeralPayload')};
-        const resolvedPrivacyMode = (p && (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload'))
-          ? p.RunPrivacyMode
-          : defaultPrivacyMode;
-        const normalizedHandoff = Object.assign({}, p || {}, { RunPrivacyMode: resolvedPrivacyMode });
-        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-          chrome.runtime.sendMessage({ Type: 'MJ_EXT_HOST_SYNC', Payload: normalizedHandoff }).catch(() => {});
-        }
-        return {
-          Accepted: true,
-          ActiveTopology: normalizedHandoff.Topology || 'topology-a-shared-daemon',
-          ZeroBlipGuaranteed: true,
-          ExtensionVersion: EXTENSION_VERSION,
-          BrandSlug: BRAND_SLUG,
-          RunPrivacyMode: resolvedPrivacyMode
-        };
-      }
       default:
         return { Success: false, ErrorMessage: 'Unknown command: ' + cmd.Type };
     }
@@ -1737,6 +1777,28 @@ export class ExtensionBrandBuilder {
         return;
       }
     }
+    if (detail.Type === 'MJ_EXT_SESSION_HANDOFF') {
+      ensureReadyAttributes();
+      handleSessionHandoff(detail.Payload || {}).then((result) => {
+        document.dispatchEvent(new CustomEvent('mj-ext-response', {
+          detail: { RequestId: requestId, Result: result }
+        }));
+      }).catch((err) => {
+        document.dispatchEvent(new CustomEvent('mj-ext-response', {
+          detail: {
+            RequestId: requestId,
+            Result: {
+              Accepted: false,
+              ZeroBlipGuaranteed: false,
+              ExtensionVersion: EXTENSION_VERSION,
+              BrandSlug: BRAND_SLUG,
+              ErrorMessage: err && err.message ? String(err.message) : String(err)
+            }
+          }
+        }));
+      });
+      return;
+    }
     const result = handleCommand(detail);
     document.dispatchEvent(new CustomEvent('mj-ext-response', {
       detail: { RequestId: requestId, Result: result }
@@ -1746,6 +1808,21 @@ export class ExtensionBrandBuilder {
   // Only the top-level document frame should ever respond to tab-level MJ_CS_* / MJ_EXT_* messages
   if (IS_TOP_FRAME && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (msg && msg.Type === 'MJ_EXT_SESSION_HANDOFF') {
+        ensureReadyAttributes();
+        handleSessionHandoff(msg.Payload || {}).then((result) => {
+          sendResponse(result);
+        }).catch((err) => {
+          sendResponse({
+            Accepted: false,
+            ZeroBlipGuaranteed: false,
+            ExtensionVersion: EXTENSION_VERSION,
+            BrandSlug: BRAND_SLUG,
+            ErrorMessage: err && err.message ? String(err.message) : String(err)
+          });
+        });
+        return true;
+      }
       if (msg && typeof msg.Type === 'string' && (msg.Type.startsWith('MJ_CS_') || msg.Type.startsWith('MJ_EXT_'))) {
         sendResponse(handleCommand(msg));
         return true;
@@ -1885,7 +1962,13 @@ if (extApi && extApi.runtime && extApi.runtime.onMessage) {
           });
         return true;
       }
-      return false;
+      if (typeof sendResponse === 'function') {
+        sendResponse({
+          Accepted: false,
+          ErrorMessage: 'Extension local storage is unavailable.'
+        });
+      }
+      return true;
     }
     if (msg && msg.Type === 'MJ_EXT_FORWARD_TO_ACTIVE_TAB' && msg.Payload) {
       forwardCommandToActiveWebTab(msg.Payload.CommandType, msg.Payload.CommandPayload).then((res) => {
