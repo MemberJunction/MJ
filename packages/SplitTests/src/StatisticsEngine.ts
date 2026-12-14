@@ -79,6 +79,10 @@ export interface GuardrailEvaluationInput {
   Direction: MJSplitTestGoalEntity['Direction'];
   /** Configured kill threshold on conversion rate. */
   GuardrailKillThreshold: number;
+  /** Minimum exposed sample size required on a variant before it can trigger a guardrail kill (defaults to 100). */
+  MinSampleSize?: number;
+  /** When true, compares the Bayesian credible-interval bound (`CredibleIntervalLow`/`CredibleIntervalHigh`) against the threshold instead of the raw point estimate. */
+  UseCredibleIntervalBound?: boolean;
   /** Variant statistics computed for this guardrail goal. */
   Variants: ReadonlyArray<{
     VariantID: string;
@@ -86,6 +90,8 @@ export interface GuardrailEvaluationInput {
     IsHoldout: boolean;
     ExposedCount: number;
     ConversionRate: number;
+    CredibleIntervalLow?: number | null;
+    CredibleIntervalHigh?: number | null;
   }>;
 }
 
@@ -95,6 +101,7 @@ const DEFAULT_SEED = 0x9e3779b9; // Golden-ratio 32-bit fallback PRNG seed for d
 const DECIMAL_PRECISION_SCALE = 1_000_000; // 6 decimal places matching SQL decimal(9, 6) snapshot columns
 const KILL_REASON_CHAR_BUDGET = 500; // SQL nvarchar(500) column width on SplitTest.KillReason
 const UNINFORMATIVE_PRIOR = 1; // Beta(1, 1) uniform prior when AlphaPrior/BetaPrior are unset
+const DEFAULT_GUARDRAIL_MIN_SAMPLE_SIZE = 100; // Default minimum exposed sample size before a guardrail breach can kill (matches SQL MinSampleSizePerVariant default)
 
 /** Rounds a finite numeric value to 6 decimal places matching `decimal(9, 6)`. */
 export function RoundToSixDecimals(value: number): number {
@@ -367,11 +374,15 @@ export function ComputeGoalStatistics(
  * Evaluates all Guardrail goals against their `GuardrailKillThreshold`.
  *
  * - For `Direction === 'Minimize'` (e.g., bounce rate, error rate, unsubscribe rate),
- *   a breach occurs when `ConversionRate > GuardrailKillThreshold`.
+ *   a breach occurs when `ObservedMetric > GuardrailKillThreshold`.
  * - For `Direction === 'Maximize'` (e.g., minimum completion floor),
- *   a breach occurs when `ConversionRate < GuardrailKillThreshold`.
+ *   a breach occurs when `ObservedMetric < GuardrailKillThreshold`.
  *
- * Only non-holdout variants with `ExposedCount > 0` can trigger a guardrail breach.
+ * Only non-holdout variants meeting the guardrail's `MinSampleSize` floor
+ * (defaulting to 100 when omitted) can trigger a guardrail breach. When
+ * `UseCredibleIntervalBound` is enabled, the conservative credible-interval
+ * bound (`CredibleIntervalLow` for Minimize, `CredibleIntervalHigh` for Maximize)
+ * is evaluated instead of the raw point estimate.
  */
 export function EvaluateGuardrailBreaches(
   guardrails: readonly GuardrailEvaluationInput[],
@@ -379,13 +390,23 @@ export function EvaluateGuardrailBreaches(
   const breaches: GuardrailBreachInfo[] = [];
 
   for (const guardrail of guardrails) {
+    const rawFloor = guardrail.MinSampleSize ?? DEFAULT_GUARDRAIL_MIN_SAMPLE_SIZE;
+    const minSampleFloor = Number.isFinite(rawFloor) ? Math.max(1, Math.floor(rawFloor)) : DEFAULT_GUARDRAIL_MIN_SAMPLE_SIZE;
+
     for (const variant of guardrail.Variants) {
-      if (variant.IsHoldout || variant.ExposedCount <= 0) {
+      if (variant.IsHoldout || variant.ExposedCount < minSampleFloor) {
         continue;
       }
+
+      const metricToCheck = guardrail.UseCredibleIntervalBound
+        ? guardrail.Direction === 'Minimize'
+          ? (variant.CredibleIntervalLow ?? variant.ConversionRate)
+          : (variant.CredibleIntervalHigh ?? variant.ConversionRate)
+        : variant.ConversionRate;
+
       const breached = guardrail.Direction === 'Minimize'
-        ? variant.ConversionRate > guardrail.GuardrailKillThreshold
-        : variant.ConversionRate < guardrail.GuardrailKillThreshold;
+        ? metricToCheck > guardrail.GuardrailKillThreshold
+        : metricToCheck < guardrail.GuardrailKillThreshold;
 
       if (breached) {
         breaches.push({

@@ -597,17 +597,29 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
       if (goal.GoalRole === 'Guardrail' && goal.GuardrailKillThreshold != null) {
         const variantsById = IndexByUUID(variants, (v) => v.ID);
+        const goalConfig = this.parseGoalConfig(goal);
+        const customMinSample = goalConfig?.Custom?.['MinSampleSize'];
+        const guardrailMinSample =
+          typeof customMinSample === 'number' && Number.isFinite(customMinSample) && customMinSample >= 1
+            ? Math.floor(customMinSample)
+            : (splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE);
+        const useCredibleBound = goalConfig?.Custom?.['UseCredibleIntervalBound'] === true;
+
         guardrailInputs.push({
           GoalID: goal.ID,
           GoalName: goal.Name,
           Direction: goal.Direction,
           GuardrailKillThreshold: goal.GuardrailKillThreshold,
+          MinSampleSize: guardrailMinSample,
+          UseCredibleIntervalBound: useCredibleBound,
           Variants: goalSnapshots.map((s) => ({
             VariantID: s.SplitTestVariantID,
             VariantKey: s.VariantKey,
             IsHoldout: variantsById.Get(s.SplitTestVariantID)?.IsHoldout ?? false,
             ExposedCount: s.ExposedCount,
             ConversionRate: s.ConversionRate,
+            CredibleIntervalLow: s.CredibleIntervalLow,
+            CredibleIntervalHigh: s.CredibleIntervalHigh,
           })),
         });
       }

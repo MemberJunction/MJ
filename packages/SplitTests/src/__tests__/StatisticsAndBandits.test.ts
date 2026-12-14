@@ -905,4 +905,114 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(counts['a'] ?? 0).toBeGreaterThanOrEqual(15);
     expect(counts['b'] ?? 0).toBeGreaterThanOrEqual(15);
   });
+
+  it('does not trigger a guardrail kill at n=1 below the minimum-sample floor and supports credible-interval guardrail bounds', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const now = new Date('2026-12-14T16:00:00.000Z');
+
+    // Default MinSampleSizePerVariant = 100 -> a single n=1 100% bounce MUST NOT kill the test
+    const defaultFloorTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Guardrail Sample Floor Test',
+        Slug: 'guardrail-sample-floor-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Bounce Guardrail',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.2,
+            Configuration: { EventType: 'Custom' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: now },
+    );
+
+    const bVariantId = defaultFloorTest.VariantIDsByKey['variant-b'];
+    const singleVisitor = '54000000-0000-0000-0000-000000000001';
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: defaultFloorTest.SplitTestID,
+      SplitTestVariantID: bVariantId,
+      SubjectKind: 'Visitor',
+      VisitorID: singleVisitor,
+      SubjectKey: `v:${singleVisitor}`,
+      AssignmentSource: 'Hash',
+      AssignedAt: now,
+      FirstExposedAt: now,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: defaultFloorTest.SplitTestID,
+      SplitTestVariantID: bVariantId,
+      VisitorID: singleVisitor,
+      EventType: 'Custom',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      OccurredAt: now,
+    });
+
+    const n1Snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: defaultFloorTest.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: now, Seed: 7 },
+    );
+    expect(n1Snap.Killed).toBe(false);
+    expect(n1Snap.Status).toBe('Running');
+    expect(n1Snap.BreachedGuardrails).toHaveLength(0);
+
+    // Credible-interval guardrail mode: point estimate 0.30 > 0.20 at n=10 does not kill when CI low <= 0.20,
+    // whereas 0.60 at n=50 (CI low > 0.20) DOES kill.
+    const ciBreachesNoisy = EvaluateGuardrailBreaches([
+      {
+        GoalID: 'g-ci',
+        GoalName: 'CI Bounce',
+        Direction: 'Minimize',
+        GuardrailKillThreshold: 0.2,
+        MinSampleSize: 10,
+        UseCredibleIntervalBound: true,
+        Variants: [
+          {
+            VariantID: 'v1',
+            VariantKey: 'noisy',
+            IsHoldout: false,
+            ExposedCount: 10,
+            ConversionRate: 0.3,
+            CredibleIntervalLow: 0.11,
+            CredibleIntervalHigh: 0.6,
+          },
+        ],
+      },
+    ]);
+    expect(ciBreachesNoisy).toHaveLength(0);
+
+    const ciBreachesClear = EvaluateGuardrailBreaches([
+      {
+        GoalID: 'g-ci',
+        GoalName: 'CI Bounce',
+        Direction: 'Minimize',
+        GuardrailKillThreshold: 0.2,
+        MinSampleSize: 10,
+        UseCredibleIntervalBound: true,
+        Variants: [
+          {
+            VariantID: 'v1',
+            VariantKey: 'clearly-bad',
+            IsHoldout: false,
+            ExposedCount: 50,
+            ConversionRate: 0.6,
+            CredibleIntervalLow: 0.46,
+            CredibleIntervalHigh: 0.72,
+          },
+        ],
+      },
+    ]);
+    expect(ciBreachesClear).toHaveLength(1);
+    expect(ciBreachesClear[0].VariantKey).toBe('clearly-bad');
+  });
 });
