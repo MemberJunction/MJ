@@ -90,10 +90,18 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             // Lazily resolve when _ViewEntityInfo hasn't been set yet.
             // This can happen when the entity is loaded via InnerLoad() → SetMany() → SetLocal(),
             // which bypasses both the Load() and LoadFromData() overrides that normally set this.
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            this._ViewEntityInfo = md.Entities.find(e => UUIDsEqual(e.ID, this.EntityID));
+            this._ViewEntityInfo = this.lookupViewEntity(this.EntityID);
         }
         return this._ViewEntityInfo
+    }
+
+    /** A saved-view list can contain many rows. Resolve against this view's
+     * provider index and keep compatibility with providers exposing only Entities. */
+    private lookupViewEntity(id: string): EntityInfo | undefined {
+        const md = this.ProviderToUse as typeof this.ProviderToUse & Pick<IMetadataProvider, 'EntityByID' | 'Entities'>;
+        return typeof md.EntityByID === 'function'
+            ? md.EntityByID(id)
+            : md.Entities.find(entity => UUIDsEqual(entity.ID, id));
     }
 
     public get ViewSortInfo(): ViewSortInfo[] {
@@ -282,8 +290,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     override async LoadFromData(data: any): Promise<boolean> {
         // in this case we need to make sure we ge the _ViewEntityInfo property set up correctly
         if (data && data.EntityID) {
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, data.EntityID))
+            const match = this.lookupViewEntity(data.EntityID);
             if (match) {
                 this._ViewEntityInfo = match
             }
@@ -433,9 +440,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         // first load up the view info, use the superclass to do this
         const result = await super.Load(ID, EntityRelationshipsToLoad)
         if (result) {
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            // first, cache a copy of the entity info for the entity that is used in this view
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, this.EntityID))
+            const match = this.lookupViewEntity(this.EntityID);
             if (match)
                 this._ViewEntityInfo = match 
             else
@@ -739,8 +744,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
 
         if (FieldName.toLowerCase() == 'entityid') {
             // we're updating the entityID, need to upate the _ViewEntityInfo property so it is always in sync
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, Value))
+            const match = this.lookupViewEntity(Value);
             if (match)
                 this._ViewEntityInfo = match 
             else

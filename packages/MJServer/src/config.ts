@@ -116,6 +116,12 @@ const databaseSettingsInfoSchema = z.object({
     max: z.number().optional().default(50),
     min: z.number().optional().default(5),
     readOnlyMax: z.number().optional(),
+    /**
+     * SQL Server dedicated read-only pool only. By default the driver executes a
+     * validation query on checkout. Opt into a local socket check on deployments
+     * that tolerate finding a half-open connection on the next real read.
+     */
+    readOnlyValidation: z.enum(['query', 'socket']).optional(),
     idleTimeoutMillis: z.number().optional().default(30000),
     acquireTimeoutMillis: z.number().optional().default(30000),
     /**
@@ -365,7 +371,7 @@ export const ServerExtensionSchema = z.object({
 }).passthrough();
 
 const cacheSettingsSchema = z.object({
-  /** Per-process allowance for repeated columnar result bodies in MiB. Zero disables reuse. */
+  /** Per-process allowance for repeated columnar and legacy row result bodies in MiB. Zero disables reuse. */
   columnarMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),

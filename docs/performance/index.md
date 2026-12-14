@@ -4,7 +4,7 @@ Start with an epic to find the measurements, the implementation that produced th
 
 | Epic | What it covers | Where to start |
 | --- | --- | --- |
-| [MJAPI scaling](mjapi-scaling/index.md) | Reconnects, memory under load, SQL traffic, browser cost and throughput across four MJAPI processes with Redis | [Interactive report](mjapi-scaling/MJAPI-scaling.html) · [Offline evidence kit](mjapi-scaling/MJAPI-scaling-evidence.zip) |
+| [MJAPI scaling](mjapi-scaling/index.md) | Reconnects, memory under load, SQL traffic, browser cost and throughput across four MJAPI processes with Redis | [Scaling efficiency and next steps](mjapi-scaling/efficiency/index.md) · [Initial report](mjapi-scaling/MJAPI-scaling.html) · [Initial evidence](mjapi-scaling/MJAPI-scaling-evidence.zip) |
 | [Platform optimization](platform-optimization/index.md) | Waves 1–7 across core, databases, caching, AI, Explorer and transport, plus the Wave 8+ backlog | [Waves 1–4 measurements](platform-optimization/wave-4-longitudinal-performance-report.md) · [Wave 7 results and roadmap](platform-optimization/wave-7-and-future-performance-roadmap.md) |
 
 For the interactive report, choose **Download raw file** on GitHub and open the saved HTML in a browser. The charts and data work offline.
