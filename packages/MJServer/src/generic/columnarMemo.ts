@@ -29,7 +29,7 @@ export class ColumnarMemo {
     private rowEntries?: WeakMap<ResultArray, State<RowData>>;
     // Dataset results use storage names and must never reuse mapped row or tuple JSON.
     private datasetEntries?: WeakMap<ResultArray, State<{ Json: string }>>;
-    private readonly normalizedRows = new WeakSet<ResultArray>();
+    private readonly dependentRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
     private datasetBytes = 0;
 
@@ -41,16 +41,21 @@ export class ColumnarMemo {
             typeof this.entries.get(rows) === 'object' || typeof this.rowEntries?.get(rows) === 'object';
     }
 
-    public TryReserveNativeShape(bytes: number): boolean {
-        if (this.estimatedBytes + bytes > this.budgetBytes) return false;
-        this.estimatedBytes += bytes;
-        return true;
+    public TryReserveNativeShape(bytes: number, dependent?: ResultArray): boolean {
+        // A projected view takes priority over disposable dataset entries.
+        // A native-type hint only borrows spare bytes. Neither may rotate views.
+        const reclaimable = dependent ? this.datasetBytes : 0;
+        if (this.estimatedBytes - reclaimable + bytes > this.budgetBytes) return false;
+        return this.Reserve(bytes, dependent);
     }
 
     /** One process allowance covers normalized snapshots, tuples and legacy row strings.
      * Charge collected entries until rotation so no list of strong keys is needed. */
-    public Reserve(bytes: number, normalized?: ResultArray): boolean {
+    public Reserve(bytes: number, normalized?: ResultArray, source?: ResultArray): boolean {
         if (bytes > this.budgetBytes) return false;
+        // A rotation would drop the only reference to the projected or normalized
+        // input. Decline its dependent copy instead of repeatedly clearing all views.
+        if (source && this.estimatedBytes - this.datasetBytes + bytes > this.budgetBytes && this.dependentRows.has(source)) return false;
         // A catalog download may cover many tables once. Yield all dataset
         // entries before displacing a hot view or its normalized source.
         if (this.datasetBytes && this.estimatedBytes + bytes > this.budgetBytes) {
@@ -66,7 +71,7 @@ export class ColumnarMemo {
             this.estimatedBytes = 0;
             this.onRotate?.();
         }
-        if (normalized) this.normalizedRows.add(normalized);
+        if (normalized) this.dependentRows.add(normalized);
         this.estimatedBytes += bytes;
         return true;
     }
@@ -155,10 +160,7 @@ export class ColumnarMemo {
         const dates = this.collectDates(rows, columns, (available - bytes) / bytesPerDate, format === 'mapped');
         if (!dates) return;
         const charge = bytes + dates.length * bytesPerDate;
-        // Rotating away the normalized copy would immediately orphan this body.
-        // Keep the conversion warm and skip the larger encoding until rotation.
-        if (this.estimatedBytes - this.datasetBytes + charge > this.budgetBytes && this.normalizedRows.has(rows)) return;
-        if (!this.Reserve(charge)) return;
+        if (!this.Reserve(charge, undefined, rows)) return;
         if (format === 'dataset') this.datasetBytes += charge;
         return { Dates: dates, Timestamps: dates.map(date => date.getTime()) };
     }

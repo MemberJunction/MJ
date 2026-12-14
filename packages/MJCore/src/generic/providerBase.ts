@@ -1,4 +1,5 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
+import { FrozenViewProjection } from './frozenViewProjection';
 import { FrozenViewNormalization, type NativeViewBudget } from './frozenViewNormalization';
 import { MetadataSnapshotTimes } from './metadataSnapshotTimes';
 import { IsTransportError } from './transportError';
@@ -503,10 +504,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     /** @internal The server encoder supplies its per-process budget. Reconfiguration
      * drops all normalized snapshots. Without a budget, no copies are retained. */
     public static ConfigureColumnarNormalization(
-        reserve?: (estimatedBytes: number, normalized: readonly object[]) => boolean,
+        reserve?: (estimatedBytes: number, normalized: readonly object[], source: readonly object[]) => boolean,
         native?: NativeViewBudget
     ): void {
         FrozenViewNormalization.Configure(reserve, native);
+        FrozenViewProjection.Configure(native);
     }
 
     /** When the last SUCCESSFUL refresh check's status request completed; 0 = never. */
@@ -4930,7 +4932,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 results = this.ApplyRecordChangeFieldSecurityProjection(results, params, contextUser);
 
                 if (projectedCallerFields && params.ResultType !== 'entity_object') {
-                    results = ProjectRowsToFields(results, projectedCallerFields);
+                    const shared = params.ReadOnlyColumnarResult ? FrozenViewProjection.Find(results, projectedCallerFields) : undefined;
+                    results = shared ?? ProjectRowsToFields(results, projectedCallerFields);
                 }
 
                 // Reconstruct RunViewResult from cached data
@@ -5184,7 +5187,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     results = this.ApplyRecordChangeFieldSecurityProjection(results, param, contextUser);
 
                     if (projectedCallerFields && param.ResultType !== 'entity_object') {
-                        results = ProjectRowsToFields(results, projectedCallerFields);
+                        const shared = param.ReadOnlyColumnarResult ? FrozenViewProjection.Find(results, projectedCallerFields) : undefined;
+                        results = shared ?? ProjectRowsToFields(results, projectedCallerFields);
                         callerFieldsMap.set(i, projectedCallerFields);
                     }
 

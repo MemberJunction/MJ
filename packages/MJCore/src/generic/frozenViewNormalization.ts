@@ -6,7 +6,7 @@ type Rows = Row[];
 /** @internal Shared allowance for a shape check on a previously encoded result. */
 export interface NativeViewBudget {
     HasEncodedView(rows: readonly object[]): boolean;
-    TryReserveNativeShape(bytes: number): boolean;
+    TryReserveNativeShape(bytes: number, dependent?: readonly object[]): boolean;
 }
 
 interface NormalizedSnapshot {
@@ -25,13 +25,13 @@ interface NormalizedSnapshot {
  */
 export class FrozenViewNormalization {
     private static snapshots = new WeakMap<Rows, NormalizedSnapshot | 'seen' | 'bypass'>();
-    private static reserve?: (bytes: number, normalized: readonly object[]) => boolean;
+    private static reserve?: (bytes: number, normalized: readonly object[], source: readonly object[]) => boolean;
 
     private static native?: NativeViewBudget;
 
     /** The encoder resets this map when its shared memory allowance rotates. */
     public static Configure(
-        reserve?: (bytes: number, normalized: readonly object[]) => boolean,
+        reserve?: (bytes: number, normalized: readonly object[], source: readonly object[]) => boolean,
         native?: NativeViewBudget
     ): void {
         this.native = native;
@@ -95,7 +95,7 @@ export class FrozenViewNormalization {
 
         const shape = JSON.stringify([dateKeys, numberKeys]);
         const measured = this.measureConversion(source, rows);
-        if (!measured || !this.reserve(measured.bytes + 2 * shape.length, rows)) {
+        if (!measured || !this.reserve(measured.bytes + 2 * shape.length, rows, source)) {
             this.snapshots.set(source, 'bypass');
             return;
         }

@@ -189,6 +189,39 @@ describe('SerializeRowsColumnar on a shared L1 result', () => {
         expect(rotated).toHaveBeenCalledTimes(1);
     });
 
+    it('reclaims dataset space for projected views without rotating other views', async () => {
+        const dataset = await cacheRows([{ Title: 'a'.repeat(330) }]);
+        const rows = await cacheRows([{ ID: 1 }]);
+        const rotated = vi.fn();
+        const memo = new ColumnarMemo(1024, rotated);
+        memo.GetOrEncodeDataset(dataset);
+        memo.GetOrEncodeDataset(dataset);
+        expect(memo.TryReserveNativeShape(200)).toBe(false);
+        expect(memo.TryReserveNativeShape(200, rows)).toBe(true);
+        expect(memo.TryReserveNativeShape(825, rows)).toBe(false);
+        expect(memo.TryReserveNativeShape(824)).toBe(true);
+        expect(rotated).not.toHaveBeenCalled();
+    });
+
+    it('keeps a projected recordset when a conversion or encoding would evict its own input', async () => {
+        const rows = await cacheRows([{ ID: 1 }]);
+        const converted = [{ ID: '1' }];
+        const rotated = vi.fn();
+        const memo = new ColumnarMemo(520, rotated);
+        const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: '[[1]]' }));
+        expect(memo.TryReserveNativeShape(100)).toBe(true);
+        expect(memo.TryReserveNativeShape(200, rows)).toBe(true);
+        for (let i = 0; i < 10; i++) {
+            expect(memo.Reserve(300, converted, rows)).toBe(false);
+            memo.GetOrEncode(rows, encode, true);
+        }
+        expect(rotated).not.toHaveBeenCalled();
+        expect(encode).toHaveBeenCalledTimes(10);
+        expect(memo.Reserve(220, converted, rows)).toBe(true);
+        expect(memo.Reserve(1)).toBe(true);
+        expect(rotated).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the source normalization when its encoded body cannot fit beside it', async () => {
         const rows = await cacheRows([{ ID: 1 }]);
         const encode = vi.fn(() => ({ Columns: ['ID'], RowsJSON: 'x'.repeat(220) }));
