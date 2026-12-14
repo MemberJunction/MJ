@@ -17,10 +17,12 @@ RUN corepack enable
 # pnpm workspace manifests. pnpm-workspace.yaml is load-bearing (linkWorkspacePackages,
 # onlyBuiltDependencies) and patches/ carries the type-graphql patch, so both must be
 # present before install or dependencies resolve from the registry instead of the workspace.
+# vendor/ carries the xlsx tarball the root override points at; install fails without it.
 # Layers through open-apps.cjs match Dockerfile.db-setup and Dockerfile.api so BuildKit
 # runs pnpm install and Open App package installs once across all three Node images.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.angular.json tsconfig.server.json ./
 COPY patches/ ./patches/
+COPY vendor/ ./vendor/
 COPY packages/ ./packages/
 
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
