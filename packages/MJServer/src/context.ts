@@ -7,6 +7,7 @@ import { AuthenticationError, AuthorizationError } from 'type-graphql';
 import sql from 'mssql';
 import { getSigningKeys, getSystemUser, getValidationOptions, verifyUserRecord, extractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
+import { IssuerRequiresVerifiedEmail, ReadTokenEmailVerifiedStatus, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
 import { authCache } from './cache.js';
@@ -524,7 +525,13 @@ export const getUserPayload = async (
 
     // Use provider to extract user information
     const userInfo = extractUserInfoFromPayload(payload);
-    const email = userInfo.email ? ((userEmailMap ?? {})[userInfo.email] ?? userInfo.email) : userInfo.preferredUsername;
+    // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
+    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    if (!screened.Claims) {
+      console.warn(`Token refused: ${screened.Reason}`);
+      throw new AuthenticationError('Email address not verified');
+    }
+    const email = screened.Claims.email ? ((userEmailMap ?? {})[screened.Claims.email] ?? screened.Claims.email) : screened.Claims.preferredUsername;
     
     const userRecord = await verifyUserRecord(
       email, 
@@ -562,9 +569,8 @@ export const getUserPayload = async (
       });
     }
 
-    // The IdP's OIDC email_verified assertion, read off the JWKS-verified payload. Standard
-    // claim name across Auth0/Okta/Cognito/WorkOS; MSAL and others simply omit it (undefined).
-    const emailVerified = typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
+    // Normalized verification status from the verified payload (`email_verified` or Entra ID `xms_edov`).
+    const emailVerified = ReadTokenEmailVerifiedStatus(payload);
 
     // Automatic claim-on-login — once per issued token (deduped, own prefix so it can't eat the
     // audit's first-seen slot), fire-and-forget so it never adds latency. Discovers pending
