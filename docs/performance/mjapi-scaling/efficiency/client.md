@@ -199,3 +199,19 @@ The generated factory has no registration side effects. Its call is marked pure 
 1. Use `z27/browser.cjs` in the kit with a separate compiled baseline. esbuild 0.28.2 bundles ESM for the browser, minifies, measures gzip and executes the result. Check 1, 3 and 537 exports respectively.
 2. Confirm that removing the pure annotation loses the benefit for one and three exports. Test field identity, malformed input and ordinary object-schema methods.
 3. Run the single-export Rollup 4.57.1 check with Zod 3.25.76, 4.3.6 and 4.6.7. Rollup reported an internal cycle in each Zod 4 build and two internal annotation warnings in 4.6.7. No missing export is acceptable. A prototype that referenced the optional namespace export `z.late` produced such a warning on Zod 4 and was discarded.
+
+## Reusing the window read on chat completion
+
+At `2262db0387` a completion for a visible message loads the final message, validates its conversation, and refreshes the window once. The existing code refreshed the entire window again to discover delegated messages. The new merge takes the latest local snapshot after attachments and handoff data arrive, preserving local placeholders and any replies added in the meantime. The final message's successful load also supplies its conversation membership. A failed or mismatching load retains the separate detail lookup.
+
+| Scenario | Window refreshes before | Observed by the focused component tests |
+| --- | ---: | ---: |
+| Already visible, normal completion | 2 | 1 |
+| First read fails | 2 | 2, including peripheral processing on success |
+| Completion arrives before its message | Up to 5 including discovery | 2, one discovery and one artifact pass |
+| The discovered message is outside the window | 1 followed by reconciliation | Same reconciliation |
+| Both reads fail | Could replace a completed reply with a stale row | Completed local reply survives |
+
+Each artifact pass processes the entire window, including preceding task steps. A failed assignment can still retry using a preceding AI message. The server creates the delegated row before publishing completion. The client checks both conversation and fork generations at the asynchronous boundaries. It retains the replay entry on a switch. There is no shared promise across unrelated completions.
+
+Three assertions failed on the old implementation. The final 16 focused tests passed, along with the full 3,609-test conversation package, its type checks and its build. These are deterministic component checks of call counts and state using a controlled store. A window refresh may page through more than one database result. There is no inference that one fewer call halves render time or network bytes.

@@ -336,3 +336,63 @@ The exact inner join appears in two diagnostic probes. A separate analogue of ac
 2. Check content, ordering, permissions, expiry, reconnect behavior and error rates before timings. A stale row, extra field or incorrect recipient invalidates a gain.
 3. Compare one worker and multiple workers at the same offered rate, then under increasing load. Capture latency, API CPU per completed request, retained heap, Redis traffic and SQL acquisition and hold times. For matched saturation windows compute efficiency as concurrent throughput divided by the sum of the participating workers' solo rates. Never infer it from a faster component alone.
 4. Start rollout with a small group and an unchanged control. Exercise a restart, cache expiry and mixed worker versions. Setting `columnarMemoMB` to zero disables tuple reuse. Roll back the affected package set together if correctness, memory or latency regresses. No change here increases SQL concurrency or pool limits.
+
+## Conversation and agent data boundaries
+
+Commit `84af2781dc` changes three reads. Conversation pages, session expansion and the summary boundary omit unused totals. The separate check for earlier messages remains. Stream recovery still bypasses the cache and uses the original newest-first ordering, but requests one row. Resume validation requests the previous link alone when a payload has already been supplied, or the link and final payload when that first payload is needed. Older links require only the ID. The provider includes the primary key. Run-scoped state, access checks and freshness settings remain in effect.
+
+The direct SQL Server experiment sampled three runs among 448, ordered by payload length, in a private database. It timed 216 reads across three comparisons, three example sizes and twelve paired repetitions. Each query acquired and released one connection. Receive bytes cover the socket while leased. The candidate sends a slightly longer query. Numbers below are medians for the largest row.
+
+| Needed by caller | SQL received, B | SQL sent, B | Thread CPU, ms | Elapsed, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Older link | 1,926,283 → 135 | 356 → 386 | 6.655 → 1.306 | 20.806 → 3.622 |
+| Previous payload and link | 1,926,283 → 1,860,635 | 356 → 416 | 5.883 → 5.683 | 20.038 → 20.287 |
+| Caller supplied payload, compared with fetching two fields | 1,860,635 → 135 | 416 → 386 | 5.432 → 1.333 | 13.469 → 3.490 |
+
+The first and middle examples returned 3,221 and 3,423 bytes for a full row and 135 bytes for one link. The largest row illustrates the upper end of this fixture. A required payload still dominates the first hop. The selected sample does not measure how often each case occurs. Other providers and cacheable paths may widen a projection.
+
+A separate authenticated MJAPI replay compared six request shapes over twelve alternating pairs each, then repeated with forced fresh reads. It checked IDs, order and the consumed fields. The five-message window used one SQL checkout instead of two and went from 10.00 to 8.10 ms. A synthetic 30-row page across conversations went from 15.53 to 13.44 ms. The latest sequence query went from 5.19 to 3.43 ms without the summary predicate. Recovery had one matching run in this fixture, so there is no measured saving from limiting that result. The prior payload response shrank from 5,687 to 1,022 bytes and the link alone to 299 bytes. The replay excludes display work, model calls and remote network delay. See `window28` in the evidence archive.
+
+## Explicit projections and the wire encoder
+
+Commit `6ce8f51118` addresses the cost of specifying every column by name. The previous code copied every row even when a caller requested the entire result and promised read-only access. The copied array lost the identity used by the normalizer and encoder. The fix checks the requested names on every call, after both field-protection passes, and verifies every slot before sharing a frozen result. It rejects an accessor, an extra column on a later row or an unexpected prototype. SQL Server attaches two private properties to its array. The first version correctly declined those arrays and achieved no reuse. The revised version shares just the verified rows in a clean container, charged to the existing allowance. Ordinary callers retain editable copies. Output hooks still run per request.
+
+| Request | Responses/s | API CPU, ms/request | p95, ms | Compressed response, B |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 × 81 named fields | 80.3 → 311.0 | 14.157 → 3.311 | 182.3 → 45.4 | 139,480 |
+| 100 × 81 named fields | 763.3 → 2,397.2 | 1.536 → 0.470 | 18.6 → 5.6 | 8,661 |
+| One 1,000-row item in RunViews | 76.5 → 314.8 | 14.944 → 3.215 | 177.6 → 45.1 | 139,293 |
+| Two-field control at this revision | 2,712.3 → 2,797.3 | 0.385 → 0.381 | 5.1 → 4.7 | 1,351 |
+| All fields implicitly | 313.0 → 309.3 | 3.228 → 3.245 | 45.5 → 45.8 | 139,480 |
+
+One local MJAPI worker, standalone Redis, eight concurrent callers, 1.3 s of warm-up per arm, four pairs of three-second windows per workload. We decoded a seed in each window, required the same digest for that workload, and compared the encoding and exact compressed body for each timed read. All 119,878 replies matched. The implicit read already reused the immutable result. Small differences in either control are inconclusive. This is a warm-cache test. A first use must still prove the shape, and changes in caller permissions can require a new projection.
+
+Measurements preceded the final memory-pressure refinements. An independent tiny-budget reproduction produced five rotations and ten encodes in ten calls. The guarded implementation declines a conversion or encoding when admission would immediately discard its own input. A projected view can reclaim borrowed dataset bytes. Optional native shape hints can use only spare space. Tests cover the 520-byte and 1,024-byte boundaries. See `fields29` in the evidence archive.
+
+## Narrow projections and GraphQL input lookup
+
+Commits `763817bc08` and `64cfaa4a6e` address different costs. We varied them separately and together on one local worker. The input index changes how TypeGraphQL finds definitions. Reuse avoids rebuilding the same protected array on read-only cache hits. The full-field case includes the earlier `6ce8f51118` work in the reuse arm. The baseline bypasses reuse and uses the original ordered search inside the same process. It is a control on the current build, excluding unrelated changes between branches.
+
+| Warm view | Neither, req/s | Input index | Row reuse | Both | CPU, ms per reply | p95, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 rows, ID and Name | 1,862 | 2,357 | 2,915 | **3,517** | 0.632 → 0.309 | 7.67 → 4.29 |
+| 1,000 rows, ID and Name | 603 | 615 | 2,022 | **2,386** | 1.677 → 0.436 | 23.61 → 5.82 |
+| 1,000 rows, 81 explicit columns | 85 | 86 | 296 | **301** | 11.76 → 3.34 | 168.69 → 47.12 |
+| Current user, no view | 10,402 | — | — | 10,624 | 0.121 → 0.115 | 1.63 → 1.41 |
+
+The 56 windows validated **594,249 HTTP responses** including 261,625 view replies. Each used eight callers, 1.3 s warm-up and four measured seconds. Four balanced orders put each variant in each position once. Medians summarize the observed windows. The current-user query served as a control because it skips the view path. The same bodies traveled under all variants, including 1,351, 24,470 and 139,480 compressed bytes per view respectively. Identity replies carried 71 bytes each. Other local processes ran during some measurements. The 1,000-row index-only window that fell to 367 requests/s is included. The index alone is inconclusive on both larger views. The gain from reusing projected rows is much larger.
+
+### Why retain a subset
+
+An exploratory 24-window comparison of the existing path, copying only relevant keys and keeping one verified selection delivered 1,947 / 2,717 / 2,832 requests per second for 100 rows. At 1,000 rows those became 634 / 1,644 / 2,347. All 146,037 reads matched. A separate index prototype matched another 191,862 replies. Those experiments established direction. They used simplified admission checks. The table above uses the guarded compiled implementation.
+
+- The first narrow hit uses the ordinary copy path. Another narrow hit on that source can admit one field set, which need not match the first request. Field names come from the source, case and whitespace normalize as before and order follows the source. A different requested set takes the ordinary path. Every row must have the same ordered keys and every selected cell must be a fixed data property.
+- The projected rows, native shape checks, conversions and encoded body all draw from the existing per-process budget. The new projection introduces retained memory compared with recreating it on each read. Its lifetime follows the source and the shared allowance. Neither the cache nor the admission key is indexed by arbitrary user search terms.
+- An early implementation assigned each property separately. The resulting dictionary storage exceeded its charge. Five forced-GC repetitions on Node 24.14, 1,000 rows and 86 fields, measured 6.31 MB versus 0.77 MB for projection alone after switching to a reused entry list. With one ISO conversion the live increase went from 7.19 to 1.64 MB. The revised projection was charged 2.89 MB before conversion. At two fields, retained projection heap was approximately 66 KB in either implementation. These are heap deltas with the source explicitly kept live.
+- Two stress shapes bypass retention. The numeric key `1000` in a two-field result could retain 3.67 MB across 300 rows under a 58 KB estimate. V8 switched to larger storage above 1,020 named properties in this probe. The guard leaves ordinary request sizes unrestricted and also protects conversion copies. Retest this threshold when changing Node versions.
+
+### Schema and deployment
+
+The TypeGraphQL change extends the existing workspace patch for both ESM and CommonJS. It indexes the first input registration at schema build time. A missing index, append or replaced input list falls back to the normal search. A same-length edit in place requires rebuilding. Each request still resolves field types and constructs its own input objects. A separate fix keeps each field-resolver index local to the schema that built it, preserving first-registration order. Before this correction, two real schema builds could invoke the first resolver twice and duplicate names selected the last registration. Both module formats now match stock behavior in all four execution checks.
+
+The root `pnpm.patchedDependencies` entry applies this change. A consumer installing published packages outside this workspace needs an equivalent patch for the lookup benefit. The pinned version is unchanged. A separate validation-worktree frozen install and both entry points were checked. The measurement archive includes the two exploratory comparisons, final HTTP windows, memory trials and a standalone resolver reproduction.
