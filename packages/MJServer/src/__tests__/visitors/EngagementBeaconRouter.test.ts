@@ -13,11 +13,21 @@ const mockConfig = vi.hoisted(() => ({
 }));
 vi.mock('../../config.js', () => mockConfig);
 
-import { HashVisitorKey, VISITOR_COOKIE_NAME } from '../../visitors/CoreVisitorService.js';
+import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import {
+    CoreVisitorService,
+    HashVisitorKey,
+    VISITOR_COOKIE_NAME,
+} from '../../visitors/CoreVisitorService.js';
 import {
     EngagementEventService,
     type EngagementIngestWorkPayload,
 } from '../../visitors/EngagementEventService.js';
+import {
+    InMemoryPublicRateLimiter,
+    PublicEdgeGuard,
+    PublicEndpointResolver,
+} from '../../publicEdge/index.js';
 import {
     ENGAGEMENT_BEACON_MOUNT_PATH,
     EngagementBeaconRouter,
@@ -127,13 +137,17 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
         });
 
         await withServer(app, async (baseUrl) => {
-            // 1. Missing publicKey -> 403
+            // 1. Missing publicKey -> canonical PublicEdgeGuard fail-closed 404 (endpoint_not_found)
             const noKey = await fetch(`${baseUrl}/engagement/events`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', origin: 'https://marketing.example.com' },
                 body: JSON.stringify({ EventType: 'Page View' }),
             });
-            expect(noKey.status).toBe(403);
+            expect(noKey.status).toBe(404);
+            expect(noKey.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+            expect(noKey.headers.get('x-frame-options')).toBe('DENY');
+            const noKeyBody = (await noKey.json()) as { errorCode: string };
+            expect(noKeyBody.errorCode).toBe('endpoint_not_found');
 
             // 2. Paused endpoint -> 403
             const paused = await fetch(`${baseUrl}/engagement/events`, {
@@ -184,7 +198,7 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             });
             expect(tooBig.status).toBe(413);
 
-            // 6. Honeypot filled -> 403
+            // 6. Honeypot filled -> 403 (consumes 1 of 2 rate-limit tokens before trap check)
             const honeypot = await fetch(`${baseUrl}/engagement/events`, {
                 method: 'POST',
                 headers: {
@@ -221,6 +235,8 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
                 body: JSON.stringify({ EventType: 'Page View' }),
             });
             expect(okReq.status).toBe(202);
+            expect(okReq.headers.get('ratelimit-limit')).toBe('2');
+            expect(okReq.headers.get('ratelimit-remaining')).toBe('0');
 
             const limited = await fetch(`${baseUrl}/engagement/events`, {
                 method: 'POST',
@@ -311,36 +327,43 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
 
     it('supports /consent and /forget routes via CoreVisitorService and clears mj_vid cookie on GDPR erasure', async () => {
         const endpoint = makeEndpoint();
-        const fakeUser = { ID: 'u-sys', Name: 'System', Email: 'system@memberjunction.org' } as unknown as import('@memberjunction/core').UserInfo;
+        const fakeUser = new UserInfo(null, {
+            ID: 'u-sys',
+            Name: 'System',
+            Email: 'system@memberjunction.org',
+            Type: 'Owner',
+            IsActive: true,
+        });
         const fakeProvider = {
             Entities: [],
             EntityByName: () => undefined,
-        } as unknown as import('@memberjunction/core').IMetadataProvider;
+        } as Partial<IMetadataProvider> as IMetadataProvider;
 
-        const mockVisitorService = {
-            GetOrCreateVisitor: vi.fn().mockResolvedValue({
-                Visitor: { ID: 'vis-1' },
-                Created: true,
-                VisitorKeyHash: HashVisitorKey('gdpr_cookie_123'),
-                IsErased: false,
-                ConsentDecision: { TrackingAllowed: true, EnrichmentAllowed: true, Reason: 'allowed' },
-            }),
-            UpdateConsentState: vi.fn().mockResolvedValue({ ID: 'vis-1' }),
-            ForgetVisitor: vi.fn().mockResolvedValue({
-                VisitorsErased: 1,
-                ErasedVisitorIDs: ['vis-1'],
-                NotesArchived: 2,
-                ConversationsCleared: 1,
-            }),
-        } as unknown as import('../../visitors/CoreVisitorService.js').CoreVisitorService;
+        const visitorService = new CoreVisitorService();
+        vi.spyOn(visitorService, 'GetOrCreateVisitor').mockResolvedValue({
+            Visitor: { ID: 'vis-1' } as import('@memberjunction/core-entities').MJVisitorEntity,
+            Created: true,
+            VisitorKeyHash: HashVisitorKey('gdpr_cookie_123'),
+            IsErased: false,
+            ConsentDecision: { TrackingAllowed: true, EnrichmentAllowed: true, Reason: 'allowed' },
+        });
+        vi.spyOn(visitorService, 'UpdateConsentState').mockResolvedValue(
+            { ID: 'vis-1' } as import('@memberjunction/core-entities').MJVisitorEntity,
+        );
+        vi.spyOn(visitorService, 'ForgetVisitor').mockResolvedValue({
+            VisitorsErased: 1,
+            ErasedVisitorIDs: ['vis-1'],
+            NotesArchived: 2,
+            ConversationsCleared: 1,
+        });
 
         const app = express();
         MountEngagementBeaconRoute(app, {
             ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
             ResolveProvider: () => fakeProvider,
             ResolveContextUser: async () => fakeUser,
-            VisitorService: mockVisitorService,
-            RateLimiter: rateLimiter,
+            VisitorService: visitorService,
+            RateLimiter: new InMemoryPublicRateLimiter(),
         });
 
         await withServer(app, async (baseUrl) => {
@@ -413,6 +436,65 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             expect(oversizedKeyRes.status).toBe(400);
             const errBody = (await oversizedKeyRes.json()) as { errorCode: string };
             expect(errBody.errorCode).toBe('invalid_visitor_key');
+        });
+    });
+
+    it('delegates directly to canonical PublicEdgeGuard instance and handles CORS OPTIONS preflight', async () => {
+        const canonicalGuard = new PublicEdgeGuard({
+            EndpointResolver: new PublicEndpointResolver({
+                LoadByPublicKey: async (key) =>
+                    key === 'pk_live_canonical'
+                        ? {
+                            ID: 'ep-canonical',
+                            PublicKey: 'pk_live_canonical',
+                            Slug: 'canonical-beacon',
+                            ResourceType: 'Page',
+                            ResourceTypeDetails: null,
+                            ResourceEntityID: 'ent-pages',
+                            ResourceRecordID: 'page-1',
+                            Status: 'Active',
+                            AllowAnyOrigin: false,
+                            AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                            AllowedFrameDomains: null,
+                            RequireTurnstile: false,
+                            Configuration: JSON.stringify({
+                                MaxBodyBytes: 4096,
+                                RateLimit: { WindowMs: 60_000, MaxRequests: 10 },
+                            }),
+                        }
+                        : null,
+            }),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        const app = express();
+        MountEngagementBeaconRoute(app, { Guard: canonicalGuard });
+
+        await withServer(app, async (baseUrl) => {
+            const preflight = await fetch(`${baseUrl}/engagement/events?publicKey=pk_live_canonical`, {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://marketing.example.com',
+                    'access-control-request-method': 'POST',
+                },
+            });
+            expect(preflight.status).toBe(204);
+            expect(preflight.headers.get('access-control-allow-origin')).toBe('https://marketing.example.com');
+            expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+            expect(preflight.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+            expect(preflight.headers.get('x-frame-options')).toBe('DENY');
+
+            const postRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_canonical',
+                },
+                body: JSON.stringify({ EventType: 'Page View', PageURL: 'https://marketing.example.com/canonical' }),
+            });
+            expect(postRes.status).toBe(202);
         });
     });
 

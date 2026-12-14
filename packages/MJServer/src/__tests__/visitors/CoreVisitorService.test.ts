@@ -255,7 +255,7 @@ function createVisitorTestHarness(): TestHarness {
         async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
             return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
         },
-    } as unknown as IMetadataProvider & IRunViewProvider;
+    } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
 
     const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
     return { Provider: provider, Tables: tables, User: user };
@@ -700,7 +700,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
                     ErrorMessage: '',
                 };
             },
-        } as unknown as IMetadataProvider & IRunViewProvider;
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
 
         const resolved = await CoreVisitorService.Instance.ResolveIdentityByEmail(
             'grace@example.com',

@@ -203,7 +203,7 @@ function createEventTestHarness(failEntityName?: string): {
         async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
             return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
         },
-    } as unknown as IMetadataProvider & IRunViewProvider;
+    } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
 
     const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
     return { Provider: provider, Tables: tables, User: user };
@@ -660,7 +660,7 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
             async RunViews<T>(paramsList: RunViewParams[]): Promise<RunViewResult<T>[]> {
                 return Promise.all(paramsList.map((p) => this.RunView<T>(p)));
             },
-        } as unknown as IMetadataProvider & IRunViewProvider;
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
 
         const result = await EngagementEventService.Instance.ProcessIngestBatch(
             [
@@ -715,7 +715,7 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
             QuoteIdentifier: (col: string) => `"${col}"`,
             BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
             ExecuteSQL: pgExecuteSQL,
-        } as unknown as IMetadataProvider & IRunViewProvider;
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
 
         const pgResult = await EngagementEventService.Instance.ProcessIngestBatch(
             [
