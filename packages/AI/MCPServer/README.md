@@ -232,6 +232,19 @@ Patterns support:
 - `*suffix` -- Match tools ending with suffix
 - `*contains*` -- Match tools containing text
 
+## Access on an Open Session
+
+A session ID routes a request to its session. It is not a credential. Every request is authenticated, including each one on a session that is already open, on both `/mcp` and the legacy `/mcp/messages`:
+
+- **Credentials on every request.** A request without valid credentials gets the same `401` or `403` it would get when opening a session. A client whose access token expired refreshes it and carries on with the same session.
+- **One user per session.** A request authenticated as a different user is told the session does not exist (`404`).
+- **The user's current record.** After a request is admitted, the session's tools run as that user's current `UserInfo` (its current roles) and within the scopes of the credential on that request.
+- **Unknown sessions.** A request for an `Mcp-Session-Id` the server does not have (after a restart or redeploy, or once the session ended) gets HTTP **404**. The Streamable HTTP transport defines 404 as the signal to start a new session, so the client sends a new `initialize` request with the credentials it already holds.
+
+Users are deactivated and roles reassigned in MJAPI, which is a separate process, so before authenticating the MCP server reloads its cached users and roles from the database whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
+
+This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.
+
 ## CLI Options
 
 | Option | Alias | Description |
