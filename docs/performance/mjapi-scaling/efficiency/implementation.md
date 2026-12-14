@@ -17,6 +17,8 @@ These experiments answer different questions. Neither their percentages nor thei
 | Reuse normalized rows for ordinary columnar reads | High | High | 7.54 → 0.075 ms warm CPU in a synthetic 1,000 × 81 mapping and encoding step. Cold admission is more expensive. |
 | Stop duplicating decoded rows on shared-tab hits | Medium | High | 6.70 → 3.50 ms CPU per 1,000 × 36 warm read in Node. Serialized size down 35%. |
 | [Build the catalog once](client.md#catalog-startup-and-snapshot-compatibility) | Medium | High | 114.11 → 88.00 ms thread CPU for a synthetic 160 × 30 catalog at 20% access. Full access saved 9.2%. |
+| Scan dataset timestamps numerically | Low | High on large native-date results | 30,000 native timestamps took 22.71 → 2.38 ms of CPU. ISO strings saved 41% in the same isolated scan. |
+| Reuse protected dataset rows | Medium | High on repeated eligible downloads | 1,000 × 36 warm body including its JSON wrapper took 3.18 → 0.98 ms. A large table can exceed the allowance and gets no reuse. |
 | Ask only for fields the Create Agent picker displays | Low | High | 146,972 → 68,672 Brotli bytes for 821 options. Browser rendering excluded. |
 | Select live dataset status columns explicitly | Low | Medium | 11,870 → 8,604 total socket bytes for the definition query. Six repeat pairs, 33 matching rows. |
 | Skip unnecessary analysis and history copying | Low to medium | Medium | 68.7% less CPU in initial single-view analyzer pairs. A separate full-history follow-up saved another 28.5% against its own control. |
@@ -96,6 +98,28 @@ The synthetic replay compared all 800 responses byte for byte, including 160 adm
 Across four alternating pairs per case, the 32 windows had 13,236 successful HTTP completions and zero response errors. Process CPU per completion fell in 16/16 pairs and throughput improved in 15/16. Response p95 fell in 13/16. Of 17,045 sampled driver checks, 7,293 query checks used 199 bytes apiece and 9,752 socket checks used no wire bytes. The host was heavily contended throughout. These rates have high variance and cannot predict production capacity. Lease counts are a separate measure.
 
 **How to deploy.** Leave the default for pools that need end-to-end validation. On one test instance with a dedicated read-only login, set `databaseSettings.connectionPool.readOnlyValidation` to `'socket'` and restart. Compare idle recovery behind the actual proxy, successful reads, error rate, p95 and CPU against a query-mode control. Restore `'query'` or remove the option and restart on any regression. The primary pool, CodeGen and PostgreSQL keep their existing behavior. In four local disconnects per mode, the driver replaced a visibly closed socket and the next read succeeded. This does **not** cover a silent remote disconnect.
+
+## Dataset freshness and serialization
+
+**Where to look.** `GenericDatabaseProvider.computeLatestUpdateDate` runs on both a cache hit and a SQL result. It converted every native date to local text, parsed that text and allocated a Date. A numeric maximum now preserves the previous whole-second behavior of ordinary native dates and the fractional precision of ISO strings. Invalid values, unusual historical dates, extended years and custom text conversions retain their previous behavior. The scan runs on every call. A mutable Date inside a frozen result still changes the next answer.
+
+The six-zone replay matched all 14,832 reference cases. Seven alternating pairs per case gave 28/28 lower thread CPU results. For 30,000 rows the medians were 22.712 → 2.376 ms for native dates and 6.065 → 3.576 ms for strings. These are scan costs. They do not include SQL or a browser.
+
+**Why the old JSON cache missed.** The standard SQL provider includes `Success` on each dataset item. The earlier cache accepted only items without that key. In a downstream BizApps validation request, all 838 protected rows were frozen, but neither of the two successful items could use that cache. The revised path checks the provider’s exact successful shape, serializes only previously protected frozen rows and rebuilds all current item metadata. Extra keys, custom serialization, alternate ordering, projections into ordinary arrays and mutable inputs follow the standard serializer. Only dense scalar rows and plain frozen Dates can be admitted. Changing a Date invalidates reuse. Keying solely by protected array identity keeps different projections separate.
+
+| Synthetic successful item | First call | Second call, including admission | Warm CPU | Warm pairs faster |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 × 36, native dates | 3.14 → 3.19 | 3.08 → 4.67 | 3.18 → 0.98 | 7/7 |
+| 5,000 × 10, native dates | 5.74 → 5.51 | 6.02 → 7.32 | 6.13 → 1.76 | 7/7 |
+| 1,000 × 81, ISO dates | 5.87 → 5.62 | 5.80 → 9.23 | 5.81 → 1.93 | 7/7 |
+
+Values are thread CPU milliseconds including an outer JSON serialization, excluding HTTP. The second read pays for checking properties and tracking Date slots. Across eight shapes, 55/56 warm pairs improved. Single-use or twice-read tables can cost more. The timings used the initial admission policy on individual bodies that fit. The separate mixed test below exercises the revised policy.
+
+**Keep warm views first.** The initial prototype rotated the shared 8 MiB allowance four times while cycling four tables of roughly 2.49 MB each. It achieved just 3 hits in 32 reads. A separate run with a 4.39 MB warm mapped view and two datasets forced seven view re-encodes in eight passes. It failed our acceptance test. Dataset bodies now use only spare space. They yield before a view reservation displaces a hot view. The same streams yielded **18/32 dataset hits with zero rotations**, and **zero view re-encodes**. A newly requested dataset can miss while older ones retain that space. Weak keys release the objects when the source drops, while the estimate remains charged until the space is reclaimed.
+
+**Reality check.** A ten-call, single-reader pilot on a private BizApps snapshot compared the baseline, the date scan and both changes. All responses matched. The 780-entity, 58-application metadata response was 147,465 compressed bytes and 2,224,867 decoded bytes. Both arrays were admitted and reused. The 12,497-field payload was 32.1 MB decoded, and its proposed charge of 59 MB exceeded the existing 8 MiB limit. It correctly bypassed reuse. This pilot used the first admission policy and measures eligibility. Performance comparisons on the revised checkout are separate.
+
+**Reproduce.** Run the `dataset` scripts from the [implementation kit](MJAPI-implementation-evidence.zip). For a rollout, measure third and later hits, admission CPU, pressure on existing view bodies and the largest item per dataset. Keep the existing memory setting during evaluation. Changing it to zero disables these new dataset entries together with the other wire caches.
 
 ## One, two, four and eight workers under contention
 
