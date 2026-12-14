@@ -139,6 +139,7 @@ vi.mock('@memberjunction/api-keys', () => ({
 import createMSSQLConfig, { CreateReadOnlyMSSQLConfig } from '../orm.js';
 import { DataSourceInfo, ProviderInfo } from '../types.js';
 import {
+  FindReadOnlyDataSource,
   GetReadOnlyDataSource,
   GetReadWriteDataSource,
   GetReadOnlyProvider,
@@ -418,6 +419,18 @@ describe('Database Abstraction Layer', () => {
   // 5. GetReadOnlyDataSource / GetReadWriteDataSource
   // ======================================================================
   describe('GetReadOnlyDataSource – read-only data source lookup', () => {
+    it('finds the first configured read-only pool without throwing or falling back on optional lookups', () => {
+      const rw = createDataSourceInfo('Read-Write');
+      const first = createDataSourceInfo('Read-Only');
+      const second = createDataSourceInfo('Read-Only');
+      expect(FindReadOnlyDataSource([])).toBeNull();
+      expect(FindReadOnlyDataSource([rw])).toBeNull();
+      expect(FindReadOnlyDataSource([rw, first, second])).toBe(first.dataSource);
+      expect(FindReadOnlyDataSource([rw, second])).toBe(second.dataSource);
+      expect(GetReadOnlyDataSource([rw])).toBe(rw.dataSource);
+      expect(() => GetReadOnlyDataSource([rw], { allowFallbackToReadWrite: false })).toThrow('No suitable data source found');
+    });
+
     it('should return the Read-Only data source when one exists', () => {
       const rw = createDataSourceInfo('Read-Write');
       const ro = createDataSourceInfo('Read-Only');
