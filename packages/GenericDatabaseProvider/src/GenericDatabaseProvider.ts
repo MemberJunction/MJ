@@ -13810,6 +13810,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return `${datasetName}/${itemCode}`;
     }
 
+    // Date#toString prints offsets to the minute. Historic sub-minute offsets
+    // (e.g. Monrovia through early 1972) and dates near extended years stay
+    // on the original string path, including a year of margin for local time.
+    private static readonly firstDriverYear = Date.UTC(1973, 0, 1);
+    private static readonly extendedYearBoundary = Date.UTC(9999, 0, 1);
+
+    /** The old String(Date) round trip dropped fractional seconds. Keep that
+     * behavior for native timestamps, ISO precision and custom conversions. */
+    private static datasetTimestamp(value: unknown): number {
+        if (value instanceof Date && Object.getPrototypeOf(value) === Date.prototype &&
+            !Object.prototype.hasOwnProperty.call(value, Symbol.toPrimitive) &&
+            !Object.prototype.hasOwnProperty.call(value, 'toString')) {
+            const ms = Date.prototype.getTime.call(value);
+            if (ms >= GenericDatabaseProvider.firstDriverYear && ms < GenericDatabaseProvider.extendedYearBoundary) {
+                return ms - ms % 1000;
+            }
+        }
+        return Date.parse(String(value));
+    }
+
     /**
      * Computes the latest update date for a dataset item from its result rows and dataset metadata.
      * Used by both the cache-hit and cache-miss paths in GetDatasetByName.
@@ -13824,23 +13844,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         dateFieldToCheck: string,
         item: Record<string, unknown>
     ): Date {
-        const itemUpdatedAt = new Date(String(item['DatasetItemUpdatedAt']));
-        const datasetUpdatedAt = new Date(String(item['DatasetUpdatedAt']));
-        const datasetMaxUpdatedAt = new Date(Math.max(itemUpdatedAt.getTime(), datasetUpdatedAt.getTime()));
-
-        let latestUpdateDate = new Date(1900, 1, 1);
-        if (rows && rows.length > 0) {
-            for (const data of rows) {
-                const record = data as Record<string, unknown>;
-                if (record[dateFieldToCheck]) {
-                    const d = new Date(String(record[dateFieldToCheck]));
-                    if (d > latestUpdateDate) latestUpdateDate = d;
-                }
-            }
+        // Preserve the existing floor when either definition timestamp is invalid.
+        const definitionTime = Math.max(
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetItemUpdatedAt']),
+            GenericDatabaseProvider.datasetTimestamp(item['DatasetUpdatedAt'])
+        );
+        let latest = new Date(1900, 1, 1).getTime();
+        if (definitionTime > latest) latest = definitionTime;
+        for (const row of rows ?? []) {
+            const value = (row as Record<string, unknown>)[dateFieldToCheck];
+            if (!value) continue;
+            const time = GenericDatabaseProvider.datasetTimestamp(value);
+            if (time > latest) latest = time;
         }
-
-        if (datasetMaxUpdatedAt > latestUpdateDate) latestUpdateDate = datasetMaxUpdatedAt;
-        return latestUpdateDate;
+        return new Date(latest);
     }
 
     /**
