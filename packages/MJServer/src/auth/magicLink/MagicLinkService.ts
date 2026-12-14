@@ -711,7 +711,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         const allowedForType = isMeetingShare
           ? this.config.meetingGuestSharing?.enabled !== false
           : Boolean(this.config.artifactGuestSharing?.enabled);
-        if (!allowedForType && this.config.enabled === false) {
+        if (!allowedForType && (isMeetingShare || this.config.enabled === false)) {
           return done({ success: false, errorCode: 'invalid', error: 'Magic link resource guest sharing is disabled for this resource type.' });
         }
       }
