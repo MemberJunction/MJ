@@ -1,3 +1,5 @@
+import type { FormattedExecutionResult } from 'graphql';
+import { ViewResponseSignature } from './viewResponseSignature.js';
 import { ColumnarMemo, type EncodedRows } from './columnarMemo.js';
 import { type DatasetItemResultType, EntityInfo, LocalCacheManager, ProviderBase } from '@memberjunction/core';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
@@ -5,6 +7,17 @@ import { ReplaceByteArraysWithBase64 } from '@memberjunction/global';
 
 let columnarMemo: ColumnarMemo | undefined;
 const fieldMapper = new FieldMapper();
+
+/** Match Apollo's default JSON encoding including the trailing newline. */
+export function StringifyGraphQLResult(value: FormattedExecutionResult): string {
+    const serialize = () => JSON.stringify(value) + '\n';
+    return columnarMemo?.TryStringifyView(rows => ViewResponseSignature(value, rows), serialize) ?? serialize();
+}
+
+/** Resolve against current admission and compare the entire final string. */
+export function GraphQLReplyIdentity(text: string): object | undefined {
+    return columnarMemo?.ReplyIdentity(text);
+}
 
 /** Avoid normalization cache work when this response cannot reuse encoded data. */
 export function CanMemoizeMappedView(entity: EntityInfo | undefined): boolean {

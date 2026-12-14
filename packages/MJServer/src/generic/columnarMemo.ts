@@ -1,4 +1,16 @@
 import { LocalCacheManager } from '@memberjunction/core';
+import type { ViewSignature } from './viewResponseSignature.js';
+
+interface SerializedReply {
+    Signature: string;
+    Text: string;
+    Identity: object;
+}
+
+interface ViewReplies {
+    Single?: SerializedReply;
+    Batch?: SerializedReply;
+}
 
 export interface EncodedRows {
     readonly Columns: string[];
@@ -32,6 +44,12 @@ export class ColumnarMemo {
     private readonly dependentRows = new WeakSet<ResultArray>();
     private estimatedBytes = 0;
     private datasetBytes = 0;
+    // The last mapped hit is only a hint for the HTTP serializer. The weak
+    // reference points at a value already owned by mappedEntries. Interleaved
+    // requests can miss the hint, never select a reply by request order.
+    private recentMapped?: WeakRef<EncodedRows>;
+    private replies?: WeakMap<EncodedRows, ViewReplies>;
+    private replyBytes = 0;
 
     constructor(private readonly budgetBytes: number, private readonly onRotate?: () => void) {}
 
@@ -44,7 +62,7 @@ export class ColumnarMemo {
     public TryReserveNativeShape(bytes: number, dependent?: ResultArray): boolean {
         // A projected view takes priority over disposable dataset entries.
         // A native-type hint only borrows spare bytes. Neither may rotate views.
-        const reclaimable = dependent ? this.datasetBytes : 0;
+        const reclaimable = this.replyBytes + (dependent ? this.datasetBytes : 0);
         if (this.estimatedBytes - reclaimable + bytes > this.budgetBytes) return false;
         return this.Reserve(bytes, dependent);
     }
@@ -55,7 +73,13 @@ export class ColumnarMemo {
         if (bytes > this.budgetBytes) return false;
         // A rotation would drop the only reference to the projected or normalized
         // input. Decline its dependent copy instead of repeatedly clearing all views.
-        if (source && this.estimatedBytes - this.datasetBytes + bytes > this.budgetBytes && this.dependentRows.has(source)) return false;
+        if (source && this.estimatedBytes - this.datasetBytes - this.replyBytes + bytes > this.budgetBytes && this.dependentRows.has(source)) return false;
+        // Rebuilding the envelope is cheaper than displacing a hot view.
+        if (this.replyBytes && this.estimatedBytes + bytes > this.budgetBytes) {
+            this.replies = undefined;
+            this.estimatedBytes -= this.replyBytes;
+            this.replyBytes = 0;
+        }
         // A catalog download may cover many tables once. Yield all dataset
         // entries before displacing a hot view or its normalized source.
         if (this.datasetBytes && this.estimatedBytes + bytes > this.budgetBytes) {
@@ -66,6 +90,7 @@ export class ColumnarMemo {
         if (this.estimatedBytes + bytes > this.budgetBytes) {
             this.entries = new WeakMap();
             this.mappedEntries = new WeakMap();
+            this.recentMapped = undefined;
             this.rowEntries = undefined;
             this.datasetEntries = undefined;
             this.estimatedBytes = 0;
@@ -94,11 +119,52 @@ export class ColumnarMemo {
     public GetOrEncode(rows: ResultArray, encode: () => EncodedRows, mapped = false): EncodedRows {
         const state = this.lookup(mapped ? this.mappedEntries : this.entries, rows);
         if (typeof state === 'object') {
+            if (mapped && this.recentMapped?.deref() !== state) this.recentMapped = new WeakRef(state);
             return { Columns: state.Columns.slice(), RowsJSON: state.RowsJSON };
         }
         const body = encode();
         if (state === 'seen') this.admit(rows, body, mapped);
         return body;
+    }
+
+    /** Only a validated, identical envelope around identical row bytes can
+     * reuse text. Borrow spare bytes without rotating or retaining source rows. */
+    public TryStringifyView(signatureFor: (rowsJSON: string) => ViewSignature | undefined, serialize: () => string): string | undefined {
+        const state = this.recentMapped?.deref();
+        if (!state) return;
+        const replies = this.replies?.get(state);
+        if (!replies && this.estimatedBytes + 2 * state.RowsJSON.length > this.budgetBytes) return;
+        const shape = signatureFor(state.RowsJSON);
+        if (!shape) return;
+        // Direct GraphQL callers and Explorer's one-item batches can share
+        // the exact same source. One must not permanently crowd out the other.
+        const signature = shape.Text;
+        const kind = shape.IsBatch ? 'Batch' : 'Single';
+        const existing = replies?.[kind];
+        if (existing) return existing.Signature === signature ? existing.Text : undefined;
+
+        const text = serialize();
+        // Two UTF-16 strings and headroom for the map entry and record.
+        // Include the identity object and the transport's two validator strings.
+        const bytes = 768 + 2 * (signature.length + text.length);
+        if (this.estimatedBytes + bytes <= this.budgetBytes) {
+            this.replies ??= new WeakMap();
+            const index: ViewReplies = replies ?? {};
+            index[kind] = { Signature: signature, Text: text, Identity: {} };
+            if (!replies) this.replies.set(state, index);
+            this.replyBytes += bytes;
+            this.estimatedBytes += bytes;
+        }
+        return text;
+    }
+
+    /** Issue an opaque identity only for the identical final text. The HTTP
+     * layer cannot see or modify any retained rows, metadata or response. */
+    public ReplyIdentity(text: string): object | undefined {
+        const state = this.recentMapped?.deref();
+        const replies = state && this.replies?.get(state);
+        if (replies?.Batch?.Text === text) return replies.Batch.Identity;
+        if (replies?.Single?.Text === text) return replies.Single.Identity;
     }
 
     /** Only Data is reusable. Recreate each wrapper from current metadata on every hit. */

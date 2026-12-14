@@ -57,6 +57,7 @@ import { AssertRLSEnforcementStartupHealth } from '@memberjunction/generic-datab
 import { UserPayload } from './types.js';
 import {
   CreateCompressionAndEtagMiddleware,
+  EnableGraphQLCompressionHits,
   PrecompressedResponseCache,
   SharedPrecompressedResponseCache,
   NegotiateContentEncoding,
@@ -77,6 +78,7 @@ import {
 } from './broadcast/broadcastExclusionRegistry.js';
 import {
   ConfigureColumnarMemo,
+  GraphQLReplyIdentity,
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
@@ -2161,6 +2163,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
           }
           return originalWriteHead(...args);
         }) as typeof res.writeHead;
+        EnableGraphQLCompressionHits(res, GraphQLReplyIdentity);
         next();
       },
       expressMiddleware(apolloServer, {

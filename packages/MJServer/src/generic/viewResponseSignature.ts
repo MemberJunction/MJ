@@ -1,0 +1,67 @@
+import { types } from 'node:util';
+import type { FormattedExecutionResult } from 'graphql';
+
+// A restricted representation of the plain data emitted by GraphQL. Inspect
+// descriptors before reading anything so fallback invokes custom code only once.
+function plain(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value) || types.isBoxedPrimitive(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== null && prototype !== Object.prototype) return false;
+    if ('toJSON' in value || Object.getOwnPropertySymbols(value).length) return false;
+    for (const key of Object.keys(value)) {
+        const field = Object.getOwnPropertyDescriptor(value, key);
+        if (!field || !('value' in field)) return false;
+    }
+    return true;
+}
+
+function scalar(value: unknown): boolean {
+    return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+}
+
+function simpleField(value: unknown): boolean {
+    if (scalar(value)) return true;
+    if (!value || typeof value !== 'object' || types.isProxy(value) || !Array.isArray(value) ||
+        Object.getPrototypeOf(value) !== Array.prototype || 'toJSON' in value) return false;
+    // Columns and primary key indices are dense scalar arrays. Avoid sparse
+    // arrays and accessors that could change between validation and serialization.
+    for (let i = 0; i < value.length; i++) {
+        const cell = Object.getOwnPropertyDescriptor(value, i);
+        if (!cell || !('value' in cell) || !scalar(cell.value)) return false;
+    }
+    return true;
+}
+
+// Ordinary client RunView calls also arrive as a one-element RunViews list.
+// Reading an accessor twice could change what Apollo actually serializes.
+function onlyBatchItem(batch: unknown): unknown {
+    if (!batch || typeof batch !== 'object' || types.isProxy(batch) || !Array.isArray(batch) ||
+        Object.getPrototypeOf(batch) !== Array.prototype || batch.length !== 1 || 'toJSON' in batch) return;
+    const item = Object.getOwnPropertyDescriptor(batch, 0);
+    return item && 'value' in item ? item.value : undefined;
+}
+
+export interface ViewSignature {
+    readonly Text: string;
+    readonly IsBatch: boolean;
+}
+
+/** The shape includes every ordered key and its current value, except the
+ * one string compared in full. No partial reuse across errors or extensions. */
+export function ViewResponseSignature(result: FormattedExecutionResult, rowsJSON: string): ViewSignature | undefined {
+    if (!plain(result) || !Object.prototype.propertyIsEnumerable.call(result, 'data') ||
+        Object.keys(result).some(k => k !== 'data' && result[k] !== undefined)) return;
+    const data = result.data;
+    if (!plain(data)) return;
+    const keys = Object.keys(data);
+    if (keys.length !== 1) return;
+    const name = keys[0];
+    const batch = name === 'RunViews';
+    if (!batch && name !== 'RunDynamicView' && name !== 'RunViewByName' && name !== 'RunViewByID') return;
+    const view = batch ? onlyBatchItem(data[name]) : data[name];
+    if (!plain(view) || !Object.prototype.propertyIsEnumerable.call(view, 'RowsJSON') ||
+        view.RowsJSON !== rowsJSON || !Object.prototype.propertyIsEnumerable.call(view, 'Success') ||
+        view.Success !== true || !Object.values(view).every(simpleField)) return;
+    const fields = { ...view, RowsJSON: null };
+    return { Text: JSON.stringify({ [name]: batch ? [fields] : fields }), IsBatch: batch };
+}

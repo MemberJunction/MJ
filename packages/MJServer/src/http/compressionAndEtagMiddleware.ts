@@ -3,7 +3,7 @@ import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
 import { brotliCompress, brotliCompressSync, constants as zlibConstants, createBrotliCompress, createGzip, gzip, gzipSync } from 'node:zlib';
-import type express from 'express';
+import express from 'express';
 import type { ConfigInfo } from '../config.js';
 
 /** Minimum uncompressed payload size (1 KB) before applying Brotli or gzip compression. */
@@ -168,6 +168,11 @@ export function NegotiateContentEncoding(acceptEncodingHeader: string | string[]
 
 /** Computes a compact weak HTTP ETag token from a response buffer. */
 export function ComputeWeakETag(body: Buffer): string {
+    return digestBody(body);
+}
+
+// Node hashes strings as UTF-8, matching the bytes Express would allocate.
+function digestBody(body: Buffer | string): string {
     const digest = createHash('sha256').update(body).digest('base64url').slice(0, ETAG_DIGEST_CHAR_LENGTH);
     return `W/"${digest}"`;
 }
@@ -229,6 +234,77 @@ function appendVaryAcceptEncoding(res: express.Response): void {
     if (!str.toLowerCase().includes('accept-encoding')) {
         res.setHeader('Vary', `${str}, Accept-Encoding`);
     }
+}
+
+type ResponseEnd = express.Response['end'];
+// Supplied only by the GraphQL route. Each token belongs to one immutable
+// serialized string and expires with the originating columnar memo entry.
+type FindReplyIdentity = (text: string) => object | undefined;
+const graphQLSend = new WeakMap<ResponseEnd, (find: FindReplyIdentity) => void>();
+const { send: nativeSend, set: nativeSet, get: nativeGet } = express.response;
+const validators = new WeakMap<object, { Digest: string; Tag: string }>();
+let defaultWeakTag: ((body: string) => string) | undefined;
+
+/** Only the Apollo adapter opts into this after the normal request middleware.
+ * A replaced end handler, e.g. a body transformation, stays on the original path. */
+export function EnableGraphQLCompressionHits(response: express.Response, find: FindReplyIdentity): void {
+    graphQLSend.get(response.end)?.(find);
+}
+
+function acceptsNativeSend(res: express.Response): boolean {
+    if (res.get !== nativeGet || res.set !== nativeSet) return false;
+    const type = res.getHeader('Content-Type');
+    if (type !== 'application/json; charset=utf-8' && type !== 'application/graphql-response+json; charset=utf-8') return false;
+    if (res.statusCode !== 200 || res.headersSent || res.destroyed || res.writableEnded ||
+        res.hasHeader('ETag') || res.hasHeader('Content-Encoding') || res.hasHeader('Content-Range')) return false;
+    // Express compiles the default weak generator once for all apps. Recognize
+    // that exact function, never a host's custom validator with a similar name.
+    defaultWeakTag ??= express().get('etag fn');
+    return res.app.get('etag fn') === defaultWeakTag && typeof defaultWeakTag === 'function';
+}
+
+/** Reuse only after final string equality with the current admitted response.
+ * Validators are weakly owned by that admission. Each send still reads the
+ * current negotiated codec from the regular LRU, including after eviction. */
+function enableNativeSend(
+    res: express.Response, cache: PrecompressedResponseCache, find: FindReplyIdentity,
+    untouched: () => boolean, record?: (ms: number) => void,
+): void {
+    if (res.send !== nativeSend) return;
+    const end = res.end;
+    const send: typeof res.send = function(this: express.Response, body?: unknown) {
+        const unwrapped = res.send === send;
+        if (unwrapped) res.send = nativeSend;
+        const req = res.req;
+        if (!unwrapped || this !== res || typeof body !== 'string' || body.length < COMPRESSION_THRESHOLD_BYTES ||
+            body.length > MAX_PRECOMPRESSED_ENTRY_BYTES || res.end !== end || !untouched() ||
+            req.method !== 'POST' || req.headers['if-none-match'] || req.headers.range) {
+            return nativeSend.call(this, body);
+        }
+        const identity = find(body);
+        if (!identity || !acceptsNativeSend(res) || !defaultWeakTag) return nativeSend.call(res, body);
+        const encoding = NegotiateContentEncoding(req.headers['accept-encoding']);
+        if (encoding === 'identity') return nativeSend.call(res, body);
+        const started = performance.now();
+        let tags = validators.get(identity);
+        if (!tags) {
+            if (Buffer.byteLength(body) > MAX_PRECOMPRESSED_ENTRY_BYTES) return nativeSend.call(res, body);
+            // Express materializes the full UTF-8 buffer even for tag generation.
+            // Pay that cost once per admitted text, never once per cache hit.
+            tags = { Digest: digestBody(body), Tag: defaultWeakTag(body) };
+            validators.set(identity, tags);
+        }
+        const compressed = cache.Get(`${tags.Digest}:${encoding}`);
+        if (!compressed) return nativeSend.call(res, body);
+        // Downstream writes must never gain ownership of the LRU's buffer.
+        const copy = Buffer.from(compressed);
+        record?.(performance.now() - started);
+        res.setHeader('ETag', tags.Tag);
+        appendVaryAcceptEncoding(res);
+        res.setHeader('Content-Encoding', encoding);
+        return nativeSend.call(res, copy);
+    };
+    res.send = send;
 }
 
 function brotliOptions(size: number, quality = BROTLI_DYNAMIC_QUALITY) {
@@ -604,6 +680,11 @@ export function CreateCompressionAndEtagMiddleware(
             return originalEnd(body, callback);
         }) as typeof res.end;
 
+        if (req.method === 'POST' && cache.Size > 0) {
+            const write = res.write;
+            graphQLSend.set(res.end, find => enableNativeSend(res, cache, find,
+                () => !pendingEnd && !passthrough && !chunks.length && res.write === write, recordCompressionMs));
+        }
         next();
     };
 }
