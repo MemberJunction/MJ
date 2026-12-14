@@ -786,35 +786,43 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       throw new Error('Split test Slug is required.');
     }
     const holdoutPct = input.HoldoutPct ?? 0;
+    this.validateSplitTestSchemaConstraints(input, holdoutPct);
+    this.validateVariantInputs(input, holdoutPct);
+    this.validateGoalInputs(input);
+    if (input.AudienceSource) {
+      this.validateAudienceSourceInput(input.AudienceSource);
+    }
+  }
+
+  private validateSplitTestSchemaConstraints(input: CreateAndPartitionInput, holdoutPct: number): void {
+    const hasOwnerEntity = Boolean(input.OwnerEntityID?.trim());
+    const hasOwnerRecord = Boolean(input.OwnerRecordID?.trim());
+    if (hasOwnerEntity !== hasOwnerRecord) {
+      throw new Error('OwnerEntityID and OwnerRecordID must either both be provided or both be omitted.');
+    }
     if (!Number.isFinite(holdoutPct) || holdoutPct < 0 || holdoutPct >= 100) {
       throw new Error('HoldoutPct must be a finite number >= 0 and < 100.');
     }
-    if (input.HoldoutCount != null && (!Number.isFinite(input.HoldoutCount) || input.HoldoutCount < 0)) {
-      throw new Error('HoldoutCount must be a non-negative finite number.');
+    if (input.HoldoutCount != null && (!Number.isInteger(input.HoldoutCount) || input.HoldoutCount < 0)) {
+      throw new Error('HoldoutCount must be a non-negative integer.');
     }
     if (
       input.AttributionWindowHours != null &&
-      (!Number.isFinite(input.AttributionWindowHours) || input.AttributionWindowHours <= 0)
+      (!Number.isInteger(input.AttributionWindowHours) || input.AttributionWindowHours <= 0)
     ) {
-      throw new Error('AttributionWindowHours must be a positive finite number.');
+      throw new Error('AttributionWindowHours must be a positive integer.');
     }
     if (
       input.MinSampleSizePerVariant != null &&
-      (!Number.isFinite(input.MinSampleSizePerVariant) || input.MinSampleSizePerVariant < 0)
+      (!Number.isInteger(input.MinSampleSizePerVariant) || input.MinSampleSizePerVariant <= 0)
     ) {
-      throw new Error('MinSampleSizePerVariant must be a non-negative finite number.');
+      throw new Error('MinSampleSizePerVariant must be a positive integer.');
     }
     if (
       input.ConfidenceThreshold != null &&
       (!Number.isFinite(input.ConfidenceThreshold) || input.ConfidenceThreshold <= 0 || input.ConfidenceThreshold >= 1)
     ) {
       throw new Error('ConfidenceThreshold must be a finite number strictly between 0 and 1.');
-    }
-
-    this.validateVariantInputs(input, holdoutPct);
-    this.validateGoalInputs(input);
-    if (input.AudienceSource) {
-      this.validateAudienceSourceInput(input.AudienceSource);
     }
   }
 
@@ -846,8 +854,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (v.TrafficWeight != null && (!Number.isFinite(v.TrafficWeight) || v.TrafficWeight < 0)) {
         throw new Error(`Variant '${key}' TrafficWeight must be a non-negative finite number.`);
       }
-      if (v.FixedCount != null && (!Number.isFinite(v.FixedCount) || v.FixedCount < 0)) {
-        throw new Error(`Variant '${key}' FixedCount must be a non-negative finite number.`);
+      if (v.FixedCount != null && (!Number.isInteger(v.FixedCount) || v.FixedCount < 0)) {
+        throw new Error(`Variant '${key}' FixedCount must be a non-negative integer.`);
       }
       if (v.PredictedScore != null && (!Number.isFinite(v.PredictedScore) || v.PredictedScore < 0 || v.PredictedScore > 1)) {
         throw new Error(`Variant '${key}' PredictedScore must be a finite number in [0, 1].`);
@@ -955,8 +963,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     splitTest.Description = input.Description ?? null;
     splitTest.SplitTestGroupID = input.SplitTestGroupID ?? null;
     splitTest.TargetKind = input.TargetKind;
-    splitTest.OwnerEntityID = input.OwnerEntityID ?? null;
-    splitTest.OwnerRecordID = input.OwnerRecordID ?? null;
+    splitTest.OwnerEntityID = input.OwnerEntityID?.trim() || null;
+    splitTest.OwnerRecordID = input.OwnerRecordID?.trim() || null;
     splitTest.AudienceSourceJSON = input.AudienceSource ? JSON.stringify(input.AudienceSource) : null;
     splitTest.PartitionStrategy = input.PartitionStrategy ?? 'Random';
     splitTest.StratifyByFields =

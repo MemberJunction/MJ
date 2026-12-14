@@ -266,6 +266,31 @@ function isNonNullValue(value: unknown): boolean {
 }
 
 function validateDatabaseCheckConstraints(entityName: string, state: RowRecord): string | null {
+  if (entityName === 'MJ: Split Tests') {
+    const hasOwnerEntity = isNonNullValue(state['OwnerEntityID']);
+    const hasOwnerRecord = isNonNullValue(state['OwnerRecordID']);
+    if (hasOwnerEntity !== hasOwnerRecord) {
+      return 'CHECK constraint violation: CK_SplitTest_OwnerPair';
+    }
+    const minSample = state['MinSampleSizePerVariant'];
+    if (minSample !== undefined && (!Number.isInteger(minSample) || Number(minSample) <= 0)) {
+      return 'CHECK constraint violation: CK_SplitTest_MinSampleSizePerVariant';
+    }
+    const attrHours = state['AttributionWindowHours'];
+    if (attrHours !== undefined && (!Number.isInteger(attrHours) || Number(attrHours) <= 0)) {
+      return 'CHECK constraint violation: CK_SplitTest_AttributionWindowHours';
+    }
+    const holdoutCount = state['HoldoutCount'];
+    if (isNonNullValue(holdoutCount) && (!Number.isInteger(holdoutCount) || Number(holdoutCount) < 0)) {
+      return 'CHECK constraint violation: CK_SplitTest_HoldoutCount';
+    }
+  }
+  if (entityName === 'MJ: Split Test Variants') {
+    const fixedCount = state['FixedCount'];
+    if (isNonNullValue(fixedCount) && (!Number.isInteger(fixedCount) || Number(fixedCount) < 0)) {
+      return 'CHECK constraint violation: CK_SplitTestVariant_FixedCount';
+    }
+  }
   if (entityName === 'MJ: Split Test Assignments') {
     const hasEntity = isNonNullValue(state['EntityID']);
     const hasRecord = isNonNullValue(state['RecordID']);

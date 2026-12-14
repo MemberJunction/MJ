@@ -648,4 +648,146 @@ describe('SplitTestEngine.CreateAndPartition', () => {
     expect(assignAttempt.VariantKey).toBe('control');
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(100);
   });
+
+  it('rejects CreateAndPartition inputs that violate SplitTest/Variant SQL CHECK constraints before writing any rows', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+    const baseVariants = [
+      { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+      { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+    ];
+
+    // MinSampleSizePerVariant must be a positive integer (> 0)
+    for (const badMin of [0, -1, 10.5]) {
+      await expect(
+        SplitTestEngine.Instance.CreateAndPartition(
+          {
+            Name: 'Bad Min Sample',
+            Slug: `bad-min-${badMin}`,
+            TargetKind: 'Page',
+            MinSampleSizePerVariant: badMin,
+            Variants: baseVariants,
+          },
+          opts,
+        ),
+      ).rejects.toThrow(/MinSampleSizePerVariant must be a positive integer/);
+    }
+
+    // AttributionWindowHours must be a positive integer (> 0)
+    for (const badHours of [0, -24, 12.5]) {
+      await expect(
+        SplitTestEngine.Instance.CreateAndPartition(
+          {
+            Name: 'Bad Attribution Hours',
+            Slug: `bad-hours-${badHours}`,
+            TargetKind: 'Page',
+            AttributionWindowHours: badHours,
+            Variants: baseVariants,
+          },
+          opts,
+        ),
+      ).rejects.toThrow(/AttributionWindowHours must be a positive integer/);
+    }
+
+    // HoldoutCount must be a non-negative integer
+    for (const badHoldout of [-1, 3.5]) {
+      await expect(
+        SplitTestEngine.Instance.CreateAndPartition(
+          {
+            Name: 'Bad Holdout Count',
+            Slug: `bad-holdout-${badHoldout}`,
+            TargetKind: 'Page',
+            HoldoutCount: badHoldout,
+            Variants: baseVariants,
+          },
+          opts,
+        ),
+      ).rejects.toThrow(/HoldoutCount must be a non-negative integer/);
+    }
+
+    // Variant FixedCount must be a non-negative integer
+    for (const badFixed of [-2, 4.25]) {
+      await expect(
+        SplitTestEngine.Instance.CreateAndPartition(
+          {
+            Name: 'Bad Fixed Count',
+            Slug: `bad-fixed-${badFixed}`,
+            TargetKind: 'Page',
+            AllocationMode: 'Fixed Count',
+            Variants: [
+              { VariantKey: 'control', Name: 'Control', IsControl: true, FixedCount: badFixed },
+              { VariantKey: 'alt', Name: 'Alt', FixedCount: 10 },
+            ],
+          },
+          opts,
+        ),
+      ).rejects.toThrow(/FixedCount must be a non-negative integer/);
+    }
+
+    // OwnerEntityID and OwnerRecordID must either both be set or both be omitted (CK_SplitTest_OwnerPair)
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Owner Entity Only',
+          Slug: 'owner-entity-only',
+          TargetKind: 'Email',
+          OwnerEntityID: TEST_ENTITY_IDS.Contacts,
+          Variants: baseVariants,
+        },
+        opts,
+      ),
+    ).rejects.toThrow(/OwnerEntityID and OwnerRecordID/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Owner Record Only',
+          Slug: 'owner-record-only',
+          TargetKind: 'Email',
+          OwnerRecordID: 'rec-123',
+          Variants: baseVariants,
+        },
+        opts,
+      ),
+    ).rejects.toThrow(/OwnerEntityID and OwnerRecordID/);
+
+    await expect(
+      SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: 'Owner Whitespace Partner',
+          Slug: 'owner-whitespace-partner',
+          TargetKind: 'Email',
+          OwnerEntityID: TEST_ENTITY_IDS.Contacts,
+          OwnerRecordID: '   ',
+          Variants: baseVariants,
+        },
+        opts,
+      ),
+    ).rejects.toThrow(/OwnerEntityID and OwnerRecordID/);
+
+    expect(provider.GetTableRows('MJ: Split Tests')).toHaveLength(0);
+
+    // Valid paired OwnerEntityID + OwnerRecordID and integer INT-backed values succeed cleanly
+    const valid = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Valid Schema Constraints',
+        Slug: 'valid-schema-constraints',
+        TargetKind: 'Email',
+        OwnerEntityID: TEST_ENTITY_IDS.Contacts,
+        OwnerRecordID: 'owner-rec-1',
+        HoldoutCount: 0,
+        AttributionWindowHours: 48,
+        MinSampleSizePerVariant: 25,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50, FixedCount: 0 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50, FixedCount: 10 },
+        ],
+      },
+      opts,
+    );
+    expect(valid.SplitTestID).toBeTruthy();
+    const persisted = provider.GetTableRows('MJ: Split Tests').find((r) => r['ID'] === valid.SplitTestID)!;
+    expect(persisted['OwnerEntityID']).toBe(TEST_ENTITY_IDS.Contacts);
+    expect(persisted['OwnerRecordID']).toBe('owner-rec-1');
+  });
 });
