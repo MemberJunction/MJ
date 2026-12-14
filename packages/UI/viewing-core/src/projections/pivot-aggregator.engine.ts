@@ -150,7 +150,8 @@ interface MetricAccumulator {
   Sum: number;
   Min: number | null;
   Max: number | null;
-  DistinctValues: Set<string>;
+  /** Distinct strings are consumed only by count_distinct, including subtotals. */
+  DistinctValues: Set<string> | null;
 }
 
 const KEY_SEPARATOR = '\u001f';
@@ -194,7 +195,7 @@ export class PivotAggregatorEngine {
     const cellAccumulators = new Map<string, Map<string, MetricAccumulator[]>>();
     const rowTotalAccumulators = new Map<string, MetricAccumulator[]>();
     const colTotalAccumulators = new Map<string, MetricAccumulator[]>();
-    const grandTotalAccumulators = this.createAccumulatorTuple(values.length);
+    const grandTotalAccumulators = this.createAccumulatorTuple(values);
 
     // Subtotal accumulators for multi-level hierarchies (depth 0..rowFields.length-2)
     const showSubtotals = Boolean(config.ShowSubtotals && rowFields.length > 1);
@@ -217,18 +218,18 @@ export class PivotAggregatorEngine {
 
       if (!rowLabelsMap.has(rKey)) {
         rowLabelsMap.set(rKey, rTuple);
-        rowTotalAccumulators.set(rKey, this.createAccumulatorTuple(values.length));
+        rowTotalAccumulators.set(rKey, this.createAccumulatorTuple(values));
         cellAccumulators.set(rKey, new Map<string, MetricAccumulator[]>());
       }
       if (!colLabelsMap.has(cKey)) {
         colLabelsMap.set(cKey, cTuple);
-        colTotalAccumulators.set(cKey, this.createAccumulatorTuple(values.length));
+        colTotalAccumulators.set(cKey, this.createAccumulatorTuple(values));
       }
 
       const rowCells = cellAccumulators.get(rKey)!;
       let cellAccs = rowCells.get(cKey);
       if (!cellAccs) {
-        cellAccs = this.createAccumulatorTuple(values.length);
+        cellAccs = this.createAccumulatorTuple(values);
         rowCells.set(cKey, cellAccs);
       }
 
@@ -243,13 +244,13 @@ export class PivotAggregatorEngine {
           const prefixKey = prefixTuple.join(KEY_SEPARATOR);
           if (!subtotalLabelsMap.has(prefixKey)) {
             subtotalLabelsMap.set(prefixKey, prefixTuple);
-            subtotalRowAccs.set(prefixKey, this.createAccumulatorTuple(values.length));
+            subtotalRowAccs.set(prefixKey, this.createAccumulatorTuple(values));
             subtotalCellAccs.set(prefixKey, new Map<string, MetricAccumulator[]>());
           }
           const subMap = subtotalCellAccs.get(prefixKey)!;
           let subCell = subMap.get(cKey);
           if (!subCell) {
-            subCell = this.createAccumulatorTuple(values.length);
+            subCell = this.createAccumulatorTuple(values);
             subMap.set(cKey, subCell);
           }
           activeSubtotalRefs.push({ cell: subCell, row: subtotalRowAccs.get(prefixKey)! });
@@ -257,7 +258,8 @@ export class PivotAggregatorEngine {
       }
 
       values.forEach((metric, idx) => {
-        const raw = metric.Field === '*' ? 1 : record[metric.Field];
+        // A row count includes nulls and needs no value conversions.
+        const raw = metric.Op === 'count' ? null : metric.Field === '*' ? 1 : record[metric.Field];
         this.pushObservation(cellAccs![idx], raw);
         this.pushObservation(rowTotals[idx], raw);
         this.pushObservation(colTotals[idx], raw);
@@ -753,21 +755,24 @@ export class PivotAggregatorEngine {
     return str.length > 0 ? str : blankLabel;
   }
 
-  private static createAccumulatorTuple(count: number): MetricAccumulator[] {
-    return Array.from({ length: count }, () => ({
+  private static createAccumulatorTuple(values: readonly PivotValueConfig[]): MetricAccumulator[] {
+    return values.map(metric => ({
       Count: 0,
       NumericCount: 0,
       Sum: 0,
       Min: null,
       Max: null,
-      DistinctValues: new Set<string>(),
+      DistinctValues: metric.Op === 'count_distinct' ? new Set<string>() : null,
     }));
   }
 
   private static pushObservation(acc: MetricAccumulator, raw: ViewingFieldValue): void {
     acc.Count++;
     if (raw !== null && raw !== undefined && raw !== '') {
-      acc.DistinctValues.add(raw instanceof Date ? raw.toISOString() : String(raw));
+      if (acc.DistinctValues) {
+        acc.DistinctValues.add(raw instanceof Date ? raw.toISOString() : String(raw));
+        return;
+      }
       const num = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? (raw ? 1 : 0) : Number(raw);
       if (Number.isFinite(num)) {
         acc.NumericCount++;
@@ -805,7 +810,7 @@ export class PivotAggregatorEngine {
       case 'count':
         return acc.Count;
       case 'count_distinct':
-        return acc.DistinctValues.size;
+        return acc.DistinctValues?.size ?? 0;
       case 'sum':
         return acc.NumericCount > 0 ? acc.Sum : null;
       case 'avg':

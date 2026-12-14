@@ -250,6 +250,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
             }
           </thead>
           <tbody>
+            @let activeCell = ActiveCellTabId;
             @for (row of Projection.Rows; track row.Key) {
               <tr
                 class="pivot-data-row"
@@ -298,11 +299,12 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
                   }
                 }
                 @for (colKey of Projection.ColumnKeys; track colKey; let ci = $index) {
+                  @let selected = activeCell !== null && MatchesActiveCell(row.RowLabels, ci, activeCell);
                   @for (metric of Projection.MetricLabels; track $index; let mi = $index) {
                     <td
                       class="pivot-data-cell"
                       [class.pivot-data-cell--subtotal]="row.IsSubtotal"
-                      [class.selected]="IsCellSelected(row.Key, colKey)"
+                      [class.selected]="selected"
                       [style.background]="GetCellHeatmapBackground(row, colKey, metric, mi)"
                       (click)="OnCellClicked(row.RowLabels, colKey, ci)">
                       <span class="pivot-cell-value">{{ FormatMetricCell(GetDisplayCellValue(row, colKey, metric, mi), mi) }}</span>
@@ -1223,16 +1225,25 @@ export class PivotViewRendererComponent
     return ratio === null ? 0 : Math.round(ratio * 100);
   }
 
+  /** Resolve once per table check, including the first-tab fallback. */
+  protected get ActiveCellTabId(): string | null {
+    return this.activeHydratedTab?.Tab.id ?? null;
+  }
+
   public IsCellSelected(rowKey: string, colKey: string): boolean {
-    const active = this.activeHydratedTab;
-    if (!active) return false;
+    const active = this.ActiveCellTabId;
+    if (active === null) return false;
     const row = this.Projection.Rows.find((r) => r.Key === rowKey);
     const colIndex = this.Projection.ColumnKeys.indexOf(colKey);
-    if (!row || colIndex === -1) return false;
+    return !!row && colIndex !== -1 && this.MatchesActiveCell(row.RowLabels, colIndex, active);
+  }
+
+  /** The template already has the row and column. Metrics share one cell identity.
+   * Display labels do not participate in the canonical drilldown ID. */
+  protected MatchesActiveCell(rowLabels: readonly string[], colIndex: number, active: string): boolean {
     const colLabels = this.Projection.ColumnHeaders[colIndex] ?? [];
-    const candidatePredicates = this.buildPredicates(row.RowLabels, colLabels);
-    if (candidatePredicates.length === 0) return false;
-    return BuildDrilldownTabId(candidatePredicates) === active.Tab.id;
+    const predicates = this.buildPredicates(rowLabels, colLabels, false);
+    return predicates.length > 0 && BuildDrilldownTabId(predicates) === active;
   }
 
   public OnCellClicked(rowLabels: string[], _colKey: string, colIndex: number): void {
@@ -1417,7 +1428,7 @@ export class PivotViewRendererComponent
     return this.HydratedDrilldownTabs[0];
   }
 
-  private buildPredicates(rowLabels: readonly string[], colLabels: readonly string[]): DrilldownTabPredicate[] {
+  private buildPredicates(rowLabels: readonly string[], colLabels: readonly string[], includeLabels = true): DrilldownTabPredicate[] {
     const blankLabel = this._config.blankLabel ?? '(Blank)';
     const predicates: DrilldownTabPredicate[] = [];
     for (let i = 0; i < rowLabels.length && i < this.Projection.RowFields.length; i++) {
@@ -1426,7 +1437,7 @@ export class PivotViewRendererComponent
       const isBlank = val === blankLabel;
       predicates.push({
         Field: field,
-        FieldLabel: this.GetFieldDisplayName(field),
+        FieldLabel: includeLabels ? this.GetFieldDisplayName(field) : field,
         Value: isBlank ? null : val,
         IsBlank: isBlank,
       });
@@ -1437,7 +1448,7 @@ export class PivotViewRendererComponent
       const isBlank = val === blankLabel;
       predicates.push({
         Field: field,
-        FieldLabel: this.GetFieldDisplayName(field),
+        FieldLabel: includeLabels ? this.GetFieldDisplayName(field) : field,
         Value: isBlank ? null : val,
         IsBlank: isBlank,
       });
@@ -1534,24 +1545,38 @@ export class PivotViewRendererComponent
     predicates: readonly DrilldownTabPredicate[],
     blankLabel: string
   ): IViewRenderer['records'] {
-    if (predicates.length === 0) {
+    if (predicates.length === 0 || this._records.length === 0) {
       return [];
     }
-    return this._records.filter((rec) =>
-      predicates.every((pred) => this.recordMatchesPredicate(rec, pred, blankLabel))
-    );
+    // Resolve each date bucket and field type once per filtering pass.
+    // Earlier filters can still skip later fields.
+    const matches = predicates.map(pred => {
+      let prepared = false;
+      let bucket: ChartDateBucket | undefined;
+      let dateOnly = false;
+      return (record: IViewRenderer['records'][number]) => {
+        if (!prepared) {
+          bucket = this.resolveDateBucketForField(pred.Field);
+          dateOnly = Boolean(bucket) && this.isDateOnlyField(pred.Field);
+          prepared = true;
+        }
+        return this.recordMatchesPredicate(record, pred, blankLabel, bucket, dateOnly);
+      };
+    });
+    return this._records.filter(record => matches.every(match => match(record)));
   }
 
   private recordMatchesPredicate(
     rec: Record<string, unknown>,
     pred: DrilldownTabPredicate,
-    blankLabel: string
+    blankLabel: string,
+    bucket: ChartDateBucket | undefined,
+    dateOnly: boolean
   ): boolean {
     const raw = rec[pred.Field] as ViewingFieldValue;
-    const bucket = this.resolveDateBucketForField(pred.Field);
     let formatted: string;
     if (bucket) {
-      formatted = FormatDateBucket(raw, bucket, this.isDateOnlyField(pred.Field), blankLabel);
+      formatted = FormatDateBucket(raw, bucket, dateOnly, blankLabel);
     } else if (raw instanceof Date) {
       formatted = raw.toISOString();
     } else {

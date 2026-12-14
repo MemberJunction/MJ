@@ -83,6 +83,40 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(grandTotalText).toBe('750');
   });
 
+  it('selects every metric in the active cell and preserves the fallback tab without searching rows per metric', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum' }, { field: 'Revenue', op: 'avg' }],
+    });
+    const component = fixture.componentInstance;
+    const cells = () => QueryAll(fixture, '.pivot-data-cell');
+    const selected = () => cells().map(cell => cell.classList.contains('selected'));
+    expect(selected()).toEqual(Array(8).fill(false));
+    (cells()[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(selected()).toEqual([true, true, false, false, false, false, false, false]);
+    expect(component.DrilldownTabs[0].id).toBe('quarter=q1&region=east');
+    const { Rows, ColumnKeys } = component.Projection;
+    expect(component.IsCellSelected(Rows[0].Key, ColumnKeys[0])).toBe(true);
+    expect(component.IsCellSelected('missing', ColumnKeys[0])).toBe(false);
+    expect(component.IsCellSelected(Rows[0].Key, 'missing')).toBe(false);
+
+    (cells()[7] as HTMLElement).click();
+    const lookup = vi.spyOn(component, 'IsCellSelected');
+    fixture.detectChanges();
+    expect(selected()).toEqual([false, false, false, false, false, false, true, true]);
+    expect(lookup).not.toHaveBeenCalled();
+    component.ActiveDrilldownTabId = 'stale-id';
+    expect(component.HydratedDrilldownTabs[0].Tab.id).toBe('quarter=q1&region=east');
+    expect(component.IsCellSelected(Rows[0].Key, ColumnKeys[0])).toBe(true);
+    // A direct assignment alone does not mark the OnPush view dirty.
+    fixture.componentRef.setInput('selectedRecordId', 'o3');
+    fixture.detectChanges();
+    expect(selected()).toEqual([true, true, false, false, false, false, false, false]);
+    lookup.mockRestore();
+  });
+
   it('opens drilldown panel powered by mj-entity-data-grid when clicking a cross-tab cell', () => {
     const fixture = renderPivot();
     const selected = Capture(fixture.componentInstance.recordSelected);
@@ -567,6 +601,15 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(comp.BuildGridFilterSqlForTab(comp.DrilldownTabs[1])).toBe(
       "([OrderDate] >= '2025-10-01' AND [OrderDate] < '2025-11-01')"
     );
+
+    // Keep the same saved filters and row objects. Each new pass must
+    // consult the current date bucket even if the column was already used.
+    comp.config = { ...comp.config, dateBuckets: { OrderDate: 'year' } };
+    expect(comp.DrilldownRecords).toEqual([]);
+    comp.config = { ...comp.config, dateBuckets: { OrderDate: 'month' } };
+    expect(comp.DrilldownRecords.map(r => r['ID'])).toEqual(['p1', 'p2', 'p4']);
+    comp.records = orderRecords.slice(1);
+    expect(comp.DrilldownRecords.map(r => r['ID'])).toEqual(['p2', 'p4']);
   });
 
   it('P1-11: emits timezone-aligned ISO-8601 instant bounds for datetimeoffset date-bucketed Pivot drill-downs', () => {

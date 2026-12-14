@@ -94,6 +94,42 @@ describe('KanbanGroupingEngine', () => {
 });
 
 describe('PivotAggregatorEngine', () => {
+  it('keeps distinct sets scoped to the filtered metric, cell, subtotal and grand total', () => {
+    const when = new Date('2026-02-12T00:00:00.000Z');
+    const records: ViewingRecord[] = [
+      { Region: 'North', City: 'A', Stage: 'Open', Amount: 2, Tag: 1, When: when },
+      { Region: 'North', City: 'A', Stage: 'Open', Amount: 3, Tag: '1', When: when.toISOString() },
+      { Region: 'North', City: 'B', Stage: 'Open', Amount: 5, Tag: 2, When: null },
+      { Region: 'North', City: 'B', Stage: 'Won', Amount: null, Tag: '', When: '' },
+      { Region: 'South', City: 'C', Stage: 'Won', Amount: 0, Tag: 1, When: new Date(0) },
+    ];
+    const result = PivotAggregatorEngine.Build(records, {
+      RowFields: ['Region', 'City'],
+      ColumnFields: ['Stage'],
+      ShowSubtotals: true,
+      Values: [
+        { Field: 'Amount', Op: 'count', Label: 'Same' },
+        { Field: 'SecretScore', Op: 'count_distinct' },
+        { Field: 'Amount', Op: 'sum', Label: 'Same' },
+        { Field: 'Tag', Op: 'count_distinct' },
+        { Field: 'When', Op: 'count_distinct' },
+        { Field: 'Amount', Op: 'avg' },
+        { Field: 'Amount', Op: 'min' },
+        { Field: 'Amount', Op: 'max' },
+      ],
+    }, createProjectionEntity(['SecretScore']), { ID: 'u-1' } as UserInfo);
+
+    expect(result.OmittedFlsFields).toEqual(['SecretScore']);
+    expect(result.GrandTotalValues).toEqual([5, 10, 2, 2, 2.5, 0, 5]);
+    const north = result.Rows.find(row => row.IsSubtotal && row.RowLabels[0] === 'North');
+    const a = result.Rows.find(row => row.RowLabels[1] === 'A');
+    const [open, won] = result.ColumnKeys;
+    expect(north?.RowTotalValues).toEqual([4, 10, 2, 1, 10 / 3, 2, 5]);
+    expect(a?.CellValues.get(open)).toEqual([2, 5, 1, 1, 2.5, 2, 3]);
+    expect(north?.CellValues.get(won)).toEqual([1, null, 0, 0, null, null, null]);
+    expect(result.ColumnTotalValues.get(won)).toEqual([2, 0, 1, 1, 0, 0, 0]);
+  });
+
   it('computes cross-tabulated sums, weighted averages, min/max, row/column/grand totals, and skips FLS-denied fields', () => {
     const entity = createProjectionEntity(['SecretScore']);
     const user = { ID: 'u-1' } as UserInfo;
