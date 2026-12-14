@@ -3,13 +3,17 @@
   "description": [
     "Shared Renovate policy for MemberJunction and every BizApps / Open App repository.",
     "A repository adopts it with one line in its own renovate.json: \"extends\": [\"local>MemberJunction/MJ//renovate/default\"].",
-    "Policy, tiers and the adoption checklist: guides/DEPENDENCY_SECURITY_GUIDE.md. Change the policy here, once, for every repository."
+    "Policy, tiers and the adoption checklist: guides/DEPENDENCY_SECURITY_GUIDE.md. Change the policy here, once, for every repository.",
+    "prHourlyLimit equals prConcurrentLimit, so one run inside the Monday window opens the whole weekly batch. Renovate's default of 2 an hour needed a run every hour to do that.",
+    "rebaseWhen is conflicted: Renovate rebuilds a pull request only when it conflicts with the base branch, or when a person ticks the rebase box in its body. The default rebuilt every open pull request on every run after the base branch moved, and each rebuild runs the full CI suite. The Tier 0 rules keep behind-base-branch, because a pull request that merges itself has to be current to merge."
   ],
   "extends": ["config:recommended"],
   "timezone": "America/Chicago",
   "schedule": ["before 6am on monday"],
   "labels": ["dependencies"],
   "prConcurrentLimit": 6,
+  "prHourlyLimit": 6,
+  "rebaseWhen": "conflicted",
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "internalChecksFilter": "strict",
@@ -63,6 +67,7 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "dev dependencies (non-major)",
       "automerge": true,
+      "rebaseWhen": "behind-base-branch",
       "labels": ["dependencies", "deps:tier-0"],
       "prBodyNotes": [
         "**Tier 0: development dependencies.** Renovate merges this once every check is green."
@@ -74,6 +79,7 @@
       "matchUpdateTypes": ["digest", "pin", "pinDigest", "minor", "patch"],
       "groupName": "GitHub Actions",
       "automerge": true,
+      "rebaseWhen": "behind-base-branch",
       "labels": ["dependencies", "deps:tier-0"]
     },
     {
