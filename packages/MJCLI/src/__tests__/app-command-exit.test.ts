@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
+    InstallAppPackages: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     UpgradeApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     RemoveApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
     EnableApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
@@ -25,6 +26,7 @@ vi.mock('../lib/derived-security.js', () => ({
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({})),
+    BuildPackageStepContext: vi.fn(() => ({})),
     CloseConnectionPool: vi.fn(async () => undefined),
 }));
 

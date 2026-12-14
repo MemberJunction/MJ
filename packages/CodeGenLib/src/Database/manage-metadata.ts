@@ -5898,7 +5898,7 @@ export class ManageMetadataBase {
       // Fix: derive virtual field AllowsNull from the FK column that drives the JOIN.
       // The virtual field name = FK field name minus trailing "ID" (e.g. ClassID → Class).
       if (this.dbProvider.NeedsVirtualFieldNullabilityFix) {
-         const fixSQL = this.dbProvider.getFixVirtualFieldNullabilitySQL(MjCoreSchema());
+         const fixSQL = this.dbProvider.getFixVirtualFieldNullabilitySQL(MjCoreSchema(), excludeSchemas);
          if (fixSQL) {
             await this.logSQLAndExecute(pool, fixSQL, 'SQL to fix virtual field nullability');
          }

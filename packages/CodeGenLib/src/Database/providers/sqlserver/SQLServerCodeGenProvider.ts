@@ -2457,7 +2457,7 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
     }
 
     /** @inheritdoc */
-    getFixVirtualFieldNullabilitySQL(_mjCoreSchema: string): string {
+    getFixVirtualFieldNullabilitySQL(_mjCoreSchema: string, _excludeSchemas?: string[]): string {
         return '';
     }
 

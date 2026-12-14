@@ -2185,8 +2185,9 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: returns empty string (no fix needed).
      *
      * @param mjCoreSchema The MJ core schema name.
+     * @param excludeSchemas Optional schemas excluded from this CodeGen run.
      */
-    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string, excludeSchemas?: string[]): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns DDL that creates/replaces the platform's metadata-management

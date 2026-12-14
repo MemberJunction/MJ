@@ -30,6 +30,7 @@ vi.mock('../Config/config', async (importOriginal) => {
 });
 
 import { ManageMetadataBase } from '../Database/manage-metadata';
+import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import type { CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 
 class ScopedMetadataHarness extends ManageMetadataBase {
@@ -270,5 +271,15 @@ describe('Schema scope enforcement in ManageMetadataBase (#7579)', () => {
         expect(result.success).toBe(true);
         expect(result.anyUpdates).toBe(false);
         expect(harness.LoggedSQL).toHaveLength(0);
+    });
+
+    it('getFixVirtualFieldNullabilitySQL scopes the UPDATE away from excluded schemas', () => {
+        const provider = new PostgreSQLCodeGenProvider();
+        const scopedSQL = provider.getFixVirtualFieldNullabilitySQL('__mj', ['__mj', 'dbo']);
+        expect(scopedSQL).toContain('e."SchemaName" NOT IN (\'__mj\',\'dbo\')');
+        expect(scopedSQL).toContain('e."ID" = vf."EntityID"');
+
+        const unscopedSQL = provider.getFixVirtualFieldNullabilitySQL('__mj', []);
+        expect(unscopedSQL).not.toContain('NOT IN');
     });
 });
