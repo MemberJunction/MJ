@@ -4724,17 +4724,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         void this.ScanActiveTab();
       }
     });
-    chromeApi.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
+    chromeApi.runtime?.onMessage?.addListener((message, _sender, _sendResponse) => {
       if (message?.Type === 'MJ_EXT_ACTIVE_TAB_UPDATED') {
         void this.ScanActiveTab();
         return;
       }
-      if (
-        (message?.Type === 'MJ_EXT_SESSION_HANDOFF' || message?.Type === 'MJ_EXT_HOST_SYNC') &&
-        message.Payload
-      ) {
+      if (message?.Type === 'MJ_EXT_HANDOFF_COMMITTED' && message.Payload) {
         void this.applyHandoffSessionPayload(message.Payload);
-        sendResponse({ Received: true, RunPrivacyMode: this.RunPrivacyMode });
       }
     });
   }

@@ -3437,10 +3437,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 expect(panel.IsConnectingProvider).toBe(false);
             });
 
-            // Tokenless handoff switches to conv-b, followed by duplicate storage.onChanged delivery for conv-b
+            // Worker-committed handoff notification switches to conv-b, followed by duplicate storage.onChanged delivery for conv-b
             runtimeListener!(
                 {
-                    Type: 'MJ_EXT_HOST_SYNC',
+                    Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: { ConversationID: 'conv-b', RunPrivacyMode: 'EphemeralPayload' },
                 },
                 {},

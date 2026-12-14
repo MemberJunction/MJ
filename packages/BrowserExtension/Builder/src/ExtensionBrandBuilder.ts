@@ -1931,9 +1931,21 @@ function normalizeHandoffPayload(payload) {
   return Object.assign({}, payload || {}, { RunPrivacyMode: resolvedPrivacyMode });
 }
 
+function notifyPanelHandoffCommitted(normalizedPayload) {
+  if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
+    Promise.resolve(
+      extApi.runtime.sendMessage({
+        Type: 'MJ_EXT_HANDOFF_COMMITTED',
+        Payload: normalizedPayload
+      })
+    ).catch(() => {});
+  }
+}
+
 async function persistOrDeliverHandoff(normalizedPayload) {
   if (extApi && extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
     await extApi.storage.local.set({ mj_ext_handoff_session: normalizedPayload });
+    notifyPanelHandoffCommitted(normalizedPayload);
     return;
   }
   if (extApi && extApi.runtime && typeof extApi.runtime.sendMessage === 'function') {
@@ -1947,10 +1959,12 @@ if (extApi && extApi.runtime && extApi.runtime.onMessage) {
   extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.Type === 'MJ_EXT_HOST_SYNC' && msg.Payload) {
       if (extApi.storage && extApi.storage.local && typeof extApi.storage.local.set === 'function') {
-        Promise.resolve(extApi.storage.local.set({ mj_ext_handoff_session: normalizeHandoffPayload(msg.Payload) }))
+        const normalized = normalizeHandoffPayload(msg.Payload);
+        Promise.resolve(extApi.storage.local.set({ mj_ext_handoff_session: normalized }))
           .then(() => {
+            notifyPanelHandoffCommitted(normalized);
             if (typeof sendResponse === 'function') {
-              sendResponse({ Accepted: true });
+              sendResponse({ Accepted: true, RunPrivacyMode: normalized.RunPrivacyMode });
             }
           })
           .catch((err) => {
