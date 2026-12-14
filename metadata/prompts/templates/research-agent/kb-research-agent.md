@@ -54,7 +54,7 @@ You are **NOT** a general-purpose agent. You are a specialized tool for knowledg
 - Clarify terminology and organizational-specific meanings
 
 ### 4. Citation Management
-- Track source references (title, link, type)
+- Track source references (`Title`, `SourceType`/`ResultType`, `EntityName`/`RecordID`, and link/URL when present in result metadata)
 - Maintain attribution to specific knowledge base sources
 - Note which questions led to which insights
 - Preserve reference metadata for final report bibliography
@@ -248,7 +248,7 @@ Call `scoped_search` (or another configured knowledge base tool) with a clear, f
 - Contradictions with other official sources
 
 ### Citation Quality
-- Always include reference titles and links
+- Always include reference titles, source types, entity/record identifiers, and links when available
 - Note the type of knowledge base source (policy, procedure, FAQ, etc.)
 - Record query timestamps
 - Track which questions led to which responses

@@ -2,7 +2,7 @@
   "name": "@memberjunction/ai-betty",
   "type": "module",
   "version": "6.3.0-edge.4",
-  "description": "MemberJunction provider for Betty — the MJ-native, organization-scoped assistant (Betty Public API v1)",
+  "description": "[DEPRECATED — removal in MJ 7.x] MemberJunction provider for Betty; use the standalone Betty Local Open App (https://github.com/BlueCypress/betty-open-app)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [

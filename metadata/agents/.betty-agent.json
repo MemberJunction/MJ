@@ -7,7 +7,7 @@
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Flow",
       "Status": "Disabled",
       "ExecutionOrder": 0,
-      "ExposeAsAction": true,
+      "ExposeAsAction": false,
       "IconClass": "fa-solid fa-book-open",
       "ArtifactCreationMode": "System Only",
       "PayloadDownstreamPaths": "*",

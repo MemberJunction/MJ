@@ -153,7 +153,16 @@ export class ExecuteAgentAction extends BaseAction {
      * the operator has explicitly flagged as callable from outside (`ExposeAsAction`) may be — once auto-registration
      * lands, it will only create catalog entries for agents that pass this check.
      */
-    private exposureRefusal(agent: Pick<MJAIAgentEntityExtended, 'Name' | 'ParentID' | 'ExposeAsAction'>): ActionResultSimple | null {
+    private exposureRefusal(agent: Pick<MJAIAgentEntityExtended, 'Name' | 'ParentID' | 'ExposeAsAction' | 'Status'>): ActionResultSimple | null {
+        if (agent.Status != null && agent.Status !== 'Active') {
+            return {
+                Success: false,
+                ResultCode: 'AGENT_NOT_ACTIVE',
+                Message:
+                    `Agent '${agent.Name}' is not active (Status: ${agent.Status}). ` +
+                    'Only Active agents can be invoked through Execute Agent.'
+            };
+        }
         if (agent.ParentID) {
             return {
                 Success: false,

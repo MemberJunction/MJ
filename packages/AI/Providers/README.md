@@ -62,8 +62,8 @@ Providers focused on specific AI capabilities beyond general-purpose LLMs.
 | Package | npm | Description |
 |---------|-----|-------------|
 | [AssemblyAI](./AssemblyAI/readme.md) | `@memberjunction/ai-assemblyai` | Wrapper for AssemblyAI - Voice Agent API realtime driver |
-| [Betty](./Betty/readme.md) | `@memberjunction/ai-betty` | Provider for Betty, the MJ-native, organization-scoped assistant (Betty Public API v1) |
-| [BettyBot](./BettyBot/README.md) | `@memberjunction/ai-betty-bot` | Wrapper for Betty Bot conversational AI |
+| [Betty](./Betty/readme.md) | `@memberjunction/ai-betty` | *(Deprecated — removal in MJ 7.x)* Provider for Betty; use the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`) |
+| [BettyBot](./BettyBot/README.md) | `@memberjunction/ai-betty-bot` | *(Deprecated — removal in MJ 7.x)* Legacy wrapper for Betty Bot; use the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`) |
 | [BlackForestLabs](./BlackForestLabs/README.md) | `@memberjunction/ai-blackforestlabs` | Wrapper for Black Forest Labs FLUX Image Generation Models |
 | [Cerebras](./Cerebras/README.md) | `@memberjunction/ai-cerebras` | Wrapper for Cerebras AI inference engine |
 | [Cohere](./Cohere/README.md) | `@memberjunction/ai-cohere` | Cohere AI Provider - Semantic reranking using Cohere's Rerank API |

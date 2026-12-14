@@ -2,7 +2,7 @@
   "name": "@memberjunction/ai-betty-bot",
   "type": "module",
   "version": "6.3.0-edge.4",
-  "description": "MemberJunction Wrapper for Betty Bot",
+  "description": "[DEPRECATED — removal in MJ 7.x] MemberJunction Wrapper for Betty Bot; use the standalone Betty Local Open App (https://github.com/BlueCypress/betty-open-app)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [

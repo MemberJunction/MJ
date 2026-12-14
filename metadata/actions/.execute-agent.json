@@ -297,6 +297,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "AGENT_NOT_ACTIVE",
+            "IsSuccess": false,
+            "Description": "The matched agent is not Active (e.g. Disabled or Pending) and cannot be invoked through Execute Agent."
+          },
+          "primaryKey": {
+            "ID": "D379185C-05A6-447C-AF45-EE8049C36305"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "AGENT_EXECUTION_FAILED",
             "IsSuccess": false,
             "Description": "The agent was invoked but its run did not complete successfully. See the AgentResult output for the underlying error message."

@@ -68,7 +68,7 @@ type SourceType =
   | 'web'                  // Web Search
   | 'storage'              // File storage providers
   | 'database'             // SQL queries
-  | 'knowledge_base'       // Internal knowledge bases (Betty, etc.)
+  | 'knowledge_base'       // Internal knowledge bases (Scoped Search, etc.)
   | 'structured_data'      // Census, stock prices, etc.
   | 'sub_agent';           // Delegated to another agent
 
@@ -97,7 +97,7 @@ interface SourceRecord {
 
   // Knowledge Base-specific fields
   kbQuery?: string;                        // Query sent to knowledge base
-  kbSystem?: string;                       // KB system name (e.g., "Betty")
+  kbSystem?: string;                       // KB system name (e.g., "Scoped Search")
   kbReferences?: Array<{                   // Structured references from KB
     title: string;
     link: string;
