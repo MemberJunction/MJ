@@ -314,10 +314,13 @@ export class UserCache extends BaseSingleton<UserCache> {
      * as "that user does not exist", which is how a newly created account is rejected as invalid
      * until the server restarts.
      *
-     * A miss here is checked against the database (one indexed row read) and, when the user is
-     * really there, added to the cache so later lookups are free. A user that the database does not
-     * have either is remembered as absent for {@link MissRetryIntervalMs}, so a bad credential
-     * cannot turn into a query per request.
+     * On a miss by ID, queries the database by `ID` (an index seek). On a miss by email, queries
+     * `Email IN (...)` first so `UQ_User_Email` answers with an index seek on SQL Server (where
+     * collation ignores case) and, on PostgreSQL (case-sensitive b-tree), seeks on both the trimmed
+     * address as given and its lower-cased form — falling back to a `LOWER(Email)` scan only when
+     * both miss. When the user is found, it is added to the cache so later lookups are free. A user
+     * that the database does not have either is remembered as absent for {@link MissRetryIntervalMs},
+     * so a bad credential cannot turn into a query per request.
      *
      * @returns The user, or undefined when neither the cache nor the database has it.
      */
@@ -335,7 +338,9 @@ export class UserCache extends BaseSingleton<UserCache> {
         return undefined; // asked recently and the database did not have it either
       }
       try {
-        const loaded = await this.LoadUsers(this._provider, this.whereFor(criteria));
+        const indexedWhere = this.indexedEmailWhere(this._provider, criteria);
+        const byIndex = indexedWhere ? await this.LoadUsers(this._provider, indexedWhere) : undefined;
+        const loaded = byIndex?.[0] ? byIndex : await this.LoadUsers(this._provider, this.whereFor(criteria));
         const user = loaded?.[0];
         if (!user) {
           this.rememberMiss(key);
@@ -393,13 +398,32 @@ export class UserCache extends BaseSingleton<UserCache> {
       return email ? `email:${email}` : null;
     }
 
-    /** Predicate for the single-row read; values are escaped, and the ID is checked for shape. */
+    /** Predicate for the fallback single-row read; values are escaped, and the ID is checked for shape. */
     private whereFor(criteria: { ID?: string; Email?: string }): string {
       const provider = this._provider as DatabaseProviderBase;
       if (criteria.ID) {
         return `${provider.QuoteIdentifier('ID')} = '${EscapeSQLString(criteria.ID.trim())}'`;
       }
       return `LOWER(${provider.QuoteIdentifier('Email')}) = '${EscapeSQLString((criteria.Email ?? '').trim().toLowerCase())}'`;
+    }
+
+    /**
+     * Indexed `Email IN (...)` predicate for {@link FindUser}: sends the trimmed address as given
+     * and its lower-cased form (deduplicated when equal) so `UQ_User_Email` answers on both SQL Server
+     * and PostgreSQL without a `LOWER()` scan. Returns `null` for an ID lookup or a blank e-mail.
+     */
+    private indexedEmailWhere(provider: DatabaseProviderBase, criteria: { ID?: string; Email?: string }): string | null {
+      if (criteria.ID) {
+        return null;
+      }
+      const trimmed = (criteria.Email ?? '').trim();
+      if (!trimmed) {
+        return null;
+      }
+      const lower = trimmed.toLowerCase();
+      const forms = lower === trimmed ? [trimmed] : [trimmed, lower];
+      const list = forms.map((v) => `'${EscapeSQLString(v)}'`).join(', ');
+      return `${provider.QuoteIdentifier('Email')} IN (${list})`;
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────────────
