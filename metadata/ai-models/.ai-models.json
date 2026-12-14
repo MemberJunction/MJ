@@ -2476,7 +2476,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 8,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "o3",
             "MaxInputTokens": 200000,
@@ -10446,7 +10446,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5-mini",
             "MaxInputTokens": 128000,
@@ -10547,14 +10547,14 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "StartedAt": "2026-01-08T14:56:21.963Z",
             "EndedAt": "2026-12-11T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.25,
             "OutputPricePerUnit": 2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-5 Mini pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models",
+            "Comments": "GPT-5 Mini pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models EXPIRED 2026-12-11: OpenAI shut down this direct API route on 2026-12-11. Row preserved for historical pricing lookups.",
             "CacheReadPricePerUnit": 0.025,
             "CacheWritePricePerUnit": null
           },
@@ -10631,7 +10631,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5",
             "MaxInputTokens": 272000,
@@ -10723,14 +10723,14 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "StartedAt": "2026-01-08T14:56:21.963Z",
             "EndedAt": "2026-12-11T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 1.25,
             "OutputPricePerUnit": 10,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-5 pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models",
+            "Comments": "GPT-5 pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models EXPIRED 2026-12-11: OpenAI shut down this direct API route on 2026-12-11. Row preserved for historical pricing lookups.",
             "CacheReadPricePerUnit": 0.125,
             "CacheWritePricePerUnit": null
           },
@@ -34066,6 +34066,195 @@
     "sync": {
       "lastModified": "2026-12-10T03:03:27.635Z",
       "checksum": "1f90f9dac18953c6699ed5577646473943605cbaf280805675cc5d51626781b2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GPT-6.3 Astra",
+      "PowerRank": 29,
+      "Description": "OpenAI's GPT-6.3 flagship release of the Astra model, released December 11, 2026 as the successor to GPT-6.2 Astra. 1,050,000-token context window (up to 922,000 input tokens, 128,000 output tokens), native audio/video/text multimodal comprehension, and Persistent Mode for long-running autonomous workflows. Headline OpenAI API pricing matches GPT-6.2 Astra at $8.00/1M input, $40.00/1M output, $0.40/1M cached input, and $10.00/1M cache write (30-minute retention); LONG-CONTEXT SURCHARGE applies above 272,000 input tokens ($16.00/1M input, $0.80/1M cached input, $60.00/1M output across the full payload; the cost row below records the <=272K tier only). Azure (Microsoft Foundry) route is set to Preview during staged rollout. Sources: https://openai.com ; https://openrouter.ai",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 7,
+      "CostRank": 10,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GPT-6.2 Astra",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "538D4E7C-1545-4072-A593-00A7F0988B09"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAILLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "0C6555BB-AC3A-433A-8267-3118CBECEBF8"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Azure",
+            "Priority": 2,
+            "Status": "Preview",
+            "DriverClass": "AzureLLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            },
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "52C3B9B4-8586-4D52-B70C-1ED33CE22325"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 3,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "openai/gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "5BBCCAA9-E6DA-48A6-B43F-8F2DF863FD09"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "StartedAt": "2026-12-11T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 8,
+            "OutputPricePerUnit": 40,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.4,
+            "CacheWritePricePerUnit": 10,
+            "Comments": "OpenAI direct API standard tier (<=272K input tokens) at launch 2026-12-11: $8.00/1M input, $40.00/1M output, $0.40/1M cached input, $10.00/1M cache write. Requests >272K input tokens trigger long-context surcharge ($16/$60/$0.80); Batch is 50% ($4/$20); Fast is 2x. Verified via web search 2026-12-14."
+          },
+          "primaryKey": {
+            "ID": "7EDAED41-F3B1-4D7F-8851-39B2AB25F0B4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "68C00C2E-E421-48E2-BE4A-7F6EEC70CAA2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Qwen4-35B-A3B",
+      "PowerRank": 19,
+      "Description": "Alibaba Cloud's open-weight (Apache 2.0) Qwen4 sparse Mixture-of-Experts model released December 2026: 35B total parameters with ~3B active per token, hybrid Gated DeltaNet linear + sparse attention, native 1,048,576-token (1M) context window (up to 991,808 input / 65,536 output), accepting text, image, and video inputs. Routed via OpenRouter (`qwen/qwen4-35b-a3b`) because no direct Alibaba Cloud/DashScope LLM driver is registered in packages/AI/Providers. Reference Alibaba Cloud International/Singapore list pricing is $0.06/1M input, $0.36/1M output, $0.003/1M cache read (not stored as an OpenRouter cost row per standing rule §0.7 #4).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 9,
+      "CostRank": 1,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Alibaba Cloud",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "8616B892-A2CF-45E6-8F47-F6FE70A3F59A"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "qwen/qwen4-35b-a3b",
+            "MaxInputTokens": 991808,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B1C52FFD-364E-4DE0-8171-4BD9E09CECF4"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": []
+    },
+    "primaryKey": {
+      "ID": "3DAED8CB-EE73-4E5A-B68D-D519A51D15B4"
     }
   }
 ]
