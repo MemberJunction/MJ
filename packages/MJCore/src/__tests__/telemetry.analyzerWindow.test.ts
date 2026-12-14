@@ -68,6 +68,20 @@ describe('TelemetryManager advisory analysis', () => {
             expect(fullMap).not.toHaveBeenCalled();
         });
 
+        it('skips suppressed engine lookups and checks for a fresh match at the exact boundary', () => {
+            tm.UpdateSettings({ analyzers: { enabled: true, dedupeWindowMs: 50 } });
+            const byName = vi.spyOn(registry, 'GetEnginesLoadingEntity');
+            read('one');
+            now += 49;
+            read('two');
+            expect(byName).toHaveBeenCalledTimes(1);
+            expect(overlaps()).toHaveLength(1);
+            now++;
+            read('three');
+            expect(byName).toHaveBeenCalledTimes(2);
+            expect(overlaps()).toHaveLength(2);
+        });
+
         it('uses the full map from an older registry and tolerates a missing registry', () => {
             vi.stubGlobal('__MJ_ENGINE_REGISTRY__', { GetEntityLoadTracking: () => registry.GetEntityLoadTrackingMap() });
             read('old');

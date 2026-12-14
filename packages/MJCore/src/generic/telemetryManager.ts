@@ -732,6 +732,9 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
         const entityName = params.EntityName;
         if (!entityName) return null;
 
+        const title = 'Entity Already in Engine';
+        if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
+
         const engines = context instanceof BuiltInAnalyzerContext
             ? context.GetEnginesLoadingEntity(entityName)
             : context.getEngineLoadedEntities().get(entityName);
@@ -742,7 +745,7 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
                 severity: 'optimization',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Entity Already in Engine',
+                title,
                 entityName,
                 message: `RunView for "${entityName}" called, but this entity is already loaded by: ${engines.join(', ')}`,
                 suggestion: `Consider using ${engines[0]} cached data instead of a separate RunView call`,
@@ -906,18 +909,24 @@ class DuplicateRunViewAnalyzer implements TelemetryAnalyzer {
             const params = event.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
 
             // Handle both single RunView (EntityName) and batch RunViews (Entities array)
-            const entityName = IsSingleRunViewParams(params)
-                ? params.EntityName || 'Unknown'
-                : IsBatchRunViewParams(params)
-                    ? params.Entities.filter(Boolean).join(', ')
-                    : 'Unknown';
+            let entityName = 'Unknown';
+            if (IsSingleRunViewParams(params)) {
+                entityName = params.EntityName || 'Unknown';
+            } else if (IsBatchRunViewParams(params)) {
+                entityName = params.Entities.length === 1
+                    ? params.Entities[0] || ''
+                    : params.Entities.filter(Boolean).join(', ');
+            }
+
+            const title = 'Duplicate RunView Detected';
+            if (context instanceof BuiltInAnalyzerContext && context.IsSuppressed(this.name, title, entityName)) return null;
 
             return {
                 id: `duplicate-${event.fingerprint}-${Date.now()}`,
                 severity: 'warning',
                 analyzerName: this.name,
                 category: this.category,
-                title: 'Duplicate RunView Detected',
+                title,
                 entityName,
                 message: `Identical RunView (${entityName}, same filter/orderBy) called ${pattern.count} times`,
                 suggestion: `Cache the result or use an engine to avoid redundant database queries`,
