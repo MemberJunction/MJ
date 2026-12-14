@@ -9,7 +9,8 @@
 -- is that committed PostgreSQL definition with only its six FROM sources changed, matching the
 -- SQL Server migration: AIPromptRun -> vwAIPromptRuns (2), AIAgentRunStep -> vwAIAgentRunSteps (3),
 -- AIAgentRun -> vwAIAgentRuns (1). Columns, names and types are unchanged, so CREATE OR REPLACE
--- applies.
+-- applies. The converter defect is MJ#7675: once it is fixed, convert the next change to this view
+-- with `mj migrate convert` instead of porting it by hand again.
 --
 -- Why: row-level security's default 'sensitive' rollout protects all three entities, and a base
 -- table skips what an entity's base view applies (the filtering view wrapper in View enforcement).
