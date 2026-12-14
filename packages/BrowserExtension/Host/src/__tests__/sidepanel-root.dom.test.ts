@@ -2068,4 +2068,506 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('does not resume a background domain from a non-web tab (ADV-12)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        const a = { id: 1, url: 'https://paused.example.org/' };
+        const b = { id: 2, url: 'chrome://newtab/' };
+        let active = a;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async (q: { active?: boolean }) => (q.active ? [active] : [a, b]),
+                sendMessage: async () => null,
+            },
+        });
+        try {
+            store.SetDomainPolicy('paused.example.org', { SupportPermissionLevel: 'Disabled' });
+            await p.ScanActiveTab();
+            active = b;
+            const pending = p.ScanActiveTab();
+            const input = document.createElement('input');
+            input.value = 'ActSupervised';
+            input.onchange = (e) => p.OnSupportPermissionChange(e);
+            input.dispatchEvent(new Event('change'));
+            await pending;
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(store.GetDomainPolicy('paused.example.org')?.SupportPermissionLevel).toBe('Disabled');
+        } finally {
+            p.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('does not resume a background domain exposure from a non-web tab (ADV-12)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        const a = { id: 1, url: 'https://paused-exp.example.org/' };
+        const b = { id: 2, url: 'chrome://newtab/' };
+        let active = a;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async (q: { active?: boolean }) => (q.active ? [active] : [a, b]),
+                sendMessage: async () => null,
+            },
+        });
+        try {
+            store.SetDomainPolicy('paused-exp.example.org', { Exposure: 'none' });
+            await p.ScanActiveTab();
+            active = b;
+            const pending = p.ScanActiveTab();
+            const input = document.createElement('input');
+            input.value = 'state';
+            input.onchange = (e) => p.OnExposureChange(e);
+            input.dispatchEvent(new Event('change'));
+            await pending;
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(store.GetDomainPolicy('paused-exp.example.org')?.Exposure).toBe('none');
+        } finally {
+            p.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('clears obsolete dossier, match, and braided state after a preference change between a same-URL tab switch and ApplyVerb(GetPageContext) (ADV-13)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
+        const channel = Reflect.get(panel, 'browserChannel') as {
+            ApplyVerb: (
+                verb: string,
+                args: Record<string, unknown>,
+                actor: 'user' | 'agent'
+            ) => Promise<{ Success: boolean; ErrorCode?: string; Result?: Record<string, unknown> }>;
+            UpdateBraidedContext: (ctx: {
+                PageSnapshot: BrowserPageStateSnapshot;
+                Matches: Array<{
+                    Anchor: { EntityName: string; RecordID: string; RecordDisplayName: string };
+                    Facets: Array<{ HeaderTitle: string; EntityName: string; TotalCount: number }>;
+                }>;
+            }) => void;
+        };
+
+        const sharedUrl = 'https://crm.example.com/record';
+        const customer1Snap: BrowserPageStateSnapshot = {
+            Url: sharedUrl,
+            Hostname: 'crm.example.com',
+            Title: 'Customer 1 - Acme Corp',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Customer 1 Acme Corp account profile',
+            OpenGraph: { site_name: 'Customer 1' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { HostnameRoot: 'crm.example.com' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const customer2Snap: BrowserPageStateSnapshot = {
+            ...customer1Snap,
+            Title: 'Customer 2 - Globex Inc',
+            VisibleTextExcerpt: 'Customer 2 Globex Inc account profile',
+            OpenGraph: { site_name: 'Customer 2' },
+        };
+
+        let activeTab = 1;
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: activeTab, url: sharedUrl }]),
+                sendMessage: vi.fn(async (tabId: number) => (tabId === 1 ? customer1Snap : customer2Snap)),
+            },
+        });
+
+        try {
+            await panel.ScanActiveTab();
+            panel.MatchedEntityId = 'entity-cust-1';
+            channel.UpdateBraidedContext({
+                PageSnapshot: customer1Snap,
+                Matches: [
+                    {
+                        Anchor: {
+                            EntityName: 'Customers',
+                            RecordID: 'cust-1',
+                            RecordDisplayName: 'Customer 1 - Acme Corp',
+                        },
+                        Facets: [],
+                    },
+                ],
+            });
+            expect(panel.PageDossier?.DisplayName).toBe('Customer 1');
+
+            // Switch to Tab 2 at the SAME URL, then change permission to SeeOnly before ApplyVerb refresh
+            activeTab = 2;
+            const input = document.createElement('input');
+            input.value = 'SeeOnly';
+            input.onchange = (e) => panel.OnSupportPermissionChange(e);
+            input.dispatchEvent(new Event('change'));
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+            const res = await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            expect(res.Success).toBe(true);
+            expect(panel.ActiveTabId).toBe(2);
+            expect(panel.PageSnapshot?.Title).toBe(customer2Snap.Title);
+            expect(panel.PageDossier).toBeNull();
+            expect(panel.MatchedEntityId).toBeNull();
+            expect(res.Result?.['braidedEntities']).toEqual([]);
+
+            const extra = panel.AgentAppContext.AdditionalContext;
+            expect((extra?.['ActiveBrowserTab'] as { Title?: string })?.Title).toBe(customer2Snap.Title);
+            expect(extra?.['VisiblePageExcerpt']).toBe(customer2Snap.VisibleTextExcerpt);
+            expect(extra?.['ExtractedPageSignals']).toBeUndefined();
+            expect(extra?.['MatchedMemberJunctionRecord']).toBeUndefined();
+        } finally {
+            panel.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps perception paused while the preference query is pending (ADV-15)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        const rows = [{ id: 1, url: 'https://pause.example.org/' }];
+        const query = vi.fn(async () => rows);
+        const sendMessage = vi.fn(async () => ({
+            Url: rows[0].url,
+            Hostname: 'pause.example.org',
+            Title: 'Case',
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Case',
+        }));
+        vi.stubGlobal('chrome', { tabs: { query, sendMessage } });
+        try {
+            store.SetDomainPolicy('pause.example.org', { Exposure: 'state' });
+            await p.ScanActiveTab();
+            sendMessage.mockClear();
+            let finish!: (value: typeof rows) => void;
+            query.mockImplementationOnce(
+                () =>
+                    new Promise<typeof rows>((resolve) => {
+                        finish = resolve;
+                    })
+            );
+            const input = document.createElement('input');
+            input.value = 'none';
+            input.onchange = (e) => p.OnExposureChange(e);
+            input.dispatchEvent(new Event('change'));
+            const scan = p.ScanActiveTab();
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            finish(rows);
+            await scan;
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(p.ExposureMode).toBe('none');
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(p.PageSnapshot).toBeNull();
+        } finally {
+            p.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps support permission disabled while the preference query is pending (ADV-15)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const p = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const store = DomainPolicyPreferencesStore.Instance;
+        const rows = [{ id: 1, url: 'https://pause-perm.example.org/' }];
+        const query = vi.fn(async () => rows);
+        const sendMessage = vi.fn(async () => ({
+            Url: rows[0].url,
+            Hostname: 'pause-perm.example.org',
+            Title: 'Case',
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Case',
+        }));
+        vi.stubGlobal('chrome', { tabs: { query, sendMessage } });
+        try {
+            store.SetDomainPolicy('pause-perm.example.org', { SupportPermissionLevel: 'ActSupervised' });
+            await p.ScanActiveTab();
+            sendMessage.mockClear();
+            let finish!: (value: typeof rows) => void;
+            query.mockImplementationOnce(
+                () =>
+                    new Promise<typeof rows>((resolve) => {
+                        finish = resolve;
+                    })
+            );
+            const input = document.createElement('input');
+            input.value = 'Disabled';
+            input.onchange = (e) => p.OnSupportPermissionChange(e);
+            input.dispatchEvent(new Event('change'));
+            const scan = p.ScanActiveTab();
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            finish(rows);
+            await scan;
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(p.SupportPermissionLevel).toBe('Disabled');
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(p.PageSnapshot).toBeNull();
+            expect(store.GetDomainPolicy('pause-perm.example.org')?.SupportPermissionLevel).toBe('Disabled');
+        } finally {
+            p.ngOnDestroy();
+            store.ClearCache();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('completes provider initialization across a tokenless handoff during setup (ADV-16)', async () => {
+        const startSessionMock = vi.fn();
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: startSessionMock, StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                name: 'Setup Handoff User',
+                email: 'setup-handoff@example.org',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+            })
+        ).toString('base64url');
+        const validJwt = `${header}.${payload}.sig`;
+
+        let resolveSetup!: (provider: GraphQLDataProvider) => void;
+        let capturedConfig: GraphQLProviderConfigData | null = null;
+        graphqlTestMocks.setupClientOverride = vi.fn(
+            (config: GraphQLProviderConfigData) =>
+                new Promise<GraphQLDataProvider>((resolve) => {
+                    capturedConfig = config;
+                    resolveSetup = resolve;
+                })
+        );
+
+        const storageListeners: Array<
+            (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
+        > = [];
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { __typename: 'Query' } }) })));
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                onChanged: {
+                    addListener: vi.fn((cb) => storageListeners.push(cb)),
+                },
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        cb({
+                            mj_ext_auth_session: {
+                                Provider: 'Bearer Token',
+                                IdToken: validJwt,
+                                UserName: 'Setup Handoff User',
+                                Email: 'setup-handoff@example.org',
+                                GraphQLUrl: 'https://api.acme.example.com/graphql',
+                                ActiveConversationId: 'conv-initial',
+                            },
+                        });
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            const boot = (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+            await vi.waitFor(() => expect(resolveSetup).toBeDefined());
+
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.IsConnectingProvider).toBe(true);
+            expect(panel.IsProviderReady).toBe(false);
+
+            // Deliver tokenless metadata-only handoff while SetupGraphQLClient is pending
+            storageListeners[0](
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            SessionID: 'handoff-meta-setup',
+                            ConversationID: 'conv-meta-during-setup',
+                            RunPrivacyMode: 'EphemeralPayload',
+                        },
+                    },
+                },
+                'local'
+            );
+            await Promise.resolve();
+            expect(panel.ActiveConversationId).toBe('conv-meta-during-setup');
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+
+            const fakeProvider = createMockGraphQLProvider(
+                'sess-tokenless-setup',
+                'user-setup-1',
+                'Setup Handoff User',
+                'setup-handoff@example.org'
+            );
+            resolveSetup(fakeProvider);
+            await boot;
+
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.IsConnectingProvider).toBe(false);
+            expect(panel.IsProviderReady).toBe(true);
+            expect(panel.GraphQLProvider).toBe(fakeProvider);
+            expect(panel.Provider).toBe(fakeProvider);
+            expect(panel.ActiveConversationId).toBe('conv-meta-during-setup');
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(startSessionMock).toHaveBeenCalledWith('sess-tokenless-setup');
+            expect(capturedConfig).not.toBeNull();
+            const refreshFn1 = (
+                capturedConfig!.Data as { RefreshTokenFunction: () => Promise<string> }
+            ).RefreshTokenFunction;
+            const refreshed = await refreshFn1();
+            expect(refreshed).toBe(validJwt);
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves active refresh callback across a tokenless handoff after provider readiness (ADV-16)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: { StartSession: vi.fn(), StopSession: vi.fn() } },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(
+            JSON.stringify({
+                name: 'Ready Handoff User',
+                email: 'ready-handoff@example.org',
+                exp: Math.floor(Date.now() / 1000) + 3600,
+            })
+        ).toString('base64url');
+        const validJwt = `${header}.${payload}.sig`;
+
+        let capturedConfig: GraphQLProviderConfigData | null = null;
+        const fakeProvider = createMockGraphQLProvider(
+            'sess-ready-1',
+            'user-ready-1',
+            'Ready Handoff User',
+            'ready-handoff@example.org'
+        );
+        graphqlTestMocks.setupClientOverride = vi.fn(async (config: GraphQLProviderConfigData) => {
+            capturedConfig = config;
+            return fakeProvider;
+        });
+
+        const storageListeners: Array<
+            (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
+        > = [];
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { __typename: 'Query' } }) })));
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                onChanged: {
+                    addListener: vi.fn((cb) => storageListeners.push(cb)),
+                },
+                local: {
+                    get: vi.fn((_keys: string[], cb: (items: Record<string, object>) => void) => {
+                        cb({
+                            mj_ext_auth_session: {
+                                Provider: 'Bearer Token',
+                                IdToken: validJwt,
+                                UserName: 'Ready Handoff User',
+                                Email: 'ready-handoff@example.org',
+                                GraphQLUrl: 'https://api.acme.example.com/graphql',
+                                ActiveConversationId: 'conv-ready-1',
+                            },
+                        });
+                    }),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+            },
+        });
+
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            await (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
+
+            expect(panel.IsProviderReady).toBe(true);
+            expect(capturedConfig).not.toBeNull();
+
+            // Deliver tokenless metadata-only handoff after provider is ready
+            storageListeners[0](
+                {
+                    mj_ext_handoff_session: {
+                        newValue: {
+                            SessionID: 'handoff-meta-ready',
+                            ConversationID: 'conv-ready-2',
+                            RunPrivacyMode: 'Standard',
+                        },
+                    },
+                },
+                'local'
+            );
+            await Promise.resolve();
+
+            expect(panel.ActiveConversationId).toBe('conv-ready-2');
+            expect(panel.RunPrivacyMode).toBe('Standard');
+            expect(panel.IsProviderReady).toBe(true);
+
+            // Refresh callback MUST still return the active token rather than ''
+            const refreshFn = (
+                capturedConfig!.Data as { RefreshTokenFunction: () => Promise<string> }
+            ).RefreshTokenFunction;
+            const refreshedActive = await refreshFn();
+            expect(refreshedActive).toBe(validJwt);
+
+            // Signing out MUST invalidate the refresh callback
+            panel.OnSignOut();
+            const refreshedAfterSignOut = await refreshFn();
+            expect(refreshedAfterSignOut).toBe('');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });
