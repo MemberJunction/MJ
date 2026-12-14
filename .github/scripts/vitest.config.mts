@@ -12,7 +12,7 @@ export default defineConfig({
         include: [
             '__tests__/**/*.test.mjs',
             '../../.claude/skills/*/scripts/__tests__/**/*.test.mjs',
-            '../../docker/regression/scripts/__tests__/**/*.test.mjs',
+            '../../docker/regression/{lanes,scripts}/lib/__tests__/**/*.test.mjs',
         ],
         // The fixture-based tests spawn real node child processes per package check.
         testTimeout: 30000,

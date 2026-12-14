@@ -93,6 +93,7 @@ jobs:
           app-id: ${{ vars.RUNNER_APP_ID }}
           private-key: ${{ secrets.RUNNER_APP_KEY }}
           owner: ${{ github.repository_owner }}
+          permission-organization-self-hosted-runners: write
 
       - if: steps.plan.outputs.targets != ''
         name: Start one-time runner on VM
