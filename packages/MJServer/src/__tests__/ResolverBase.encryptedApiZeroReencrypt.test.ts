@@ -35,6 +35,7 @@ vi.mock('@memberjunction/encryption', () => ({
 import {
     DatabaseProviderBase,
     EntityInfo,
+    LocalCacheManager,
     RunViewParams,
     RunViewResult,
     RunViewsWithCacheCheckResponse,
@@ -44,6 +45,7 @@ import {
 } from '@memberjunction/core';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import type { PubSubEngine } from 'type-graphql';
+import { ConfigureColumnarMemo } from '../generic/columnarWireFormat.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RunDynamicViewInput, RunViewResolver } from '../generic/RunViewResolver.js';
 import type { AppContext, RunViewGenericParams, UserPayload } from '../types.js';
@@ -222,6 +224,46 @@ describe('Zero decrypt-then-re-encrypt on GraphQL reads (1.5)', () => {
         expect(out.Results[0].PublicLabel).toBe('Prod Key');
         expect(encryptMock).not.toHaveBeenCalled();
         expect(decryptMock).not.toHaveBeenCalled();
+    });
+
+    it('uses the policy in force after the provider read when preparing a columnar response', async () => {
+        const secured = buildVaultEntity();
+        const original = new EntityInfo({
+            ID: ENTITY_ID, Name: secured.Name,
+            EntityFields: [{ Name: 'ID', Type: 'nvarchar', IsPrimaryKey: true }, { Name: 'RedactedSecret', Type: 'nvarchar' }],
+        });
+        const { results } = LocalCacheManager.FreezeSharedCachePayload({
+            results: [{ ID: 'v-1', RedactedSecret: CIPHERTEXT_REDACTED }],
+        });
+        let current = original;
+        const provider = {
+            Entities: [original],
+            EntityByName: () => current,
+            EntityByID: () => current,
+            DatabaseType: 'mssql',
+            RunView: async () => {
+                current = secured;
+                return { Success: true, Results: results, RowCount: 1, TotalRowCount: 1, UserViewRunID: '', ExecutionTime: 1, ErrorMessage: '' };
+            },
+        };
+        const ctx: AppContext = {
+            userPayload: buildUserPayload(),
+            providers: [{ provider: provider as DatabaseProviderBase, type: 'Read-Only' }],
+            dataSources: [],
+        };
+        ConfigureColumnarMemo(1);
+        try {
+            const out = await new RunViewResolver().RunDynamicView({
+                EntityName: secured.Name, WireFormat: 'columnar', ResultType: 'simple',
+                ExtraFilter: '', OrderBy: '', UserSearchString: '', ExcludeUserViewRunID: '', OverrideExcludeFilter: '',
+                IgnoreMaxRows: false, MaxRows: 100, ForceAuditLog: false, AuditLogDescription: '', StartRow: 0,
+            }, ctx, {} as PubSubEngine);
+            expect(out.Success).toBe(true);
+            expect(out.RowsJSON).toBe(JSON.stringify([['v-1', ENCRYPTED_SENTINEL]]));
+            expect(results[0].RedactedSecret).toBe(CIPHERTEXT_REDACTED);
+        } finally {
+            ConfigureColumnarMemo(0);
+        }
     });
 
     it('applies API encryption filtering on RunViewsWithCacheCheck stale and differential rows with 0 Encrypt() calls', async () => {

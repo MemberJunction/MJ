@@ -43,13 +43,14 @@ function emptyResult(): RunViewResult {
 interface FakeRun {
     [key: string]: unknown;
     ID: string;
+    StartingPayload?: string;
     Save: () => Promise<boolean>;
 }
 
-function makeProvider(): { provider: IMetadataProvider; getEntityObject: ReturnType<typeof vi.fn> } {
+function makeProvider(): { run: FakeRun; provider: IMetadataProvider; getEntityObject: ReturnType<typeof vi.fn> } {
     const run: FakeRun = { ID: 'b1a5e000-0000-4000-8000-000000000003', Save: vi.fn(async () => true) };
     const getEntityObject = vi.fn(async () => run);
-    return { provider: { GetEntityObject: getEntityObject } as unknown as IMetadataProvider, getEntityObject };
+    return { run, provider: { GetEntityObject: getEntityObject } as unknown as IMetadataProvider, getEntityObject };
 }
 
 function makeParams(lastRunId: string, provider: IMetadataProvider): ExecuteAgentParams {
@@ -92,6 +93,50 @@ describe('BaseAgent.initializeAgentRun — lastRunId', () => {
         await expect(initializeAgentRun(new BaseAgent(), makeParams(NOT_A_UUID, provider))).rejects.toThrow(/lastRunId/);
         expect(getEntityObject).not.toHaveBeenCalled();
         expect(runViewSpy).not.toHaveBeenCalled();
+    });
+
+    it('loads a payload once and walks only the remaining links', async () => {
+        const { provider, run } = makeProvider();
+        const earlier = 'b1a5e000-0000-4000-8000-000000000005';
+        runViewSpy.mockResolvedValueOnce({
+            ...emptyResult(), Results: [{ LastRunID: earlier, FinalPayload: '{"ok":true}' }],
+            RowCount: 1, TotalRowCount: 1,
+        });
+
+        await initializeAgentRun(new BaseAgent(), makeParams(PRIOR_RUN_ID, provider));
+
+        expect(run.StartingPayload).toBe(JSON.stringify({ ok: true }));
+        const reads = runViewSpy.mock.calls.map(([params]) => params)
+            .filter(params => params.EntityName === 'MJ: AI Agent Runs');
+        expect(reads).toEqual([
+            expect.objectContaining({
+                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID', 'FinalPayload'],
+                ResultType: 'simple', BypassCache: true,
+            }),
+            expect.objectContaining({
+                ExtraFilter: `ID='${earlier}'`, Fields: ['LastRunID'], ResultType: 'simple',
+            }),
+        ]);
+    });
+
+    it('keeps the fresh first link but omits an unused prior payload when the caller supplied one', async () => {
+        const { provider, run } = makeProvider();
+        runViewSpy.mockResolvedValueOnce({
+            ...emptyResult(), Results: [{ LastRunID: null }], RowCount: 1, TotalRowCount: 1,
+        });
+        const params = makeParams(PRIOR_RUN_ID, provider);
+        params.payload = { source: 'caller' };
+
+        await initializeAgentRun(new BaseAgent(), params);
+
+        const reads = runViewSpy.mock.calls.map(([params]) => params)
+            .filter(params => params.EntityName === 'MJ: AI Agent Runs');
+        expect(reads).toEqual([
+            expect.objectContaining({
+                ExtraFilter: `ID='${PRIOR_RUN_ID}'`, Fields: ['LastRunID'], ResultType: 'simple', BypassCache: true,
+            }),
+        ]);
+        expect(run.StartingPayload).toBe(JSON.stringify(params.payload));
     });
 
     it('still looks up a lastRunId that is a UUID', async () => {

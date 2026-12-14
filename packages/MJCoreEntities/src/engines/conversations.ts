@@ -4403,6 +4403,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             ExtraFilter: filter,
             OrderBy: 'Sequence DESC',
             MaxRows: maxRows,
+            SkipTotalRowCount: true, // The probe below the expanded window determines HasMoreAbove.
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -4441,6 +4442,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 + `AND Sequence < ${details[0].Sequence}`,
             OrderBy: 'Sequence DESC',
             MaxRows: MAX_SESSION_EXPANSION_ROWS,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -5087,6 +5089,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             ExtraFilter: `${livePathFilter} AND [SummaryOfEarlierConversation] IS NOT NULL`,
             OrderBy: 'Sequence DESC',
             MaxRows: 1,
+            SkipTotalRowCount: true,
             Fields: ['Sequence'],
             ResultType: 'simple',
         }, contextUser);
