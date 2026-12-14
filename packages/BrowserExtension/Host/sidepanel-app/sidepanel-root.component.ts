@@ -1976,6 +1976,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private boundForwardListener: ((ev: Event) => void) | null = null;
   private activeScanSeq = 0;
   private activeDomainHostname: string | null = null;
+  private committedSnapshotTabId: number | null = null;
+  private committedSnapshotUrl: string | null = null;
   private tabActivatedEpoch = 0;
   private domainPreferenceWriteSeqByField: {
     Exposure: number;
@@ -2887,6 +2889,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.PageSnapshot = null;
     this.PageDossier = null;
     this.MatchedEntityId = null;
+    this.committedSnapshotTabId = null;
+    this.committedSnapshotUrl = null;
     this.ActiveTabUrl = '';
     this.ActiveHostLabel = 'Ready';
     if (!options?.keepDomainHostname) {
@@ -2921,14 +2925,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     const prevTabId = this.ActiveTabId;
     const prevPageUrl = this.normalizeUrlForNavigation(this.PageSnapshot?.Url || this.ActiveTabUrl);
+    const snapshotTabId = this.committedSnapshotTabId ?? prevTabId;
+    const snapshotUrl = this.committedSnapshotUrl ?? prevPageUrl;
     const nextTabUrl = this.normalizeUrlForNavigation(tabTarget.TabUrl);
     const nextTabHostname = this.extractHostnameSafe(tabTarget.TabUrl);
     const prevTabHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
     const hostChanged =
       this.PageSnapshot === null || prevTabHostname === null || prevTabHostname !== nextTabHostname;
-    const tabChangedBeforeRead = prevTabId !== null && prevTabId !== tabTarget.TabId;
+    const tabChangedBeforeRead = snapshotTabId !== null && snapshotTabId !== tabTarget.TabId;
     const urlChangedBeforeRead =
-      prevPageUrl !== null && nextTabUrl !== null && prevPageUrl !== nextTabUrl;
+      snapshotUrl !== null && nextTabUrl !== null && snapshotUrl !== nextTabUrl;
     const isNavBeforeRead =
       (this.PageSnapshot !== null && prevTabHostname !== null && prevTabHostname !== nextTabHostname) ||
       tabChangedBeforeRead ||
@@ -2981,21 +2987,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const snapHostChanged = snapHostname !== null && snapHostname !== this.activeDomainHostname;
     const snapNormalizedUrl = this.normalizeUrlForNavigation(snap.Url);
     const snapTabChanged =
-      prevTabId !== null && tabResult.TabId !== null && prevTabId !== tabResult.TabId;
+      snapshotTabId !== null && tabResult.TabId !== null && snapshotTabId !== tabResult.TabId;
     const snapUrlChanged =
-      prevPageUrl !== null && snapNormalizedUrl !== null && prevPageUrl !== snapNormalizedUrl;
+      snapshotUrl !== null && snapNormalizedUrl !== null && snapshotUrl !== snapNormalizedUrl;
     const isNavigation = isNavBeforeRead || snapHostChanged || snapUrlChanged || snapTabChanged;
 
+    if (isNavigation) {
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+    }
     // Commit tab identity and snapshot together only after sequence & perception checks pass
     this.ActiveTabId = tabResult.TabId;
+    this.committedSnapshotTabId = tabResult.TabId;
+    this.committedSnapshotUrl = snapNormalizedUrl ?? nextTabUrl ?? null;
     this.PageSnapshot = snap;
     this.ActiveTabUrl = snap.Url;
     this.activeDomainHostname = snapHostname;
     this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
-    if (isNavigation) {
-      this.PageDossier = null;
-      this.MatchedEntityId = null;
-    }
     if (snapHostChanged) {
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       if (scanSeq !== this.activeScanSeq) {
@@ -3657,10 +3664,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
 
-    if (this.ActiveTabId === startActiveTabId || this.ActiveTabId === null) {
-      this.ActiveTabId = target.TabId;
-      this.activeDomainHostname = resolvedHostname;
-    }
     DomainPolicyPreferencesStore.Instance.SetDomainPolicy(resolvedHostname, filteredUpdate);
     return true;
   }
