@@ -832,3 +832,130 @@ A Redis peer receives ISO strings where a SQL-backed source can have native date
 Values are median main-thread CPU ms per call for alternating formats. The 8 MiB case used 88% less CPU, with the charged estimate rising from 3,249,312 to 7,891,924 bytes. With direct reads first, CPU was 0.418 → 0.410 ms, eight of 15 wins. At 4 MiB, allowing admission without the guard repeatedly displaced useful entries and doubled CPU. At 6 MiB, protecting the existing reply also gave up a possible improvement. Both formats fit with their replies at 11 MiB. The byte figures come from cache accounting. Process RSS includes other allocations.
 
 The `normalize65` fixture uses 1,000 × 81 synthetic frozen rows with two dates, three processes and five comparisons per process. Each arm warms for 12 calls then times eight. Every string is checked against ordinary serialization. No SQL, Redis, HTTP or compression cost is in this test. The new regressions failed on the old paths. Core passed 4,795 tests. MJServer passed 4,864 and skipped 67.
+
+### Explorer cleanup when switching entities or saved views
+
+A renderer should keep its scroll position and state while hidden. When the user leaves that context the old renderer and records should be collectible immediately, even if Explorer stays open. `ViewWorkspace.OnViewSelected` reuses the outer viewer. Its subscriptions used to live as long as the viewer did, keeping discarded renderers connected.
+
+The change in `0061d3c4d6` groups output subscriptions by Angular component and removes them on destruction. `ed00285546` also removes the matching cache slot and resets the active pointer if Angular destroys the host independently. A replacement in the same slot remains intact.
+
+| Measure after 12 contexts, with the viewer still open | Previous | Current |
+| --- | ---: | ---: |
+| Discarded renderer objects reachable after collection | 24 | 0 |
+| Synthetic record arrays still reachable | 24 | 0 |
+| Notifications delivered after the context closed | 96 | 0 |
+
+All three runs per version agreed. The `client70` replay uses compiled viewer methods, Angular component lifetimes, empty templates and synthetic data. It measures reachability, not tab memory. Returning from B to a cached A still delivers a single event. Two DOM tests cover all eight output names, removal of just the active renderer, a fresh mount and parent destruction. The Angular build, type check and 729 viewer tests passed.
+
+### Mixed reads with Redis and two response formats
+
+The earlier date-conversion finding also holds over HTTP. Each active worker served four direct and four checked lanes on the same frozen rows. Each of 48 windows ran for five measured seconds. All **385,075** responses matched. The table shows four-worker medians. The independently warmed order matters.
+
+| Per-worker allowance | First read | Before /s | After `73d11fffc6` /s | Interpretation |
+| --- | --- | ---: | ---: | --- |
+| 4 MiB | Checked | 755 | 750 | Preserve the existing entry |
+| 6 MiB | Checked | 771 | 737 | Forgoes a conversion when a second form cannot fit |
+| 8 MiB | Checked | 734 | 1,839 | All four comparisons improved. Checked p95 fell from 82 to 31 ms and CPU from 6.11 to 3.52 ms per response |
+| 8 MiB | Direct | 1,883 | 1,857 | Little change. A noisy first window remains included |
+| 11 MiB | Checked | 769 | 5,879 | Both representations fit, two windows per version |
+| 11 MiB | Direct | 5,803 | 5,884 | Both versions already fit |
+
+The two formats and supporting entries used **10,057,880 bytes** of estimated space, 1,669,272 bytes above 8 MiB. The 11 MiB run is a diagnostic control. Increasing a process-wide default across replicas needs broader workload evidence. The one-worker windows were on a Redis peer after the multi-worker windows and do not constitute an independent single-server capacity test. See `replicas69/orders65.jsonl`.
+
+### Saved views and the Explorer notification panel
+
+Both changes in `2209a99c23` use existing provider or component state. No new cache survives an Angular check.
+
+| Work | Previous CPU | Current CPU | Repetitions |
+| --- | ---: | ---: | ---: |
+| Hydrate 10 saved views | 0.490 ms | 0.039 ms | 27/27 faster |
+| Hydrate 100 saved views | 5.091 ms | 0.166 ms | 27/27 faster |
+| Hydrate 500 saved views | 18.304 ms | 0.433 ms | 27/27 faster |
+| 500 views always targeting the first matching entity | 0.251 ms | 0.203 ms | 21/27 faster |
+| Update a panel with 40 mixed notifications | 0.535 ms | 0.147 ms | 7/7 faster |
+| 250 mixed notifications | 4.020 ms | 0.700 ms | 7/7 faster |
+| 250 already ordered | 1.390 ms | 0.525 ms | 7/7 faster |
+| Empty inbox | 0.009 ms | 0.009 ms | Essentially unchanged |
+
+**Saved views.** Four code paths in `MJUserViewEntityExtended` scanned the entity list. Use `EntityByID` on the provider bound to that instance. Providers without that method still get a case-insensitive scan. Errors for missing entities and behavior when loading or assigning the target are unchanged. The probe exercises the built hydration path in Node with mixed-case IDs distributed across 884 entities. It includes a yield for queued work and checks every resolved entity. It excludes network, rendering and engine startup.
+
+**Notifications.** The original template read the user's ordered list 15 times per warm update. Sharing just four counts reduced that to five reads and took 1.723 ms in a separate 250-row comparison. Binding a single summary to `@let` brings it to one read. The summary includes total, unread, read, visible count and day groups. Each check queries the permission-scoped list again. The existing filter and grouping invalidation rules still apply. The `client73` probe uses Angular JIT, generated notifications, the user info engine, DOM equality and jsdom. It isolates services, navigation and rich text. Empty, filtered, toggled, replaced and changed-user cases matched. The developer-mode run also checked for changes after rendering. These are CPU costs per update and exclude layout and paint.
+
+Core Entities passed 2,363 tests. Explorer Core passed 1,193, the Angular compiler and type checks in the separate validation checkout. The new DOM assertion counted 15 reads before the change and one afterwards.
+
+### Retained selections and legacy JSON
+
+One hot frozen array can outlive thousands of requests. A weak map keyed by that array (or one of its rows) does not limit how many different field selections it owns. The earlier counter missed those copies. The new implementation keeps a small entry per admitted key and a weak reference on first use. A repeat can retain a compact, immutable copy if it fits. Reuse of unchanged rows across adjacent copy-on-write updates uses a weak index. The budget covers selection entries, retained copies, checked tuples and legacy JSON. Collected entries return their estimates. A complete rotation drops that generation's cleanup registrations so a still-live source cannot accumulate old registrations. These are estimates for deliberate retention, not a hard ceiling on V8 heap, in-flight objects, L1 source rows or compressed responses.
+
+| 1,000-row fixture | Before, incremental heap | Candidate | Behavior |
+| --- | ---: | ---: | --- |
+| 96 one-off selections | 13.090 MiB | 0.030 MiB | 38.124 → 52.228 ms total for the sweep |
+| Four recurring selections after the sweep | 13.610 MiB | 0.555 MiB | 96/96 warm hits on each version. Twelve primer encodes versus eight |
+| 86 of 87 numeric fields, 8 MiB allowance | 6.682 MiB | 1.216 MiB | 8/8 warm hits on each version |
+| Same wide case at 3 MiB | 6.682 MiB | 0.730 MiB | 8/8 hits → 0/8 after forced collections. Eight reads took 0.137 → 29.263 ms |
+| Same wide case at 1 MiB | 6.682 MiB | Near zero | 8/8 hits → 0/8. Eight reads took 0.139 → 65.442 ms |
+
+The earlier baseline kept 6.68 MiB for one field list while charging only 0.97 MiB. A strong first-copy policy recovered hits at low limits but continued that undercount. With a strict budget, smaller deployments serving wide views can trade CPU for memory. Test their width and field variety before lowering the default. Private mutable callers still receive independent results. An escaped field separator distinguishes a single field named `A,B` from requests for `A` and `B`. Twenty object-layout fixtures checked the estimate. It covered the measured median for each of the 15 admitted shapes. Separate checks confirmed 79,920/79,920 possible adjacent row reuses. No discarded result survived forced collection in the 80,000-row denied-copy case. Across 48 replaced sources at each of three limits, every recurring narrow case hit.
+
+**Legacy responses.** Storing a serialized string per retained row could defeat that accounting. The server now charges validated raw JSON separately from mapped rows. It always rebuilds wrappers and primary keys using the current caller's metadata. Binary fields rerun conversion. A changed date invalidates the stored string. A configured zero budget skips reuse. Standalone resolvers without configuration preserve the existing per-row API.
+
+| Five runs per case | Previous | No legacy cache | Charged strings |
+| --- | ---: | ---: | ---: |
+| 12 selections sharing a 128 KiB text value, 1 MiB limit | 1,573,216 B | 0 B | 393,303 B |
+| Same case, CPU per read | 2.13 µs | 62.06 µs | 39.81 µs |
+| 1,000 rows with 64 characters, CPU per read | 34.07 µs | 130.97 µs | 34.99 µs |
+| 1,000 rows with 768 characters, CPU per read | 57.31 µs | 350.19 µs | 39.56 µs |
+
+The 1 MiB case retained three strings and no caller wrappers. The old cache held twelve wrappers. The test isolates the real serializer methods with synthetic records. The original and alternative models are in `subsets67`. The built projection study, shape estimates, legacy replay and controls are in `checked67`. Baseline and built projection runs were separate, so the heap and identity comparisons carry more weight than small timing differences.
+
+### A second large response under the same allowance
+
+The checked and direct responses in the mixed workload have different observable data and cannot share an envelope. A second candidate can fit by storing its tuple and serialized result as private UTF-8 allocations. Only try this if another reply already occupies space. Budget the exact allocations and overhead, check lossless round trips before changing either value, and skip it if UTF-8 expands or storage still would not fit. Keep the original hot entry. The decoded value has a weak reference, so repeated uses can share it until collection. This can temporarily increase working memory. Final text, ordered fields and timestamps still have to match. An unrelated request can reject by shape and length without decoding either value.
+
+| Primer and share of eight sockets per worker | Prior replies/s | Decode every time | With weak reuse |
+| --- | ---: | ---: | ---: |
+| Four workers, checked 4/8 | 1,880 | 3,179 | 5,755 |
+| Four workers, direct 4/8 | 1,925 | 3,099 | 5,418 |
+| Four workers, checked 7/8 | 4,270 | 4,637 | 5,574 |
+| Four workers, direct 7/8 | 4,047 | 4,837 | 5,297 |
+| Four workers, checked 1/8 | 1,070 | 2,124 | 5,487 |
+| Four workers, direct 1/8 | 1,090 | 2,091 | 5,895 |
+| One Redis peer, checked 4/8 | 574 | 1,124 | 2,725 |
+| One Redis peer, direct 4/8 | 559 | 1,145 | 2,885 |
+
+The `replicas69/compact66.jsonl` prototype ran 72 five-second windows and verified 1,022,016 HTTP replies across all modes. Each balanced four-worker median has four windows per mode, other cells two. The checked-first balanced case used 3.394 → 1.446 ms process CPU per reply. The slower of the two p95s fell from 30.7 to 11.6 ms. The 6 MiB control did not fit, with checked-first throughput 770 → 773 and direct-first 713 → 708. This screening run used an in-process prototype on top of the earlier server. A built synthetic replay in `checked67/dual.mjs` confirmed full equality and reuse on all 100 measured requests per sample in both orders, including a 99/1 split. Treat the HTTP numbers as mechanism tests until the integrated replay. Do not multiply these gains by those of the earlier mixed test.
+
+### Native sends for repeated, compressed GraphQL responses
+
+The most revealing number here is CPU **outside the main API thread**. With four workers, switching from a new buffer per reply to one reusable immutable representation reduced that portion from 0.826 to 0.074 ms per reply. The main thread still needed 0.575 ms, versus 0.267 on a solo peer. Reducing allocation cost improved capacity, but the scaling problem is still open.
+
+The first screen of per-send conversion (`replicas69/transport63.jsonl`, 48 windows and 1,247,547 verified replies) cut process CPU substantially. It also raised median heap for the 81-column single-worker case from about 783 to 1,632 MiB. The large-object space rose from about 101 to 777 MiB. That approach was rejected. Some fixture preparation shared the machine, so a second screen compared three choices directly.
+
+| Real HTTP screening, 1,000 × 81, Brotli | Copy a Buffer | Convert each time | Reuse immutable bytes |
+| --- | ---: | ---: | ---: |
+| One peer, replies/s | 2,871 | 3,351 | 4,052 |
+| One peer, process CPU ms/reply | 0.972 | 0.361 | 0.291 |
+| One peer, p95 ms | 5.92 | 4.49 | 3.57 |
+| One peer, mean RSS MiB, median across windows | 2,562 | 3,165 | 2,574 |
+| Four peers, replies/s | 5,359 | 6,336 | 6,566 |
+| Four peers, process CPU ms/reply | 1.522 | 0.744 | 0.655 |
+| Four peers, p95 ms | 11.61 | 8.73 | 8.57 |
+| Four peers, mean RSS MiB per peer, median across windows | 2,151 | 2,684 | 2,250 |
+| Four peers, median large-object space MiB | 96 | 648 | 97 |
+| Four peers / (4 × solo) | 46.7% | 47.3% | 40.5% |
+
+The second study (`replicas69/steady69.jsonl`) verified 1,386,161 responses in 36 eight-second windows. One and four workers each have four windows per strategy for the 81-column case. Reuse improved CPU in all eight comparisons and throughput in seven. Four-worker throughput rose about 23% and single-worker throughput rose 41%, so the efficiency percentage fell. RSS rose in six comparisons. Heap remained higher than the original buffer control. Six-column Brotli and wide gzip controls have only two observations per version. The workers shared the machine with the load drivers, prior arms and variable other work. No window was discarded for being slow.
+
+**Decision.** Keep the route and size scope narrow. The prototype used a separate weakly keyed representation. The production candidate replaces an eligible private codec result in the existing LRU. It requires spare space for a conservative two-byte-per-unit charge. The initial codec output and any exposed buffers remain separately owned. The native writer uses one code unit per compressed octet and sends it with binary encoding. No client protocol or codec changes. Cache insertions from ordinary GETs, writes supplied through the public API, wrapped writers, custom validators and conditional requests keep their established paths. Exposing a private entry via public `Get` permanently restores a stable Buffer for that entry. The observed 68–161 kB outputs motivate a 64–256 KiB trial band. Larger transfers still require separate work.
+
+**Checks.** Broader admission caused a repeat allocation on ordinary GETs. A regression test now checks allocation identity with a real gzip member in the same size band. The native case checks both codecs against a real Apollo response, including compressed bytes, decoded body, ETag, Vary, content length and per-request headers. A custom freshness decision returning 304 still yields an empty body. A downstream observer still sees its response and cannot mutate subsequent cache hits.
+
+**Control that failed.** A short arithmetic loop seemed to show the machine slowing by 3×. A separate process with no MJ workload reproduced the shift from 224 to 679 µs around the compilation of the sampler. In a diagnostic run without that compiler tier, the same groups measured 232 and 225 µs. This disqualifies the loop as evidence of a hardware slowdown. No Node runtime flag changed. A separate fixed-input native hash and a driver that validates chunks without concatenating them are the next controls.
+
+### Reuse after the cached rows change
+
+An independent follow-up found that returning the checked copy and tuple charges was insufficient. After the old GraphQL result was collected, its reply still counted against the worker allowance. This was a loss of cache capacity. The heap objects had already been collected.
+
+The `checked67/churn-replies.mjs` probe replaces the protected source seven times. Each generation makes five requests. It verifies every tuple and complete GraphQL string and then checks collection of the source and reuse hint. At 8 MiB the old meter still counted **6,338,304 bytes** after four generations. At 1 MiB it counted 796,720 bytes. Neither limit admitted any of the next three replies. After `91a0d03763` both counters returned to zero after collection, and all seven generations produced three reusable responses in five requests at both limits. The first two calls prime each new selection.
+
+Cleanup follows the lifetime of the private serialized reply. A callback returns both its total cost and the amount available for reclamation. Discarding the reply map retires that generation's registrations even when tuple storage survives. The tests also deliver callbacks out of order and verify that a later generation keeps its full charge. No timely callback is required for correctness.
