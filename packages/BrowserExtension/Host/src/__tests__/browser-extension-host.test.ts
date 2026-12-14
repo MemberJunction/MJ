@@ -240,4 +240,105 @@ describe('@memberjunction/browser-extension-host', () => {
         expect(safariOpen.OpenedVia).toBe('tabFallback');
         expect(safariTabCreatedUrl).toBe('safari-web-extension://abc/sidepanel.html');
     });
+
+    it('hydrates ExtensionServiceWorkerRuntime dynamically from brand-config.js and enforces MDM + SupportPermissionLadder in ExtensionSidePanelController', async () => {
+        const globalObj = globalThis as Record<string, unknown>;
+        const previousProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'];
+        const previousChrome = globalObj['chrome'];
+        try {
+            globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = {
+                BrandSlug: 'custom-enterprise',
+                BrandName: 'Custom Enterprise Companion',
+                ShortName: 'Custom',
+                Version: '4.7.2',
+                Description: 'White-label enterprise extension',
+                AssistantDisplayName: 'Enterprise Helper',
+                PortalDisplayName: 'Enterprise Portal',
+                PlatformDisplayName: 'Enterprise Cloud',
+                Tagline: 'Enterprise Workflows',
+                DefaultServerUrl: 'https://api.enterprise.example.com/graphql',
+                DefaultAuthProvider: 'custom-oidc',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                RunPrivacyMode: 'EphemeralPayload',
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.enterprise.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0f766e', accent: '#14b8a6', tertiary: '#134e4a', radius: 8 },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+            globalObj['chrome'] = {
+                runtime: {
+                    getManifest: () => ({ version: '4.7.2' }),
+                },
+            };
+
+            const sw = ExtensionServiceWorkerRuntime.Instance;
+            sw.HydrateFromBrandConfig();
+            const ping = await sw.HandleExternalMessage({ Type: 'MJ_EXT_PING' });
+            expect('BrandSlug' in ping && ping.BrandSlug).toBe('custom-enterprise');
+            expect('Version' in ping && ping.Version).toBe('4.7.2');
+
+            const ack = await sw.HandleExternalMessage({
+                Type: 'MJ_EXT_SESSION_HANDOFF',
+                Payload: {
+                    Topology: 'topology-a-shared-daemon',
+                    SessionID: 'sess-ent-1',
+                    ConversationID: 'conv-ent-1',
+                    AgentID: 'agent-ent',
+                    HostOrigin: 'https://portal.enterprise.example.com',
+                    RunPrivacyMode: 'EphemeralPayload',
+                },
+            });
+            expect('RunPrivacyMode' in ack && ack.RunPrivacyMode).toBe('EphemeralPayload');
+
+            const brandProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] as ExtensionBrandProfile;
+            const controller = new ExtensionSidePanelController(brandProfile);
+            expect(controller.Channel.GetRunPrivacyMode()).toBe('EphemeralPayload');
+
+            const resolution = controller.ApplyManagedPolicy({
+                LockedServerUrl: 'https://mdm.enterprise.example.com/graphql',
+                LockedSupportPermissionCeiling: 'CoBrowseHighlight',
+                LockedExposureCeiling: 'state',
+                TenantOrganizationID: 'tenant-ent-77',
+            });
+            expect(resolution.EffectiveSupportPermission).toBe('CoBrowseHighlight');
+            expect(resolution.EffectiveExposure).toBe('state');
+
+            // Attempt to raise support permission above MDM ceiling -> stays clamped
+            expect(controller.SetSupportPermissionLevel('ActSupervised')).toBe('CoBrowseHighlight');
+
+            let supervisorCalls = 0;
+            controller.SetPreActSupervisorHook(() => {
+                supervisorCalls += 1;
+                return { Allow: true };
+            });
+
+            // Mutating verb blocked deterministically by SupportPermissionLadder in CoBrowseHighlight
+            const blockedClick = await controller.Channel.ApplyVerb(
+                'ClickElement',
+                { selector: '#submit' },
+                'agent'
+            );
+            expect(blockedClick.Success).toBe(false);
+            expect(blockedClick.ErrorCode).toBe('support_permission_mutating_blocked');
+            expect(supervisorCalls).toBe(0);
+        } finally {
+            if (previousProfile === undefined) {
+                delete globalObj['__MJ_EXTENSION_BRAND_PROFILE__'];
+            } else {
+                globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] = previousProfile;
+            }
+            if (previousChrome === undefined) {
+                delete globalObj['chrome'];
+            } else {
+                globalObj['chrome'] = previousChrome;
+            }
+        }
+    });
 });

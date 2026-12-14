@@ -13,6 +13,7 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
 import {
+    ExtensionRunPrivacyMode,
     ExtensionSessionHandoffAck,
     ExtensionSessionHandoffPayload,
     ExtensionSessionTopology,
@@ -151,20 +152,25 @@ export class MJExtensionBridgeService {
         extensionId: string,
         payload: ExtensionSessionHandoffPayload
     ): Promise<ExtensionSessionHandoffAck> {
+        const effectivePayload: ExtensionSessionHandoffPayload = {
+            ...payload,
+            RunPrivacyMode: payload.RunPrivacyMode ?? 'EphemeralPayload',
+        };
         try {
             const ack = await this.sendMessage<ExtensionSessionHandoffAck>(extensionId, {
                 Type: 'MJ_EXT_SESSION_HANDOFF',
-                Payload: payload,
+                Payload: effectivePayload,
             });
             this._lastHandoffAck$.next(ack);
             return ack;
         } catch (err) {
             const failedAck: ExtensionSessionHandoffAck = {
                 Accepted: false,
-                ActiveTopology: payload.Topology,
+                ActiveTopology: effectivePayload.Topology,
                 ZeroBlipGuaranteed: false,
                 ExtensionVersion: '',
                 BrandSlug: '',
+                RunPrivacyMode: effectivePayload.RunPrivacyMode,
                 ErrorMessage: err instanceof Error ? err.message : String(err),
             };
             this._lastHandoffAck$.next(failedAck);
@@ -190,6 +196,7 @@ export class MJExtensionBridgeService {
             AgentID: string;
             HostOrigin: string;
             Topology?: ExtensionSessionTopology;
+            RunPrivacyMode?: ExtensionRunPrivacyMode;
         }
     ): Promise<ExtensionSessionHandoffAck> {
         const payload: ExtensionSessionHandoffPayload = {
@@ -198,6 +205,7 @@ export class MJExtensionBridgeService {
             ConversationID: params.ConversationID,
             AgentID: params.AgentID,
             HostOrigin: params.HostOrigin,
+            RunPrivacyMode: params.RunPrivacyMode ?? 'EphemeralPayload',
             ActivePlaybook: {
                 PlaybookID: params.PlaybookID,
                 StepIndex: 0,

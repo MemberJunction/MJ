@@ -26,12 +26,15 @@ import {
     BraidedPageContextPayload,
     BrowserControlBackendMode,
     BrowserPlaybookDefinition,
+    ExtensionRunPrivacyMode,
     ExtensionSessionTopology,
+    SupportPermissionLevel,
 } from '@memberjunction/browser-extension-core';
 import {
     ControlModeChangeEvent,
     ExposureChangeEvent,
     MJExtensionTrustBarComponent,
+    SupportPermissionChangeEvent,
 } from './trust-perception-bar.component';
 import {
     AfterOpenExtensionRecordEvent,
@@ -74,7 +77,13 @@ export interface ExtensionChatMessage {
         <aside class="mj-ext-side-panel" role="complementary" [attr.aria-label]="AssistantDisplayName">
             <header class="mj-ext-header">
                 <div class="mj-ext-brand">
-                    <span class="mj-ext-avatar" aria-hidden="true">{{ AssistantDisplayName.slice(0, 1) }}</span>
+                    <span class="mj-ext-avatar mj-brand-mark" aria-hidden="true">
+                        @if (HeaderLogoUrl && !HeaderLogoLoadFailed) {
+                            <img class="mj-brand-mark-img" [src]="HeaderLogoUrl" [alt]="AssistantDisplayName" (error)="OnHeaderLogoError()" />
+                        } @else {
+                            {{ AssistantDisplayName.slice(0, 2).toUpperCase() }}
+                        }
+                    </span>
                     <div class="mj-ext-brand-titles">
                         <h1 class="mj-ext-title">{{ AssistantDisplayName }}</h1>
                         @if (Tagline) {
@@ -117,13 +126,19 @@ export interface ExtensionChatMessage {
                 [AllowDebuggerCDP]="AllowDebuggerCDP"
                 [IsDebuggerAttached]="IsDebuggerAttached"
                 [IsAuthOrMfaScreen]="IsAuthOrMfaScreen"
+                [SupportPermissionLevel]="SupportPermissionLevel"
+                [SupportPermissionCeiling]="SupportPermissionCeiling"
+                [ExposureCeiling]="ExposureCeiling"
+                [ManagedPolicyActive]="ManagedPolicyActive"
                 (ExposureChanged)="ExposureChanged.emit($event)"
                 (ControlModeChanged)="ControlModeChanged.emit($event)"
+                (SupportPermissionChanged)="SupportPermissionChanged.emit($event)"
                 (DomainBlockedToggled)="DomainBlockedToggled.emit($event)"
             ></mj-extension-trust-bar>
 
             <mj-braided-context-drawer
                 [Provider]="Provider"
+                [PlatformDisplayName]="PlatformDisplayName"
                 [BraidedContext]="BraidedContext"
                 [IsCollapsed]="IsContextDrawerCollapsed"
                 (BeforeOpenRecord)="BeforeOpenRecord.emit($event)"
@@ -134,6 +149,7 @@ export interface ExtensionChatMessage {
             @if (ActivePlaybook) {
                 <mj-extension-playbook-stepper
                     [Provider]="Provider"
+                    [PlatformDisplayName]="PlatformDisplayName"
                     [Playbook]="ActivePlaybook"
                     [ActiveStepIndex]="ActivePlaybookStepIndex"
                     (ExecuteStep)="ExecutePlaybookStep.emit($event)"
@@ -221,6 +237,12 @@ export interface ExtensionChatMessage {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
+                overflow: hidden;
+            }
+            .mj-brand-mark-img {
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
             }
             .mj-ext-brand-titles {
                 display: flex;
@@ -401,11 +423,44 @@ export class MJExtensionSidePanelComponent extends BaseAngularComponent {
     /** Current draft prompt in the text input. */
     @Input() public DraftPrompt = '';
 
+    /** White-label brand logo URL rendered inside `.mj-brand-mark`. */
+    @Input() public HeaderLogoUrl: string | null = null;
+
+    /** White-label display name for the backend platform. */
+    @Input() public PlatformDisplayName = 'Workspace';
+
+    /** White-label display name for the host web portal. */
+    @Input() public PortalDisplayName = 'Web Portal';
+
+    /** Effective {@link SupportPermissionLevel} active for the Side Panel. */
+    @Input() public SupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+
+    /** Organization-enforced MDM support permission ceiling. */
+    @Input() public SupportPermissionCeiling: SupportPermissionLevel | null = null;
+
+    /** Organization-enforced MDM exposure ceiling. */
+    @Input() public ExposureCeiling: RealtimeChannelExposure | null = null;
+
+    /** Whether enterprise MDM policies from `chrome.storage.managed` are active. */
+    @Input() public ManagedPolicyActive = false;
+
+    /** Enterprise tenant organization ID bound via MDM policy. */
+    @Input() public TenantOrganizationID: string | null = null;
+
+    /** Privacy mode propagated on handoff and chat runs (`'EphemeralPayload'` by default). */
+    @Input() public RunPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+
+    /** Tracks whether loading {@link HeaderLogoUrl} failed so initials fallback renders cleanly. */
+    public HeaderLogoLoadFailed = false;
+
     /** Emitted when the user changes perception exposure. */
     @Output() public readonly ExposureChanged = new EventEmitter<ExposureChangeEvent>();
 
     /** Emitted when the user changes the browser control backend mode. */
     @Output() public readonly ControlModeChanged = new EventEmitter<ControlModeChangeEvent>();
+
+    /** Emitted when the user changes the support permission level within the org ceiling. */
+    @Output() public readonly SupportPermissionChanged = new EventEmitter<SupportPermissionChangeEvent>();
 
     /** Emitted when the user blocks/unblocks the active domain. */
     @Output() public readonly DomainBlockedToggled = new EventEmitter<{
@@ -430,6 +485,14 @@ export class MJExtensionSidePanelComponent extends BaseAngularComponent {
 
     /** Emitted when the user sends a prompt in the Side Panel composer. */
     @Output() public readonly PromptSubmitted = new EventEmitter<string>();
+
+    /**
+     * Fallback handler when {@link HeaderLogoUrl} fails to load, switching cleanly to initials.
+     */
+    public OnHeaderLogoError(): void {
+        this.HeaderLogoLoadFailed = true;
+        this.cdr.markForCheck();
+    }
 
     /**
      * Toggle realtime voice mode.

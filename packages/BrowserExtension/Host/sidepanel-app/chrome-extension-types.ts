@@ -63,10 +63,14 @@ export interface LivePageContextDossier {
 
 export interface DiscoveredAuthProviderCatalogEntry {
   Name: string;
+  DisplayName?: string;
   Type: string;
   ClientId?: string;
   Domain?: string;
   Issuer?: string;
+  AuthorizationEndpoint?: string;
+  TokenEndpoint?: string;
+  RedirectUri?: string;
   Scopes?: string[];
   Authority?: string;
 }

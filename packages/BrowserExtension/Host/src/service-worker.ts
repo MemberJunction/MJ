@@ -14,6 +14,8 @@
 
 import { BaseSingleton } from '@memberjunction/global';
 import {
+    type ExtensionBrandProfile,
+    type ExtensionRunPrivacyMode,
     ExtensionSessionHandoffAck,
     ExtensionSessionHandoffCoordinator,
     ExtensionSessionHandoffPayload,
@@ -135,11 +137,13 @@ export class ChromeDebuggerServiceWorkerTransport implements IChromeDebuggerTran
  */
 export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServiceWorkerRuntime> {
     public readonly DebuggerTransport = new ChromeDebuggerServiceWorkerTransport();
-    private brandSlug = 'mj-copilot';
-    private version = '6.2.0';
+    private brandSlug = '';
+    private version = '';
+    private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
 
     protected constructor() {
         super();
+        this.HydrateFromBrandConfig();
     }
 
     /**
@@ -150,20 +154,63 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
     }
 
     /**
-     * Configure brand metadata and register Chrome Service Worker listeners.
+     * Hydrates brand slug, version, and privacy mode from `brand-config.js`
+     * (`globalThis.__MJ_EXTENSION_BRAND_PROFILE__`) and/or `chrome.runtime.getManifest()`.
      */
-    public Initialize(config?: { BrandSlug?: string; Version?: string }): void {
+    public HydrateFromBrandConfig(brandConfig?: Partial<ExtensionBrandProfile>): void {
+        const globalObj = globalThis as Record<string, unknown>;
+        const globalProfile = globalObj['__MJ_EXTENSION_BRAND_PROFILE__'] as
+            | Partial<ExtensionBrandProfile>
+            | undefined;
+        const source = brandConfig ?? globalProfile;
+
+        if (source?.BrandSlug) {
+            this.brandSlug = source.BrandSlug;
+        }
+        if (source?.Version) {
+            this.version = source.Version;
+        }
+        if (source?.RunPrivacyMode) {
+            this.runPrivacyMode = source.RunPrivacyMode;
+        }
+
+        const chromeObj = globalObj['chrome'] as
+            | { runtime?: { getManifest?: () => { version?: string; short_name?: string } } }
+            | undefined;
+        const manifest = chromeObj?.runtime?.getManifest?.();
+        if (!this.version && manifest?.version) {
+            this.version = manifest.version;
+        }
+        if (!this.brandSlug && manifest?.short_name) {
+            this.brandSlug = manifest.short_name.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+        }
+    }
+
+    /**
+     * Configure brand metadata (hydrating from `brand-config.js` when omitted) and register Chrome Service Worker listeners.
+     */
+    public Initialize(config?: {
+        BrandSlug?: string;
+        Version?: string;
+        RunPrivacyMode?: ExtensionRunPrivacyMode;
+        BrandConfig?: Partial<ExtensionBrandProfile>;
+    }): void {
+        this.HydrateFromBrandConfig(config?.BrandConfig);
         if (config?.BrandSlug) {
             this.brandSlug = config.BrandSlug;
         }
         if (config?.Version) {
             this.version = config.Version;
         }
+        if (config?.RunPrivacyMode) {
+            this.runPrivacyMode = config.RunPrivacyMode;
+        }
 
         const coordinator = ExtensionSessionHandoffCoordinator.Instance;
         coordinator.Configure({
             ExtensionVersion: this.version,
             BrandSlug: this.brandSlug,
+            DefaultRunPrivacyMode: this.runPrivacyMode,
             SidePanelOpener: {
                 OpenSidePanel: async (windowId?: number) => this.openBrowserSidePanel(windowId),
                 ResumeSessionWithContinuity: async (payload) => ({
@@ -230,7 +277,10 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
             });
         }
 
-        return coordinator.HandleExternalHandoffRequest(payload);
+        return coordinator.HandleExternalHandoffRequest({
+            ...payload,
+            RunPrivacyMode: payload.RunPrivacyMode ?? this.runPrivacyMode,
+        });
     }
 
     private configureSidePanelBehavior(): void {

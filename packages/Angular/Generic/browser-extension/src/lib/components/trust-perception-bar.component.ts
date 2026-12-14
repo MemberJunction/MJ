@@ -21,7 +21,12 @@ import {
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { RealtimeChannelExposure } from '@memberjunction/ai-core-plus';
-import { BrowserControlBackendMode } from '@memberjunction/browser-extension-core';
+import {
+    BrowserControlBackendMode,
+    ControlModeCascade,
+    SupportPermissionLadder,
+    SupportPermissionLevel,
+} from '@memberjunction/browser-extension-core';
 
 /**
  * Event payload emitted when the user changes the exposure ceiling.
@@ -41,6 +46,18 @@ export interface ControlModeChangeEvent {
     PreviousMode: BrowserControlBackendMode;
     /** Newly selected control mode. */
     NewMode: BrowserControlBackendMode;
+    /** Domain hostname the change applies to. */
+    Hostname: string;
+}
+
+/**
+ * Event payload emitted when the user selects a new {@link SupportPermissionLevel}.
+ */
+export interface SupportPermissionChangeEvent {
+    /** Previous support permission level. */
+    PreviousLevel: SupportPermissionLevel;
+    /** Newly selected support permission level (already clamped to org ceiling). */
+    NewLevel: SupportPermissionLevel;
     /** Domain hostname the change applies to. */
     Hostname: string;
 }
@@ -74,6 +91,12 @@ export interface ControlModeChangeEvent {
                     </button>
                 </div>
 
+                @if (ManagedPolicyActive) {
+                    <span class="mj-mdm-pill" title="Enterprise MDM policy constraints are active">
+                        MDM Enforced
+                    </span>
+                }
+
                 @if (IsDebuggerAttached) {
                     <span class="mj-debugger-live-pill" title="Chrome CDP 1.3 Power Mode is currently attached">
                         CDP Active
@@ -90,9 +113,9 @@ export interface ControlModeChangeEvent {
                                 type="button"
                                 class="mj-pill-btn"
                                 [class.mj-pill-active]="Exposure === option.Value"
-                                [disabled]="IsDomainBlocked"
+                                [disabled]="IsDomainBlocked || IsExposureOptionBlocked(option.Value)"
                                 (click)="OnSelectExposure(option.Value)"
-                                [title]="option.Description"
+                                [title]="IsExposureOptionBlocked(option.Value) ? 'Restricted by Enterprise MDM Exposure Ceiling' : option.Description"
                             >
                                 {{ option.Label }}
                             </button>
@@ -113,6 +136,24 @@ export interface ControlModeChangeEvent {
                                 [title]="!AllowDebuggerCDP && mode.Value !== 'content-script' ? 'Disabled by Enterprise Policy (AllowDebuggerCDP = false)' : mode.Description"
                             >
                                 {{ mode.Label }}
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <div class="mj-control-group" role="group" aria-label="Support Permission Ladder">
+                    <span class="mj-control-label">Permission</span>
+                    <div class="mj-segmented-pills">
+                        @for (tier of SupportPermissionOptions; track tier.Value) {
+                            <button
+                                type="button"
+                                class="mj-pill-btn"
+                                [class.mj-pill-active]="SupportPermissionLevel === tier.Value"
+                                [disabled]="IsDomainBlocked || IsSupportPermissionBlocked(tier.Value)"
+                                (click)="OnSelectSupportPermission(tier.Value)"
+                                [title]="IsSupportPermissionBlocked(tier.Value) ? 'Restricted by Enterprise SupportPermission Ceiling' : tier.Description"
+                            >
+                                {{ tier.Label }}
                             </button>
                         }
                     </div>
@@ -199,6 +240,15 @@ export interface ControlModeChangeEvent {
                 background: var(--mj-status-warning-bg, var(--mj-bg-surface-sunken));
                 color: var(--mj-status-warning);
                 border: 1px solid var(--mj-status-warning);
+            }
+            .mj-mdm-pill {
+                font-size: var(--mj-text-xs, 11px);
+                font-weight: 700;
+                padding: 2px 8px;
+                border-radius: var(--mj-radius-full, 9999px);
+                background: var(--mj-status-info-bg, var(--mj-bg-surface-sunken));
+                color: var(--mj-status-info-text, var(--mj-brand-primary));
+                border: 1px solid var(--mj-status-info-border, var(--mj-border-default));
             }
             .mj-controls-row {
                 display: flex;
@@ -290,11 +340,26 @@ export class MJExtensionTrustBarComponent extends BaseAngularComponent {
     /** Whether the active page is detected as a login, SSO, or MFA screen. */
     @Input() public IsAuthOrMfaScreen = false;
 
+    /** Current effective {@link SupportPermissionLevel}. */
+    @Input() public SupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+
+    /** Enterprise MDM support permission ceiling (`null` when unconstrained). */
+    @Input() public SupportPermissionCeiling: SupportPermissionLevel | null = null;
+
+    /** Enterprise MDM exposure ceiling (`null` when unconstrained). */
+    @Input() public ExposureCeiling: RealtimeChannelExposure | null = null;
+
+    /** True when enterprise MDM policies from `chrome.storage.managed` are active. */
+    @Input() public ManagedPolicyActive = false;
+
     /** Emitted when the user selects a new exposure level. */
     @Output() public readonly ExposureChanged = new EventEmitter<ExposureChangeEvent>();
 
     /** Emitted when the user selects a new browser control mode. */
     @Output() public readonly ControlModeChanged = new EventEmitter<ControlModeChangeEvent>();
+
+    /** Emitted when the user selects a new support permission level within the org ceiling. */
+    @Output() public readonly SupportPermissionChanged = new EventEmitter<SupportPermissionChangeEvent>();
 
     /** Emitted when the user clicks Pause Site / Unblock for the current domain. */
     @Output() public readonly DomainBlockedToggled = new EventEmitter<{
@@ -348,11 +413,44 @@ export class MJExtensionTrustBarComponent extends BaseAngularComponent {
         },
     ];
 
+    /** Available 5-tier SupportPermissionLadder options. */
+    public readonly SupportPermissionOptions: ReadonlyArray<{
+        Value: SupportPermissionLevel;
+        Label: string;
+        Description: string;
+    }> = [
+        { Value: 'Disabled', Label: 'Disabled', Description: 'All browser reading and actions disabled' },
+        { Value: 'SeeOnly', Label: 'See Only', Description: 'Read-only observation; highlights and actions blocked' },
+        { Value: 'CoBrowseHighlight', Label: 'Highlight', Description: 'Visual Coach-Mark highlights only; mutating verbs blocked' },
+        { Value: 'ActWithApproval', Label: 'Approval', Description: 'Mutating browser actions require explicit user approval' },
+        { Value: 'ActSupervised', Label: 'Supervised', Description: 'Supervised mutating actions governed by PreActSupervisorHook' },
+    ];
+
+    /**
+     * Returns `true` when `option` exceeds {@link ExposureCeiling}.
+     */
+    public IsExposureOptionBlocked(option: RealtimeChannelExposure): boolean {
+        if (!this.ExposureCeiling) {
+            return false;
+        }
+        return ControlModeCascade.ClampExposureToCeiling(option, this.ExposureCeiling) !== option;
+    }
+
+    /**
+     * Returns `true` when `level` exceeds {@link SupportPermissionCeiling}.
+     */
+    public IsSupportPermissionBlocked(level: SupportPermissionLevel): boolean {
+        if (!this.SupportPermissionCeiling) {
+            return false;
+        }
+        return SupportPermissionLadder.RankOf(level) > SupportPermissionLadder.RankOf(this.SupportPermissionCeiling);
+    }
+
     /**
      * Handle user selection of a new perception exposure level.
      */
     public OnSelectExposure(nextExposure: RealtimeChannelExposure): void {
-        if (this.IsDomainBlocked || nextExposure === this.Exposure) {
+        if (this.IsDomainBlocked || this.IsExposureOptionBlocked(nextExposure) || nextExposure === this.Exposure) {
             return;
         }
         const previous = this.Exposure;
@@ -361,6 +459,27 @@ export class MJExtensionTrustBarComponent extends BaseAngularComponent {
         this.ExposureChanged.emit({
             PreviousExposure: previous,
             NewExposure: nextExposure,
+        });
+    }
+
+    /**
+     * Handle user selection of a new support permission ladder level.
+     */
+    public OnSelectSupportPermission(nextLevel: SupportPermissionLevel): void {
+        if (this.IsDomainBlocked || this.IsSupportPermissionBlocked(nextLevel)) {
+            return;
+        }
+        const clamped = SupportPermissionLadder.ClampToCeiling(nextLevel, this.SupportPermissionCeiling);
+        if (clamped === this.SupportPermissionLevel) {
+            return;
+        }
+        const previous = this.SupportPermissionLevel;
+        this.SupportPermissionLevel = clamped;
+        this.cdr.markForCheck();
+        this.SupportPermissionChanged.emit({
+            PreviousLevel: previous,
+            NewLevel: clamped,
+            Hostname: this.CurrentHostname,
         });
     }
 

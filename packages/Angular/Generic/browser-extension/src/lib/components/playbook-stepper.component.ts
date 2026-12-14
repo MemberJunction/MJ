@@ -145,7 +145,7 @@ export interface PlaybookStepExecuteEvent {
                     No guided playbooks configured for {{ HostLabel || 'this page' }}
                 </h3>
                 <p class="mj-playbook-summary">
-                    Installed MemberJunction Open Apps can publish cross-site setup &amp; workflow playbooks via
+                    Installed {{ PlatformDisplayName }} Open Apps can publish cross-site setup &amp; workflow playbooks via
                     <code>Application.AgentSettings.BrowserExtension.Playbooks</code>.
                 </p>
             </section>
@@ -327,6 +327,9 @@ export class MJExtensionPlaybookStepperComponent extends BaseAngularComponent {
 
     /** Optional display label for the active host/domain used in the empty state. */
     @Input() public HostLabel = '';
+
+    /** White-label platform display name used in empty-state copy. */
+    @Input() public PlatformDisplayName = 'Workspace';
 
     /** Zero-based index of the currently active step. */
     @Input() public ActiveStepIndex = 0;

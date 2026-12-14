@@ -58,8 +58,20 @@ import {
   BrowserControlBackendMode,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
+  ControlModeCascade,
+  DomainPolicyPreferencesStore,
+  EnterpriseManagedPolicy,
   ExtensionBrandProfile,
+  ExtensionOAuthProviderConfig,
+  ExtensionOAuthProviderKind,
+  ExtensionRunPrivacyMode,
+  type IBrowserControlAdapter,
+  LocalBrowserChannel,
+  type PreActSupervisorContext,
+  type PreActSupervisorHook,
   RuntimeBrandKitHydrator,
+  SupportPermissionLadder,
+  SupportPermissionLevel,
 } from '@memberjunction/browser-extension-core';
 import type {
   ChromeExtensionNamespace,
@@ -80,7 +92,7 @@ import type {
 type SidePanelTabId = 'context' | 'chat' | 'playbooks';
 
 interface PendingOAuthPkceFlow {
-  provider: 'msal' | 'auth0';
+  provider: ExtensionOAuthProviderKind;
   clientId: string;
   redirectUri: string;
   codeVerifier: string;
@@ -236,21 +248,25 @@ interface GraphQLRunViewBatchItem {
 }
 
 const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
-  BrandSlug: 'mj-copilot',
-  BrandName: 'MemberJunction Agent',
-  ShortName: 'MJ Agent',
-  Version: '6.2.0',
+  BrandSlug: 'extension-agent',
+  BrandName: 'Browser Agent',
+  ShortName: 'Agent',
+  Version: '1.0.0',
   Description: 'Enterprise AI Browser Agent with multi-app context braiding and guided playbooks.',
-  AssistantDisplayName: 'MJ Agent',
+  AssistantDisplayName: 'Agent',
   AgentTabLabel: 'Agent',
-  SidePanelHeaderTitle: 'MemberJunction Agent',
-  Tagline: 'MemberJunction Browser Agent',
-  DefaultServerUrl: 'http://localhost:4115/',
+  SidePanelHeaderTitle: 'Browser Agent',
+  PortalDisplayName: 'Web Portal',
+  PlatformDisplayName: 'Workspace',
+  Tagline: 'Enterprise AI Browser Agent',
+  DefaultServerUrl: 'http://localhost:4000/graphql',
   DefaultAuthProvider: 'msal',
+  UseChromeIdentityRedirect: true,
+  RunPrivacyMode: 'EphemeralPayload',
   DefaultControlBackend: 'content-script',
   IncludeDebuggerPermission: true,
   HostPermissions: ['<all_urls>'],
-  ExternallyConnectableMatches: ['http://localhost:*/*', 'https://*.memberjunction.com/*'],
+  ExternallyConnectableMatches: ['http://localhost:*/*'],
   BlockedDomains: ['*.1password.com', '*.lastpass.com', '*.bitwarden.com', '*.dashlane.com'],
   ThemeSeeds: {
     primary: '#0076B6',
@@ -265,21 +281,6 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
     Icon128: 'icons/icon-128.png',
   },
 };
-
-const DEFAULT_OAUTH_CONFIG = {
-  msal: {
-    clientId: '7e6e6ecf-66ff-4733-9c60-1e6def949897',
-    authority: 'https://login.microsoftonline.com/ff10ade7-5d03-40a9-be28-cb7ab99670b1',
-    redirectUri: 'http://localhost:4200',
-    scopes: ['openid', 'profile', 'email', 'User.Read'],
-  },
-  auth0: {
-    clientId: 'uRNpH3B0sFKVc2yrfBGBalfiUphUK5JI',
-    domain: 'bluecypress-dev.us.auth0.com',
-    redirectUri: 'http://localhost:4200',
-    scopes: ['openid', 'profile', 'email'],
-  },
-} as const;
 
 @Component({
   selector: 'mj-extension-sidepanel-app',
@@ -305,7 +306,18 @@ const DEFAULT_OAUTH_CONFIG = {
       <!-- Top Brand & Connection Header -->
       <header class="mj-sidepanel-header">
         <div class="mj-brand-identity">
-          <div class="mj-brand-mark" aria-hidden="true">{{ BrandInitials }}</div>
+          <div class="mj-brand-mark" [attr.aria-label]="BrandProfile.AssistantDisplayName">
+            @if (ResolvedHeaderLogoUrl && !HeaderLogoLoadFailed) {
+              <img
+                class="mj-brand-mark-img"
+                [src]="ResolvedHeaderLogoUrl"
+                [alt]="BrandProfile.AssistantDisplayName"
+                (error)="OnHeaderLogoError()"
+              />
+            } @else {
+              <span aria-hidden="true">{{ BrandInitials }}</span>
+            }
+          </div>
           <div class="mj-brand-copy">
             <div class="mj-brand-title-row">
               <h1 class="mj-sidepanel-title">{{ BrandProfile.AssistantDisplayName }}</h1>
@@ -338,8 +350,8 @@ const DEFAULT_OAUTH_CONFIG = {
             id="mj-btn-resume-in-explorer"
             type="button"
             class="mj-icon-btn"
-            title="Open in MemberJunction Explorer"
-            aria-label="Open in MemberJunction Explorer"
+            [title]="'Open in ' + PortalDisplayName"
+            [attr.aria-label]="'Open in ' + PortalDisplayName"
             (click)="OnResumeConversationInExplorer()"
           >
             <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
@@ -362,10 +374,10 @@ const DEFAULT_OAUTH_CONFIG = {
         id="mj-auth-drawer"
         class="mj-drawer"
         [class.open]="AuthDrawerOpen"
-        aria-label="MemberJunction Sign-In"
+        [attr.aria-label]="PlatformDisplayName + ' Sign-In'"
       >
         <div class="mj-drawer-header">
-          <strong class="mj-drawer-title">Connect to MemberJunction</strong>
+          <strong class="mj-drawer-title">Connect to {{ PlatformDisplayName }}</strong>
           <span
             id="mj-auth-mode-badge"
             class="mj-badge"
@@ -384,7 +396,7 @@ const DEFAULT_OAUTH_CONFIG = {
 
         @if (!IsSignedIn) {
           <p class="mj-drawer-copy">
-            Sign in with one click using your open <strong>MemberJunction Explorer</strong> session (auto-detects your MJAPI endpoint &amp; active conversation).
+            Sign in with one click using your open <strong>{{ PortalDisplayName }}</strong> session (auto-detects your API endpoint &amp; active conversation).
           </p>
         } @else {
           <div id="mj-signed-in-user-bar" class="mj-signed-in-bar">
@@ -406,18 +418,19 @@ const DEFAULT_OAUTH_CONFIG = {
           (click)="OnSyncFromMjExplorerTab()"
         >
           <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-          <span>{{ IsSignedIn ? 'Refresh Session from MemberJunction Explorer' : 'Sign In via MemberJunction Explorer' }}</span>
+          <span>{{ IsSignedIn ? 'Refresh Session from ' + PortalDisplayName : 'Sign In via ' + PortalDisplayName }}</span>
         </button>
 
-        @if (DiscoveredProviders.length > 0) {
+        @if (EffectiveOAuthProviders.length > 0) {
           <div id="mj-provider-catalog-list" class="mj-catalog-list">
-            @for (prov of DiscoveredProviders; track prov.Name) {
+            @for (prov of EffectiveOAuthProviders; track prov.Type + ':' + prov.ClientId) {
               <button
                 type="button"
                 class="mj-btn mj-btn-primary"
-                (click)="OnLaunchCatalogProvider(prov)"
+                [attr.data-oauth-provider]="prov.Type"
+                (click)="OnLaunchOAuthProvider(prov)"
               >
-                🔐 Sign In with {{ prov.Name }} ({{ prov.Type }})
+                🔐 Sign In with {{ prov.DisplayName || prov.Type.toUpperCase() }}
               </button>
             }
           </div>
@@ -427,35 +440,35 @@ const DEFAULT_OAUTH_CONFIG = {
           <summary class="mj-advanced-summary">Direct SSO &amp; Server Endpoint Options</summary>
           <div class="mj-advanced-body">
             <div class="mj-toolbar-actions">
-              <button id="mj-btn-idp-msal" type="button" class="mj-btn" (click)="OnLaunchOAuthPopup('msal', null)">
-                🔐 Sign In with Microsoft
-              </button>
-              <button id="mj-btn-idp-auth0" type="button" class="mj-btn" (click)="OnLaunchOAuthPopup('auth0', null)">
-                🔐 Sign In with Auth0
-              </button>
               <button id="mj-btn-discover-catalog" type="button" class="mj-btn" (click)="OnDiscoverAuthProviders()">
                 🔄 Discover /auth/providers
               </button>
             </div>
 
-            <label class="mj-field-label" for="mj-input-api-url">MJAPI GraphQL Endpoint URL</label>
+            <label class="mj-field-label" for="mj-input-api-url">
+              API GraphQL Endpoint URL
+              @if (IsServerUrlLocked) {
+                <span class="mj-badge mj-badge-info">MDM Locked</span>
+              }
+            </label>
             <input
               id="mj-input-api-url"
               class="mj-input"
               type="url"
               [value]="ConnectedServerUrl"
+              [disabled]="IsServerUrlLocked"
               (input)="OnServerUrlInput($event)"
-              placeholder="http://localhost:4115/ or http://localhost:4000/graphql"
+              placeholder="https://api.example.com/graphql"
             />
 
-            <label class="mj-field-label" for="mj-input-api-token">Bearer Token (auto-filled from MJ Explorer)</label>
+            <label class="mj-field-label" for="mj-input-api-token">Bearer Token (auto-filled from {{ PortalDisplayName }})</label>
             <input
               id="mj-input-api-token"
               class="mj-input"
               type="password"
               [value]="ApiTokenInput"
               (input)="OnApiTokenInput($event)"
-              placeholder="Auto-populated via MJ Explorer / MSAL / Auth0..."
+              [placeholder]="'Auto-populated via ' + PortalDisplayName + ' or OAuth PKCE...'"
             />
 
             <div class="mj-toolbar-actions">
@@ -463,7 +476,7 @@ const DEFAULT_OAUTH_CONFIG = {
                 Save &amp; Connect
               </button>
               <button id="mj-btn-open-explorer" type="button" class="mj-btn" (click)="OnOpenMjExplorer()">
-                Open MJ Explorer
+                Open {{ PortalDisplayName }}
               </button>
             </div>
           </div>
@@ -478,7 +491,12 @@ const DEFAULT_OAUTH_CONFIG = {
         aria-label="Perception and Control Mode Settings"
       >
         <div class="mj-drawer-header">
-          <strong class="mj-drawer-title">Page Guidance &amp; Perception Controls</strong>
+          <strong class="mj-drawer-title">
+            Page Guidance &amp; Perception Controls
+            @if (ManagedPolicyActive) {
+              <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">MDM Enforced</span>
+            }
+          </strong>
           <span class="mj-el-counter">Grounded Elements: <strong id="mj-el-count">{{ GroundedElementCount }}</strong></span>
         </div>
         <div class="mj-trust-row">
@@ -489,8 +507,8 @@ const DEFAULT_OAUTH_CONFIG = {
             [value]="ExposureMode"
             (change)="OnExposureChange($event)"
           >
-            <option value="state">Exposure: DOM State</option>
-            <option value="pixels">Exposure: Pixels + DOM</option>
+            <option value="state" [disabled]="IsExposureOptionRestricted('state')">Exposure: DOM State</option>
+            <option value="pixels" [disabled]="IsExposureOptionRestricted('pixels')">Exposure: Pixels + DOM</option>
             <option value="none">Exposure: Paused (None)</option>
           </select>
           <select
@@ -501,9 +519,25 @@ const DEFAULT_OAUTH_CONFIG = {
             (change)="OnBackendModeChange($event)"
           >
             <option value="content-script">Mode 1: Content Script</option>
-            <option value="auto">Mode 3: Auto Escalation</option>
-            @if (BrandProfile.IncludeDebuggerPermission) {
+            <option value="auto" [disabled]="!AllowDebuggerCDP">Mode 3: Auto Escalation</option>
+            @if (BrandProfile.IncludeDebuggerPermission && AllowDebuggerCDP) {
               <option value="debugger-cdp">Mode 2: Debugger CDP</option>
+            }
+          </select>
+        </div>
+        <div class="mj-permission-row">
+          <label class="mj-field-label" for="mj-select-support-permission">Support Permission Ladder</label>
+          <select
+            id="mj-select-support-permission"
+            class="mj-select"
+            aria-label="Support Permission Ladder"
+            [value]="SupportPermissionLevel"
+            (change)="OnSupportPermissionChange($event)"
+          >
+            @for (tier of SupportPermissionOptions; track tier.Value) {
+              <option [value]="tier.Value" [disabled]="IsSupportPermissionOptionRestricted(tier.Value)">
+                {{ tier.Label }}
+              </option>
             }
           </select>
         </div>
@@ -577,11 +611,11 @@ const DEFAULT_OAUTH_CONFIG = {
                     <div class="mj-entity-title-row">
                       <h2 class="mj-entity-name">{{ dossier.DisplayName }}</h2>
                       @if (dossier.MatchedInMJ) {
-                        <span class="mj-badge mj-badge-success">✓ In MemberJunction ({{ dossier.MatchedEntityName }})</span>
+                        <span class="mj-badge mj-badge-success">✓ In {{ PlatformDisplayName }} ({{ dossier.MatchedEntityName }})</span>
                       } @else if (IsSignedIn) {
-                        <span class="mj-badge mj-badge-neutral">Not in MemberJunction ({{ dossier.EntityType }})</span>
+                        <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }} ({{ dossier.EntityType }})</span>
                       } @else {
-                        <span class="mj-badge mj-badge-warn">Not in MemberJunction · Sign in to check</span>
+                        <span class="mj-badge mj-badge-warn">Not in {{ PlatformDisplayName }} · Sign in to check</span>
                       }
                     </div>
                     <p class="mj-entity-sub">{{ dossier.Subtitle }}</p>
@@ -602,7 +636,7 @@ const DEFAULT_OAUTH_CONFIG = {
                       class="mj-btn mj-btn-primary"
                       (click)="OnOpenMatchedRecordInExplorer(dossier)"
                     >
-                      ↗ Open Record in MJ Explorer
+                      ↗ Open Record in {{ PortalDisplayName }}
                     </button>
                   } @else {
                     <button
@@ -610,7 +644,7 @@ const DEFAULT_OAUTH_CONFIG = {
                       class="mj-btn mj-btn-primary"
                       (click)="OnCaptureCandidateToMj(dossier)"
                     >
-                      ➕ Create in MemberJunction
+                      ➕ Create in {{ PlatformDisplayName }}
                     </button>
                   }
                   <button type="button" class="mj-btn" (click)="OnAskAgentAboutPage(dossier)">
@@ -624,9 +658,9 @@ const DEFAULT_OAUTH_CONFIG = {
 
               @if (!IsSignedIn) {
                 <section class="mj-card mj-muted-card">
-                  <strong class="mj-card-kicker">Connect to Query Live MemberJunction Records</strong>
+                  <strong class="mj-card-kicker">Connect to Query Live {{ PlatformDisplayName }} Records</strong>
                   <p class="mj-card-body-copy">
-                    Only real signals extracted from <strong>{{ PageSnapshot?.Hostname || 'this tab' }}</strong> are shown above. Sign in via <strong>MemberJunction Explorer</strong> to resolve matching Organizations, People, and installed Open App records.
+                    Only real signals extracted from <strong>{{ PageSnapshot?.Hostname || 'this tab' }}</strong> are shown above. Sign in via <strong>{{ PortalDisplayName }}</strong> to resolve matching Organizations, People, and installed Open App records.
                   </p>
                 </section>
               } @else if (dossier.Facets.length > 0) {
@@ -652,9 +686,9 @@ const DEFAULT_OAUTH_CONFIG = {
                 }
               } @else if (!dossier.MatchedInMJ) {
                 <section class="mj-card mj-muted-card">
-                  <strong class="mj-card-kicker">No Matching {{ dossier.TargetEntityName }} Found in MemberJunction</strong>
+                  <strong class="mj-card-kicker">No Matching {{ dossier.TargetEntityName }} Found in {{ PlatformDisplayName }}</strong>
                   <p class="mj-card-body-copy">
-                    Queried live <code>{{ dossier.TargetEntityName }}</code> records on your MemberJunction server and found <strong>0</strong> matches for <strong>{{ dossier.DisplayName }}</strong>. Click <strong>➕ Create in MemberJunction</strong> above to add this record, or switch to <strong>{{ AgentTabLabel }}</strong>.
+                    Queried live <code>{{ dossier.TargetEntityName }}</code> records on your {{ PlatformDisplayName }} server and found <strong>0</strong> matches for <strong>{{ dossier.DisplayName }}</strong>. Click <strong>➕ Create in {{ PlatformDisplayName }}</strong> above to add this record, or switch to <strong>{{ AgentTabLabel }}</strong>.
                   </p>
                 </section>
               }
@@ -725,11 +759,11 @@ const DEFAULT_OAUTH_CONFIG = {
               <button
                 type="button"
                 class="mj-strip-btn"
-                title="Open in MemberJunction Explorer"
+                [title]="'Open in ' + PortalDisplayName"
                 (click)="OnResumeConversationInExplorer()"
               >
                 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
-                <span>Explorer</span>
+                <span>{{ PortalDisplayName }}</span>
               </button>
             </div>
           </div>
@@ -764,7 +798,7 @@ const DEFAULT_OAUTH_CONFIG = {
           } @else if (IsConnectingProvider) {
             <div class="mj-agent-placeholder">
               <div class="mj-spinner" aria-hidden="true"></div>
-              <strong>Connecting {{ BrandProfile.AssistantDisplayName }} to MemberJunction...</strong>
+              <strong>Connecting {{ BrandProfile.AssistantDisplayName }} to {{ PlatformDisplayName }}...</strong>
               <p>Loading entity metadata and conversation workspace from {{ ConnectedServerUrl }}.</p>
             </div>
           } @else if (IsSignedIn && SyncedLightweightMessages.length > 0) {
@@ -773,7 +807,7 @@ const DEFAULT_OAUTH_CONFIG = {
               <section class="mj-card">
                 <div class="mj-facet-header">
                   <div>
-                    <div class="mj-facet-app">Synced MJ Explorer Conversation</div>
+                    <div class="mj-facet-app">Synced {{ PortalDisplayName }} Conversation</div>
                     <h3 class="mj-facet-title">{{ ActiveConversationName || 'Active Conversation' }}</h3>
                   </div>
                   <span class="mj-badge mj-badge-success">Live Sync</span>
@@ -793,7 +827,7 @@ const DEFAULT_OAUTH_CONFIG = {
               <i class="fa-solid fa-rotate mj-placeholder-icon" aria-hidden="true"></i>
               <strong>Reconnect {{ BrandProfile.AssistantDisplayName }} Workspace</strong>
               <p>
-                {{ ProviderConnectionError || 'Your saved token expired or the server restarted. Refresh your active session from MemberJunction Explorer.' }}
+                {{ ProviderConnectionError || ('Your saved token expired or the server restarted. Refresh your active session from ' + PortalDisplayName + '.') }}
               </p>
               <button
                 type="button"
@@ -801,7 +835,7 @@ const DEFAULT_OAUTH_CONFIG = {
                 (click)="OnSyncFromMjExplorerTab()"
               >
                 <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-                <span>Refresh Session from MJ Explorer</span>
+                <span>Refresh Session from {{ PortalDisplayName }}</span>
               </button>
             </div>
           } @else {
@@ -809,7 +843,7 @@ const DEFAULT_OAUTH_CONFIG = {
               <i class="fa-solid fa-comments mj-placeholder-icon" aria-hidden="true"></i>
               <strong>Sign in to launch {{ BrandProfile.AssistantDisplayName }}</strong>
               <p>
-                Click <strong>Sign In via MemberJunction Explorer</strong> to mount the live MemberJunction Conversations workspace with text, artifacts, and realtime voice.
+                Click <strong>Sign In via {{ PortalDisplayName }}</strong> to mount the live {{ PlatformDisplayName }} Conversations workspace with text, artifacts, and realtime voice.
               </p>
               <button
                 type="button"
@@ -817,7 +851,7 @@ const DEFAULT_OAUTH_CONFIG = {
                 (click)="OnSyncFromMjExplorerTab()"
               >
                 <i class="fa-solid fa-bolt" aria-hidden="true"></i>
-                <span>Sign In via MemberJunction Explorer</span>
+                <span>Sign In via {{ PortalDisplayName }}</span>
               </button>
             </div>
           }
@@ -830,7 +864,7 @@ const DEFAULT_OAUTH_CONFIG = {
             <section id="mj-contextual-actions-card" class="mj-card">
               <div class="mj-facet-header">
                 <div>
-                  <div class="mj-facet-app">Live Page &amp; MemberJunction</div>
+                  <div class="mj-facet-app">Live Page &amp; {{ PlatformDisplayName }}</div>
                   <h2 class="mj-facet-title">Contextual Actions</h2>
                 </div>
                 <span class="mj-badge mj-badge-info">{{ ActiveHostLabel }}</span>
@@ -1009,6 +1043,7 @@ const DEFAULT_OAUTH_CONFIG = {
               <mj-extension-playbook-stepper
                 [Playbook]="SelectedPlaybook"
                 [HostLabel]="ActiveHostLabel"
+                [PlatformDisplayName]="PlatformDisplayName"
                 [ActiveStepIndex]="ActivePlaybookStepIndex"
                 (ExecuteStep)="OnExecutePlaybookStep($event)"
               ></mj-extension-playbook-stepper>
@@ -1047,8 +1082,8 @@ const DEFAULT_OAUTH_CONFIG = {
         width: 100%;
         height: 100vh;
         overflow: hidden;
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #0f172a);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
         font-family: var(
           --mj-font-family,
           Inter,
@@ -1066,8 +1101,8 @@ const DEFAULT_OAUTH_CONFIG = {
         justify-content: space-between;
         gap: 8px;
         padding: 9px 12px;
-        border-bottom: 1px solid var(--mj-border-default, #e2e8f0);
-        background: var(--mj-bg-surface-card, #ffffff);
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
         flex-shrink: 0;
       }
       .mj-brand-identity {
@@ -1081,14 +1116,21 @@ const DEFAULT_OAUTH_CONFIG = {
         width: 28px;
         height: 28px;
         border-radius: 7px;
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
+        background: var(--mj-brand-primary);
+        color: var(--mj-text-inverse);
         font-size: 11px;
         font-weight: 800;
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+        overflow: hidden;
+      }
+      .mj-brand-mark-img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
       }
       .mj-brand-copy {
         min-width: 0;
@@ -1111,7 +1153,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-sidepanel-tagline {
         margin: 1px 0 0;
         font-size: 10.5px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1124,8 +1166,8 @@ const DEFAULT_OAUTH_CONFIG = {
         font-weight: 600;
         padding: 1.5px 6px;
         border-radius: 999px;
-        background: var(--mj-bg-surface-sunken, #f1f5f9);
-        color: var(--mj-brand-primary, #0076b6);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-brand-primary);
         max-width: 110px;
         min-width: 0;
         white-space: nowrap;
@@ -1142,7 +1184,7 @@ const DEFAULT_OAUTH_CONFIG = {
         width: 7px;
         height: 7px;
         border-radius: 999px;
-        background: #16a34a;
+        background: var(--mj-status-success);
         display: inline-block;
         flex-shrink: 0;
       }
@@ -1155,9 +1197,9 @@ const DEFAULT_OAUTH_CONFIG = {
         line-height: 1.2;
         padding: 4px 9px;
         border-radius: 999px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-        background: var(--mj-bg-surface-sunken, #f8fafc);
-        color: var(--mj-text-primary, #0f172a);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-primary);
         cursor: pointer;
         max-width: 132px;
         white-space: nowrap;
@@ -1169,17 +1211,17 @@ const DEFAULT_OAUTH_CONFIG = {
         white-space: nowrap;
       }
       .mj-auth-pill.connected {
-        background: #dcfce7;
-        border-color: #86efac;
-        color: #15803d;
+        background: var(--mj-status-success-bg);
+        border-color: var(--mj-status-success);
+        color: var(--mj-status-success-text);
       }
       .mj-icon-btn {
         width: 27px;
         height: 27px;
         border-radius: 6px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-secondary, #475569);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-secondary);
         cursor: pointer;
         display: inline-flex;
         align-items: center;
@@ -1190,17 +1232,17 @@ const DEFAULT_OAUTH_CONFIG = {
         transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
       }
       .mj-icon-btn:hover {
-        background: var(--mj-bg-surface-sunken, #f1f5f9);
-        color: var(--mj-brand-primary, #0076b6);
-        border-color: var(--mj-brand-primary, #0076b6);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
       }
       .mj-drawer {
         display: none;
         flex-direction: column;
         gap: 8px;
         padding: 10px 12px;
-        background: var(--mj-bg-surface-sunken, #f8fafc);
-        border-bottom: 1px solid var(--mj-border-default, #e2e8f0);
+        background: var(--mj-bg-surface-sunken);
+        border-bottom: 1px solid var(--mj-border-default);
         flex-shrink: 0;
       }
       .mj-drawer.open {
@@ -1219,7 +1261,7 @@ const DEFAULT_OAUTH_CONFIG = {
         margin: 0;
         font-size: 11px;
         line-height: 1.4;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
       }
       .mj-signed-in-bar {
         display: flex;
@@ -1228,9 +1270,9 @@ const DEFAULT_OAUTH_CONFIG = {
         gap: 8px;
         padding: 6px 8px;
         border-radius: 6px;
-        background: #dcfce7;
-        border: 1px solid #86efac;
-        color: #14532d;
+        background: var(--mj-status-success-bg);
+        border: 1px solid var(--mj-status-success);
+        color: var(--mj-status-success-text);
         font-size: 11px;
       }
       .mj-signed-in-label {
@@ -1247,9 +1289,39 @@ const DEFAULT_OAUTH_CONFIG = {
         flex-direction: column;
         gap: 4px;
       }
+      .mj-oauth-section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-oauth-buttons {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mj-oauth-divider {
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-mdm-banner {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+        border: 1px solid var(--mj-status-info);
+      }
+      .mj-permission-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
       .mj-advanced-details {
         font-size: 11px;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
       }
       .mj-advanced-summary {
         cursor: pointer;
@@ -1265,7 +1337,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-field-label {
         font-size: 11px;
         font-weight: 600;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
       }
       .mj-input,
       .mj-select {
@@ -1274,9 +1346,9 @@ const DEFAULT_OAUTH_CONFIG = {
         font-size: 12px;
         padding: 6px 8px;
         border-radius: 6px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #0f172a);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
       }
       .mj-trust-row {
         display: grid;
@@ -1285,15 +1357,15 @@ const DEFAULT_OAUTH_CONFIG = {
       }
       .mj-el-counter {
         font-size: 10px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
       }
       .mj-nav-tabs {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 4px;
         padding: 5px 10px;
-        background: var(--mj-bg-surface-sunken, #f1f5f9);
-        border-bottom: 1px solid var(--mj-border-default, #e2e8f0);
+        background: var(--mj-bg-surface-sunken);
+        border-bottom: 1px solid var(--mj-border-default);
         flex-shrink: 0;
       }
       .mj-nav-tab {
@@ -1305,14 +1377,14 @@ const DEFAULT_OAUTH_CONFIG = {
         border-radius: 6px;
         border: 1px solid transparent;
         background: transparent;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
         cursor: pointer;
       }
       .mj-nav-tab.active {
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-brand-primary, #0076b6);
-        border-color: var(--mj-border-default, #e2e8f0);
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        background: var(--mj-bg-surface);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-border-default);
+        box-shadow: var(--mj-shadow-sm);
       }
       .mj-main-viewport {
         flex: 1;
@@ -1343,8 +1415,8 @@ const DEFAULT_OAUTH_CONFIG = {
         justify-content: space-between;
         gap: 8px;
         padding: 6px 10px;
-        border-bottom: 1px solid var(--mj-border-default, #e2e8f0);
-        background: var(--mj-bg-surface-sunken, #f8fafc);
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
         font-size: 11.5px;
         line-height: 1.3;
         flex-shrink: 0;
@@ -1360,18 +1432,18 @@ const DEFAULT_OAUTH_CONFIG = {
         width: 7px;
         height: 7px;
         border-radius: 999px;
-        background: #16a34a;
+        background: var(--mj-status-success);
         flex-shrink: 0;
       }
       .mj-agent-context-label {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
         font-weight: 500;
       }
       .mj-agent-tools-count {
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         font-weight: 400;
         font-size: 11px;
       }
@@ -1389,9 +1461,9 @@ const DEFAULT_OAUTH_CONFIG = {
         letter-spacing: -0.005em;
         padding: 4px 8px;
         border-radius: 6px;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #1e293b);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
         cursor: pointer;
         display: inline-flex;
         align-items: center;
@@ -1401,12 +1473,12 @@ const DEFAULT_OAUTH_CONFIG = {
       }
       .mj-strip-btn i {
         font-size: 10px;
-        color: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-primary);
       }
       .mj-strip-btn:hover {
-        background: var(--mj-bg-surface-sunken, #f1f5f9);
-        border-color: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-brand-primary, #0076b6);
+        background: var(--mj-bg-surface-sunken);
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
       }
       .mj-conversations-host {
         flex: 1;
@@ -1431,20 +1503,20 @@ const DEFAULT_OAUTH_CONFIG = {
         text-align: center;
         gap: 10px;
         padding: 24px 18px;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
         font-size: 12px;
         line-height: 1.45;
       }
       .mj-placeholder-icon {
         font-size: 28px;
-        color: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-primary);
       }
       .mj-spinner {
         width: 22px;
         height: 22px;
         border-radius: 999px;
-        border: 2.5px solid var(--mj-border-default, #cbd5e1);
-        border-top-color: var(--mj-brand-primary, #0076b6);
+        border: 2.5px solid var(--mj-border-default);
+        border-top-color: var(--mj-brand-primary);
         animation: mj-spin 0.8s linear infinite;
       }
       @keyframes mj-spin {
@@ -1453,24 +1525,24 @@ const DEFAULT_OAUTH_CONFIG = {
         }
       }
       .mj-card {
-        border: 1px solid var(--mj-border-default, #e2e8f0);
+        border: 1px solid var(--mj-border-default);
         border-radius: var(--mj-radius-md, 10px);
         padding: 12px;
-        background: var(--mj-bg-surface-card, #ffffff);
+        background: var(--mj-bg-surface-card);
       }
       .mj-muted-card {
-        background: var(--mj-bg-surface-sunken, #f8fafc);
+        background: var(--mj-bg-surface-sunken);
       }
       .mj-card-kicker {
         display: block;
         font-size: 12px;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
       }
       .mj-card-body-copy {
         margin: 4px 0 0;
         font-size: 11px;
         line-height: 1.45;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
       }
       .mj-entity-hero {
         display: flex;
@@ -1482,8 +1554,8 @@ const DEFAULT_OAUTH_CONFIG = {
         width: 36px;
         height: 36px;
         border-radius: 9px;
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
+        background: var(--mj-brand-primary);
+        color: var(--mj-text-inverse);
         font-weight: 800;
         font-size: 13px;
         display: flex;
@@ -1509,7 +1581,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-entity-sub {
         margin: 2px 0 0;
         font-size: 11px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
       }
       .mj-kv-row {
         display: flex;
@@ -1517,10 +1589,10 @@ const DEFAULT_OAUTH_CONFIG = {
         gap: 8px;
         font-size: 12px;
         padding: 4px 0;
-        border-bottom: 1px dashed var(--mj-border-default, #e2e8f0);
+        border-bottom: 1px dashed var(--mj-border-default);
       }
       .mj-kv-key {
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         flex-shrink: 0;
       }
       .mj-kv-val {
@@ -1538,26 +1610,26 @@ const DEFAULT_OAUTH_CONFIG = {
         border-radius: 999px;
       }
       .mj-badge-success {
-        background: #dcfce7;
-        color: #15803d;
+        background: var(--mj-status-success-bg);
+        color: var(--mj-status-success-text);
       }
       .mj-badge-info {
-        background: #dbeafe;
-        color: #1d4ed8;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
       }
       .mj-badge-warn {
-        background: #fef3c7;
-        color: #b45309;
+        background: var(--mj-status-warning-bg);
+        color: var(--mj-status-warning-text);
       }
       .mj-badge-neutral {
-        background: #f1f5f9;
-        color: #475569;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
       }
       .mj-btn {
         font-family: inherit;
-        border: 1px solid var(--mj-border-default, #cbd5e1);
-        background: var(--mj-bg-surface, #ffffff);
-        color: var(--mj-text-primary, #0f172a);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
         border-radius: 6px;
         padding: 6px 10px;
         font-size: 12px;
@@ -1581,9 +1653,9 @@ const DEFAULT_OAUTH_CONFIG = {
         font-size: 11px;
       }
       .mj-btn-primary {
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
-        border-color: var(--mj-brand-primary, #0076b6);
+        background: var(--mj-brand-primary);
+        color: var(--mj-text-inverse);
+        border-color: var(--mj-brand-primary);
       }
       .mj-btn-hero {
         width: 100%;
@@ -1609,7 +1681,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-facet-app {
         font-size: 10px;
         font-weight: 700;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         text-transform: uppercase;
       }
       .mj-facet-title {
@@ -1620,7 +1692,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-facet-item {
         padding: 7px 9px;
         border-radius: 7px;
-        background: var(--mj-bg-surface-sunken, #f8fafc);
+        background: var(--mj-bg-surface-sunken);
         margin-top: 6px;
         font-size: 12px;
         display: flex;
@@ -1633,7 +1705,7 @@ const DEFAULT_OAUTH_CONFIG = {
       }
       .mj-facet-item-sub {
         font-size: 11px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
       }
       .mj-signals-details {
         font-size: 12px;
@@ -1641,7 +1713,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-signals-summary {
         cursor: pointer;
         font-weight: 600;
-        color: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-primary);
       }
       .mj-signals-list {
         margin-top: 8px;
@@ -1658,19 +1730,19 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-sensitive-banner {
         padding: 8px 10px;
         border-radius: 8px;
-        background: #fef3c7;
-        color: #92400e;
+        background: var(--mj-status-warning-bg);
+        color: var(--mj-status-warning-text);
         font-size: 11px;
-        border: 1px solid #fcd34d;
+        border: 1px solid var(--mj-status-warning);
       }
       .mj-status-toast {
         margin: 6px 12px 0;
         padding: 7px 10px;
         border-radius: 6px;
         font-size: 11px;
-        background: #eff6ff;
-        color: #1e40af;
-        border: 1px solid #bfdbfe;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+        border: 1px solid var(--mj-status-info);
         flex-shrink: 0;
       }
       .mj-playbook-picker-card {
@@ -1682,8 +1754,8 @@ const DEFAULT_OAUTH_CONFIG = {
         gap: 6px;
         flex-wrap: wrap;
         padding: 10px 12px;
-        border-bottom: 1px solid var(--mj-border-default, #e2e8f0);
-        background: var(--mj-bg-surface-sunken, #f8fafc);
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
       }
       .mj-synced-messages {
         display: flex;
@@ -1694,23 +1766,23 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-synced-bubble {
         padding: 8px 10px;
         border-radius: 8px;
-        background: var(--mj-bg-surface-sunken, #f1f5f9);
+        background: var(--mj-bg-surface-sunken);
         font-size: 12px;
       }
       .mj-synced-bubble.mj-synced-user {
-        background: #dbeafe;
+        background: var(--mj-brand-accent-subtle);
       }
       .mj-synced-role {
         font-size: 10px;
         font-weight: 700;
-        color: var(--mj-text-secondary, #475569);
+        color: var(--mj-text-secondary);
         margin-bottom: 2px;
       }
       .mj-synced-text {
         white-space: pre-wrap;
       }
       .mj-agent-context-dot.paused {
-        background: #94a3b8;
+        background: var(--mj-text-muted);
       }
       .mj-elements-search {
         display: flex;
@@ -1738,8 +1810,8 @@ const DEFAULT_OAUTH_CONFIG = {
         gap: 6px;
         padding: 8px 9px;
         border-radius: 7px;
-        border: 1px solid var(--mj-border-default, #e2e8f0);
-        background: var(--mj-bg-surface-sunken, #f8fafc);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
       }
       .mj-grounded-element-info {
         display: flex;
@@ -1758,20 +1830,20 @@ const DEFAULT_OAUTH_CONFIG = {
         font-weight: 700;
         padding: 1px 5px;
         border-radius: 4px;
-        background: var(--mj-brand-primary, #0076b6);
-        color: var(--mj-text-inverse, #ffffff);
+        background: var(--mj-brand-primary);
+        color: var(--mj-text-inverse);
       }
       .mj-el-role-pill {
         font-size: 10px;
         font-weight: 600;
         padding: 1px 6px;
         border-radius: 4px;
-        background: #e2e8f0;
-        color: #334155;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
       }
       .mj-el-scope-text {
         font-size: 10px;
-        color: var(--mj-text-secondary, #64748b);
+        color: var(--mj-text-secondary);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1780,7 +1852,7 @@ const DEFAULT_OAUTH_CONFIG = {
       .mj-grounded-element-name {
         font-size: 11.5px;
         font-weight: 600;
-        color: var(--mj-text-primary, #0f172a);
+        color: var(--mj-text-primary);
         word-break: break-word;
       }
       .mj-grounded-element-actions {
@@ -1797,10 +1869,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly realtimeSession = inject(RealtimeSessionService);
   private readonly agentClient = inject(AgentClientService);
   private readonly brandHydrator = new RuntimeBrandKitHydrator();
+  private readonly cascade = new ControlModeCascade();
+  private readonly browserChannel = new LocalBrowserChannel();
 
   public BrandProfile: ExtensionBrandProfile = DEFAULT_BRAND_PROFILE;
   public IsBootstrapped = false;
   public ActiveTab: SidePanelTabId = 'context';
+
+  // Enterprise MDM & Support Permission Ladder state (enforced via chrome.storage.managed + ControlModeCascade)
+  public ManagedPolicy: EnterpriseManagedPolicy | null = null;
+  public ManagedPolicyActive = false;
+  public IsServerUrlLocked = false;
+  public SupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+  public SupportPermissionCeiling: SupportPermissionLevel | null = null;
+  public ExposureCeiling: RealtimeChannelExposure | null = null;
+  public AllowDebuggerCDP = true;
+  public RunPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+  public HeaderLogoLoadFailed = false;
 
   // Connection & Auth state
   public AuthDrawerOpen = false;
@@ -1809,11 +1894,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public IsConnectingProvider = false;
   public IsProviderReady = false;
   public ProviderConnectionError: string | null = null;
-  public ConnectedServerUrl = 'http://localhost:4115/';
+  public ConnectedServerUrl: string = DEFAULT_BRAND_PROFILE.DefaultServerUrl || 'http://localhost:4000/graphql';
   public ApiTokenInput = '';
   public SignedInUserDisplay = '';
   public SignedInUserEmail = '';
-  public AuthProviderLabel = 'MJ Explorer';
+  public AuthProviderLabel = DEFAULT_BRAND_PROFILE.PortalDisplayName || 'Web Portal';
   public LastOAuthUrl: string | null = null;
   public LastOAuthProvider: string | null = null;
   public DiscoveredProviders: DiscoveredAuthProviderCatalogEntry[] = [];
@@ -1836,7 +1921,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public ActiveTabUrl = '';
   public ActiveHostLabel = 'Ready';
   public ExplorerTabId: number | null = null;
-  public ExplorerOrigin = 'http://localhost:4215';
+  public ExplorerOrigin = DEFAULT_BRAND_PROFILE.DefaultPortalUrl || 'http://localhost:4201';
   public PageSnapshot: BrowserPageStateSnapshot | null = null;
   public PageDossier: LivePageContextDossier | null = null;
   public ExposureMode: RealtimeChannelExposure = 'state';
@@ -1877,8 +1962,73 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return this.BrandProfile.AgentTabLabel || 'Agent';
   }
 
+  public get PortalDisplayName(): string {
+    return this.BrandProfile.PortalDisplayName || 'Web Portal';
+  }
+
+  public get PlatformDisplayName(): string {
+    return this.BrandProfile.PlatformDisplayName || this.BrandProfile.PortalDisplayName || 'Workspace';
+  }
+
   public get BrandInitials(): string {
-    return (this.BrandProfile.ShortName || 'MJ').slice(0, 2).toUpperCase();
+    return (this.BrandProfile.ShortName || this.BrandProfile.AssistantDisplayName || 'AI')
+      .slice(0, 2)
+      .toUpperCase();
+  }
+
+  public get ResolvedHeaderLogoUrl(): string | null {
+    const raw = this.BrandProfile.HeaderLogoUrl?.trim();
+    if (!raw) {
+      return null;
+    }
+    if (!raw.startsWith('/') && !raw.startsWith('.') && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw)) {
+      const chromeApi = this.getChromeApi();
+      return chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL(raw) : `../${raw}`;
+    }
+    return raw;
+  }
+
+  public get EffectiveOAuthProviders(): ExtensionOAuthProviderConfig[] {
+    return (this.BrandProfile.OAuthProviders ?? []).filter(
+      (p) => Boolean(p && p.ClientId)
+    );
+  }
+
+  public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
+    return [
+      { Value: 'Disabled', Label: '0. Disabled (No Extension Access)' },
+      { Value: 'SeeOnly', Label: '1. See Only (Read-Only Perception)' },
+      { Value: 'CoBrowseHighlight', Label: '2. Co-Browse Highlight (Non-Mutating)' },
+      { Value: 'ActWithApproval', Label: '3. Act With Approval (Supervised)' },
+      { Value: 'ActSupervised', Label: '4. Act Supervised (Full Pre-Act Hook)' },
+    ];
+  }
+
+  public IsExposureOptionRestricted(exposure: RealtimeChannelExposure): boolean {
+    if (!this.ExposureCeiling) {
+      return false;
+    }
+    return ControlModeCascade.ClampExposureToCeiling(exposure, this.ExposureCeiling) !== exposure;
+  }
+
+  public IsSupportPermissionOptionRestricted(level: SupportPermissionLevel): boolean {
+    if (!this.SupportPermissionCeiling) {
+      return false;
+    }
+    return SupportPermissionLadder.RankOf(level) > SupportPermissionLadder.RankOf(this.SupportPermissionCeiling);
+  }
+
+  public OnHeaderLogoError(): void {
+    this.HeaderLogoLoadFailed = true;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Registers an optional pre-action supervisor hook on the internal {@link LocalBrowserChannel}
+   * so enterprise governance policies can inspect strictly zero-DOM metadata before any verb executes.
+   */
+  public SetPreActSupervisorHook(hook: PreActSupervisorHook | null): void {
+    this.browserChannel.SetPreActSupervisorHook(hook);
   }
 
   public get GroundedElementCount(): number {
@@ -1921,10 +2071,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public ngOnInit(): void {
     this.hydrateBrandProfile();
+    this.configureBrowserChannelAdapter();
     this.rebuildAgentAppContext();
     this.wireInProcessBrowserToolBridge();
     this.wireChromeExtensionListeners();
-    void this.initializeSessionAndScan();
+    void this.initializeMdmAndSession();
+  }
+
+  private async initializeMdmAndSession(): Promise<void> {
+    await this.loadManagedPolicyFromChromeStorage();
+    this.applyMdmPolicyPrecedence();
+    await this.initializeSessionAndScan();
   }
 
   public ngOnDestroy(): void {
@@ -1947,6 +2104,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.AuthDrawerOpen = !this.AuthDrawerOpen;
     if (this.AuthDrawerOpen) {
       this.SettingsDrawerOpen = false;
+      if (this.EffectiveOAuthProviders.length === 0 && this.DiscoveredProviders.length === 0) {
+        void this.OnDiscoverAuthProviders();
+      }
     }
     this.cdr.markForCheck();
   }
@@ -1960,6 +2120,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public OnServerUrlInput(event: Event): void {
+    if (this.IsServerUrlLocked) {
+      return;
+    }
     const input = event.target as HTMLInputElement | null;
     if (input) {
       this.ConnectedServerUrl = input.value.trim();
@@ -1977,15 +2140,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const select = event.target as HTMLSelectElement | null;
     const val = select?.value;
     if (val === 'state' || val === 'pixels' || val === 'none') {
-      this.ExposureMode = val;
-      if (val === 'none') {
+      const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
+      this.ExposureMode = clamped;
+      this.browserChannel.ApplyExposure({
+        User: clamped,
+      });
+      this.persistDomainPreferences({ Exposure: clamped });
+      if (clamped === 'none') {
         this.PageSnapshot = null;
         this.PageDossier = null;
         this.rebuildAgentAppContext();
       } else {
         void this.ScanActiveTab();
       }
-      this.showToast(`Perception exposure set to "${val}".`);
+      if (clamped !== val) {
+        this.showToast(
+          `Organization policy locks exposure ceiling to "${clamped}".`
+        );
+      } else {
+        this.showToast(`Perception exposure set to "${clamped}".`);
+      }
+      this.cdr.markForCheck();
     }
   }
 
@@ -1993,9 +2168,58 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const select = event.target as HTMLSelectElement | null;
     const val = select?.value;
     if (val === 'content-script' || val === 'auto' || val === 'debugger-cdp') {
-      this.ControlBackendMode = val;
+      const resolution = this.cascade.Resolve({
+        BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
+        UserRuntimeOverride: val,
+        AgentAllowDebuggerCDP: this.AllowDebuggerCDP,
+        ManagedPolicy: this.ManagedPolicy,
+        UserRequestedExposure: this.ExposureMode,
+        UserRequestedSupportPermission: this.SupportPermissionLevel,
+        BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+      });
+      this.ControlBackendMode = resolution.EffectiveMode;
+      this.persistDomainPreferences({ ControlBackend: resolution.EffectiveMode });
       this.rebuildAgentAppContext();
-      this.showToast(`Browser control mode set to "${val}".`);
+      if (resolution.LockedByLayer === 'enterprise-safety-ceiling') {
+        this.showToast(
+          `Organization safety ceiling downgraded control mode to "${resolution.EffectiveMode}".`
+        );
+      } else {
+        this.showToast(`Browser control mode set to "${resolution.EffectiveMode}".`);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnSupportPermissionChange(event: Event): void {
+    const select = event.target as HTMLSelectElement | null;
+    const requested = select?.value as SupportPermissionLevel | undefined;
+    if (
+      requested === 'Disabled' ||
+      requested === 'SeeOnly' ||
+      requested === 'CoBrowseHighlight' ||
+      requested === 'ActWithApproval' ||
+      requested === 'ActSupervised'
+    ) {
+      const resolved = SupportPermissionLadder.Resolve({
+        UserRequestedLevel: requested,
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+      });
+      this.SupportPermissionLevel = resolved.EffectiveLevel;
+      this.browserChannel.SetSupportPermissionPolicy({
+        UserRequestedLevel: requested,
+        OrgCeilingLevel: this.SupportPermissionCeiling,
+      });
+      this.persistDomainPreferences({ SupportPermissionLevel: resolved.EffectiveLevel });
+      this.rebuildAgentAppContext();
+      if (resolved.ClampedByOrgCeiling) {
+        this.showToast(
+          `Organization MDM policy clamps support permission to "${resolved.EffectiveLevel}".`
+        );
+      } else {
+        this.showToast(`Support permission set to "${resolved.EffectiveLevel}".`);
+      }
+      this.cdr.markForCheck();
     }
   }
 
@@ -2017,9 +2241,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public async OnSaveAndConnectAuth(): Promise<void> {
     const token = this.ApiTokenInput.trim();
-    const url = this.ConnectedServerUrl.trim() || 'http://localhost:4115/';
+    const requestedUrl = this.ConnectedServerUrl.trim() || this.BrandProfile.DefaultServerUrl || 'http://localhost:4000/graphql';
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      requestedUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    if (!serverPolicy.ServerUrlAllowed && serverPolicy.EffectiveServerUrl) {
+      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+      this.showToast(`Server URL rejected by MDM policy — locked to ${serverPolicy.EffectiveServerUrl}.`);
+      return;
+    }
+    const url = serverPolicy.EffectiveServerUrl || requestedUrl;
     if (!token) {
-      this.showToast('Provide a Bearer Token or click "Sign In via MemberJunction Explorer".');
+      this.showToast(`Provide a Bearer Token or click "Sign In via ${this.PortalDisplayName}".`);
       return;
     }
     const claims = this.decodeJwtClaims(token);
@@ -2060,13 +2295,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     chromeApi?.storage?.local?.remove('mj_ext_auth_session');
     this.rebuildAgentAppContext();
     void this.ScanActiveTab();
-    this.showToast('Signed out of MemberJunction.');
+    this.showToast(`Signed out of ${this.PlatformDisplayName}.`);
     this.cdr.markForCheck();
   }
 
   public OnOpenMjExplorer(): void {
     const chromeApi = this.getChromeApi();
-    const targetUrl = this.ExplorerOrigin || 'http://localhost:4215';
+    const targetUrl = this.ExplorerOrigin || this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
     if (chromeApi?.tabs) {
       void chromeApi.tabs.create({ url: targetUrl });
     } else if (typeof window !== 'undefined') {
@@ -2090,11 +2325,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               },
               { frameId: 0 }
             );
-            this.showToast('Switched to MemberJunction Explorer & resumed conversation!');
+            this.showToast(`Switched to ${this.PortalDisplayName} & resumed conversation!`);
             return;
           }
         } catch {
-          // Fall through to opening a fresh MJ Explorer tab
+          // Fall through to opening a fresh portal tab
         }
       }
       const targetUrl = this.ActiveConversationId
@@ -2105,12 +2340,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async OnDiscoverAuthProviders(): Promise<void> {
-    const bases = [
-      this.ConnectedServerUrl.replace(/\/graphql\/?$/, '').replace(/\/+$/, ''),
-      'http://localhost:4115',
-      'http://localhost:4000',
-      'http://localhost:4103',
-    ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
+    const defaultBase = (this.BrandProfile.DefaultServerUrl || '')
+      .replace(/\/graphql\/?$/, '')
+      .replace(/\/+$/, '');
+    const currentBase = (this.ConnectedServerUrl || '')
+      .replace(/\/graphql\/?$/, '')
+      .replace(/\/+$/, '');
+    const bases = [currentBase, defaultBase, 'http://localhost:4000'].filter(
+      (v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx
+    );
 
     for (const base of bases) {
       try {
@@ -2123,6 +2361,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             domain?: string;
             issuer?: string;
             scopes?: string[];
+            redirectUri?: string;
+            tokenEndpoint?: string;
+            authorizeUrl?: string;
             clientConfiguration?: { authority?: string };
           }
           const body = (await resp.json()) as { providers?: RawAuthCatalogItem[] };
@@ -2138,6 +2379,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               Domain: item.domain,
               Issuer: item.issuer,
               Scopes: item.scopes,
+              RedirectUri: item.redirectUri,
+              TokenEndpoint: item.tokenEndpoint,
+              AuthorizationEndpoint: item.authorizeUrl,
               Authority: item.clientConfiguration?.authority,
             }));
           if (list.length > 0) {
@@ -2148,39 +2392,111 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           }
         }
       } catch {
-        // Try next candidate port
+        // Try next candidate server base
       }
     }
-    this.showToast('Could not reach /auth/providers — use Microsoft or Auth0 Sign-In directly.');
+    this.showToast(
+      this.EffectiveOAuthProviders.length > 0
+        ? `Could not reach /auth/providers — use configured brand providers or ${this.PortalDisplayName}.`
+        : `Could not reach /auth/providers — check Server URL or sign in via ${this.PortalDisplayName}.`
+    );
+  }
+
+  public OnLaunchOAuthProvider(provider: ExtensionOAuthProviderConfig): void {
+    const entry: DiscoveredAuthProviderCatalogEntry = {
+      Name: provider.DisplayName || provider.Type,
+      Type: provider.Type,
+      ClientId: provider.ClientId,
+      Authority: provider.Authority,
+      Domain: provider.Domain,
+      Scopes: provider.Scopes,
+      RedirectUri: provider.RedirectUri,
+      TokenEndpoint: provider.TokenEndpoint,
+      AuthorizationEndpoint: provider.AuthorizationEndpoint,
+    };
+    void this.OnLaunchOAuthPopup(provider.Type, entry);
   }
 
   public OnLaunchCatalogProvider(entry: DiscoveredAuthProviderCatalogEntry): void {
-    const kind: 'msal' | 'auth0' = entry.Type === 'auth0' ? 'auth0' : 'msal';
+    const lowerType = (entry.Type || '').toLowerCase();
+    const kind: ExtensionOAuthProviderKind =
+      lowerType === 'auth0' ||
+      lowerType === 'okta' ||
+      lowerType === 'cognito' ||
+      lowerType === 'msal' ||
+      lowerType === 'custom-oidc'
+        ? lowerType
+        : 'custom-oidc';
     void this.OnLaunchOAuthPopup(kind, entry);
   }
 
+  private resolveOAuthRedirectUri(catalogEntry: DiscoveredAuthProviderCatalogEntry | null): string {
+    const chromeApi = this.getChromeApi();
+    if (this.BrandProfile.UseChromeIdentityRedirect !== false && chromeApi?.identity?.getRedirectURL) {
+      return chromeApi.identity.getRedirectURL('oauth-callback');
+    }
+    if (catalogEntry?.RedirectUri) {
+      return catalogEntry.RedirectUri;
+    }
+    const matchingBrandProvider = this.EffectiveOAuthProviders.find((p) => p.RedirectUri);
+    if (matchingBrandProvider?.RedirectUri) {
+      return matchingBrandProvider.RedirectUri;
+    }
+    if (typeof window !== 'undefined' && window.location?.origin && !window.location.origin.startsWith('chrome-extension://')) {
+      return `${window.location.origin}/oauth-callback`;
+    }
+    return '';
+  }
+
   public async OnLaunchOAuthPopup(
-    providerType: 'msal' | 'auth0',
+    providerType: ExtensionOAuthProviderKind,
     catalogEntry: DiscoveredAuthProviderCatalogEntry | null
   ): Promise<void> {
+    const brandProvider =
+      this.EffectiveOAuthProviders.find((p) => p.Type === providerType) ?? null;
+    const clientId = (catalogEntry?.ClientId || brandProvider?.ClientId || '').trim();
+    if (!clientId) {
+      this.showToast(
+        `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
+      );
+      return;
+    }
+
+    const redirectUri = this.resolveOAuthRedirectUri(catalogEntry);
+    if (!redirectUri) {
+      this.showToast(
+        'OAuth redirect URI unavailable (chrome.identity.getRedirectURL or provider RedirectUri required).'
+      );
+      return;
+    }
+
     const { codeVerifier, codeChallenge } = await this.generatePkcePair();
     const stateToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
     const nonceToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
-    const redirectUri = DEFAULT_OAUTH_CONFIG.msal.redirectUri;
+
+    const rawScopes =
+      catalogEntry?.Scopes && catalogEntry.Scopes.length > 0
+        ? catalogEntry.Scopes
+        : brandProvider?.Scopes && brandProvider.Scopes.length > 0
+          ? brandProvider.Scopes
+          : ['openid', 'profile', 'email'];
+    const scopes = rawScopes.join(' ');
 
     let authorizeUrl = '';
     let tokenEndpoint = '';
-    let clientId = '';
 
     if (providerType === 'auth0') {
-      clientId = catalogEntry?.ClientId || DEFAULT_OAUTH_CONFIG.auth0.clientId;
-      const rawDomain = catalogEntry?.Domain || catalogEntry?.Issuer || DEFAULT_OAUTH_CONFIG.auth0.domain;
+      const rawDomain = (catalogEntry?.Domain || catalogEntry?.Issuer || brandProvider?.Domain || '').trim();
       const cleanDomain = rawDomain.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      const scopes =
-        catalogEntry?.Scopes && catalogEntry.Scopes.length > 0
-          ? catalogEntry.Scopes.join(' ')
-          : DEFAULT_OAUTH_CONFIG.auth0.scopes.join(' ');
-      tokenEndpoint = `https://${cleanDomain}/oauth/token`;
+      if (!cleanDomain) {
+        this.showToast('Auth0 domain not configured in BrandProfile.OAuthProviders or /auth/providers.');
+        return;
+      }
+      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `https://${cleanDomain}/oauth/token`;
+      const baseAuthUrl =
+        catalogEntry?.AuthorizationEndpoint ||
+        brandProvider?.AuthorizationEndpoint ||
+        `https://${cleanDomain}/authorize`;
       const params = new URLSearchParams({
         client_id: clientId,
         response_type: 'code',
@@ -2191,19 +2507,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         state: stateToken,
         nonce: nonceToken,
       });
-      authorizeUrl = `https://${cleanDomain}/authorize?${params.toString()}`;
-    } else {
-      clientId = catalogEntry?.ClientId || DEFAULT_OAUTH_CONFIG.msal.clientId;
-      let authority =
+      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
+    } else if (providerType === 'msal') {
+      const rawAuthority = (
         catalogEntry?.Authority ||
         (catalogEntry?.Issuer ? catalogEntry.Issuer.replace(/\/v2\.0\/?$/, '') : '') ||
-        DEFAULT_OAUTH_CONFIG.msal.authority;
-      authority = authority.replace(/\/+$/, '');
-      const scopes =
-        catalogEntry?.Scopes && catalogEntry.Scopes.length > 0
-          ? catalogEntry.Scopes.join(' ')
-          : DEFAULT_OAUTH_CONFIG.msal.scopes.join(' ');
-      tokenEndpoint = `${authority}/oauth2/v2.0/token`;
+        brandProvider?.Authority ||
+        'https://login.microsoftonline.com/common'
+      ).replace(/\/+$/, '');
+      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || `${rawAuthority}/oauth2/v2.0/token`;
+      const baseAuthUrl =
+        catalogEntry?.AuthorizationEndpoint ||
+        brandProvider?.AuthorizationEndpoint ||
+        `${rawAuthority}/oauth2/v2.0/authorize`;
       const params = new URLSearchParams({
         client_id: clientId,
         response_type: 'code',
@@ -2216,7 +2532,35 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         nonce: nonceToken,
         prompt: 'select_account',
       });
-      authorizeUrl = `${authority}/oauth2/v2.0/authorize?${params.toString()}`;
+      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
+    } else {
+      const issuerBase = (
+        catalogEntry?.Authority ||
+        catalogEntry?.Issuer ||
+        brandProvider?.Authority ||
+        brandProvider?.Domain ||
+        ''
+      ).replace(/\/+$/, '');
+      const baseAuthUrl =
+        catalogEntry?.AuthorizationEndpoint ||
+        brandProvider?.AuthorizationEndpoint ||
+        (issuerBase ? `${issuerBase}/oauth2/v1/authorize` : '');
+      tokenEndpoint = catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || (issuerBase ? `${issuerBase}/oauth2/v1/token` : '');
+      if (!baseAuthUrl || !tokenEndpoint) {
+        this.showToast(`OIDC endpoints incomplete for ${catalogEntry?.Name || providerType}.`);
+        return;
+      }
+      const params = new URLSearchParams({
+        client_id: clientId,
+        response_type: 'code',
+        redirect_uri: redirectUri,
+        scope: scopes,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        state: stateToken,
+        nonce: nonceToken,
+      });
+      authorizeUrl = `${baseAuthUrl}?${params.toString()}`;
     }
 
     this.LastOAuthUrl = authorizeUrl;
@@ -2234,6 +2578,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
 
     const chromeApi = this.getChromeApi();
+    if (this.BrandProfile.UseChromeIdentityRedirect !== false && chromeApi?.identity?.launchWebAuthFlow) {
+      try {
+        const callbackUrl = await chromeApi.identity.launchWebAuthFlow({
+          url: authorizeUrl,
+          interactive: true,
+        });
+        if (callbackUrl) {
+          await this.handleOAuthRedirectUrl(callbackUrl);
+        }
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.showToast(`Identity auth flow did not complete: ${msg}`);
+        return;
+      }
+    }
     if (chromeApi?.windows?.create) {
       try {
         const win: ChromeWindowCreateResult = await chromeApi.windows.create({
@@ -2303,32 +2663,42 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public async OnSpotlightElement(el: InteractiveElement): Promise<void> {
     const labelText = this.GetElementDisplayLabel(el);
-    const res = await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_HIGHLIGHT_ELEMENT', {
-      Index: el.Index,
-      Selector: el.Selector,
-      StepBadge: `#${el.Index} · ${el.Role}`,
-      Label: labelText,
-    });
-    if (res?.Success) {
+    const result = await this.browserChannel.ApplyVerb(
+      'HighlightElement',
+      {
+        index: el.Index,
+        selector: el.Selector ?? null,
+        stepBadge: `#${el.Index} · ${el.Role}`,
+        label: labelText,
+        approvedByUser: true,
+      },
+      'user'
+    );
+    if (result.Success) {
       this.showToast(`Spotlighted #${el.Index} (${labelText}) on ${this.ActiveHostLabel}.`);
     } else {
-      this.showToast(`Could not locate element #${el.Index} on active tab.`);
+      this.showToast(result.Error || `Could not locate element #${el.Index} on active tab.`);
     }
   }
 
   public async OnClickGroundedElement(el: InteractiveElement): Promise<void> {
     const labelText = this.GetElementDisplayLabel(el);
-    const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>('MJ_CS_CLICK_ELEMENT', {
-      Index: el.Index,
-      Selector: el.Selector,
-    });
-    if (res?.Success) {
+    const result = await this.browserChannel.ApplyVerb(
+      'ClickElement',
+      {
+        index: el.Index,
+        selector: el.Selector ?? null,
+        approvedByUser: true,
+      },
+      'user'
+    );
+    if (result.Success) {
       this.showToast(`Clicked #${el.Index} (${labelText}).`);
       setTimeout(() => {
         void this.ScanActiveTab();
       }, 350);
     } else {
-      this.showToast(res?.ErrorMessage || `Could not click element #${el.Index}.`);
+      this.showToast(result.Error || `Could not click element #${el.Index}.`);
     }
   }
 
@@ -2354,20 +2724,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public async OnSpotlightPrimaryElement(): Promise<void> {
-    const res = await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_HIGHLIGHT_ELEMENT', {
-      Index: 0,
-      StepBadge: this.BrandProfile.AssistantDisplayName,
-      Label: `${this.BrandProfile.AssistantDisplayName} Spotlight`,
-    });
-    if (res?.Success) {
+    const result = await this.browserChannel.ApplyVerb(
+      'HighlightElement',
+      {
+        index: 0,
+        stepBadge: this.BrandProfile.AssistantDisplayName,
+        label: `${this.BrandProfile.AssistantDisplayName} Spotlight`,
+        approvedByUser: true,
+      },
+      'user'
+    );
+    if (result.Success) {
       this.showToast(`Highlighted primary interactive element on ${this.ActiveHostLabel}.`);
     } else {
-      this.showToast('No interactive element available to spotlight on this tab.');
+      this.showToast(result.Error || 'No interactive element available to spotlight on this tab.');
     }
   }
 
   public async OnClearSpotlights(): Promise<void> {
-    await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_CLEAR_HIGHLIGHTS', {});
+    await this.browserChannel.ApplyVerb('ClearHighlights', { approvedByUser: true }, 'user');
     this.showToast('Cleared Coach-Mark highlights on page.');
   }
 
@@ -2385,26 +2760,45 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!step) {
       return;
     }
+    let verbResult: { Success: boolean; Error?: string } = { Success: true };
     if (step.Kind === 'Navigate' && step.NavigateUrl) {
-      const chromeApi = this.getChromeApi();
-      if (chromeApi?.tabs && this.ActiveTabId) {
-        await chromeApi.tabs.update(this.ActiveTabId, { url: step.NavigateUrl });
-      }
+      verbResult = await this.browserChannel.ApplyVerb(
+        'Navigate',
+        { url: step.NavigateUrl, approvedByUser: true },
+        'user'
+      );
     } else if (step.Kind === 'HighlightElement') {
-      await this.sendToActiveTab('MJ_CS_HIGHLIGHT_ELEMENT', {
-        Selector: step.TargetSelector,
-        Label: step.Instruction,
-        StepBadge: `Step ${event.StepIndex + 1} of ${this.SelectedPlaybook.Steps.length}`,
-      });
+      verbResult = await this.browserChannel.ApplyVerb(
+        'HighlightElement',
+        {
+          selector: step.TargetSelector ?? null,
+          label: step.Instruction,
+          stepBadge: `Step ${event.StepIndex + 1} of ${this.SelectedPlaybook.Steps.length}`,
+          approvedByUser: true,
+        },
+        'user'
+      );
     } else if (step.Kind === 'ClickElement') {
-      await this.sendToActiveTab('MJ_CS_CLICK_ELEMENT', {
-        Selector: step.TargetSelector,
-      });
+      verbResult = await this.browserChannel.ApplyVerb(
+        'ClickElement',
+        { selector: step.TargetSelector ?? null, approvedByUser: true },
+        'user'
+      );
     } else if (step.Kind === 'FillInput') {
-      await this.sendToActiveTab('MJ_CS_FILL_INPUT', {
-        Selector: step.TargetSelector,
-        Value: step.InputValue ?? '',
-      });
+      verbResult = await this.browserChannel.ApplyVerb(
+        'FillInput',
+        {
+          selector: step.TargetSelector ?? null,
+          value: step.InputValue ?? '',
+          approvedByUser: true,
+        },
+        'user'
+      );
+    }
+    if (!verbResult.Success) {
+      this.showToast(verbResult.Error || `Step blocked by permission policy.`);
+      this.cdr.markForCheck();
+      return;
     }
     if (this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1) {
       this.ActivePlaybookStepIndex += 1;
@@ -2430,13 +2824,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public OnCaptureCandidateToMj(dossier: LivePageContextDossier): void {
     const summary = dossier.FieldEntries.map((e) => `${e.Key}: ${e.Value}`).join(', ');
     this.sendPromptToAgent(
-      `Create or enrich a ${dossier.TargetEntityName} record in MemberJunction for "${dossier.DisplayName}" using these live page details: ${summary}`
+      `Create or enrich a ${dossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${dossier.DisplayName}" using these live page details: ${summary}`
     );
   }
 
   public OnAskAgentAboutPage(dossier: LivePageContextDossier): void {
     this.sendPromptToAgent(
-      `Summarize this page (${dossier.DisplayName} — ${this.ActiveTabUrl}) and check any related MemberJunction records.`
+      `Summarize this page (${dossier.DisplayName} — ${this.ActiveTabUrl}) and check any related ${this.PlatformDisplayName} records.`
     );
   }
 
@@ -2448,7 +2842,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.PendingMessage = prompt;
     } else {
       this.AuthDrawerOpen = true;
-      this.showToast(`Sign in to MemberJunction first to run ${this.BrandProfile.AssistantDisplayName}.`);
+      this.showToast(`Sign in to ${this.PlatformDisplayName} first to run ${this.BrandProfile.AssistantDisplayName}.`);
     }
     this.cdr.markForCheck();
   }
@@ -2513,15 +2907,196 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (win?.__MJ_EXTENSION_BRAND_PROFILE__) {
       this.BrandProfile = win.__MJ_EXTENSION_BRAND_PROFILE__;
     }
+    this.HeaderLogoLoadFailed = false;
     this.ControlBackendMode = this.BrandProfile.DefaultControlBackend || 'content-script';
+    this.RunPrivacyMode = this.BrandProfile.RunPrivacyMode || 'EphemeralPayload';
+    this.browserChannel.SetRunPrivacyMode(this.RunPrivacyMode);
     if (this.BrandProfile.DefaultServerUrl) {
       this.ConnectedServerUrl = this.BrandProfile.DefaultServerUrl;
     }
+    if (this.BrandProfile.DefaultPortalUrl) {
+      this.ExplorerOrigin = this.BrandProfile.DefaultPortalUrl;
+    }
+    this.AuthProviderLabel = this.PortalDisplayName;
     if (typeof document !== 'undefined') {
       const hydrated = this.brandHydrator.HydrateFromBrandProfile(this.BrandProfile);
       this.brandHydrator.ApplyThemeToDocument(document, hydrated);
       document.title = this.BrandProfile.SidePanelHeaderTitle || this.BrandProfile.BrandName;
     }
+  }
+
+  private configureBrowserChannelAdapter(): void {
+    const activeConcreteBackend = (): 'content-script' | 'debugger-cdp' =>
+      this.ControlBackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script';
+    const adapter: IBrowserControlAdapter = {
+      BackendMode: this.ControlBackendMode,
+      Navigate: async (url) => {
+        const chromeApi = this.getChromeApi();
+        if (chromeApi?.tabs && this.ActiveTabId) {
+          await chromeApi.tabs.update(this.ActiveTabId, { url });
+          return { Success: true, Data: { Url: url }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        }
+        return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+      },
+      GetPageState: async () => {
+        const snap = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        if (snap) {
+          void this.browserChannel.UpdatePageSnapshot(snap);
+          return { Success: true, Data: snap, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        }
+        return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+      },
+      ClickElement: async (req) => {
+        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>('MJ_CS_CLICK_ELEMENT', {
+          Index: req.Index,
+          Selector: req.Selector,
+        });
+        return {
+          Success: Boolean(res?.Success),
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: activeConcreteBackend(),
+          EscalatedToDebugger: false,
+        };
+      },
+      FillInput: async (req) => {
+        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>('MJ_CS_FILL_INPUT', {
+          Selector: req.Selector,
+          Index: req.Index,
+          Value: req.Value,
+        });
+        return {
+          Success: Boolean(res?.Success),
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: activeConcreteBackend(),
+          EscalatedToDebugger: false,
+        };
+      },
+      Scroll: async (req) => {
+        const res = await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_SCROLL', {
+          Direction: req.Direction,
+          AmountPx: req.AmountPx,
+          Selector: req.Selector,
+        });
+        return {
+          Success: Boolean(res?.Success),
+          Data: { ScrollX: 0, ScrollY: 0 },
+          BackendUsed: activeConcreteBackend(),
+          EscalatedToDebugger: false,
+        };
+      },
+      HighlightElement: async (req) => {
+        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+          'MJ_CS_HIGHLIGHT_ELEMENT',
+          {
+            Index: req.Index,
+            Selector: req.Selector,
+            StepBadge: req.StepBadge,
+            Label: req.Label,
+          }
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { HighlightId: 'active-spotlight' } : undefined,
+          BackendUsed: activeConcreteBackend(),
+          EscalatedToDebugger: false,
+        };
+      },
+      ClearHighlights: async () => {
+        await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_CLEAR_HIGHLIGHTS', {});
+        return { Success: true, Data: { ClearedCount: 1 }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+      },
+      WaitForUserAction: async () => ({
+        Success: true,
+        Data: { Completed: true, TriggeredBy: 'user' },
+        BackendUsed: activeConcreteBackend(),
+        EscalatedToDebugger: false,
+      }),
+      CaptureScreenshot: async () => ({
+        Success: false,
+        ErrorMessage: 'Screenshot capture handled via active tab capture',
+        BackendUsed: activeConcreteBackend(),
+        EscalatedToDebugger: false,
+      }),
+      DetachDebugger: async () => {},
+    };
+    this.browserChannel.SetAdapter(adapter);
+  }
+
+  private async loadManagedPolicyFromChromeStorage(): Promise<void> {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.storage?.managed) {
+      return;
+    }
+    try {
+      const policy = await new Promise<EnterpriseManagedPolicy | null>((resolve) => {
+        chromeApi.storage!.managed!.get(null, (items) => {
+          if (!items || typeof items !== 'object' || Object.keys(items).length === 0) {
+            resolve(null);
+            return;
+          }
+          resolve(items as EnterpriseManagedPolicy);
+        });
+      });
+      this.ManagedPolicy = policy;
+    } catch {
+      this.ManagedPolicy = null;
+    }
+  }
+
+  private applyMdmPolicyPrecedence(): void {
+    const hostname = this.PageSnapshot?.Hostname || '';
+    const savedDomain = hostname
+      ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname)
+      : null;
+
+    const resolution = this.cascade.Resolve({
+      BrandDefaultBackend: this.BrandProfile.DefaultControlBackend,
+      DomainRuleBackend: savedDomain?.ControlBackend,
+      UserRuntimeOverride: this.ControlBackendMode,
+      AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
+      ManagedPolicy: this.ManagedPolicy,
+      UserRequestedExposure: savedDomain?.Exposure ?? this.ExposureMode,
+      UserRequestedSupportPermission:
+        savedDomain?.SupportPermissionLevel ?? this.SupportPermissionLevel,
+      BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+      RequestedServerUrl: this.ConnectedServerUrl,
+    });
+
+    this.ManagedPolicyActive = resolution.ManagedPolicyActive;
+    this.IsServerUrlLocked = resolution.ServerUrlLockedByManagedPolicy;
+    this.SupportPermissionCeiling = this.ManagedPolicy?.LockedSupportPermissionCeiling ?? null;
+    this.ExposureCeiling = this.ManagedPolicy?.LockedExposureCeiling ?? null;
+    this.AllowDebuggerCDP = resolution.DebuggerPermitted;
+    this.ControlBackendMode = resolution.EffectiveMode;
+    this.ExposureMode = resolution.EffectiveExposure;
+    this.SupportPermissionLevel = resolution.EffectiveSupportPermission;
+
+    if (resolution.EffectiveServerUrl) {
+      this.ConnectedServerUrl = resolution.EffectiveServerUrl;
+    }
+
+    this.browserChannel.SetManagedPolicy(this.ManagedPolicy);
+    this.browserChannel.ApplyExposure({
+      User: this.ExposureMode,
+    });
+    this.browserChannel.SetSupportPermissionPolicy({
+      UserRequestedLevel: this.SupportPermissionLevel,
+      OrgCeilingLevel: this.SupportPermissionCeiling,
+    });
+    this.rebuildAgentAppContext();
+    this.cdr.markForCheck();
+  }
+
+  private persistDomainPreferences(update: {
+    ControlBackend?: BrowserControlBackendMode;
+    Exposure?: RealtimeChannelExposure;
+    SupportPermissionLevel?: SupportPermissionLevel;
+  }): void {
+    const hostname = this.PageSnapshot?.Hostname || 'default';
+    DomainPolicyPreferencesStore.Instance.SetDomainPolicy(hostname, update);
   }
 
   /**
@@ -2551,8 +3126,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const dossier = this.ExposureMode === 'none' ? null : this.PageDossier;
 
     const basePromptInstructions = [
-      `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the MemberJunction Browser Extension Side Panel alongside the user's active web browser tab.`,
-      'Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and MatchedMemberJunctionRecord below directly without asking the user what URL or page they are looking at.',
+      `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
+      `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and Matched${this.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '')}Record below directly without asking the user what URL or page they are looking at.`,
       'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
       ...this.dynamicAgentPromptInstructions,
     ].join(' ');
@@ -2561,6 +3136,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       Surface: 'BrowserExtensionSidePanel',
       ExposureMode: this.ExposureMode,
       BrowserControlMode: this.ControlBackendMode,
+      SupportPermissionLevel: this.SupportPermissionLevel,
+      RunPrivacyMode: this.RunPrivacyMode,
+      TenantOrganizationID: this.ManagedPolicy?.TenantOrganizationID ?? null,
       SpecialAgentInstructions: basePromptInstructions,
     };
 
@@ -2623,7 +3201,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       App: {
         Name: this.BrandProfile.BrandName,
         Description:
-          "MemberJunction Browser Extension Side Panel running alongside the user's live web browser tab with grounded DOM perception, Coach-Mark Spotlights, and multi-app MemberJunction context braiding.",
+          `${this.BrandProfile.BrandName} Side Panel running alongside the user's live web browser tab with grounded DOM perception, Coach-Mark Spotlights, and multi-app ${this.PlatformDisplayName} context braiding.`,
       },
       ActiveNavItem: {
         Name:
@@ -2641,7 +3219,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ResourceType: 'Active Browser Tab',
       },
       OtherNavItems: [
-        { Name: 'Context', Description: '360° MemberJunction entity resolution and Open App facets for active tab' },
+        { Name: 'Context', Description: `360° ${this.PlatformDisplayName} entity resolution and Open App facets for active tab` },
         { Name: this.AgentTabLabel, Description: 'AI Agent chat, artifacts, and realtime voice' },
         { Name: 'Actions', Description: 'Live grounded DOM elements and metadata-driven playbooks' },
       ],
@@ -2682,7 +3260,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       Label: 'Summarize This Page',
       IconClass: 'fa-solid fa-wand-magic-sparkles',
       Kind: 'agent-prompt',
-      Prompt: `Summarize the active page "${pageLabel}"${urlContext}, highlighting the key facts and any relevant MemberJunction context.`,
+      Prompt: `Summarize the active page "${pageLabel}"${urlContext}, highlighting the key facts and any relevant ${this.PlatformDisplayName} context.`,
     });
 
     actions.push({
@@ -2699,11 +3277,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         Label: `360° Briefing: ${this.PageDossier.DisplayName}`,
         IconClass: 'fa-solid fa-layer-group',
         Kind: 'agent-prompt',
-        Prompt: `Prepare a 360° MemberJunction briefing for "${this.PageDossier.DisplayName}" (${this.PageDossier.MatchedEntityName} ID: ${this.PageDossier.MatchedRecordID}), combining live page signals with MemberJunction records.`,
+        Prompt: `Prepare a 360° ${this.PlatformDisplayName} briefing for "${this.PageDossier.DisplayName}" (${this.PageDossier.MatchedEntityName} ID: ${this.PageDossier.MatchedRecordID}), combining live page signals with ${this.PlatformDisplayName} records.`,
       });
       actions.push({
         Id: 'open-matched-in-explorer',
-        Label: 'Open Record in Explorer',
+        Label: `Open Record in ${this.PortalDisplayName}`,
         IconClass: 'fa-solid fa-arrow-up-right-from-square',
         Kind: 'open-in-explorer',
       });
@@ -2711,10 +3289,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const summary = this.PageDossier.FieldEntries.map((e) => `${e.Key}: ${e.Value}`).join(', ');
       actions.push({
         Id: 'capture-candidate-to-mj',
-        Label: `Create ${this.PageDossier.TargetEntityName} in MJ`,
+        Label: `Create ${this.PageDossier.TargetEntityName} in ${this.PlatformDisplayName}`,
         IconClass: 'fa-solid fa-plus',
         Kind: 'agent-prompt',
-        Prompt: `Create or enrich a ${this.PageDossier.TargetEntityName} record in MemberJunction for "${this.PageDossier.DisplayName}" using these live page details: ${summary}`,
+        Prompt: `Create or enrich a ${this.PageDossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${this.PageDossier.DisplayName}" using these live page details: ${summary}`,
       });
     }
 
@@ -2810,7 +3388,61 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       const commandType = detail.Payload?.CommandType || 'MJ_CS_GET_PAGE_STATE';
       const commandPayload = detail.Payload?.CommandPayload ?? {};
+      const commandVerbMap: Readonly<Record<string, string>> = {
+        MJ_CS_GET_PAGE_STATE: 'GetPageContext',
+        MJ_CS_HIGHLIGHT_ELEMENT: 'HighlightElement',
+        MJ_CS_CLEAR_HIGHLIGHTS: 'ClearHighlights',
+        MJ_CS_CLICK_ELEMENT: 'ClickElement',
+        MJ_CS_FILL_INPUT: 'FillInput',
+        MJ_CS_NAVIGATE: 'Navigate',
+      };
+      const mappedVerb = commandVerbMap[commandType];
       void (async () => {
+        if (mappedVerb) {
+          const ladderDecision = SupportPermissionLadder.EvaluateVerb(
+            mappedVerb,
+            this.SupportPermissionLevel,
+            { EnterpriseCeiling: this.SupportPermissionCeiling }
+          );
+          if (!ladderDecision.Allowed) {
+            document.dispatchEvent(
+              new CustomEvent('mj-ext-response', {
+                detail: {
+                  RequestId: reqId,
+                  Result: {
+                    Success: false,
+                    ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                    ErrorMessage: ladderDecision.Reason,
+                  },
+                },
+              })
+            );
+            return;
+          }
+          const verbResult = await this.browserChannel.ApplyVerb(
+            mappedVerb,
+            {
+              selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+              index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+              label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
+              stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
+              value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
+              url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+            },
+            'agent'
+          );
+          document.dispatchEvent(
+            new CustomEvent('mj-ext-response', {
+              detail: {
+                RequestId: reqId,
+                Result: verbResult.Success
+                  ? (verbResult.Result ?? { Success: true })
+                  : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error },
+              },
+            })
+          );
+          return;
+        }
         const result = await this.sendToActiveTab<Record<string, string | number | boolean | object | null>>(
           commandType,
           commandPayload
@@ -2833,6 +3465,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!chromeApi) {
       return;
     }
+    chromeApi.storage?.onChanged?.addListener((_changes, areaName) => {
+      if (areaName === 'managed') {
+        void this.loadManagedPolicyFromChromeStorage().then(() => {
+          this.applyMdmPolicyPrecedence();
+        });
+      }
+    });
     chromeApi.tabs?.onActivated?.addListener(() => {
       void this.ScanActiveTab();
     });
@@ -2862,18 +3501,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Boolean(p.IdToken) &&
           !this.isJwtExpired(p.IdToken!) &&
           (!this.IsSignedIn || !this.IsProviderReady || p.IdToken !== this.ApiTokenInput);
-        if (shouldAcceptToken && p.IdToken) {
+          if (shouldAcceptToken && p.IdToken) {
           const claims = this.decodeJwtClaims(p.IdToken);
           void this.applyAuthenticatedSession({
-            Provider: 'MJ Explorer',
+            Provider: this.PortalDisplayName,
             IdToken: p.IdToken,
-            UserName: claims.name || claims.preferred_username || claims.nickname || 'MJ User',
+            UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
             Email: claims.email || claims.preferred_username || '',
             GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
             ExplorerOrigin: this.ExplorerOrigin,
             ActiveConversationId: p.ConversationID,
           });
-          sendResponse({ Received: true });
+          sendResponse({ Received: true, RunPrivacyMode: this.RunPrivacyMode });
           return;
         }
         if (p.ConversationID && !UUIDsEqual(p.ConversationID, this.ActiveConversationId)) {
@@ -3117,21 +3756,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             if (hostSession.IdToken && !this.isJwtExpired(hostSession.IdToken)) {
               const claims = this.decodeJwtClaims(hostSession.IdToken);
               await this.applyAuthenticatedSession({
-                Provider: 'MJ Explorer',
+                Provider: this.PortalDisplayName,
                 IdToken: hostSession.IdToken,
                 UserName:
                   hostSession.UserName ||
                   claims.name ||
                   claims.preferred_username ||
                   claims.nickname ||
-                  'MJ User',
+                  'Signed-In User',
                 Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
                 GraphQLUrl: hostSession.GraphQLUrl || this.ConnectedServerUrl,
                 ExplorerOrigin: hostSession.Origin || this.ExplorerOrigin,
                 ActiveConversationId: hostSession.ConversationID ?? undefined,
               });
               if (!silent) {
-                this.showToast(`Connected via MemberJunction Explorer (${this.ExplorerOrigin})!`);
+                this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
               }
               return true;
             }
@@ -3140,7 +3779,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
         if (!silent && fallbackExplorerTabId) {
           await chromeApi.tabs.update(fallbackExplorerTabId, { active: true });
-          this.showToast('Focused MemberJunction Explorer — finish signing in there to connect.');
+          this.showToast(`Focused ${this.PortalDisplayName} — finish signing in there to connect.`);
           return false;
         }
       } catch {
@@ -3149,8 +3788,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     if (!silent) {
-      const candidateUrls = ['http://localhost:4215', 'http://localhost:4200', 'http://localhost:4203'];
-      let targetUrl = this.ExplorerOrigin || 'http://localhost:4215';
+      const candidateUrls = [
+        this.BrandProfile.DefaultPortalUrl,
+        'http://localhost:4215',
+        'http://localhost:4201',
+        'http://localhost:4203',
+      ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+      let targetUrl = this.ExplorerOrigin || this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
       for (const candidate of candidateUrls) {
         try {
           const resp = await fetch(candidate, { method: 'HEAD' });
@@ -3166,7 +3810,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (chromeApi?.tabs) {
         await chromeApi.tabs.create({ url: targetUrl });
       }
-      this.showToast(`Opening MemberJunction Explorer (${targetUrl}) — sign in there to connect.`);
+      this.showToast(`Opening ${this.PortalDisplayName} (${targetUrl}) — sign in there to connect.`);
     }
     return false;
   }
@@ -3186,11 +3830,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.IsSignedIn = true;
     this.ProviderConnectionError = null;
     this.ApiTokenInput = session.IdToken;
-    this.AuthProviderLabel = session.Provider || 'MJ Explorer';
+    this.AuthProviderLabel = session.Provider || this.PortalDisplayName;
     this.SignedInUserDisplay = session.UserName || session.Email || 'Authenticated User';
     this.SignedInUserEmail = session.Email || '';
-    if (session.GraphQLUrl) {
-      this.ConnectedServerUrl = session.GraphQLUrl;
+    const requestedServer = session.GraphQLUrl || this.ConnectedServerUrl;
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      requestedServer,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    if (serverPolicy.EffectiveServerUrl) {
+      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
     }
     if (session.ExplorerOrigin) {
       this.ExplorerOrigin = session.ExplorerOrigin;

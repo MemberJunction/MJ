@@ -6,7 +6,11 @@
  * Strictly typed (zero `any` types). Property names follow the W3C / Chromium WebExtensions runtime contract.
  */
 
-import type { ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import type {
+  EnterpriseManagedPolicy,
+  ExtensionBrandProfile,
+  ExtensionRunPrivacyMode,
+} from '@memberjunction/browser-extension-core';
 import type { PersistedAuthSession } from './chrome-extension-types';
 
 export interface ChromeTabInfo {
@@ -96,10 +100,30 @@ export interface ChromeStorageItems {
   mj_ext_auth_session?: PersistedAuthSession;
 }
 
+export interface ChromeStorageManagedApi {
+  get(
+    keys: string | string[] | null,
+    callback: (items: Partial<EnterpriseManagedPolicy>) => void
+  ): void;
+}
+
+export interface ChromeStorageChangeEntry {
+  oldValue?: unknown;
+  newValue?: unknown;
+}
+
 export interface ChromeStorageAreaApi {
   get(keys: string[], callback: (items: ChromeStorageItems) => void): void;
   set(items: ChromeStorageItems, callback?: () => void): void;
   remove(keys: string | string[], callback?: () => void): void;
+}
+
+export interface ChromeIdentityApi {
+  getRedirectURL(path?: string): string;
+  launchWebAuthFlow?(
+    details: { url: string; interactive?: boolean },
+    callback?: (responseUrl?: string) => void
+  ): Promise<string | undefined>;
 }
 
 export interface ChromeRuntimeSender {
@@ -129,7 +153,7 @@ export interface ChromeRuntimeInboundMessage {
 export type ChromeRuntimeMessageListener = (
   message: ChromeRuntimeInboundMessage,
   sender: ChromeRuntimeSender,
-  sendResponse: (response: { Received: boolean }) => void
+  sendResponse: (response: { Received: boolean; RunPrivacyMode?: ExtensionRunPrivacyMode }) => void
 ) => boolean | void;
 
 export interface ChromeRuntimeApi {
@@ -144,8 +168,18 @@ export interface ChromeExtensionNamespace {
   tabs?: ChromeTabsApi;
   windows?: ChromeWindowsApi;
   scripting?: ChromeScriptingApi;
+  identity?: ChromeIdentityApi;
   storage?: {
     local?: ChromeStorageAreaApi;
+    managed?: ChromeStorageManagedApi;
+    onChanged?: {
+      addListener(
+        callback: (
+          changes: Record<string, ChromeStorageChangeEntry>,
+          areaName: string
+        ) => void
+      ): void;
+    };
   };
   runtime?: ChromeRuntimeApi;
 }

@@ -73,7 +73,7 @@ export interface ApplyPageEntityDiffsEvent {
     standalone: true,
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <section class="mj-braided-drawer" role="region" aria-label="Braided MemberJunction Context">
+        <section class="mj-braided-drawer" role="region" [attr.aria-label]="'Braided ' + PlatformDisplayName + ' Context'">
             <header class="mj-drawer-header" (click)="ToggleCollapsed()">
                 <div class="mj-drawer-title-group">
                     <span class="mj-drawer-badge">Context Braid</span>
@@ -194,7 +194,7 @@ export interface ApplyPageEntityDiffsEvent {
                                         class="mj-apply-diffs-btn"
                                         (click)="OnCreateCandidateRecord(candidate)"
                                     >
-                                        Create {{ candidate.TargetEntityName }} in MJ
+                                        Create {{ candidate.TargetEntityName }} in {{ PlatformDisplayName }}
                                     </button>
                                 </div>
                                 <ul class="mj-diff-list">
@@ -216,7 +216,7 @@ export interface ApplyPageEntityDiffsEvent {
                         }
                     } @else {
                         <div class="mj-empty-braid">
-                            No MemberJunction records matched this page yet.
+                            No {{ PlatformDisplayName }} records matched this page yet.
                         </div>
                     }
                 </div>
@@ -443,6 +443,9 @@ export class MJBraidedContextDrawerComponent extends BaseAngularComponent {
 
     /** Whether the context drawer body is collapsed. */
     @Input() public IsCollapsed = false;
+
+    /** White-label display name for the backend platform. */
+    @Input() public PlatformDisplayName = 'Workspace';
 
     /** Cancelable event emitted before opening an MJ entity record. */
     @Output() public readonly BeforeOpenRecord = new EventEmitter<BeforeOpenExtensionRecordEvent>();

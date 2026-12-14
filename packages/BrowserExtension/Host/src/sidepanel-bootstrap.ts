@@ -14,28 +14,42 @@ import {
     BraidedPageContextPayload,
     BrowserContextEngine,
     BrowserControlBackendMode,
+    BrowserControlCascadeResolution,
     BrowserPageStateSnapshot,
+    ControlModeCascade,
+    EnterpriseManagedPolicy,
     ExtensionBrandProfile,
+    ExtensionRunPrivacyMode,
     HydratedExtensionBrandTheme,
     LocalBrowserChannel,
+    type PreActSupervisorHook,
     RuntimeBrandKitHydrator,
+    SupportPermissionLadder,
+    SupportPermissionLevel,
 } from '@memberjunction/browser-extension-core';
 
 /**
- * Controller managing the Extension Side Panel runtime lifecycle.
+ * Controller managing the Extension Side Panel runtime lifecycle, MDM policy precedence,
+ * {@link SupportPermissionLadder}, {@link PreActSupervisorHook}, and {@link ExtensionRunPrivacyMode}.
  */
 export class ExtensionSidePanelController {
     public readonly Channel: LocalBrowserChannel;
     public readonly Hydrator: RuntimeBrandKitHydrator;
+    private readonly cascade = new ControlModeCascade();
     private activeBrand: ExtensionBrandProfile;
     private hydratedTheme: HydratedExtensionBrandTheme | null = null;
     private latestContext: BraidedPageContextPayload | null = null;
     private controlMode: BrowserControlBackendMode = 'content-script';
+    private managedPolicy: EnterpriseManagedPolicy | null = null;
+    private supportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+    private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
 
     public constructor(brandProfile: ExtensionBrandProfile) {
         this.activeBrand = brandProfile;
         this.controlMode = brandProfile.DefaultControlBackend;
+        this.runPrivacyMode = brandProfile.RunPrivacyMode ?? 'EphemeralPayload';
         this.Channel = new LocalBrowserChannel();
+        this.Channel.SetRunPrivacyMode(this.runPrivacyMode);
         this.Hydrator = new RuntimeBrandKitHydrator();
     }
 
@@ -76,10 +90,65 @@ export class ExtensionSidePanelController {
     }
 
     /**
-     * Update the user's Channels v2 exposure level (`'none' | 'state' | 'pixels'`).
+     * Applies an enterprise MDM {@link EnterpriseManagedPolicy} (e.g. from `chrome.storage.managed`),
+     * enforcing `LockedExposureCeiling`, `LockedSupportPermissionCeiling`, `LockedServerUrl`, and
+     * `TenantOrganizationID` over user and brand defaults.
+     */
+    public ApplyManagedPolicy(policy: EnterpriseManagedPolicy | null): BrowserControlCascadeResolution {
+        this.managedPolicy = policy;
+        this.Channel.SetManagedPolicy(policy);
+        const resolution = this.cascade.Resolve({
+            BrandDefaultBackend: this.activeBrand.DefaultControlBackend,
+            UserRuntimeOverride: this.controlMode,
+            AgentAllowDebuggerCDP: this.activeBrand.IncludeDebuggerPermission,
+            ManagedPolicy: policy,
+            UserRequestedExposure: this.Channel.Exposure,
+            UserRequestedSupportPermission: this.supportPermissionLevel,
+            BrandDefaultServerUrl: this.activeBrand.DefaultServerUrl,
+        });
+        this.controlMode = resolution.EffectiveMode;
+        this.supportPermissionLevel = resolution.EffectiveSupportPermission;
+        this.Channel.ApplyExposure({ User: resolution.EffectiveExposure });
+        this.Channel.SetSupportPermissionPolicy({
+            UserRequestedLevel: this.supportPermissionLevel,
+            OrgCeilingLevel: policy?.LockedSupportPermissionCeiling ?? null,
+        });
+        return resolution;
+    }
+
+    /**
+     * Registers a zero-DOM {@link PreActSupervisorHook} on {@link Channel}.
+     */
+    public SetPreActSupervisorHook(hook: PreActSupervisorHook | null): void {
+        this.Channel.SetPreActSupervisorHook(hook);
+    }
+
+    /**
+     * Updates the user's {@link SupportPermissionLevel}, always clamped to any active MDM ceiling.
+     */
+    public SetSupportPermissionLevel(level: SupportPermissionLevel): SupportPermissionLevel {
+        const resolved = SupportPermissionLadder.Resolve({
+            UserRequestedLevel: level,
+            EnterpriseCeiling: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
+        });
+        this.supportPermissionLevel = resolved.EffectiveLevel;
+        this.Channel.SetSupportPermissionPolicy({
+            UserRequestedLevel: this.supportPermissionLevel,
+            OrgCeilingLevel: this.managedPolicy?.LockedSupportPermissionCeiling ?? null,
+        });
+        return this.supportPermissionLevel;
+    }
+
+    /**
+     * Update the user's Channels v2 exposure level (`'none' | 'state' | 'pixels'`),
+     * clamped to any active MDM `LockedExposureCeiling`.
      */
     public SetExposure(exposure: RealtimeChannelExposure): RealtimeChannelExposure {
-        this.Channel.ApplyExposure({ User: exposure });
+        const clamped = ControlModeCascade.ClampExposureToCeiling(
+            exposure,
+            this.managedPolicy?.LockedExposureCeiling
+        );
+        this.Channel.ApplyExposure({ User: clamped });
         return this.Channel.Exposure;
     }
 
@@ -87,8 +156,28 @@ export class ExtensionSidePanelController {
      * Update the user's active browser control mode (`'content-script' | 'debugger-cdp' | 'auto'`).
      */
     public SetControlMode(mode: BrowserControlBackendMode): BrowserControlBackendMode {
-        this.controlMode = mode;
+        const resolution = this.cascade.Resolve({
+            BrandDefaultBackend: this.activeBrand.DefaultControlBackend,
+            UserRuntimeOverride: mode,
+            AgentAllowDebuggerCDP: this.activeBrand.IncludeDebuggerPermission,
+            ManagedPolicy: this.managedPolicy,
+        });
+        this.controlMode = resolution.EffectiveMode;
         return this.controlMode;
+    }
+
+    /**
+     * Returns the active {@link ExtensionRunPrivacyMode} propagated to runs.
+     */
+    public get RunPrivacyMode(): ExtensionRunPrivacyMode {
+        return this.runPrivacyMode;
+    }
+
+    /**
+     * Returns the effective {@link SupportPermissionLevel}.
+     */
+    public get SupportPermissionLevel(): SupportPermissionLevel {
+        return this.Channel.GetEffectiveSupportPermission();
     }
 
     /**
