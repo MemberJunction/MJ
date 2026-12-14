@@ -60,6 +60,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: lodash@4.18.1
+  - lodash@4.18.1
 
 packages:
   - 'packages/*'
