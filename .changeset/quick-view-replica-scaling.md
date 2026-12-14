@@ -8,6 +8,7 @@
 "@memberjunction/graphql-dataprovider": patch
 "@memberjunction/ng-agents": patch
 "@memberjunction/ng-conversations": patch
+"@memberjunction/ng-entity-viewer": patch
 "@memberjunction/redis-provider": patch
 "@memberjunction/server": patch
 ---
@@ -69,3 +70,5 @@ Index TypeGraphQL input definitions per schema build. Retire cached conversion t
 Check only the fields present in verified compact projections during type normalization. Map reserved GraphQL column names once per uniform frozen recordset and preserve per-row handling when the mapping is ambiguous.
 
 Reduce the memory used by wide dense GraphQL results in Explorer by creating records with a common field layout. Keep omitted fields absent on every row.
+
+Load only the metadata used by chat attachment tiles and preserve the identifiers for opening the viewer. Build independent Explorer grid rows with a shared field layout on wide pages, and index selected and edited rows once per page. Skip per-row event snapshots when the output has no subscribers, and keep selection changes in grid order.
