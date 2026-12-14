@@ -51,6 +51,8 @@ describe('Streamable HTTP endpoint', () => {
     /** What the stand-in authenticator answers for each bearer token. Tests edit it to change a user's standing. */
     let directory: Map<string, AuthResult>;
     let sessions: Map<string, StreamableHTTPServerTransport>;
+    /** Each MCP server the handler built, in the order the sessions opened. */
+    let servers: McpServer[];
     let http: HttpServer;
     let url: string;
 
@@ -61,6 +63,7 @@ describe('Streamable HTTP endpoint', () => {
             ['bob-token', signedIn(user(BOB_ID, 'bob@test.com', ['Viewer']))],
         ]);
         sessions = new Map<string, StreamableHTTPServerTransport>();
+        servers = [];
 
         const app = express();
         app.all('/mcp', CreateStreamableHttpHandler({
@@ -70,6 +73,7 @@ describe('Streamable HTTP endpoint', () => {
                 return directory.get(token) ?? refused(401);
             },
             RegisterTools: async (server: McpServer, sessionContext: MCPSessionContext) => {
+                servers.push(server);
                 // Like the real registrar, the tool reads the session's user when it is CALLED.
                 server.registerTool('whoami', { description: 'Reports the session user', inputSchema: {} }, async () => ({
                     content: [{
@@ -137,6 +141,17 @@ describe('Streamable HTTP endpoint', () => {
     function toolAnswer(reply: RpcReply): { ID: string; Roles: string[] } {
         return JSON.parse(reply.Body?.result?.content?.[0]?.text ?? '{}');
     }
+
+    it('tells the MCP server and the session list when a session closes', async () => {
+        const sessionId = await openSession('alice-token');
+        const serverClosed = vi.fn();
+        servers[0].server.onclose = serverClosed;
+
+        await sessions.get(sessionId)?.close();
+
+        expect(serverClosed).toHaveBeenCalledTimes(1);
+        expect(sessions.has(sessionId)).toBe(false);
+    });
 
     it('opens a session on initialize and serves a tool call on it', async () => {
         const sessionId = await openSession('alice-token');

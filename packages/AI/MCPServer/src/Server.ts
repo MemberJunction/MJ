@@ -978,7 +978,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         // Users are deactivated and roles reassigned in MJAPI, a separate process this one hears
         // nothing from, so the user cache is reloaded before authenticating whenever it is older
         // than this.
-        // ponytail: this line's UserCache has no cheap "changed in the database?" probe, so each
+        // This line's UserCache has no cheap "changed in the database?" probe, so each
         // check is a full reload of users and roles (at most once per userCacheMaxAgeSeconds, and
         // only while requests arrive). Switch to a stamp comparison if user tables get large.
         const userCacheMaxAgeSeconds = _config.mcpServerSettings?.userCacheMaxAgeSeconds;
