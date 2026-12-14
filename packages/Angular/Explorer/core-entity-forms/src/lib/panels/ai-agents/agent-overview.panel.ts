@@ -17,12 +17,14 @@ import { SharedService } from '@memberjunction/ng-shared';
 import type { MJAIAgentFormComponentExtended } from '../../custom/AIAgents/ai-agent-form.component';
 import {
     AGENT_SECTION_KEYS,
+    AgentAccessBadge,
     AgentRunTelemetryRow,
     AgentStudioDescriptor,
     AgentTelemetrySummary,
     BuildUnifiedSubAgents,
     ComputeAgentTelemetry,
     DefaultAgentIcon,
+    DescribeAgentAccessBadge,
     EffectiveAgentDisplayValues,
     FlowStepPreviewRow,
     FlowStepTypeIcon,
@@ -128,8 +130,9 @@ export class AgentOverviewPanel extends BaseFormPanel<MJAIAgentEntity> implement
         return 'other';
     }
 
-    public get IsOpenToEveryone(): boolean {
-        return this.HostForm?.IsOpenToEveryone ?? true;
+    /** Label, icon and tooltip for the access badge; `unknown` when there is no host form to ask. */
+    public get AccessBadge(): AgentAccessBadge {
+        return DescribeAgentAccessBadge(this.HostForm?.AccessBadgeState ?? 'unknown');
     }
 
     public get ShowPermissionsDialog(): boolean {
@@ -166,6 +169,11 @@ export class AgentOverviewPanel extends BaseFormPanel<MJAIAgentEntity> implement
 
     public async ngOnInit(): Promise<void> {
         this.HostForm?.AgentTypeChanged$
+            .pipe(takeUntil(this.destroy$))
+            .subscribe(() => {
+                this.cdr.markForCheck();
+            });
+        this.HostForm?.PermissionStateChanged$
             .pipe(takeUntil(this.destroy$))
             .subscribe(() => {
                 this.cdr.markForCheck();

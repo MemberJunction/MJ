@@ -4,7 +4,7 @@
       "Name": "Simulate Communications Compliance Gate",
       "OperationKey": "Communications.SimulateComplianceGate",
       "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
-      "Description": "Runs the Communications V2 ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.",
+      "Description": "Runs the Communications ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.",
       "InputTypeName": "CommsSimulateComplianceGateInput",
       "InputTypeDefinition": "@file:types/comms-simulate-compliance-gate.input.ts",
       "InputTypeIsArray": false,
@@ -21,8 +21,8 @@
       "ID": "3B57A778-276F-416A-AAE4-1B9BDC67FFD5"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:54.140Z",
-      "checksum": "af2991ce8f84e0ce52f9091d6e394ecb50193a8ab1d3c7f71510c37ea229a221"
+      "lastModified": "2026-12-14T19:04:29.464Z",
+      "checksum": "e181cd180f5743b09028fbe27392ada3a3cc8ade9141a177490873ea5c2a63f8"
     }
   },
   {

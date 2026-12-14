@@ -1567,3 +1567,115 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
         expect(mssqlIn).toBe(`[CollectionID] IN ('11111111-1111-4111-8111-111111111111')`);
     });
 });
+
+describe('ResolveDelegatedRecordPermissions vs MJArtifactEntityServer.Save agreement (non-System user)', () => {
+    const actor = makeUser(OWNER_ID, 'NonSystem Alice');
+    const hostRecordId = '60000000-0000-4000-8000-000000000060';
+
+    class DecisionDelegate extends BaseArtifactPermissionDelegate {
+        constructor(
+            private readonly readDecision: DelegatePermissionDecision,
+            private readonly editDecision: DelegatePermissionDecision
+        ) {
+            super();
+        }
+        public override async CanRead(): Promise<DelegatePermissionDecision> {
+            return this.readDecision;
+        }
+        public override async CanEdit(): Promise<DelegatePermissionDecision> {
+            return this.editDecision;
+        }
+    }
+
+    afterEach(() => {
+        ArtifactPermissionEngine.Instance.UnregisterDelegate('MJ: Projects');
+        vi.restoreAllMocks();
+    });
+
+    async function runAgreementPair(delegateEntityId: string, delegateRecordId: string): Promise<{
+        preCheckCanEdit: boolean;
+        saveAllowed: boolean;
+        superSaveCalls: number;
+    }> {
+        const provider = makeMockProvider();
+        const preCheck = await ArtifactPermissionEngine.Instance.ResolveDelegatedRecordPermissions(
+            provider,
+            delegateEntityId,
+            delegateRecordId,
+            actor,
+            { RequireRegisteredDelegate: true }
+        );
+        const { entity, host } = buildArtifact({
+            wasSaved: false,
+            actor,
+            oldUserId: null,
+            newUserId: actor.ID,
+            newDelegateEntityId: delegateEntityId,
+            newDelegateRecordId: delegateRecordId
+        });
+        host.ProviderToUse = provider;
+        const saveAllowed = await entity.Save();
+        return {
+            preCheckCanEdit: preCheck.CanEdit,
+            saveAllowed,
+            superSaveCalls: host.SuperSaveCalls
+        };
+    }
+
+    it('agrees (both refuse) for an unregistered host entity', async () => {
+        const res = await runAgreementPair(UNREGISTERED_ENTITY_ID, hostRecordId);
+        expect(res.preCheckCanEdit).toBe(false);
+        expect(res.saveAllowed).toBe(false);
+        expect(res.superSaveCalls).toBe(0);
+    });
+
+    it('agrees across registered custom delegate Allow, Deny, and Defer decisions', async () => {
+        const cases: Array<{
+            label: string;
+            read: DelegatePermissionDecision;
+            edit: DelegatePermissionDecision;
+            expected: boolean;
+        }> = [
+            { label: 'Allow/Allow', read: 'Allow', edit: 'Allow', expected: true },
+            { label: 'Allow/Deny', read: 'Allow', edit: 'Deny', expected: false },
+            { label: 'Allow/Defer', read: 'Allow', edit: 'Defer', expected: false },
+            { label: 'Defer/Defer', read: 'Defer', edit: 'Defer', expected: false },
+            { label: 'Deny/Deny', read: 'Deny', edit: 'Deny', expected: false }
+        ];
+
+        for (const c of cases) {
+            ArtifactPermissionEngine.Instance.RegisterDelegate('MJ: Projects', new DecisionDelegate(c.read, c.edit));
+            const res = await runAgreementPair(PROJECTS_ENTITY_ID, hostRecordId);
+            expect(res.preCheckCanEdit, c.label).toBe(c.expected);
+            expect(res.saveAllowed, c.label).toBe(c.expected);
+            expect(res.superSaveCalls, c.label).toBe(c.expected ? 1 : 0);
+            ArtifactPermissionEngine.Instance.UnregisterDelegate('MJ: Projects');
+        }
+    });
+
+    it('agrees for MJ: Artifacts parent target with edit, read-only, and denied permissions', async () => {
+        const parentCases = [
+            { label: 'parent CanEdit=true', canRead: true, canEdit: true, expected: true },
+            { label: 'parent read-only', canRead: true, canEdit: false, expected: false },
+            { label: 'parent denied', canRead: false, canEdit: false, expected: false }
+        ];
+
+        for (const c of parentCases) {
+            vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+                ArtifactID: HOST_ARTIFACT_ID,
+                CanRead: c.canRead,
+                CanEdit: c.canEdit,
+                CanDelete: false,
+                CanShare: false,
+                Source: c.canRead ? 'ArtifactPermission' : 'Denied',
+                Reason: c.label
+            });
+
+            const res = await runAgreementPair(ARTIFACTS_ENTITY_ID, HOST_ARTIFACT_ID);
+            expect(res.preCheckCanEdit, c.label).toBe(c.expected);
+            expect(res.saveAllowed, c.label).toBe(c.expected);
+            expect(res.superSaveCalls, c.label).toBe(c.expected ? 1 : 0);
+            vi.restoreAllMocks();
+        }
+    });
+});

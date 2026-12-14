@@ -1,0 +1,183 @@
+import { Component } from '@angular/core';
+import { ComponentFixture } from '@angular/core/testing';
+import { BehaviorSubject, Subject } from 'rxjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RegisterClass } from '@memberjunction/global';
+import { ResourceData } from '@memberjunction/core-entities';
+import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import {
+    MJLeftNavComponent,
+    MJLeftNavContentComponent,
+    MJPageBodyComponent,
+    MJPageHeaderComponent,
+    MJPageLayoutComponent,
+} from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
+import { RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
+import { AdminSection, BaseAdminContainerComponent } from './base-admin-container.component';
+
+/**
+ * DOM coverage for the shared Admin container (left-nav shell + page header). A test container
+ * renders the real admin-container template with two resource sections whose components are empty
+ * stubs. NavigationService is a double whose tab params behave like the workspace (writes merge in,
+ * `null` removes a key, and every change replays to the tab), so the real BaseResourceComponent
+ * deep-link and back/forward delivery runs.
+ */
+
+@RegisterClass(BaseResourceComponent, 'AdminContainerSpecRolesSection')
+@Component({ standalone: true, selector: 'mj-admin-container-spec-roles', template: '<p class="spec-roles">roles</p>' })
+class RolesSectionStub extends BaseResourceComponent {
+    public override async GetResourceDisplayName(): Promise<string> { return 'Roles'; }
+    public override async GetResourceIconClass(): Promise<string> { return ''; }
+}
+
+@RegisterClass(BaseResourceComponent, 'AdminContainerSpecSecuritySection')
+@Component({ standalone: true, selector: 'mj-admin-container-spec-security', template: '<p class="spec-security">security</p>' })
+class SecuritySectionStub extends BaseResourceComponent {
+    public override async GetResourceDisplayName(): Promise<string> { return 'Security'; }
+    public override async GetResourceIconClass(): Promise<string> { return ''; }
+}
+
+@Component({
+    standalone: false,
+    selector: 'mj-admin-container-spec',
+    templateUrl: './admin-container.component.html',
+    styleUrls: ['./admin-container.component.css'],
+})
+class SpecAdminContainerComponent extends BaseAdminContainerComponent {
+    public readonly ContainerTitle = 'Spec Admin';
+    public readonly ContainerIcon = 'fa-solid fa-shield-halved';
+    public readonly ContainerSubtitle = 'Container under test';
+    public readonly Sections: AdminSection[] = [
+        { id: 'app-roles', label: 'App Roles', icon: 'fa-solid fa-people-roof', description: '', source: { kind: 'resource', driverClass: 'AdminContainerSpecRolesSection' } },
+        { id: 'security', label: 'Security Center', icon: 'fa-solid fa-lock', description: '', source: { kind: 'resource', driverClass: 'AdminContainerSpecSecuritySection' } },
+    ];
+}
+
+const TAB_ID = 'admin-spec-tab';
+
+/** A NavigationService double whose tab params act like the workspace. */
+function fakeNavigation(initialParams: Record<string, string>) {
+    const params$ = new BehaviorSubject<Record<string, string>>(initialParams);
+    const service = {
+        QueryParamChanged$: new Subject<never>(),
+        ObserveTabQueryParams: () => params$.asObservable(),
+        IsTabShowingResource: vi.fn(() => true),
+        UpdateTabQueryParams: vi.fn((_tabId: string, update: Record<string, string | null>) => {
+            const next: Record<string, string> = { ...params$.value };
+            for (const [key, value] of Object.entries(update)) {
+                if (value === null) {
+                    delete next[key];
+                } else {
+                    next[key] = value;
+                }
+            }
+            params$.next(next);
+            return true;
+        }),
+        SetAgentContext: vi.fn(),
+        SetAgentClientTools: vi.fn(),
+    };
+    return { params$, service };
+}
+
+/** Lets the async section creation and any param deliveries finish. */
+async function settle(fixture: ComponentFixture<SpecAdminContainerComponent>): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    fixture.detectChanges();
+}
+
+async function render(initialParams: Record<string, string>) {
+    const navigation = fakeNavigation(initialParams);
+    const fixture = RenderComponentFixture(SpecAdminContainerComponent, {
+        imports: [
+            MJPageLayoutComponent,
+            MJPageHeaderComponent,
+            MJPageBodyComponent,
+            MJLeftNavComponent,
+            MJLeftNavContentComponent,
+            MJSurfaceComponent,
+            MJBadgeComponent,
+            // The section components the container creates by their registered driver class.
+            RolesSectionStub,
+            SecuritySectionStub,
+        ],
+        declarations: [SpecAdminContainerComponent],
+        providers: [{ provide: NavigationService, useValue: navigation.service }],
+        setup: instance => {
+            instance.Data = new ResourceData({
+                Configuration: { tabId: TAB_ID, resourceType: 'Custom', driverClass: 'SpecAdmin', queryParams: initialParams },
+            });
+        },
+    });
+    await settle(fixture);
+    return { fixture, navigation };
+}
+
+describe('Admin container (DOM)', () => {
+    let active: ComponentFixture<SpecAdminContainerComponent> | null = null;
+    afterEach(() => {
+        active?.destroy();
+        active = null;
+    });
+
+    it('labels the header badge with the active section label, not its URL id', async () => {
+        const { fixture } = await render({ section: 'app-roles' });
+        active = fixture;
+
+        expect(fixture.componentInstance.ActiveSection).toBe('app-roles');
+        expect(Text(fixture, '.admin-active-section-badge')).toBe('App Roles');
+    });
+
+    it('relabels the header badge when the user switches section', async () => {
+        const { fixture } = await render({ section: 'app-roles' });
+        active = fixture;
+
+        fixture.componentInstance.OnNavItemClicked({ id: 'security', label: 'Security Center' });
+        await settle(fixture);
+
+        expect(Text(fixture, '.admin-active-section-badge')).toBe('Security Center');
+    });
+
+    it('drops the previous section\'s query params when the user switches section from the nav', async () => {
+        const { fixture, navigation } = await render({ section: 'security', entity: 'MJ: Employees' });
+        active = fixture;
+        expect(fixture.componentInstance.ActiveSection).toBe('security');
+
+        fixture.componentInstance.OnNavItemClicked({ id: 'app-roles', label: 'App Roles' });
+        await settle(fixture);
+
+        expect(navigation.service.UpdateTabQueryParams).toHaveBeenLastCalledWith(
+            TAB_ID, { section: 'app-roles', entity: null }, expect.anything());
+        expect(navigation.params$.value).toEqual({ section: 'app-roles' });
+    });
+
+    it('drops params a section wrote after it was opened', async () => {
+        const { fixture, navigation } = await render({ section: 'security' });
+        active = fixture;
+
+        // The Security Center section records its selected entity in the tab's URL.
+        navigation.params$.next({ section: 'security', entity: 'MJ: Employees', tab: 'fields' });
+        await settle(fixture);
+        fixture.componentInstance.OnNavItemClicked({ id: 'app-roles', label: 'App Roles' });
+        await settle(fixture);
+
+        expect(navigation.params$.value).toEqual({ section: 'app-roles' });
+    });
+
+    it('keeps every param of a deep link and of a back/forward navigation', async () => {
+        const { fixture, navigation } = await render({ section: 'security', entity: 'MJ: Employees' });
+        active = fixture;
+        expect(navigation.service.UpdateTabQueryParams).not.toHaveBeenCalled();
+
+        // Back/forward lands on App Roles with a param of its own.
+        navigation.params$.next({ section: 'app-roles', entity: 'MJ: Users' });
+        await settle(fixture);
+
+        expect(fixture.componentInstance.ActiveSection).toBe('app-roles');
+        expect(navigation.service.UpdateTabQueryParams).not.toHaveBeenCalled();
+        expect(navigation.params$.value).toEqual({ section: 'app-roles', entity: 'MJ: Users' });
+    });
+});

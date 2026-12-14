@@ -83,6 +83,27 @@ describe('dataset reads and the ambient transaction (MJ#4514)', () => {
         expect(provider.batchOptions.map(o => o?.ignoreAmbientTransaction)).toEqual([true]);
     });
 
+    it('loads only the definition fields needed for each live status check', async () => {
+        const definitions = vi.spyOn(provider, 'ExecuteSQL');
+        const aggregates = vi.spyOn(provider, 'ExecuteSQLBatch');
+        for (let call = 0; call < 2; call++) {
+            await provider.GetDatasetStatusByName('MJ_Metadata', undefined, user);
+        }
+        expect(definitions).toHaveBeenCalledTimes(2);
+        expect(aggregates).toHaveBeenCalledTimes(2);
+        const [sql, values] = definitions.mock.calls[0];
+        const projection = sql?.split(' FROM ')[0];
+        expect(values).toEqual(['MJ_Metadata']);
+        expect(projection).not.toContain('*');
+        for (const field of ['DatasetID', 'EntityID', 'Entity', 'Code', 'WhereClause', 'DateFieldToCheck']) {
+            expect(projection).toContain(`di."${field}"`);
+        }
+        expect(projection).toContain('d."__mj_UpdatedAt" AS "DatasetUpdatedAt"');
+        expect(projection).toContain('di."__mj_UpdatedAt" AS "DatasetItemUpdatedAt"');
+        expect(projection).toContain('e."SchemaName" AS "EntitySchemaName"');
+        expect(projection).toContain('e."BaseView" AS "EntityBaseView"');
+    });
+
     it('any other dataset keeps joining the ambient transaction', async () => {
         // No context user: this covers transaction routing, not per-user scope (dataset-caller-scope.test.ts).
         await provider.GetDatasetByName('AI_Metadata', undefined, undefined);

@@ -1,4 +1,5 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, HostListener, ChangeDetectorRef } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { CreateAgentConfig, CreateAgentResult } from './create-agent-panel.component';
 
 /**
@@ -45,6 +46,8 @@ import { CreateAgentConfig, CreateAgentResult } from './create-agent-panel.compo
           <!-- Content -->
           <div class="cad-body">
             <mj-create-agent-panel
+              PickerResultType="simple"
+              [Provider]="Provider"
               [Config]="Config"
               (Created)="OnCreated($event)"
               (Cancelled)="OnClose()">
@@ -164,6 +167,7 @@ import { CreateAgentConfig, CreateAgentResult } from './create-agent-panel.compo
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class CreateAgentDialogComponent {
+    @Input() Provider: IMetadataProvider | null = null;
     @Input() Config: CreateAgentConfig = {};
     @Output() Created = new EventEmitter<CreateAgentResult>();
     @Output() Closed = new EventEmitter<void>();

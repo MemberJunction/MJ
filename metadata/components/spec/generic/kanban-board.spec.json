@@ -1,0 +1,91 @@
+{
+  "name": "KanbanBoard",
+  "title": "Kanban Board",
+  "description": "@file:../../descriptions/generic/kanban-board.md",
+  "type": "report",
+  "language": "tsx",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/kanban-board.md",
+  "technicalDesign": "@file:../../technical-design/generic/kanban-board.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [
+    {
+      "name": "records",
+      "type": "Array<object>",
+      "description": "Array of entity records displayed on the Kanban board",
+      "required": true
+    },
+    {
+      "name": "entityName",
+      "type": "string",
+      "description": "Entity name used for value-list column ordering, field-level security, and card opening",
+      "required": false
+    },
+    {
+      "name": "groupByField",
+      "type": "string",
+      "description": "Field name used to bucket records into columns (auto-detected from entity metadata if omitted)",
+      "required": false
+    },
+    {
+      "name": "columnOrder",
+      "type": "Array<string>",
+      "description": "Explicit ordered list of column keys",
+      "required": false
+    },
+    {
+      "name": "wipLimits",
+      "type": "object",
+      "description": "Optional WIP ceiling map keyed by column bucket value",
+      "required": false
+    },
+    {
+      "name": "sortByField",
+      "type": "string",
+      "description": "Optional field name used to sort cards within each column",
+      "required": false
+    },
+    {
+      "name": "sortDirection",
+      "type": "'asc' | 'desc'",
+      "description": "Sort direction within columns",
+      "required": false,
+      "defaultValue": "asc"
+    },
+    {
+      "name": "includeUnassignedColumn",
+      "type": "boolean",
+      "description": "Include an Unassigned column for null/blank values",
+      "required": false,
+      "defaultValue": true
+    },
+    {
+      "name": "unassignedLabel",
+      "type": "string",
+      "description": "Label shown on the Unassigned column",
+      "required": false,
+      "defaultValue": "Unassigned"
+    }
+  ],
+  "events": [
+    {
+      "name": "cardClick",
+      "description": "Fired when a Kanban card is clicked",
+      "parameters": [
+        {
+          "name": "event",
+          "type": "{ record: object, cancel: boolean }",
+          "description": "Selected record payload"
+        }
+      ]
+    }
+  ],
+  "dependencies": [],
+  "code": "@file:../../code/generic/kanban-board.tsx",
+  "exampleUsage": "<KanbanBoard records={deals} entityName=\"Deals\" groupByField=\"Stage\" wipLimits={{ Qualified: 5 }} />"
+}

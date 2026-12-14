@@ -104,6 +104,8 @@ vi.mock('../generated/entity_subclasses', () => ({
         ContextCurrentUser: { ID: string; Type: string } | null = null;
         ResultHistory: unknown[] = [];
         Fields: unknown[] = [];
+        LoadFromData() { return Promise.resolve(true); }
+        Load() { return Promise.resolve(true); }
         Set(_name: string, _value: unknown) { /* no-op */ }
         CheckPermissions() { return true; }
         Save(_options?: unknown) { return Promise.resolve(true); }
@@ -1487,6 +1489,35 @@ describe('MJUserViewEntityExtended', () => {
     // ViewEntityInfo getter
     // ----------------------------------------------------------------
     describe('ViewEntityInfo', () => {
+        it('uses the provider bound to each saved view without enumerating metadata', async () => {
+            const id = '8086A525-1F19-4CD3-8444-498AB760E601';
+            for (const name of ['First provider', 'Second provider']) {
+                const info = { ID: id, Name: name };
+                const EntityByID = vi.fn((key: string) => key.toUpperCase() === id ? info : undefined);
+                const provider = {
+                    EntityByID,
+                    get Entities(): never { throw new Error('Unexpected metadata scan'); }
+                };
+                const item = createView({ ProviderToUse: provider, EntityID: id.toLowerCase() });
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(EntityByID).toHaveBeenCalledTimes(1);
+                expect(await item.LoadFromData({ EntityID: id })).toBe(true);
+                expect(await item.Load('saved-view')).toBe(true);
+                expect(EntityByID).toHaveBeenCalledTimes(3);
+                expect(item.ViewEntityInfo).toBe(info);
+                await expect(item.LoadFromData({ EntityID: 'missing' })).rejects.toThrow('Unable to find entity info for entity ID: missing');
+            }
+        });
+
+        it('falls back to case-insensitive search when there is no provider index', async () => {
+            const info = { ID: 'AbC', Name: 'Local entity' };
+            const item = createView({ ProviderToUse: { Entities: [info] } });
+            expect(await item.LoadFromData({ EntityID: 'aBc' })).toBe(true);
+            expect(item.ViewEntityInfo).toBe(info);
+            await expect(item.LoadFromData({ EntityID: 'no-match' })).rejects.toThrow('Unable to find entity info');
+        });
+
         it('should return null by default', () => {
             expect(view.ViewEntityInfo).toBeNull();
         });
@@ -1744,6 +1775,78 @@ describe('MJUserViewEntityExtended WhereClause regeneration', () => {
         const view = makeSmartView({ isSaved: true, smartEnabled: true, prompt: 'Only active records', existingSmartWhere: '[IsActive] = 1' });
         await view.UpdateWhereClause(true);
         expect(view.GenerateCalls).toHaveLength(1);
+    });
+
+    it('Save() regenerates unverified caller-supplied SmartFilterWhereClause and only trusts server-verified previews (F4)', async () => {
+        // 1. Unverified caller-supplied SQL on NEW record MUST trigger AI regeneration (fail-closed)
+        const unverifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        unverifiedNew.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedNew.Save()).toBe(true);
+        expect(unverifiedNew.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedNew.WhereClause).toBe("Status = 'Active'");
+
+        // 2. Unverified caller-supplied SQL on EXISTING record MUST trigger AI regeneration
+        const unverifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        const unverifiedFields = (unverifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        unverifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        unverifiedExisting.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedExisting.Save()).toBe(true);
+        expect(unverifiedExisting.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedExisting.WhereClause).toBe("Status = 'Active'");
+
+        // 3. Server-verified precomputed SmartFilterWhereClause preserves SQL without redundant AI call
+        const verifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        Object.defineProperty(verifiedNew, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedNew.Save()).toBe(true);
+        expect(verifiedNew.GenerateCalls).toEqual([]);
+        expect(verifiedNew.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+
+        const verifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        const verifiedFields = (verifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        verifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        Object.defineProperty(verifiedExisting, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedExisting.Save()).toBe(true);
+        expect(verifiedExisting.GenerateCalls).toEqual([]);
+        expect(verifiedExisting.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+    });
+
+    it('UpdateWhereClause() unconditionally clears SmartFilterWhereClause when SmartFilterEnabled is false (F4 2-step smuggling defense)', async () => {
+        // Step 1: unsaved record with SmartFilterEnabled=false, non-empty SmartFilterPrompt, and smuggled SmartFilterWhereClause
+        const disabledUnsaved = makeSmartView({
+            isSaved: false,
+            smartEnabled: false,
+            prompt: 'x',
+            existingSmartWhere: 'Salary > 100000',
+        });
+        await disabledUnsaved.UpdateWhereClause();
+        expect(disabledUnsaved.SmartFilterWhereClause).toBe('');
+        expect(disabledUnsaved.SmartFilterExplanation).toBe('');
     });
 });
 

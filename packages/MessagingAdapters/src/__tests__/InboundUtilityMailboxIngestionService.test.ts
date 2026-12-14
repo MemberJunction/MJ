@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express from 'express';
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { type BaseEntityResult, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import { MJAIBridgeAgentIdentityEntity } from '@memberjunction/core-entities';
 import { BaseCommunicationProvider } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -159,12 +159,15 @@ describe('InboundUtilityMailboxIngestionService & EmailUtilityMailboxExtension',
                     UserID: '',
                     Setting: '',
                     Value: '',
-                    LatestResult: { CompleteMessage: '' },
+                    LatestResult: { CompleteMessage: '' } as Pick<BaseEntityResult, 'CompleteMessage' | 'ConstraintViolation'>,
                     NewRecord: vi.fn(),
                     Save: vi.fn(async () => {
                         if (simulateUniqueRace || persistedSettings.has(record.Setting)) {
+                            // What the provider leaves on a save the unique key refused: a sentence
+                            // for people (no driver wording) and the typed violation for code.
                             record.LatestResult = {
-                                CompleteMessage: 'Violation of UNIQUE KEY constraint UQ_UserSetting_UserID_Setting',
+                                CompleteMessage: 'A User Setting with this User and Setting already exists.',
+                                ConstraintViolation: { Kind: 'unique', EntityName: 'MJ: User Settings', FieldNames: ['UserID', 'Setting'], RelatedEntityName: null },
                             };
                             return false;
                         }

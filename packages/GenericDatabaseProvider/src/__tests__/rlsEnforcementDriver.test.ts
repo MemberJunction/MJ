@@ -8,6 +8,7 @@ import {
 import type { RLSFilterCatalog } from '@memberjunction/sql-parser';
 import {
     BuildProtectedRLSBaseTableSet,
+    BuildRLSAllowedExpression,
     BuildRLSFilterCatalogFromMetadata,
     BuildRLSFilterEntitySchema,
     ClassifyRLSFilterRecord,
@@ -628,6 +629,36 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(logged[0]).toContain("effective enforcement layer is 'Application'");
     });
 
+    it('does not enumerate entities when rollout is off with empty overrides', () => {
+        const entities = [convEntity];
+        const iterate = vi.spyOn(entities, Symbol.iterator);
+        expect(BuildProtectedRLSBaseTableSet(entities, { Mode: 'off', EntityOverrides: {} }).size).toBe(0);
+        expect(iterate).not.toHaveBeenCalled();
+    });
+
+    it('reads permissions only when they can add a table, retaining both directions of overrides', () => {
+        const entity = makeEntity({
+            ID: CONV_ID, Name: convEntity.Name, SchemaName: '__mj', BaseTable: 'Conversation',
+            BaseView: 'vwConversations', Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+        });
+        const permissions = vi.fn(() => [new EntityPermissionInfo({
+            EntityID: CONV_ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: FILTER_OWN_ID,
+        })]);
+        Object.defineProperty(entity, 'Permissions', { get: permissions });
+        const tables = new Set(['conversation', '__mj.conversation']);
+        const enabled = { [entity.Name]: 'on' } as const;
+        const disabled = { [entity.Name]: 'off' } as const;
+        expect(BuildProtectedRLSBaseTableSet([entity], null).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off' }).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off', EntityOverrides: enabled })).toEqual(tables);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'all', EntityOverrides: disabled }).size).toBe(0);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'sensitive' }, true)).toEqual(tables);
+        expect(permissions).not.toHaveBeenCalled();
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'off' }, true)).toEqual(tables);
+        expect(BuildProtectedRLSBaseTableSet([entity], { Mode: 'all', EntityOverrides: disabled }, true)).toEqual(tables);
+        expect(permissions).toHaveBeenCalledTimes(2);
+    });
+
     it('B2 VirtualEntity: skips virtual entities in BuildProtectedRLSBaseTableSet so BaseView is not refused', () => {
         const virtualEntity = makeEntity({
             ID: '99999999-9999-4999-8999-999999999999',
@@ -1094,7 +1125,7 @@ describe('Generic RLS Enforcement Orchestrator', () => {
     });
 
     it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening and compile-barrier upgrades', () => {
-        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v8-pg-helper-cost');
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v9-ss-inline-compact-rolematch');
         const convEntity = makeEntity({
             ID: '11111111-1111-4111-8111-111111111111',
             Name: 'MJ: Conversations',
@@ -1361,5 +1392,73 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(convIdx).toBeDefined();
         expect(convIdx!.Columns[0]).toBe('UserID');
         expect(convIdx!.Columns[0]).not.toBe('__mj_DeletedAt');
+    });
+
+    it('BuildRLSAllowedExpression folds each filtered branch RoleMatchExpr into TransformFilteredRoleBranch.StartupGuardExpr and InjectSubqueryStartupGuard', () => {
+        const branchEntity = makeEntity({
+            ID: 'b1111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+        const grantEntity = makeEntity({
+            ID: 'b2222222-2222-4222-8222-222222222222',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'RecordUUID' }],
+        });
+        const subFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-rolematch-guard',
+            Name: 'Subquery Filter',
+            FilterText: 'ID IN (SELECT RecordUUID FROM __mj.RecordAccessGrant)',
+        });
+        const entities = [branchEntity, grantEntity];
+        const builtCatalog = BuildRLSFilterCatalogFromMetadata(entities);
+        const compiled = CompileRLSEntityEnforcementRules(
+            branchEntity,
+            [new EntityPermissionInfo({ EntityID: branchEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: subFilter.ID })],
+            new Map([[subFilter.ID, subFilter]]),
+            builtCatalog,
+            'sqlserver',
+            entities
+        );
+
+        const capturedStartupGuards: string[] = [];
+        const rendered = BuildRLSAllowedExpression(
+            {
+                Platform: 'sqlserver',
+                RenderBypassRoleCheck: role => `IS_MEMBER(N'${role}') = 1`,
+                RenderNotBypassRoleCheck: role => `IS_MEMBER(N'${role}') = 0`,
+                RenderUserPresentCheck: () => 'USER_PRESENT()',
+                RenderSingleRoleMatch: roleId => `HAS_ROLE('${roleId}')`,
+                RenderAnyRoleMatch: roleIds => roleIds.map(id => `HAS_ROLE('${id}')`).join(' OR '),
+                RenderNullSafeAllow: expr => `(${expr})`,
+                QuoteIdent: name => `[${name}]`,
+                RenderInlineParentJoin: (_specs, _pk, expr) => expr,
+                InjectSubqueryStartupGuard: (sql, guard) => {
+                    capturedStartupGuards.push(guard);
+                    return `EXISTS (GUARD(${guard}) -> ${sql})`;
+                },
+            },
+            {
+                Entity: branchEntity,
+                Rules: compiled,
+                OperationRule: compiled.Operations.Read,
+                BypassRoleName: 'mj_rls_bypass',
+                TransformFilteredRoleBranch: input => {
+                    capturedStartupGuards.push(input.StartupGuardExpr);
+                    return null;
+                },
+            }
+        );
+
+        // Both TransformFilteredRoleBranch and fallback InjectSubqueryStartupGuard receive the role-gated startup guard
+        const expectedGuard = `IS_MEMBER(N'mj_rls_bypass') = 0 AND (HAS_ROLE('${ROLE_UI.toLowerCase()}'))`;
+        expect(capturedStartupGuards).toEqual([expectedGuard, expectedGuard]);
+        expect(rendered).toContain(`GUARD(${expectedGuard})`);
     });
 });

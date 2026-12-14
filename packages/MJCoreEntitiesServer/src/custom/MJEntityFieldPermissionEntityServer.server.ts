@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJEntityFieldPermissionEntity } from '@memberjunction/core-entities';
+import { ApplyOwnerOnlyValidation, CallerIsOwner, OwnerOnlyRecordLabel, OwnerOnlyRefusal, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
 import { SystemUserFieldAccessLossReason, UserCache } from '@memberjunction/generic-database-provider';
 import {
     FieldPermissionAccessIs,
@@ -33,6 +34,7 @@ import {
     ReserveGuardedTransactionGroupWrite,
     UserHoldsRole,
 } from './systemUserGuardState';
+import { HasPendingEntityPermission } from './pendingEntityPermissions';
 
 /** Where a rule is bound: the (role, field) pair its row occupies. */
 type RuleBinding = { RoleID: string | null; EntityFieldID: string | null };
@@ -84,6 +86,11 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
     /** This write's place in its transaction group, held from the group check until the write enrols. */
     private pendingGroupWrite: PendingGuardedGroupWrite | null = null;
 
+    private static readonly ownerOnlyLabel: OwnerOnlyRecordLabel = {
+        WithArticle: 'a field permission',
+        Consequence: 'Field permissions decide which columns a role can read, update or create.',
+    };
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
 
@@ -91,7 +98,8 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         if (target) {
             const entityPermissionRejection = MJEntityFieldPermissionEntityServer.EntityPermissionRequiredRejectionReason(
                 target.Entity,
-                this.RoleID
+                this.RoleID,
+                this.TransactionGroup
             );
             if (entityPermissionRejection) {
                 result.Errors.push(
@@ -121,8 +129,8 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
             result.Errors.push(new ValidationErrorInfo('RoleID', roleRejection, this.RoleID, ValidationErrorType.Failure));
         }
 
-        result.Success = result.Success && result.Errors.length === 0;
-        return result;
+        // Only an Owner may create or change a field rule — see ownerOnlyWrites.ts.
+        return ApplyOwnerOnlyValidation(result, this.ActiveUser, this.IsSaved, this.ID, MJEntityFieldPermissionEntityServer.ownerOnlyLabel);
     }
 
     /**
@@ -145,6 +153,10 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      * the half-built state.
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // ReplayOnly skips Validate(), where the Owner-only rule lives — refuse it for non-Owners.
+        if (options?.ReplayOnly && !CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'replay'));
+        }
         this.normalizeAccessSpellings();
         let saved = false;
         try {
@@ -232,6 +244,9 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      * reconciler logs and skips such a refusal rather than aborting.
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'delete'));
+        }
         let deleted = false;
         try {
             const rejection = await this.systemUserDeleteRejection();
@@ -559,12 +574,22 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      *
      * Attributed to `RoleID` because that is the value the administrator must change — either pick
      * a role that has entity access, or grant this one an entity permission first.
+     *
+     * An entity permission enrolled earlier in the same transaction group counts: the group is
+     * written as a whole, so it ends with the relationship in place (see `pendingEntityPermissions`).
      */
-    public static EntityPermissionRequiredRejectionReason(entity: EntityInfo, roleID: string | null): string | null {
+    public static EntityPermissionRequiredRejectionReason(
+        entity: EntityInfo,
+        roleID: string | null,
+        group: object | null = null
+    ): string | null {
         if (!roleID) {
             return null; // the NOT NULL column is the base class's problem to report, not ours
         }
         if (entity.Permissions.some((p) => UUIDsEqual(p.RoleID, roleID))) {
+            return null;
+        }
+        if (HasPendingEntityPermission(group, entity.ID, roleID)) {
             return null;
         }
         return (

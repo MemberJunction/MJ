@@ -1,0 +1,52 @@
+<div class="epm-matrix">
+  <table class="epm-table">
+    <thead>
+      <tr>
+        <th scope="col">Role</th>
+        <th scope="col" class="epm-center">Create</th>
+        <th scope="col" class="epm-center">Read</th>
+        <th scope="col" class="epm-center">Update</th>
+        <th scope="col" class="epm-center">Delete</th>
+        <th scope="col">RLS</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (row of Rows; track row.Key) {
+        <tr class="epm-row" [class.epm-row-deny]="row.IsDeny">
+          <th scope="row" class="epm-role">
+            <span class="epm-role-name">{{ row.RoleName }}</span>
+            @if (row.IsDeny) {
+              <span class="epm-deny-pill" title="Deny row: a checked operation is refused for this role, overriding Allow rows">Deny</span>
+            }
+          </th>
+          @for (cell of row.Cells; track cell.Operation) {
+            <td class="epm-center">
+              <i [class]="'epm-icon epm-' + cell.State + ' ' + cell.Icon" [attr.title]="cell.Label" aria-hidden="true"></i>
+              <span class="epm-sr-only">{{ cell.Label }}</span>
+            </td>
+          }
+          <td class="epm-rls">
+            @if (row.IsDeny) {
+              <span class="epm-no-rls" title="Row-level security filters apply only to Allow rows">Not applicable</span>
+            } @else {
+              @for (badge of row.RlsBadges; track badge.Code) {
+                <span class="epm-rls-badge" [attr.title]="badge.Title">{{ badge.Code }}</span>
+              } @empty {
+                <span class="epm-no-rls">None</span>
+              }
+            }
+          </td>
+        </tr>
+      }
+    </tbody>
+  </table>
+  @if (HasDenyRows) {
+    <p class="epm-legend">
+      <i class="fa-solid fa-ban epm-denied" aria-hidden="true"></i>
+      Deny rows refuse the checked operations to that role, overriding Allow rows from any role the user also has.
+    </p>
+  }
+  @if (Rows.length === 0) {
+    <mj-empty-state Size="compact" Icon="fa-solid fa-shield-halved" Title="No permissions configured" />
+  }
+</div>

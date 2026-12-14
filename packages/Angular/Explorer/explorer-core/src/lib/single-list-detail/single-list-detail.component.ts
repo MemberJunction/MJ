@@ -1,6 +1,6 @@
 import { Component, Input, OnInit, OnDestroy, ViewChild, ChangeDetectorRef, HostListener, ElementRef } from '@angular/core';
 import { BaseEntity, CompositeKey, EntityInfo, ListMembershipFilter, LogError, Metadata, RunView, RunViewResult } from '@memberjunction/core';
-import { MJListEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { MJListEntity, MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
 import { ListDetailGridComponent, ListGridRowClickedEvent } from '@memberjunction/ng-list-detail-grid';
 import { GridToolbarConfig } from '@memberjunction/ng-entity-viewer';
@@ -115,7 +115,7 @@ export class SingleListDetailComponent extends BaseAngularComponent implements O
   // Lineage / refresh-from-source state. `sourceViewName` is loaded after
   // listRecord so the lineage badge can show a friendly view name; the
   // refresh-mode default falls back to the list's RefreshMode field but
-  // can be overridden per-user via localStorage (see `loadLastUsedMode`).
+  // can be overridden per-user via UserInfoEngine (see `loadLastUsedMode`).
   public SourceViewName: string | null = null;
 
   /** @deprecated Use {@link SourceViewName}. */
@@ -825,17 +825,17 @@ export class SingleListDetailComponent extends BaseAngularComponent implements O
 
   private loadLastUsedMode(): ListRefreshMode | null {
     try {
-      const stored = localStorage.getItem(`mj.lists.refreshMode.${this.ListID}`);
+      const stored = UserInfoEngine.Instance.GetSetting(`mj.lists.refreshMode.${this.ListID}`);
       if (stored === 'Additive' || stored === 'Sync') return stored;
     } catch {
-      // localStorage may not be available (SSR, private mode) — fall through.
+      // UserInfoEngine may not be initialized yet — fall through.
     }
     return null;
   }
 
   private saveLastUsedMode(mode: ListRefreshMode): void {
     try {
-      localStorage.setItem(`mj.lists.refreshMode.${this.ListID}`, mode);
+      UserInfoEngine.Instance.SetSettingDebounced(`mj.lists.refreshMode.${this.ListID}`, mode);
     } catch {
       // ignore
     }

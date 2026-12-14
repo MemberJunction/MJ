@@ -14,10 +14,13 @@ import {
   StampImpersonationSession,
 } from './auth/impersonationGuard.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
+import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
   EvaluateExternalEmailVerification,
   IsInviteOnlyMode,
+  IsVerifiedEmailRequired,
+  ReadTokenEmailVerifiedStatus,
 } from './auth/inviteOnlyPolicy.js';
 import {
   InviteOnlyAuthenticationError,
@@ -32,7 +35,7 @@ import { StartupLogger } from './logging/StartupLogger.js';
 import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
 import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
 import { ReadRequestOrigin } from './requestOrigin.js';
-import { GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
+import { FindReadOnlyDataSource, GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
 import { RunWithRequestSessionId, StampProviderOriginSessionId } from './requestSessionContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
@@ -633,22 +636,30 @@ export const GetUserPayload = async (
       AuthCache.set(authCacheKey, payload);
     }
 
-    // Enforce invite-only / verified-email gate before user lookup/provisioning.
+    // Enforce global invite-only / verified-email gate before user lookup/provisioning.
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
-    const emailVerification = EvaluateExternalEmailVerification({
-      Payload: payload,
-      UserHandling: configInfo.userHandling,
-      ProviderName: matchedProvider?.name,
-      Issuer: issuer,
-    });
-    if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
-      throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+    if (IsVerifiedEmailRequired(configInfo.userHandling)) {
+      const emailVerification = EvaluateExternalEmailVerification({
+        Payload: payload,
+        UserHandling: configInfo.userHandling,
+        ProviderName: matchedProvider?.name,
+        Issuer: issuer,
+      });
+      if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+        throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+      }
     }
 
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
-    const loginEmail = ResolveUserLookupEmail(userInfo, userEmailMap);
+    // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
+    const screened = ScreenTokenEmailClaims(payload, userInfo, IssuerRequiresVerifiedEmail(payload.iss));
+    if (!screened.Claims) {
+      console.warn(`Token refused: ${screened.Reason}`);
+      throw new AuthenticationError('Email address not verified');
+    }
+    const loginEmail = ResolveUserLookupEmail(screened.Claims, userEmailMap);
     const email = loginEmail.LookupEmail;
     
     const userRecord = await VerifyUserRecord(
@@ -708,9 +719,8 @@ export const GetUserPayload = async (
       });
     }
 
-    // The IdP's OIDC email_verified assertion, read off the JWKS-verified payload. Standard
-    // claim name across Auth0/Okta/Cognito/WorkOS; MSAL and others simply omit it (undefined).
-    const emailVerified = typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
+    // Normalized verification status from the verified payload (`email_verified` or Entra ID `xms_edov`).
+    const emailVerified = ReadTokenEmailVerifiedStatus(payload);
 
     // Automatic claim-on-login — once per issued token (deduped, own prefix so it can't eat the
     // audit's first-seen slot), fire-and-forget so it never adds latency. Discovers pending
@@ -1199,7 +1209,7 @@ function tryBuildLazySqlServerProviders(
 
   let readOnlyPool: sql.ConnectionPool | null = null;
   try {
-    readOnlyPool = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    readOnlyPool = FindReadOnlyDataSource(dataSources);
   } catch {
     readOnlyPool = null;
   }
@@ -1403,7 +1413,7 @@ async function tryCreateReadOnlyProvider(
   dataSources: DataSourceInfo[]
 ): Promise<DatabaseProviderBase | null> {
   try {
-    const readOnlyDataSource = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+    const readOnlyDataSource = FindReadOnlyDataSource(dataSources);
     if (readOnlyDataSource) {
       const roProvider = new SQLServerDataProvider();
       const rConfig = new SQLServerProviderConfigData(readOnlyDataSource, mj_core_schema, 0, undefined, undefined, false);

@@ -246,8 +246,28 @@ Compact toolbar search input. `Placeholder`, `Value`, `Icon`, plus the four nami
 ### `mj-slide-panel` — MjSlidePanelComponent
 Chrome-only slide-in panel from the right (resizable) or centered dialog (`Mode: 'slide' | 'dialog'`). Inputs include `Title`, `Visible`, `Resizable`, `MinWidthPx`, `MaxWidthRatio`, `WidthPx`, and a `CanClose` guard callback. Outputs: `Closed`, `WidthChanged`. Dialog-mode body projects into `[dialog-content]`.
 
+### `mj-split-pane` — MJSplitPaneComponent
+Accessible two-pane resizable split container wrapping `angular-split`. Enforces WAI-ARIA `role="separator"` attributes (`aria-orientation`, `aria-valuenow`, `aria-valuemin`, `aria-valuemax`, `aria-label`), keyboard resizing (`Arrow` ±16, `Shift+Arrow` ±48, `Home`/`End`, `Enter`/`Space` collapse toggle), double-click reset to `DefaultSize`, and semantic `--mj-*` styling.
+
+```html
+<mj-split-pane
+  Direction="horizontal"
+  PrimaryPane="first"
+  [PrimarySize]="navWidth"
+  [DefaultSize]="280"
+  [MinSize]="180"
+  [MaxSize]="480"
+  [Collapsed]="navCollapsed"
+  AriaLabel="Resize navigation panel"
+  (ResizeEnd)="onNavWidthSaved($event)"
+  (CollapsedChange)="onNavCollapsedChange($event)">
+  <div paneFirst>Navigation</div>
+  <div paneSecond>Main Content</div>
+</mj-split-pane>
+```
+
 ### Splitter
-Re-export of `angular-split` — use `<as-split>` / `<as-split-area>` directly:
+Legacy wrapper around `angular-split` (`<as-split>` / `<as-split-area>`):
 
 ```html
 <as-split direction="horizontal">

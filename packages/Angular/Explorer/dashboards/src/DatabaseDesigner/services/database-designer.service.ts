@@ -97,7 +97,7 @@ export class DatabaseDesignerService {
     }
 
     private async fetchActionId(actionName: string): Promise<string> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(GraphQLDataProvider.Instance);
         const result = await rv.RunView<{ ID: string }>({
             EntityName: 'MJ: Actions',
             ExtraFilter: `Name = '${actionName.replace(/'/g, "''")}'`,

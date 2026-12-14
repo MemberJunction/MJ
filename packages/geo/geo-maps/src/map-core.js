@@ -26,6 +26,8 @@ var MapCore = (function () {
     var HEATMAP_FILL_COLOR = '#e74c3c';
     var HEATMAP_STROKE_COLOR = '#c0392b';
     var UNMATCHED_COLOR = '#95a5a6';
+    var DEFAULT_CLUSTER_PIXEL_RADIUS = 56;
+    var DEFAULT_CLUSTER_MAX_ZOOM = 16;
 
     // ================================================================
     // Helpers
@@ -68,6 +70,10 @@ var MapCore = (function () {
     // Spatial Clustering
     // ================================================================
 
+    // Chrome crossed over between 160 and 320 projected centers. Heatmap
+    // trials also favored scanning small groups before indexing the seeds.
+    var CLUSTER_GRID_THRESHOLD = 256;
+
     /**
      * Group nearby points within a lat/lng radius into clusters.
      * Returns clusters with center coordinates and member records.
@@ -78,38 +84,65 @@ var MapCore = (function () {
      * @returns {Array<{centerLat: number, centerLng: number, records: Object[]}>}
      */
     function spatialCluster(items, radiusDegrees) {
-        var assigned = {};
+        // The first seed that can claim a point wins. Visiting points in
+        // input order and checking earlier seeds preserves both membership
+        // and the addition order used to compute each center.
+        var seeds = [];
         var clusters = [];
-
+        var grid = null;
+        var size = radiusDegrees * 2;
         for (var i = 0; i < items.length; i++) {
-            if (assigned[i]) continue;
-
-            var seed = items[i];
-            var members = [seed.record];
-            var sumLat = seed.lat;
-            var sumLng = seed.lng;
-            assigned[i] = true;
-
-            for (var j = i + 1; j < items.length; j++) {
-                if (assigned[j]) continue;
-                var candidate = items[j];
-                if (Math.abs(candidate.lat - seed.lat) <= radiusDegrees &&
-                    Math.abs(candidate.lng - seed.lng) <= radiusDegrees) {
-                    members.push(candidate.record);
-                    sumLat += candidate.lat;
-                    sumLng += candidate.lng;
-                    assigned[j] = true;
-                }
+            var item = items[i];
+            if (!grid && seeds.length === CLUSTER_GRID_THRESHOLD && size > 0 && Number.isFinite(size)) {
+                grid = new Map();
+                for (var s = 0; s < seeds.length; s++) indexCluster(grid, seeds[s], size);
             }
-
-            clusters.push({
-                centerLat: sumLat / members.length,
-                centerLng: sumLng / members.length,
-                records: members
-            });
+            var seed = grid
+                ? firstSeedInGrid(grid, item, size, radiusDegrees)
+                : firstSeed(seeds, item, radiusDegrees, null);
+            if (seed) {
+                seed.cluster.records.push(item.record);
+                seed.cluster.centerLat += item.lat;
+                seed.cluster.centerLng += item.lng;
+            } else {
+                var cluster = { centerLat: item.lat, centerLng: item.lng, records: [item.record] };
+                seed = { cx: item.lat, cy: item.lng, order: seeds.length, cluster: cluster };
+                seeds.push(seed);
+                clusters.push(cluster);
+                if (grid) indexCluster(grid, seed, size);
+            }
         }
-
+        for (var c = 0; c < clusters.length; c++) {
+            var result = clusters[c];
+            result.centerLat /= result.records.length;
+            result.centerLng /= result.records.length;
+        }
         return clusters;
+    }
+
+    function firstSeed(seeds, point, radius, best) {
+        for (var i = 0; i < seeds.length; i++) {
+            var seed = seeds[i];
+            if (best && seed.order >= best.order) break;
+            if (Math.abs(point.lat - seed.cx) <= radius &&
+                Math.abs(point.lng - seed.cy) <= radius) return seed;
+        }
+        return best;
+    }
+
+    function firstSeedInGrid(grid, item, size, radius) {
+        var x = Math.floor(item.lat / size);
+        var y = Math.floor(item.lng / size);
+        var best = null;
+        for (var i = -1; i <= 1; i++) {
+            var column = grid.get(x + i);
+            if (!column) continue;
+            for (var j = -1; j <= 1; j++) {
+                var cell = column.get(y + j);
+                if (cell) best = firstSeed(cell, item, radius, best);
+            }
+        }
+        return best;
     }
 
     // ================================================================
@@ -188,20 +221,63 @@ var MapCore = (function () {
     // Popup Click Handler
     // ================================================================
 
-    function setupPopupClickHandler(map, config) {
-        map.on('popupopen', function () {
-            setTimeout(function () {
-                var links = document.querySelectorAll('.mj-map-popup-record');
-                links.forEach(function (link) {
-                    link.addEventListener('click', function (e) {
-                        var recordId = e.currentTarget.getAttribute('data-record-id') || '';
-                        if (config.onPopupRecordClick) {
-                            config.onPopupRecordClick(recordId);
-                        }
-                    });
-                });
-            }, 50);
-        });
+    function setupPopupClickHandler(map, config, container) {
+        var destroyed = false;
+        var activePopupEl = null;
+        var activePopupClickHandler = null;
+
+        function detachActivePopup() {
+            if (activePopupEl && activePopupClickHandler && typeof activePopupEl.removeEventListener === 'function') {
+                activePopupEl.removeEventListener('click', activePopupClickHandler);
+            }
+            activePopupEl = null;
+            activePopupClickHandler = null;
+        }
+
+        function onPopupOpen(e) {
+            if (destroyed) return;
+            detachActivePopup();
+
+            var popupEl = (e && e.popup && typeof e.popup.getElement === 'function')
+                ? e.popup.getElement()
+                : null;
+            var scopeEl = popupEl || container;
+            if (!scopeEl || typeof scopeEl.addEventListener !== 'function') return;
+
+            activePopupEl = scopeEl;
+            activePopupClickHandler = function (clickEvent) {
+                if (destroyed) return;
+                var target = clickEvent && clickEvent.target;
+                var link = target && typeof target.closest === 'function'
+                    ? target.closest('.mj-map-popup-record')
+                    : null;
+                if (!link) return;
+                if (typeof scopeEl.contains === 'function' && !scopeEl.contains(link)) {
+                    return;
+                }
+                var recordId = link.getAttribute('data-record-id') || '';
+                if (config.onPopupRecordClick) {
+                    config.onPopupRecordClick(recordId);
+                }
+            };
+            scopeEl.addEventListener('click', activePopupClickHandler);
+        }
+
+        function onPopupClose() {
+            detachActivePopup();
+        }
+
+        map.on('popupopen', onPopupOpen);
+        map.on('popupclose', onPopupClose);
+
+        return function cleanupPopupClickHandler() {
+            destroyed = true;
+            detachActivePopup();
+            if (map && typeof map.off === 'function') {
+                map.off('popupopen', onPopupOpen);
+                map.off('popupclose', onPopupClose);
+            }
+        };
     }
 
     // ================================================================
@@ -296,19 +372,249 @@ var MapCore = (function () {
     }
 
     // ================================================================
-    // Rendering: Point Markers
+    // Rendering: Point Markers (individual + zoom-aware clustering)
     // ================================================================
 
-    function renderPointMarkers(map, layer, records, config) {
+    function nearestByScan(clusters, entry, radiusSq) {
+        var matched = null;
+        var bestDistSq = radiusSq;
+        for (var c = 0; c < clusters.length; c++) {
+            var cl = clusters[c];
+            var dx = entry.x - cl.cx;
+            var dy = entry.y - cl.cy;
+            var distSq = dx * dx + dy * dy;
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                matched = cl;
+            }
+        }
+        return matched;
+    }
+
+    // Heatmap seeds stay in their original cell and bucket order. For
+    // projected markers, reindex any centroid that crosses a cell boundary.
+    function indexCluster(grid, cluster, size) {
+        var x = Math.floor(cluster.cx / size);
+        var y = Math.floor(cluster.cy / size);
+        if (cluster.cellX === x && cluster.cellY === y) return;
+        if (cluster.cellX !== undefined) {
+            var previous = grid.get(cluster.cellX);
+            var bucket = previous.get(cluster.cellY);
+            bucket.splice(bucket.indexOf(cluster), 1);
+            if (!bucket.length) previous.delete(cluster.cellY);
+            if (!previous.size) grid.delete(cluster.cellX);
+        }
+        cluster.cellX = x;
+        cluster.cellY = y;
+        var column = grid.get(x);
+        if (!column) {
+            column = new Map();
+            grid.set(x, column);
+        }
+        var cell = column.get(y);
+        if (!cell) {
+            cell = [];
+            column.set(y, cell);
+        }
+        cell.push(cluster);
+    }
+
+    function nearestInGrid(grid, entry, size, radiusSq) {
+        var x = Math.floor(entry.x / size);
+        var y = Math.floor(entry.y / size);
+        var best = null;
+        var distance = radiusSq;
+        for (var i = -1; i <= 1; i++) {
+            var column = grid.get(x + i);
+            if (!column) continue;
+            for (var j = -1; j <= 1; j++) {
+                var cell = column.get(y + j);
+                if (!cell) continue;
+                for (var k = 0; k < cell.length; k++) {
+                    var cluster = cell[k];
+                    var dx = entry.x - cluster.cx;
+                    var dy = entry.y - cluster.cy;
+                    var d = dx * dx + dy * dy;
+                    if (d < distance || (d === distance && (!best || cluster.order > best.order))) {
+                        distance = d;
+                        best = cluster;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    function clusterWithoutProjection(pointItems) {
+        var fallback = spatialCluster(pointItems, 2.0);
+        // The same record can occur at multiple coordinates. Reproduce
+        // the original membership test once for each distinct cluster
+        // containing that reference, then replay points in input order.
+        var groups = new Map();
+        var mapped = fallback.map(function (cluster) {
+            var result = {
+                centerLat: cluster.centerLat,
+                centerLng: cluster.centerLng,
+                points: [],
+                records: cluster.records
+            };
+            for (var i = 0; i < cluster.records.length; i++) {
+                var record = cluster.records[i];
+                if (Number.isNaN(record)) continue; // indexOf never matches NaN
+                var list = groups.get(record);
+                if (!list) groups.set(record, [result]);
+                else if (list[list.length - 1] !== result) list.push(result);
+            }
+            return result;
+        });
+        for (var p = 0; p < pointItems.length; p++) {
+            var targets = groups.get(pointItems[p].record);
+            if (targets) {
+                for (var t = 0; t < targets.length; t++) targets[t].points.push(pointItems[p]);
+            }
+        }
+        return mapped;
+    }
+
+    /**
+     * Cluster projected map points by screen-space pixel radius so nearby points
+     * merge cleanly at low zoom levels and split naturally as the user zooms in.
+     *
+     * @param {Object} map - Leaflet map instance with latLngToContainerPoint()
+     * @param {Array<{lat: number, lng: number, latLng: Object, record: Object}>} pointItems
+     * @param {number} [radiusPx]
+     * @returns {Array<{centerLat: number, centerLng: number, points: Array, records: Array}>}
+     */
+    function clusterPointsByPixel(map, pointItems, radiusPx) {
+        var radius = (typeof radiusPx === 'number' && radiusPx > 0) ? radiusPx : DEFAULT_CLUSTER_PIXEL_RADIUS;
+        if (!map || typeof map.latLngToContainerPoint !== 'function') {
+            return clusterWithoutProjection(pointItems);
+        }
+
+        var radiusSq = radius * radius;
+        var projected = [];
+        for (var i = 0; i < pointItems.length; i++) {
+            var pt = map.latLngToContainerPoint(pointItems[i].latLng);
+            projected.push({
+                item: pointItems[i],
+                x: pt.x,
+                y: pt.y
+            });
+        }
+
+        var grid = null;
+        // A cell two radii wide leaves room for floating-point rounding at
+        // inclusive radius boundaries. The exact distance still decides.
+        var cellSize = radius * 2;
+        var clusters = [];
+        for (var p = 0; p < projected.length; p++) {
+            var entry = projected[p];
+            if (!grid && clusters.length === CLUSTER_GRID_THRESHOLD && radiusSq > 0 && Number.isFinite(radiusSq)) {
+                grid = new Map();
+                for (var k = 0; k < clusters.length; k++) indexCluster(grid, clusters[k], cellSize);
+            }
+            var matched = grid
+                ? nearestInGrid(grid, entry, cellSize, radiusSq)
+                : nearestByScan(clusters, entry, radiusSq);
+            if (matched) {
+                matched.points.push(entry.item);
+                matched.records.push(entry.item.record);
+                matched.sumLat += entry.item.lat;
+                matched.sumLng += entry.item.lng;
+                matched.sumX += entry.x;
+                matched.sumY += entry.y;
+                var n = matched.points.length;
+                matched.cx = matched.sumX / n;
+                matched.cy = matched.sumY / n;
+                if (grid) indexCluster(grid, matched, cellSize);
+            } else {
+                clusters.push({
+                    order: clusters.length,
+                    points: [entry.item],
+                    records: [entry.item.record],
+                    sumLat: entry.item.lat,
+                    sumLng: entry.item.lng,
+                    sumX: entry.x,
+                    sumY: entry.y,
+                    cx: entry.x,
+                    cy: entry.y
+                });
+                if (grid) indexCluster(grid, clusters[clusters.length - 1], cellSize);
+            }
+        }
+
+        var results = [];
+        for (var r = 0; r < clusters.length; r++) {
+            var res = clusters[r];
+            results.push({
+                centerLat: res.sumLat / res.points.length,
+                centerLng: res.sumLng / res.points.length,
+                points: res.points,
+                records: res.records
+            });
+        }
+        return results;
+    }
+
+    /**
+     * Build a crisp, accessible numbered cluster badge icon scaled by cluster size tier.
+     * Uses MJ semantic CSS tokens with safe hex fallbacks for standalone consumers.
+     */
+    function buildClusterMarkerIcon(count) {
+        var tier = count >= 50 ? 'lg' : (count >= 10 ? 'md' : 'sm');
+        var size = tier === 'lg' ? 52 : (tier === 'md' ? 44 : 36);
+        var fontSize = tier === 'lg' ? 14 : (tier === 'md' ? 13 : 12);
+        var bg = tier === 'lg'
+            ? 'var(--mj-brand-primary-hover, #1d4ed8)'
+            : (tier === 'md' ? 'var(--mj-status-info, #0284c7)' : 'var(--mj-brand-primary, #2563eb)');
+
+        var html =
+            '<div class="mj-map-cluster-badge mj-map-cluster-badge--' + tier + '" ' +
+            'style="width:' + size + 'px;height:' + size + 'px;line-height:' + (size - 4) + 'px;' +
+            'border-radius:9999px;background:' + bg + ';color:var(--mj-text-inverse, #ffffff);' +
+            'border:2px solid var(--mj-text-inverse, #ffffff);' +
+            'box-shadow:0 0 0 5px rgba(37,99,235,0.28),0 3px 10px rgba(0,0,0,0.28);' +
+            'text-align:center;font-weight:700;font-size:' + fontSize + 'px;' +
+            'font-family:inherit;user-select:none;box-sizing:border-box;">' +
+            escapeHtml(String(count)) +
+            '</div>';
+
+        return L.divIcon({
+            className: 'mj-map-cluster-icon mj-map-cluster-icon--' + tier,
+            html: html,
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2]
+        });
+    }
+
+    function addSinglePointMarker(targetLayer, item, config) {
+        var marker = L.marker(item.latLng);
+        marker.bindPopup(buildSinglePopup(item.record, config));
+
+        if (config.onMarkerClick) {
+            (function (rec, la, ln) {
+                marker.on('click', function () {
+                    var getId = config.getRecordId || defaultGetRecordId;
+                    config.onMarkerClick({
+                        recordId: getId(rec),
+                        lat: la,
+                        lng: ln,
+                        record: rec
+                    });
+                });
+            })(item.record, item.lat, item.lng);
+        }
+
+        targetLayer.addLayer(marker);
+    }
+
+    function renderPointMarkers(map, layer, records, config, options) {
+        var opts = options || {};
+        var preserveViewport = opts.preserveViewport === true;
         var latField = config.latitudeField || '__mj_Latitude';
         var lngField = config.longitudeField || '__mj_Longitude';
         var bounds = [];
-        var useCluster = (config.clusterMarkers !== false) && (typeof L.markerClusterGroup === 'function');
-        var clusterGroup = useCluster ? L.markerClusterGroup({
-            maxClusterRadius: 50,
-            spiderfyOnMaxZoom: true,
-            showCoverageOnHover: false
-        }) : null;
+        var pointItems = [];
 
         for (var i = 0; i < records.length; i++) {
             var record = records[i];
@@ -318,36 +624,102 @@ var MapCore = (function () {
 
             var latLng = L.latLng(lat, lng);
             bounds.push(latLng);
+            pointItems.push({ lat: lat, lng: lng, latLng: latLng, record: record });
+        }
 
-            var marker = L.marker(latLng);
-            marker.bindPopup(buildSinglePopup(record, config));
+        var wantCluster = config.clusterMarkers !== false;
+        var usePluginCluster = wantCluster && (typeof L.markerClusterGroup === 'function');
+        var useBuiltInCluster = wantCluster && !usePluginCluster;
 
-            if (config.onMarkerClick) {
-                (function (rec, la, ln) {
-                    marker.on('click', function () {
-                        var getId = config.getRecordId || defaultGetRecordId;
-                        config.onMarkerClick({
-                            recordId: getId(rec),
-                            lat: la,
-                            lng: ln,
-                            record: rec
-                        });
+        // Fit bounds BEFORE built-in pixel clustering so screen-space clustering runs
+        // at the final fitted zoom level rather than the initial zoom.
+        if (!preserveViewport) {
+            fitBounds(map, bounds, config.maxZoom);
+        }
+
+        if (useBuiltInCluster) {
+            var clusterMaxZoom = config.clusterMaxZoom || DEFAULT_CLUSTER_MAX_ZOOM;
+            var clusters = clusterPointsByPixel(map, pointItems, config.clusterPixelRadius);
+
+            for (var c = 0; c < clusters.length; c++) {
+                var cl = clusters[c];
+                if (cl.points.length === 1) {
+                    addSinglePointMarker(layer, cl.points[0], config);
+                    continue;
+                }
+
+                var clusterIcon = typeof L.divIcon === 'function'
+                    ? buildClusterMarkerIcon(cl.records.length)
+                    : undefined;
+                var clusterMarker = clusterIcon
+                    ? L.marker([cl.centerLat, cl.centerLng], { icon: clusterIcon })
+                    : L.marker([cl.centerLat, cl.centerLng]);
+
+                var clusterLatLngs = [];
+                var minLat = cl.points[0].lat, maxLat = cl.points[0].lat;
+                var minLng = cl.points[0].lng, maxLng = cl.points[0].lng;
+                for (var k = 0; k < cl.points.length; k++) {
+                    clusterLatLngs.push(cl.points[k].latLng);
+                    if (cl.points[k].lat < minLat) minLat = cl.points[k].lat;
+                    if (cl.points[k].lat > maxLat) maxLat = cl.points[k].lat;
+                    if (cl.points[k].lng < minLng) minLng = cl.points[k].lng;
+                    if (cl.points[k].lng > maxLng) maxLng = cl.points[k].lng;
+                }
+                var samePoint = (Math.abs(maxLat - minLat) < 1e-6) && (Math.abs(maxLng - minLng) < 1e-6);
+
+                (function (cMarker, latLngList, recordsInCluster, isSamePoint, maxZ) {
+                    cMarker.on('click', function () {
+                        var currentZoom = typeof map.getZoom === 'function' ? map.getZoom() : 0;
+                        if (!isSamePoint && currentZoom < maxZ && typeof map.fitBounds === 'function') {
+                            map.fitBounds(L.latLngBounds(latLngList), {
+                                padding: [48, 48],
+                                maxZoom: maxZ
+                            });
+                            return;
+                        }
+                        var popupTitle = recordsInCluster.length + ' records in cluster';
+                        var popupHtml = buildClusterPopup(recordsInCluster, popupTitle, config);
+                        // Prefer a standalone L.popup().openOn(map) so Leaflet never attaches a
+                        // conflicting marker click-toggle handler that closes the popup on reopen.
+                        if (typeof L.popup === 'function') {
+                            L.popup()
+                                .setLatLng(typeof cMarker.getLatLng === 'function' ? cMarker.getLatLng() : latLngList[0])
+                                .setContent(popupHtml)
+                                .openOn(map);
+                        } else if (
+                            typeof cMarker.bindPopup === 'function' &&
+                            typeof cMarker.openPopup === 'function' &&
+                            (typeof cMarker.getPopup !== 'function' || !cMarker.getPopup())
+                        ) {
+                            cMarker.bindPopup(popupHtml).openPopup();
+                        }
                     });
-                })(record, lat, lng);
+                })(clusterMarker, clusterLatLngs, cl.records, samePoint, clusterMaxZoom);
+
+                layer.addLayer(clusterMarker);
             }
 
-            if (clusterGroup) {
-                clusterGroup.addLayer(marker);
-            } else {
-                layer.addLayer(marker);
-            }
+            return bounds.length;
         }
 
-        if (clusterGroup) {
+        if (usePluginCluster) {
+            var clusterGroup = L.markerClusterGroup({
+                maxClusterRadius: 50,
+                spiderfyOnMaxZoom: true,
+                showCoverageOnHover: false
+            });
+            for (var p = 0; p < pointItems.length; p++) {
+                addSinglePointMarker(clusterGroup, pointItems[p], config);
+            }
             layer.addLayer(clusterGroup);
+            return bounds.length;
         }
 
-        fitBounds(map, bounds, config.maxZoom);
+        // Individual unclustered points mode (clusterMarkers === false)
+        for (var u = 0; u < pointItems.length; u++) {
+            addSinglePointMarker(layer, pointItems[u], config);
+        }
+
         return bounds.length;
     }
 
@@ -663,6 +1035,8 @@ var MapCore = (function () {
         var _markerCount = 0;
         var _map = null;
         var _markerLayer = null;
+        var _isRenderingPoints = false;
+        var _zoomEndHandler = null;
 
         // Initialize the Leaflet map
         var defaultCenter = config.center || { lat: 20, lng: 0 };
@@ -685,8 +1059,8 @@ var MapCore = (function () {
 
         _markerLayer = L.layerGroup().addTo(_map);
 
-        // Set up popup click handler for record drill-through
-        setupPopupClickHandler(_map, _config);
+        // Set up popup click handler for record drill-through (strictly scoped to this map/popup)
+        var _cleanupPopupClickHandler = setupPopupClickHandler(_map, _config, config.container);
 
         // Set up moveend handler for display state persistence
         if (config.onMoveEnd) {
@@ -701,13 +1075,50 @@ var MapCore = (function () {
             });
         }
 
+        // ---- Built-in zoom-aware clustering lifecycle ----
+
+        function detachZoomClusterListener() {
+            if (_zoomEndHandler && _map && typeof _map.off === 'function') {
+                _map.off('zoomend', _zoomEndHandler);
+            }
+            _zoomEndHandler = null;
+        }
+
+        function syncZoomClusterListener() {
+            var needsZoomCluster = Boolean(
+                _map &&
+                _mode === 'point' &&
+                _config.clusterMarkers !== false &&
+                typeof L.markerClusterGroup !== 'function'
+            );
+            if (needsZoomCluster && !_zoomEndHandler) {
+                _zoomEndHandler = function () {
+                    if (!_map || !_markerLayer || _isRenderingPoints || _mode !== 'point' || _config.clusterMarkers === false) {
+                        return;
+                    }
+                    _isRenderingPoints = true;
+                    try {
+                        _markerLayer.clearLayers();
+                        _markerCount = renderPointMarkers(_map, _markerLayer, _records, _config, { preserveViewport: true });
+                    } finally {
+                        _isRenderingPoints = false;
+                    }
+                };
+                _map.on('zoomend', _zoomEndHandler);
+            } else if (!needsZoomCluster && _zoomEndHandler) {
+                detachZoomClusterListener();
+            }
+        }
+
         // ---- Render dispatcher ----
 
-        function doRender(records, mode) {
+        function doRender(records, mode, options) {
             if (!_map || !_markerLayer) return;
             _markerLayer.clearLayers();
             _records = records || [];
             if (mode) _mode = mode;
+
+            syncZoomClusterListener();
 
             switch (_mode) {
                 case 'heatmap':
@@ -721,7 +1132,12 @@ var MapCore = (function () {
                     break;
                 case 'point':
                 default:
-                    _markerCount = renderPointMarkers(_map, _markerLayer, _records, _config);
+                    _isRenderingPoints = true;
+                    try {
+                        _markerCount = renderPointMarkers(_map, _markerLayer, _records, _config, options);
+                    } finally {
+                        _isRenderingPoints = false;
+                    }
                     break;
             }
 
@@ -790,6 +1206,15 @@ var MapCore = (function () {
                 doRender(_records, _mode);
             },
 
+            /** Toggle marker clustering in point mode without resetting the current viewport. */
+            setClusterMarkers: function (enabled) {
+                _config.clusterMarkers = enabled === true;
+                syncZoomClusterListener();
+                if (_mode === 'point') {
+                    doRender(_records, _mode, { preserveViewport: true });
+                }
+            },
+
             /** Fix tile rendering after visibility/size change. */
             invalidateSize: function () {
                 if (_map) _map.invalidateSize();
@@ -797,6 +1222,11 @@ var MapCore = (function () {
 
             /** Clean up Leaflet instance and layers. */
             destroy: function () {
+                detachZoomClusterListener();
+                if (_cleanupPopupClickHandler) {
+                    _cleanupPopupClickHandler();
+                    _cleanupPopupClickHandler = null;
+                }
                 if (_map) {
                     _map.remove();
                     _map = null;
@@ -823,6 +1253,7 @@ var MapCore = (function () {
     return {
         createEngine: createEngine,
         spatialCluster: spatialCluster,
+        clusterPointsByPixel: clusterPointsByPixel,
         pointInPolygon: pointInPolygon,
         VERSION: '1.0.0'
     };
