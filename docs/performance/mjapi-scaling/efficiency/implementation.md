@@ -757,3 +757,41 @@ A bounded batch rescanned pending reads after each new slot opened. Most of thos
 A prefix check still left most of the scan. A flat candidate list tied the grouped approach at 52 views in the pilot, then cost more at 128. The recorded comparison uses three processes with eleven paired blocks each. It exercises the built provider through SQL generation with simulated execution. Each arm executed exactly one SQL call and one permission check per distinct query in these static fixtures. No more than eight at once. The all-identical control has no gain. A caller changing keys while the batch is running can lose a reuse opportunity and cause an extra read. It must never join a now-incompatible result. These are CPU savings before database execution. They do not predict elapsed SQL time.
 
 The `batch57` harness checks both versions for bounded concurrency, duplicates, errors and transaction behavior. The package finished with 2,545 passed, zero failed and one skipped. See the archive README for replay commands.
+
+## Avoiding unused cache keys · 069be8dcd8
+
+Calculate the existing explicit-write and automatic-write decisions before doing any storage work. Reuse a previously computed fingerprint when available. Compute a missing one only for a writer or a change listener. Resolve storage metadata only for writes. The early exit only advances this loop. Projection, transformation, record handling and hooks run as before.
+
+The new mixed test initially counted five fingerprints instead of two. With the fix it observes one write and a working subscription on a bypassed slot, including dispatch and unsubscribe. All 4,793 Core tests passed. Eight additional comparisons check combinations including missing population maps, failures, partial hits, automatic writes and an uninitialized cache.
+
+| Public RunViews · 16 slots | Median time in µs | Faster pairs |
+| --- | ---: | ---: |
+| Bypass all | 31.07 → 15.79 | 26/27 |
+| Mixed disabled, bypass and count only | 22.59 → 15.27 | 25/27 |
+| Provider in client mode | 32.52 → 22.05 | 26/27 |
+| Restricted synthetic metadata | 44.65 → 17.02 | 27/27 |
+| One write in four | 31.11 → 24.08 | 24/27 |
+| Write every slot | 62.29 → 61.92 | 16/27 |
+
+Three processes with nine alternating pairs each, all in Node. `writes61` records separate measurements of the post-processing step. The table includes that step, so the savings overlap. Simulated results and storage isolate the provider overhead. A fully warm return bypasses this loop.
+
+## Scatter plot drawing · 697cb83670
+
+Each point previously searched the entire array for a Z coordinate in multiple bindings. On a flat plot every search reached the end. Read the dimension once at template scope, pass it to existing public drawing helpers and calculate depth once per point for sorting. A new Angular check sees in-place changes. A hover pass also shares its dimension. Stable ties, point identity, styles and original order outside 3D drawing are preserved. Other work such as group color lookup still depends on the number of clusters.
+
+| Angular update in offline Chrome | Prior, ms | Full projection, ms | Shipped, ms | Shipped wins vs prior |
+| --- | ---: | ---: | ---: | ---: |
+| 64 flat | 0.107 | 0.020 | 0.020 | 39/39 |
+| 1,024 flat | 13.35 | 0.20 | 0.20 | 39/39 |
+| 2,500 flat | 79.0 | 0.50 | 0.50 | 39/39 |
+| 1,024 with only the final Z present | 32.70 | 0.30 | 0.30 | 39/39 |
+| 1,024 mixed | 0.70 | 0.30 | 0.35 | 39/39 |
+| 1,024 stationary 3D | 0.85 | 0.30 | 0.45 | 39/39 |
+| 1,024 rotating | 2.80 | 2.00 | 2.25 | 36/39 |
+| 64 rotating | 0.120 | 0.087 | 0.100 | 29/39 |
+
+Full projection stored additional temporary arrays and bypassed custom point styling, so it is retained only in the experiment. Both candidates matched the standard SVG fixtures. The selected version adds temporary sorting data proportional to the number of points in 3D. A flat render retains its original array. The regression tests also exercise callback use with Array.map, a custom radius override, equal depths, a switch between 2D and 3D and a camera change. All 163 package tests passed. Three browser launches with 13 measurements each include change detection and SVG updates, excluding layout and paint. See `scatter60` for the harness and controls.
+
+### Verification checkpoint
+
+The repository run at `be313f2f0f` completed all 732 tasks (443 executed, 289 cached). The 360 test summaries reported 103,248 passed, zero failed and 880 skipped. The clean database deterministic repeat at that revision ended with 206 passed, three failed and one skipped. IT233 passed within its original limit. IT88 passed on a separate clone before IT218. IT192 timed out waiting for asynchronous communication events. IT229 failed the database grant check. The live repeat, comparison against the CI setup, final-source tests and reviewer clearance remain open.
