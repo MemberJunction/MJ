@@ -251,21 +251,20 @@ export const VerifyUserRecord = async (
 ): Promise<UserInfo | undefined> => {
   if (!email) return undefined;
 
-  // Collect ALL matches rather than taking .find()'s first hit. Two User rows can share an email
+  // Collect ALL matches via the keyed UserCache index rather than scanning UserCache.Instance.Users
+  // (59% of MJAPI CPU at 341k users) or taking .find()'s first hit. Two User rows can share an email
   // case-insensitively (see the duplicate-provisioning path below), and .find() then resolved to
   // whichever row happened to sit earlier in UserCache.Instance.Users — i.e. database row order.
   // That order changes when the cache is rebuilt, so an MJAPI restart silently moved a user onto a
   // different record: their conversations, artifacts, items shared with them and their profile
   // picture (UserImageURL lives on the User row) all vanished at once, and came back if the order
   // flipped again. Observed in production 2026-09-15. Resolution must not depend on row order.
-  const emailMatches = UserCache.Instance.Users.filter((u) => {
-    if (!u.Email || u.Email.trim() === '') {
-      // this condition should never occur. If it doesn throw a console error including the user id
-      // DB requires non-null but this is just an extra check and we could in theory have a blank string in the DB
-      console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
-      return false;
-    } else return u.Email.toLowerCase().trim() === email.toLowerCase().trim();
-  });
+  for (const blankId of UserCache.Instance.BlankEmailUserIDs) {
+    // this condition should never occur. If it does throw a console error including the user id
+    // DB requires non-null but this is just an extra check and we could in theory have a blank string in the DB
+    console.error(`SYSTEM METADATA ISSUE: User ${blankId} has no email address`);
+  }
+  const emailMatches = UserCache.Instance.UsersByEmail(email);
 
   if (emailMatches.length > 1) {
     // Deterministic tie-break by ID so every process and every restart agrees, and a LOUD error

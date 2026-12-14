@@ -4,6 +4,7 @@ import {
 } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GroupByUUID, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
+import { UserCacheIndex, UserEmailKey, UserIDKey } from './userCacheIndex.js';
 
 /**
  * Shape of a single row returned from `vwUsers`. Only `ID` is read directly here — the rest of the
@@ -65,6 +66,10 @@ export class UserCache extends BaseSingleton<UserCache> {
      * `.find()`. Callers already treat a missing system user as `undefined`.
      */
     private _users: UserInfo[] = [];
+
+    /** Keyed hint index over {@link _users} and change counter incremented on non-append mutations. */
+    private readonly _index = new UserCacheIndex();
+    private _usersVersion: number = 0;
 
     /** The provider the last {@link Refresh} read through; every self-refresh reuses it. */
     private _provider: DatabaseProviderBase | null = null;
@@ -152,7 +157,7 @@ export class UserCache extends BaseSingleton<UserCache> {
      * explicit assertion where the old one silently inferred the same lie.
      */
     public GetSystemUser(): UserInfo {
-      return this.Users.find((u) => u.ID.toLowerCase() === UserCache.Instance.SYSTEM_USER_ID.toLowerCase()) as UserInfo;
+      return this.UserByID(this.SYSTEM_USER_ID) as UserInfo;
     }
 
     /**
@@ -173,7 +178,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       try {
         const users = await this.LoadUsers(provider);
         if (users) {
-          this._users = users;
+          this.setUserArray(users);
           this._recentMisses.clear();
           this._lastStamp = await this.readDatabaseStamp(provider);
 
@@ -207,7 +212,7 @@ export class UserCache extends BaseSingleton<UserCache> {
      * is no provider to re-read it through. Use {@link Refresh} when there is one.
      */
     public SetUsers(users: UserInfo[]): void {
-      this._users = users;
+      this.setUserArray(users);
       this._recentMisses.clear();
     }
 
@@ -291,6 +296,146 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     /**
+     * Call after replacing or removing entries of {@link Users} in place (a push needs no call: the
+     * length changes). The index is rebuilt at the next lookup — so after replacing ONE entry with
+     * the same user, call {@link NoteUserReplaced} instead.
+     */
+    public NoteUsersChanged(): void {
+      this._usersVersion++;
+    }
+
+    /**
+     * Call after `Users[slot] = user` when `previous`, the entry that was in that slot, is the same
+     * user (same ID). Corrects the index for that slot — an e-mail that changed moves from its old
+     * key to its new one — instead of rebuilding it. Anything it cannot account for becomes
+     * {@link NoteUsersChanged}.
+     */
+    public NoteUserReplaced(slot: number, previous: UserInfo | null | undefined): void {
+      const users = this._users ?? [];
+      if (!this._index.IsCurrentFor(users, this._usersVersion)) {
+        return; // no current index to correct: the next lookup rebuilds it
+      }
+      if (!this._index.NoteReplaced(users, slot, previous)) {
+        this.NoteUsersChanged();
+      }
+    }
+
+    /**
+     * IDs of cached users whose e-mail is blank or missing, in array order.
+     */
+    public get BlankEmailUserIDs(): readonly string[] {
+      return this.syncedIndex().BlankEmailUserIDs;
+    }
+
+    /**
+     * Every cached user whose e-mail equals `email` (trimmed, case-insensitive), in array order.
+     * Returns a new mutable copy matching `Users.filter(...)`. Re-checks every indexed slot against
+     * the live array and falls back to a scan if an unreported mutation made the index stale.
+     */
+    public UsersByEmail(email: string | null | undefined): UserInfo[] {
+      const key = UserEmailKey(email);
+      if (!key) {
+        return [];
+      }
+      const users = this._users ?? [];
+      const slots = this.syncedIndex().EmailSlots(key);
+      if (slots) {
+        const hits: UserInfo[] = [];
+        for (const i of slots) {
+          const user = users[i];
+          if (user && UserEmailKey(user.Email) === key) {
+            hits.push(user);
+          }
+        }
+        if (hits.length === slots.length) {
+          return hits;
+        }
+      }
+      const scanned = users.filter((u) => u && UserEmailKey(u.Email) === key);
+      if (slots || scanned.length > 0) {
+        this.NoteUsersChanged(); // the index disagreed with the array: rebuild on the next lookup
+      }
+      return scanned;
+    }
+
+    /**
+     * The first cached user with this ID, in array order (case-insensitive via {@link UUIDsEqual}).
+     * Re-checks the indexed slot against the live array and falls back to a scan when stale.
+     */
+    public UserByID(id: string | null | undefined): UserInfo | undefined {
+      const key = UserIDKey(id);
+      if (!key) {
+        return undefined;
+      }
+      const users = this._users ?? [];
+      const slot = this.syncedIndex().IDSlot(key);
+      if (slot !== undefined) {
+        const user = users[slot];
+        if (user && UserIDKey(user.ID) === key) {
+          return user;
+        }
+      }
+      const scanned = users.find((u) => u && UUIDsEqual(u.ID, id));
+      if (slot !== undefined || scanned) {
+        this.NoteUsersChanged();
+      }
+      return scanned;
+    }
+
+    private syncedIndex(): UserCacheIndex {
+      const users = this._users ?? [];
+      this._index.Sync(users, this._usersVersion);
+      return this._index;
+    }
+
+    private replaceUserAt(slot: number, user: UserInfo): void {
+      const previous = this._users[slot];
+      this._users[slot] = user;
+      this.NoteUserReplaced(slot, previous);
+    }
+
+    private appendUser(user: UserInfo): void {
+      this._users.push(user);
+    }
+
+    private setUserArray(users: UserInfo[]): void {
+      this._users = users;
+      this._usersVersion++;
+    }
+
+    /**
+     * Removes entries where `keep` returns false in one pass, preserving array identity and
+     * bumping the index version once if anything was dropped.
+     */
+    private compactUsers(keep: (user: UserInfo, slot: number) => boolean): void {
+      let write = 0;
+      for (let read = 0; read < this._users.length; read++) {
+        const user = this._users[read];
+        if (keep(user, read)) {
+          this._users[write++] = user;
+        }
+      }
+      if (write < this._users.length) {
+        this._users.length = write;
+        this._usersVersion++;
+      }
+    }
+
+    private findIDSlot(id: string): number {
+      const key = UserIDKey(id);
+      if (key) {
+        const slot = this.syncedIndex().IDSlot(key);
+        if (slot !== undefined) {
+          const candidate = this._users[slot];
+          if (candidate && UserIDKey(candidate.ID) === key) {
+            return slot;
+          }
+        }
+      }
+      return this._users.findIndex((u) => UUIDsEqual(u.ID, id));
+    }
+
+    /**
      * Convenience method to get a user by their name
      * @param name - name of the user
      * @param caseSensitive - optional, if true, the search will be case sensitive
@@ -347,11 +492,11 @@ export class UserCache extends BaseSingleton<UserCache> {
           return undefined;
         }
         // Keep the array instance: callers (MJServer auth) hold and push to it.
-        const index = this._users.findIndex(u => UUIDsEqual(u.ID, user.ID));
+        const index = this.findIDSlot(user.ID);
         if (index >= 0) {
-          this._users[index] = user;
+          this.replaceUserAt(index, user);
         } else {
-          this._users.push(user);
+          this.appendUser(user);
         }
         LogStatusEx({ message: `UserCache: loaded user ${user.ID} on demand — it was created after this process last refreshed`, verboseOnly: true });
         return user;
@@ -386,10 +531,9 @@ export class UserCache extends BaseSingleton<UserCache> {
     /** The cached answer for {@link FindUser}'s criteria, without touching the database. */
     private findCached(criteria: { ID?: string; Email?: string }): UserInfo | undefined {
       if (criteria.ID) {
-        return this._users.find(u => UUIDsEqual(u.ID, criteria.ID as string));
+        return this.UserByID(criteria.ID);
       }
-      const email = criteria.Email?.trim().toLowerCase();
-      return email ? this._users.find(u => u.Email?.trim().toLowerCase() === email) : undefined;
+      return this.UsersByEmail(criteria.Email)[0];
     }
 
     private missKey(criteria: { ID?: string; Email?: string }): string | null {
@@ -577,7 +721,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         try {
           const users = await this.LoadUsers(provider);
           if (users) {
-            this._users = users;
+            this.setUserArray(users);
             this._recentMisses.clear();
             this._lastStamp = await this.readDatabaseStamp(provider);
           }

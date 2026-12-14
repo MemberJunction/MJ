@@ -93,6 +93,14 @@ vi.mock('@memberjunction/generic-database-provider', () => {
         get Users() {
             return mockCacheUsers;
         },
+        get BlankEmailUserIDs(): readonly string[] {
+            return mockCacheUsers.filter((u) => !u.Email || u.Email.trim() === '').map((u) => u.ID);
+        },
+        UsersByEmail: (email: string | null | undefined) => {
+            const key = email?.trim().toLowerCase() ?? '';
+            if (!key) return [];
+            return mockCacheUsers.filter((u) => u.Email && u.Email.trim().toLowerCase() === key);
+        },
         get SYSTEM_USER_ID() {
             return mockSystemUserId.value;
         },
