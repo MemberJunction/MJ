@@ -848,6 +848,15 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             (actor === 'agent' && declaredVerb !== undefined && this.RefuseVerbForExposure(declaredVerb) !== null);
         const effectiveGuard: BrowserExecutionGuard = {
             IsCancelled: (): boolean => isCallerCancelled() || isAuthorizationDowngraded(),
+            IsCompletionCancelled: executionGuard?.IsCompletionCancelled
+                ? (): boolean =>
+                      Boolean(
+                          isSuperseded?.() ||
+                              executionGuard.IsCompletionCancelled!() ||
+                              isAuthorizationDowngraded()
+                      )
+                : undefined,
+            OnNavigationDispatched: executionGuard?.OnNavigationDispatched,
             ExpectedTabId: executionGuard?.ExpectedTabId,
             ExpectedUrl: executionGuard?.ExpectedUrl,
         };
@@ -964,6 +973,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         }
 
         const res = await this.adapter!.Navigate(url, executionGuard);
+        const completionBlocked = executionGuard?.IsCompletionCancelled
+            ? executionGuard.IsCompletionCancelled()
+            : executionGuard?.IsCancelled?.();
+        if (completionBlocked) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: `Navigate to "${url}" was superseded or cancelled before completion.`,
+            };
+        }
         if (!res.Success) {
             return {
                 Success: false,
@@ -973,6 +992,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         }
 
         const pageRes = await this.adapter!.GetPageState();
+        const postReadBlocked = executionGuard?.IsCompletionCancelled
+            ? executionGuard.IsCompletionCancelled()
+            : executionGuard?.IsCancelled?.();
+        if (postReadBlocked) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: `Navigate to "${url}" was superseded or cancelled after completion.`,
+            };
+        }
         if (pageRes.Success && pageRes.Data) {
             this.lastPageState = pageRes.Data;
         }
@@ -1361,6 +1390,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         const outcome = await this.playbookExecutor.ExecuteStepById(playbookId, stepId, {
             ExecutionGuard: executionGuard,
         });
+        const completionBlocked = executionGuard?.IsCompletionCancelled
+            ? executionGuard.IsCompletionCancelled()
+            : executionGuard?.IsCancelled?.();
+        if (completionBlocked) {
+            return {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                Error: `Playbook step "${stepId}" was superseded or cancelled before completion.`,
+            };
+        }
         this.EmitChannelEvent('playbook_step_completed', {
             playbookId,
             stepId,

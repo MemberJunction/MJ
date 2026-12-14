@@ -139,6 +139,10 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
   IdToken?: string;
   GraphQLUrl?: string;
   RunPrivacyMode?: ExtensionRunPrivacyMode;
+  /** Monotonic worker handoff generation assigned at service-worker ingress. */
+  HandoffGeneration?: number;
+  /** Authoritative publication channel marker used by the worker to prevent duplicate/superseded storage deliveries. */
+  AuthoritativeEventChannel?: 'MJ_EXT_HANDOFF_COMMITTED';
 }
 
 /**
@@ -201,7 +205,11 @@ export interface ChromeRuntimeSender {
  */
 export interface ChromeRuntimeInboundMessage {
   Type?: string;
+  Reason?: 'activated' | 'updated';
+  Active?: boolean;
   TabId?: number;
+  WindowId?: number;
+  Status?: string;
   Url?: string;
   Granted?: boolean;
   ErrorMessage?: string;
@@ -215,6 +223,8 @@ export interface ChromeRuntimeInboundMessage {
     IdToken?: string;
     GraphQLUrl?: string;
     RunPrivacyMode?: ExtensionRunPrivacyMode;
+    HandoffGeneration?: number;
+    AuthoritativeEventChannel?: 'MJ_EXT_HANDOFF_COMMITTED';
   };
 }
 

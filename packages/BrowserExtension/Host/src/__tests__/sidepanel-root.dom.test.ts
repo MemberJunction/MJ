@@ -4530,4 +4530,297 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('advances a Navigate playbook step when expected navigation fires before tabs.update resolves while rejecting unrelated navigation, tab switches, permission downgrades, and superseded playbooks', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let updatedListener!: (
+            tabId: number,
+            changeInfo: { status?: string; url?: string },
+            tab: { id: number; active: boolean; url: string; windowId?: number }
+        ) => void;
+        let activeTabUrl = 'https://example.org/start';
+        let pendingUpdateCallback: ((tabId: number, url: string) => void) | null = null;
+        const tabsUpdate = vi.fn(async (tabId: number, props: { url: string }) => {
+            pendingUpdateCallback?.(tabId, props.url);
+            return { id: tabId, url: props.url, active: true, windowId: 10 };
+        });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                get: async (id: number) => ({ id, url: activeTabUrl, active: true, windowId: 10 }),
+                query: async () => [{ id: 1, url: activeTabUrl, active: true, windowId: 10 }],
+                update: tabsUpdate,
+                sendMessage: vi.fn(async () => null),
+                onUpdated: {
+                    addListener: (fn: typeof updatedListener) => {
+                        updatedListener = fn;
+                    },
+                },
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            panel['configureBrowserChannelAdapter']();
+            const playbook = {
+                Id: 'pb-nav-step',
+                Name: 'Nav Flow',
+                Description: 'Intentional navigate',
+                Steps: [
+                    {
+                        StepId: 'step-nav',
+                        Title: 'Go to Dest',
+                        Instruction: 'Navigate',
+                        Kind: 'Navigate' as const,
+                        NavigateUrl: 'https://example.org/dest',
+                    },
+                    {
+                        StepId: 'step-done',
+                        Title: 'Final Step',
+                        Instruction: 'Done',
+                        Kind: 'HighlightElement' as const,
+                        TargetSelector: '#done',
+                    },
+                ],
+            };
+
+            // 1. Expected navigation event fires BEFORE tabs.update resolves -> step advances cleanly
+            panel.ActiveTabId = 1;
+            panel.ActiveTabUrl = activeTabUrl;
+            panel['activeWindowId'] = 10;
+            panel.SelectPlaybook(playbook);
+            pendingUpdateCallback = (tabId, destUrl) => {
+                activeTabUrl = destUrl;
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: destUrl },
+                    { id: tabId, active: true, url: destUrl, windowId: 10 }
+                );
+            };
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav-step',
+                StepID: 'step-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(tabsUpdate).toHaveBeenCalledTimes(1);
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+
+            // 2. Unrelated navigation before tabs.update resolves -> step must NOT advance
+            activeTabUrl = 'https://example.org/start';
+            panel.ActiveTabUrl = activeTabUrl;
+            panel.SelectPlaybook(playbook);
+            pendingUpdateCallback = (tabId) => {
+                activeTabUrl = 'https://evil.example.org/hijack';
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: activeTabUrl },
+                    { id: tabId, active: true, url: activeTabUrl, windowId: 10 }
+                );
+            };
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav-step',
+                StepID: 'step-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+
+            // 3. Tab switch during tabs.update -> step must NOT advance
+            activeTabUrl = 'https://example.org/start';
+            panel.ActiveTabUrl = activeTabUrl;
+            panel.SelectPlaybook(playbook);
+            pendingUpdateCallback = () => {
+                panel.ActiveTabId = 2;
+                panel['tabActivatedEpoch'] += 1;
+            };
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav-step',
+                StepID: 'step-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+
+            // 4. Permission downgrade during tabs.update -> step must NOT advance
+            panel.ActiveTabId = 1;
+            activeTabUrl = 'https://example.org/start';
+            panel.ActiveTabUrl = activeTabUrl;
+            panel.SupportPermissionLevel = 'ActSupervised';
+            panel.SelectPlaybook(playbook);
+            const dispatchSupportChange = (value: string): void => {
+                const select = document.createElement('select');
+                const opt = document.createElement('option');
+                opt.value = value;
+                select.appendChild(opt);
+                select.value = value;
+                const changeEv = new Event('change');
+                Object.defineProperty(changeEv, 'target', { value: select });
+                panel.OnSupportPermissionChange(changeEv);
+            };
+            pendingUpdateCallback = (tabId, destUrl) => {
+                updatedListener(
+                    tabId,
+                    { status: 'loading', url: destUrl },
+                    { id: tabId, active: true, url: destUrl, windowId: 10 }
+                );
+                dispatchSupportChange('SeeOnly');
+            };
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav-step',
+                StepID: 'step-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+
+            // 5. Superseded playbook during tabs.update -> step must NOT advance
+            panel.SupportPermissionLevel = 'ActSupervised';
+            (
+                Reflect.get(panel, 'browserChannel') as {
+                    SetSupportPermissionPolicy: (p: { UserRequestedLevel: 'ActSupervised' }) => void;
+                }
+            ).SetSupportPermissionPolicy({ UserRequestedLevel: 'ActSupervised' });
+            activeTabUrl = 'https://example.org/start';
+            panel.ActiveTabUrl = activeTabUrl;
+            panel.SelectPlaybook(playbook);
+            pendingUpdateCallback = () => {
+                panel.SelectPlaybook({ ...playbook, Id: 'pb-other' });
+            };
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: 'pb-nav-step',
+                StepID: 'step-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.SelectedPlaybook?.Id).toBe('pb-other');
+            expect(panel.ActivePlaybookStepIndex).toBe(0);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves an in-flight active-tab action when background tabs or other windows navigate', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let updatedListener!: (
+            tabId: number,
+            changeInfo: { status?: string; url?: string },
+            tab: { id: number; active: boolean; url: string; windowId?: number }
+        ) => void;
+        let runtimeListener!: (
+            message: {
+                Type?: string;
+                Reason?: 'activated' | 'updated';
+                Active?: boolean;
+                TabId?: number;
+                WindowId?: number;
+                Url?: string;
+            },
+            sender: object,
+            sendResponse: () => void
+        ) => void;
+        const sendMessage = vi.fn(async () => ({ Success: true }));
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: 1, active: true, windowId: 10, url: 'https://example.org/active' }],
+                sendMessage,
+                onUpdated: {
+                    addListener: (fn: typeof updatedListener) => {
+                        updatedListener = fn;
+                    },
+                },
+            },
+            runtime: {
+                onMessage: {
+                    addListener: (fn: typeof runtimeListener) => {
+                        runtimeListener = fn;
+                    },
+                },
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            panel['configureBrowserChannelAdapter']();
+            panel.ActiveTabId = 1;
+            panel.ActiveTabUrl = 'https://example.org/active';
+            panel['activeWindowId'] = 10;
+
+            let releaseSupervisor!: (decision: { Allow: boolean }) => void;
+            panel.SetPreActSupervisorHook(
+                () =>
+                    new Promise((resolve) => {
+                        releaseSupervisor = resolve;
+                    })
+            );
+
+            const pendingClick = panel.OnClickGroundedElement({
+                Index: 1,
+                Selector: '#submit',
+            } as Parameters<typeof panel.OnClickGroundedElement>[0]);
+
+            // Background tab #2 in same window navigates
+            updatedListener(
+                2,
+                { status: 'loading', url: 'https://bg.example.org/' },
+                { id: 2, active: false, windowId: 10, url: 'https://bg.example.org/' }
+            );
+            // Active tab #99 in a different window #20 navigates
+            updatedListener(
+                99,
+                { status: 'loading', url: 'https://other-win.example.org/' },
+                { id: 99, active: true, windowId: 20, url: 'https://other-win.example.org/' }
+            );
+            // Worker notification for background tab #2 or other window #20
+            runtimeListener(
+                {
+                    Type: 'MJ_EXT_ACTIVE_TAB_UPDATED',
+                    Reason: 'updated',
+                    Active: false,
+                    TabId: 2,
+                    WindowId: 10,
+                    Url: 'https://bg.example.org/',
+                },
+                {},
+                vi.fn()
+            );
+            runtimeListener(
+                {
+                    Type: 'MJ_EXT_ACTIVE_TAB_UPDATED',
+                    Reason: 'activated',
+                    TabId: 99,
+                    WindowId: 20,
+                    Url: 'https://other-win.example.org/',
+                },
+                {},
+                vi.fn()
+            );
+
+            releaseSupervisor({ Allow: true });
+            await pendingClick;
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            expect(sendMessage).toHaveBeenCalledWith(
+                1,
+                expect.objectContaining({ Type: 'MJ_CS_CLICK_ELEMENT' }),
+                { frameId: 0 }
+            );
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

@@ -244,6 +244,10 @@ export type BrowserCoachMarkCalloutPosition = 'top' | 'bottom' | 'left' | 'right
 export interface BrowserExecutionGuard {
     /** Returns `true` when the in-flight execution has been superseded or cancelled. */
     IsCancelled?: () => boolean;
+    /** Optional completion check invoked after an intentional navigation dispatch starts. */
+    IsCompletionCancelled?: () => boolean;
+    /** Optional lifecycle hook invoked immediately before an intentional navigation dispatch begins. */
+    OnNavigationDispatched?: (destinationUrl: string) => void;
     /** Original browser tab ID captured when execution started; dispatch aborts if active tab diverges. */
     ExpectedTabId?: number;
     /** Original normalized page URL captured when execution started; dispatch aborts on same-tab navigation. */

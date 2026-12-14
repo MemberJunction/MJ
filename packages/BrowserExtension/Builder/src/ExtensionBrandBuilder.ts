@@ -2055,18 +2055,27 @@ if (extApi && extApi.tabs) {
     } catch {}
     extApi.runtime.sendMessage({
       Type: 'MJ_EXT_ACTIVE_TAB_UPDATED',
-      TabId: activeInfo.tabId
+      Reason: 'activated',
+      TabId: activeInfo.tabId,
+      WindowId: activeInfo.windowId
     }).catch(() => {});
   });
   extApi.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!tab || tab.active !== true) {
+      return;
+    }
     if (isWebTargetTab(tab)) {
       lastActiveWebTabId = tabId;
     }
-    if (changeInfo.status === 'complete' || changeInfo.url) {
+    if (changeInfo.status === 'complete' || changeInfo.status === 'loading' || changeInfo.url) {
       extApi.runtime.sendMessage({
         Type: 'MJ_EXT_ACTIVE_TAB_UPDATED',
+        Reason: 'updated',
+        Active: true,
         TabId: tabId,
-        Url: tab.url
+        WindowId: tab.windowId,
+        Status: changeInfo.status,
+        Url: changeInfo.url || tab.url
       }).catch(() => {});
     }
   });

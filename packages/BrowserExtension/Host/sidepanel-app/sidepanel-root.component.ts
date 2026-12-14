@@ -1985,8 +1985,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private activeDomainHostname: string | null = null;
   private committedSnapshotTabId: number | null = null;
   private committedSnapshotUrl: string | null = null;
+  private activeWindowId: number | null = null;
   private tabActivatedEpoch = 0;
   private pageNavigationEpoch = 0;
+  private policyChangeEpoch = 0;
+  private readonly activeTabNavObservers = new Set<
+    (info: { TabId: number | null; Url: string | null }) => void
+  >();
   private domainPreferenceWriteSeqByField: {
     Exposure: number;
     ControlBackend: number;
@@ -2320,6 +2325,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
       this.requestedExposureMode = val;
       const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
+      if (clamped !== this.ExposureMode) {
+        this.policyChangeEpoch += 1;
+      }
       this.ExposureMode = clamped;
       this.browserChannel.ApplyExposure({
         User: clamped,
@@ -2404,6 +2412,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         UserRequestedLevel: requested,
         EnterpriseCeiling: this.SupportPermissionCeiling,
       });
+      if (resolved.EffectiveLevel !== this.SupportPermissionLevel) {
+        this.policyChangeEpoch += 1;
+      }
       this.SupportPermissionLevel = resolved.EffectiveLevel;
       this.browserChannel.SetSupportPermissionPolicy({
         UserRequestedLevel: requested,
@@ -3513,14 +3524,99 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const executionSeq = ++this.playbookExecutionSeq;
     this.pendingPlaybookStepKey = stepKey;
 
-    const executionGuard = this.createOriginatingTabAndPageGuard(
-      () =>
-        executionSeq === this.playbookExecutionSeq &&
-        this.SelectedPlaybook?.Id === playbook.Id &&
-        this.SelectedPlaybook.Steps[event.StepIndex]?.StepId === step.StepId &&
-        this.ActivePlaybookStepIndex === event.StepIndex
-    );
-    const isExecutionValid = (): boolean => !executionGuard.IsCancelled?.();
+    const isNavigateStep = step.Kind === 'Navigate';
+    const expectedDestinationUrl = isNavigateStep
+      ? this.normalizeUrlForNavigation((step.NavigateUrl ?? playbook.StartUrl ?? '').trim())
+      : null;
+    const expectedTabId = this.ActiveTabId;
+    const expectedOriginatingUrl = this.getCurrentPageIdentityUrl();
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startPolicyEpoch = this.policyChangeEpoch;
+    let navigationDispatched = false;
+    let sawExpectedDestination = false;
+    let unexpectedNavigationOccurred = false;
+
+    const navObserver = (info: { TabId: number | null; Url: string | null }): void => {
+      if (!navigationDispatched) {
+        return;
+      }
+      if (expectedTabId !== null && info.TabId !== null && info.TabId !== expectedTabId) {
+        return;
+      }
+      const observedUrl = info.Url;
+      if (!observedUrl) {
+        return;
+      }
+      if (expectedDestinationUrl && observedUrl === expectedDestinationUrl) {
+        sawExpectedDestination = true;
+        return;
+      }
+      if (!sawExpectedDestination && expectedOriginatingUrl && observedUrl === expectedOriginatingUrl) {
+        return;
+      }
+      unexpectedNavigationOccurred = true;
+    };
+    if (isNavigateStep) {
+      this.activeTabNavObservers.add(navObserver);
+    }
+
+    const stepVerb =
+      step.Kind === 'HighlightElement'
+        ? 'HighlightElement'
+        : step.Kind === 'WaitForUserAction'
+          ? 'WaitForUserAction'
+          : 'RunPlaybookStep';
+    const isPlaybookAndPolicyValid = (): boolean =>
+      executionSeq === this.playbookExecutionSeq &&
+      this.SelectedPlaybook?.Id === playbook.Id &&
+      this.SelectedPlaybook.Steps[event.StepIndex]?.StepId === step.StepId &&
+      this.ActivePlaybookStepIndex === event.StepIndex &&
+      startTabActivatedEpoch === this.tabActivatedEpoch &&
+      (expectedTabId === null || this.ActiveTabId === expectedTabId) &&
+      startPolicyEpoch === this.policyChangeEpoch &&
+      !this.isPerceptionSuppressed() &&
+      SupportPermissionLadder.EvaluateVerb(stepVerb, this.SupportPermissionLevel, {
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+        ApprovedByUser: true,
+      }).Allowed;
+
+    const originatingGuard = this.createOriginatingTabAndPageGuard(isPlaybookAndPolicyValid);
+    const isNavigationCompletionValid = (): boolean => {
+      if (!isPlaybookAndPolicyValid() || unexpectedNavigationOccurred) {
+        return false;
+      }
+      if (!navigationDispatched) {
+        return !originatingGuard.IsCancelled?.();
+      }
+      const currentUrl = this.getCurrentPageIdentityUrl();
+      if (currentUrl) {
+        if (expectedDestinationUrl && currentUrl === expectedDestinationUrl) {
+          return true;
+        }
+        if (expectedOriginatingUrl && currentUrl === expectedOriginatingUrl) {
+          return true;
+        }
+        return false;
+      }
+      return true;
+    };
+
+    const executionGuard: BrowserExecutionGuard = isNavigateStep
+      ? {
+          IsCancelled: () =>
+            navigationDispatched
+              ? !isNavigationCompletionValid()
+              : Boolean(originatingGuard.IsCancelled?.()),
+          IsCompletionCancelled: () => !isNavigationCompletionValid(),
+          OnNavigationDispatched: () => {
+            navigationDispatched = true;
+          },
+          ExpectedTabId: originatingGuard.ExpectedTabId,
+          ExpectedUrl: originatingGuard.ExpectedUrl,
+        }
+      : originatingGuard;
+    const isExecutionValid = (): boolean =>
+      isNavigateStep ? isNavigationCompletionValid() : !executionGuard.IsCancelled?.();
 
     try {
       let receipt: { Success: boolean; Error?: string } = {
@@ -3643,6 +3739,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       this.cdr.markForCheck();
     } finally {
+      this.activeTabNavObservers.delete(navObserver);
       if (executionSeq === this.playbookExecutionSeq && this.pendingPlaybookStepKey === stepKey) {
         this.pendingPlaybookStepKey = null;
       }
@@ -3797,6 +3894,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           const resolved = await this.resolveCurrentWindowActiveWebTabTarget();
           targetTabId = resolved?.TabId ?? null;
           targetTabUrl = resolved?.TabUrl;
+        } else if (typeof chromeApi.tabs.get === 'function') {
+          const liveTab = await chromeApi.tabs.get(targetTabId);
+          if (
+            !liveTab ||
+            liveTab.id !== targetTabId ||
+            liveTab.active === false ||
+            (this.activeWindowId !== null &&
+              typeof liveTab.windowId === 'number' &&
+              liveTab.windowId !== this.activeWindowId)
+          ) {
+            targetTabId = null;
+          } else {
+            targetTabUrl = liveTab.url;
+          }
         }
         if (this.isDispatchGuardBlocked(targetTabId, executionGuard, targetTabUrl)) {
           return {
@@ -3808,7 +3919,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           };
         }
         if (targetTabId) {
+          executionGuard?.OnNavigationDispatched?.(url);
           await chromeApi.tabs.update(targetTabId, { url });
+          const completionCancelled = executionGuard?.IsCompletionCancelled
+            ? executionGuard.IsCompletionCancelled()
+            : executionGuard?.IsCancelled?.();
+          if (completionCancelled) {
+            return {
+              Success: false,
+              ErrorCode: 'operation_superseded',
+              ErrorMessage: 'Navigate was superseded or cancelled before completion.',
+              BackendUsed: activeConcreteBackend(),
+              EscalatedToDebugger: false,
+            };
+          }
           return { Success: true, Data: { Url: url }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
         }
         return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
@@ -4177,16 +4301,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.ManagedPolicyActive = resolution.ManagedPolicyActive;
     this.IsServerUrlLocked = resolution.ServerUrlLockedByManagedPolicy;
-    this.SupportPermissionCeiling =
+    const nextSupportCeiling =
       this.ManagedPolicy?.LockedSupportPermissionCeiling !== undefined &&
       this.ManagedPolicy.LockedSupportPermissionCeiling !== null
         ? SupportPermissionLadder.NormalizeLevel(this.ManagedPolicy.LockedSupportPermissionCeiling, 'Disabled')
         : null;
-    this.ExposureCeiling =
+    const nextExposureCeiling =
       this.ManagedPolicy?.LockedExposureCeiling !== undefined &&
       this.ManagedPolicy.LockedExposureCeiling !== null
         ? ControlModeCascade.NormalizeExposure(this.ManagedPolicy.LockedExposureCeiling, 'none')
         : null;
+    if (
+      nextSupportCeiling !== this.SupportPermissionCeiling ||
+      nextExposureCeiling !== this.ExposureCeiling ||
+      resolution.EffectiveExposure !== this.ExposureMode ||
+      resolution.EffectiveSupportPermission !== this.SupportPermissionLevel
+    ) {
+      this.policyChangeEpoch += 1;
+    }
+    this.SupportPermissionCeiling = nextSupportCeiling;
+    this.ExposureCeiling = nextExposureCeiling;
     this.AllowDebuggerCDP = resolution.DebuggerPermitted;
     this.ControlBackendMode = resolution.EffectiveMode;
     this.ExposureMode = resolution.EffectiveExposure;
@@ -4747,7 +4881,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MJ_CS_NAVIGATE: 'Navigate',
       };
       const mappedVerb = commandVerbMap[commandType];
+      const executionGuard = this.createOriginatingTabAndPageGuard();
       void (async () => {
+        if (executionGuard.IsCancelled?.()) {
+          document.dispatchEvent(
+            new CustomEvent('mj-ext-response', {
+              detail: {
+                RequestId: reqId,
+                Result: {
+                  Success: false,
+                  ErrorCode: 'operation_superseded',
+                  ErrorMessage: 'Tool command was superseded or cancelled before evaluation.',
+                },
+              },
+            })
+          );
+          return;
+        }
         if (mappedVerb) {
           const ladderDecision = SupportPermissionLadder.EvaluateVerb(
             mappedVerb,
@@ -4779,13 +4929,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             pressEnter: commandPayload['PressEnter'] === true,
             clearFirst: typeof commandPayload['ClearFirst'] === 'boolean' ? commandPayload['ClearFirst'] : null,
           };
-          const verbResult = await this.browserChannel.ApplyVerb(mappedVerb, verbArgs, 'agent');
+          const verbResult = await this.browserChannel.ApplyVerb(
+            mappedVerb,
+            verbArgs,
+            'agent',
+            undefined,
+            () => Boolean(executionGuard.IsCancelled?.()),
+            executionGuard
+          );
           const responseResult =
-            verbResult.Success && mappedVerb === 'GetPageContext'
-              ? (this.browserChannel.GetLastPageState() ?? this.PageSnapshot ?? verbResult.Result ?? { Success: true })
-              : verbResult.Success
-                ? (verbResult.Result ?? { Success: true })
-                : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error };
+            executionGuard.IsCancelled?.() || verbResult.ErrorCode === 'operation_superseded'
+              ? {
+                  Success: false,
+                  ErrorCode: 'operation_superseded',
+                  ErrorMessage: verbResult.Error || 'Operation superseded before completion.',
+                }
+              : verbResult.Success && mappedVerb === 'GetPageContext'
+                ? (this.browserChannel.GetLastPageState() ?? this.PageSnapshot ?? verbResult.Result ?? { Success: true })
+                : verbResult.Success
+                  ? (verbResult.Result ?? { Success: true })
+                  : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error };
           document.dispatchEvent(
             new CustomEvent('mj-ext-response', {
               detail: {
@@ -4818,15 +4981,38 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           );
           return;
         }
+        if (executionGuard.IsCancelled?.()) {
+          document.dispatchEvent(
+            new CustomEvent('mj-ext-response', {
+              detail: {
+                RequestId: reqId,
+                Result: {
+                  Success: false,
+                  ErrorCode: 'operation_superseded',
+                  ErrorMessage: 'Tool command was superseded during supervision.',
+                },
+              },
+            })
+          );
+          return;
+        }
         const result = await this.sendToActiveTab<Record<string, string | number | boolean | object | null>>(
           commandType,
-          commandPayload
+          commandPayload,
+          executionGuard
         );
+        const finalResult = executionGuard.IsCancelled?.()
+          ? {
+              Success: false,
+              ErrorCode: 'operation_superseded',
+              ErrorMessage: 'Tool command was superseded before completion.',
+            }
+          : (result ?? { Success: false, ErrorMessage: 'No active tab content script response' });
         document.dispatchEvent(
           new CustomEvent('mj-ext-response', {
             detail: {
               RequestId: reqId,
-              Result: result ?? { Success: false, ErrorMessage: 'No active tab content script response' },
+              Result: finalResult,
             },
           })
         );
@@ -4859,7 +5045,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
       }
     });
-    chromeApi.tabs?.onActivated?.addListener(() => {
+    chromeApi.tabs?.onActivated?.addListener((activeInfo) => {
+      if (
+        this.activeWindowId !== null &&
+        typeof activeInfo?.windowId === 'number' &&
+        activeInfo.windowId !== this.activeWindowId
+      ) {
+        return;
+      }
+      if (typeof activeInfo?.windowId === 'number' && this.activeWindowId === null) {
+        this.activeWindowId = activeInfo.windowId;
+      }
       this.tabActivatedEpoch += 1;
       void this.ScanActiveTab();
     });
@@ -4868,35 +5064,65 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (candidateUrl && this.pendingOAuthFlow) {
         void this.handleOAuthRedirectUrl(candidateUrl);
       }
-      const affectsActiveTab =
-        Boolean(tab.active) || (this.ActiveTabId !== null && tabId === this.ActiveTabId);
-      if (affectsActiveTab) {
-        const currentUrl = this.getCurrentPageIdentityUrl();
-        const nextUrl = this.normalizeUrlForNavigation(candidateUrl);
-        if (
-          changeInfo.status === 'loading' ||
-          Boolean(changeInfo.url) ||
-          (changeInfo.status === 'complete' && Boolean(currentUrl && nextUrl && currentUrl !== nextUrl))
-        ) {
-          this.pageNavigationEpoch += 1;
-        }
+      if (
+        this.activeWindowId !== null &&
+        typeof tab.windowId === 'number' &&
+        tab.windowId !== this.activeWindowId
+      ) {
+        return;
       }
-      if (changeInfo.status === 'complete' && tab.active) {
+      const isActiveTargetTab =
+        this.ActiveTabId !== null ? tabId === this.ActiveTabId && tab.active !== false : Boolean(tab.active);
+      if (!isActiveTargetTab) {
+        return;
+      }
+      const currentUrl = this.getCurrentPageIdentityUrl();
+      const nextUrl = this.normalizeUrlForNavigation(candidateUrl);
+      if (
+        changeInfo.status === 'loading' ||
+        Boolean(changeInfo.url) ||
+        (changeInfo.status === 'complete' && Boolean(currentUrl && nextUrl && currentUrl !== nextUrl))
+      ) {
+        this.pageNavigationEpoch += 1;
+        this.notifyActiveTabNavigation(tabId, nextUrl);
+      }
+      if (changeInfo.status === 'complete' && tab.active !== false) {
         void this.ScanActiveTab();
       }
     });
     chromeApi.runtime?.onMessage?.addListener((message, _sender, _sendResponse) => {
       if (message?.Type === 'MJ_EXT_ACTIVE_TAB_UPDATED') {
+        if (
+          this.activeWindowId !== null &&
+          typeof message.WindowId === 'number' &&
+          message.WindowId !== this.activeWindowId
+        ) {
+          return;
+        }
         const msgTabId = typeof message.TabId === 'number' ? message.TabId : null;
         const msgUrl = this.normalizeUrlForNavigation(
           typeof message.Url === 'string' ? message.Url : undefined
         );
+        if (message.Reason === 'activated') {
+          if (this.ActiveTabId === null || msgTabId === null || msgTabId !== this.ActiveTabId) {
+            this.tabActivatedEpoch += 1;
+          }
+          void this.ScanActiveTab();
+          return;
+        }
+        if (message.Active === false) {
+          return;
+        }
+        if (this.ActiveTabId !== null && msgTabId !== null && msgTabId !== this.ActiveTabId) {
+          return;
+        }
         const currentUrl = this.getCurrentPageIdentityUrl();
         if (
-          (msgTabId !== null && this.ActiveTabId !== null && msgTabId !== this.ActiveTabId) ||
+          message.Status === 'loading' ||
           (msgUrl !== null && currentUrl !== null && msgUrl !== currentUrl)
         ) {
           this.pageNavigationEpoch += 1;
+          this.notifyActiveTabNavigation(msgTabId, msgUrl);
         }
         void this.ScanActiveTab();
         return;
@@ -6342,7 +6568,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!targetTab?.id || !targetTab.url) {
       return null;
     }
+    if (typeof targetTab.windowId === 'number') {
+      this.activeWindowId = targetTab.windowId;
+    }
     return { TabId: targetTab.id, TabUrl: targetTab.url };
+  }
+
+  private notifyActiveTabNavigation(tabId: number | null, normalizedUrl: string | null): void {
+    for (const observer of this.activeTabNavObservers) {
+      observer({ TabId: tabId, Url: normalizedUrl });
+    }
   }
 
   private isDispatchGuardBlocked(
@@ -6420,20 +6655,28 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               if (
                 !liveTab ||
                 liveTab.id !== tabId ||
-                (expectedDispatchUrl && liveUrl && liveUrl !== expectedDispatchUrl)
+                liveTab.active === false ||
+                (this.activeWindowId !== null &&
+                  typeof liveTab.windowId === 'number' &&
+                  liveTab.windowId !== this.activeWindowId) ||
+                (expectedDispatchUrl && (!liveUrl || liveUrl !== expectedDispatchUrl)) ||
+                this.isDispatchGuardBlocked(tabId, executionGuard, liveTab.url ?? tabUrl)
               ) {
                 return { TabId: null, TabUrl: null, Response: null };
               }
             } else if (typeof chromeApi.tabs.query === 'function') {
               const liveTarget = await this.resolveCurrentWindowActiveWebTabTarget();
               if (
-                liveTarget &&
-                (liveTarget.TabId !== tabId ||
-                  (expectedDispatchUrl &&
-                    this.normalizeUrlForNavigation(liveTarget.TabUrl) !== expectedDispatchUrl))
+                !liveTarget ||
+                liveTarget.TabId !== tabId ||
+                (expectedDispatchUrl &&
+                  this.normalizeUrlForNavigation(liveTarget.TabUrl) !== expectedDispatchUrl) ||
+                this.isDispatchGuardBlocked(liveTarget.TabId, executionGuard, liveTarget.TabUrl)
               ) {
                 return { TabId: null, TabUrl: null, Response: null };
               }
+            } else {
+              return { TabId: null, TabUrl: null, Response: null };
             }
           }
           const response = await chromeApi.tabs.sendMessage<TResponse>(
