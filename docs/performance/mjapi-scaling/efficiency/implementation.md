@@ -959,3 +959,68 @@ An independent follow-up found that returning the checked copy and tuple charges
 The `checked67/churn-replies.mjs` probe replaces the protected source seven times. Each generation makes five requests. It verifies every tuple and complete GraphQL string and then checks collection of the source and reuse hint. At 8 MiB the old meter still counted **6,338,304 bytes** after four generations. At 1 MiB it counted 796,720 bytes. Neither limit admitted any of the next three replies. After `91a0d03763` both counters returned to zero after collection, and all seven generations produced three reusable responses in five requests at both limits. The first two calls prime each new selection.
 
 Cleanup follows the lifetime of the private serialized reply. A callback returns both its total cost and the amount available for reclamation. Discarding the reply map retires that generation's registrations even when tuple storage survives. The tests also deliver callbacks out of order and verify that a later generation keeps its full charge. No timely callback is required for correctness.
+
+### How much of throughput is the load generator?
+
+On the same pre-optimization Buffer path, we changed only the driver’s method of comparing the complete compressed response to the verified seed. Twelve six-second windows, three per cell, verified 241,966 responses with no errors. A long period of host contention separated windows 39 and 40. The median effect is large enough to warrant controlling the driver, while the sign and magnitude are uncertain. On the last four-worker pair the direction reversed.
+
+| Buffer path | Join chunks first | Compare chunks in place |
+| --- | ---: | ---: |
+| 1 worker, replies/s | 1,768 | 2,236 |
+| 4 workers, replies/s | 3,820 | 5,029 |
+| 1 worker, driver µs/reply | 133 | 123 |
+| 4 workers, driver µs/reply | 148 | 148 |
+
+At four workers the driver used about the same CPU time per response in both cases. The driver sends its next request after validation. We cannot assign the whole throughput gap to the extra copy. Keep chunk-by-chunk verification in both arms, keep full decode for the initial body and move the driver to a separate host before extrapolating capacity. The archive includes `replicas69/drivers69.jsonl`. See also the matched primary study above.
+
+### Native POSTs with no reusable GraphQL identity · 2f96e22879
+
+A non-view GraphQL query can return identical data but never issue a columnar identity. It still goes through authorization, body serialization, the digest and the compression cache. After private cache admission was introduced, this path allocated a new compressed buffer on each hit. A public buffer may escape or be modified. Handing out the cache's private buffer would allow instrumentation below the writer to change future sends.
+
+**Implementation.** Distinguish Express delivery from the captured end writer. Permit a binary string for a native GraphQL writer and retain the ordinary Buffer on public and wrapped routes. Use the existing size range, two-byte charge per code unit and spare-space check. Set content length to the byte count and write with binary encoding. The digest and request-specific ETag are still checked on this path.
+
+| Twelve follow-up requests per codec | Before, full-size copies | After | What changed |
+| --- | ---: | ---: | --- |
+| No columnar identity | 12 | 0 | Private charge doubles on promotion |
+| Alternating identity present and absent | 6 | 0 | Reuse the existing immutable member |
+| Identity always present | 0 | 0 | Existing fast path |
+| Public cache read before the hits | 0 | 0 | Stable Buffer identity |
+| Cache filled to 32 MiB | 12 | 12 | No eviction to make room |
+
+The Brotli member was 99,762 bytes and gzip was 99,938 bytes. `native76/repeat.mjs` checks both on real loopback HTTP against a fixed synthetic JSON body. Every repeated member, decoded body, length and ETag matched. This counts whole-buffer copies through `Buffer.from`. Native socket writes, other allocations, real query frequency and total application CPU are outside that count. Two new tests exercise Apollo with the view memo disabled.
+
+### Direct views and one-item batches sharing the same rows · 7527d0beb7
+
+Earlier work helped two different row encodings. A single mapped tuple can also serve two **different** complete GraphQL envelopes. The second used to be declined when the first was already present and there was insufficient room for another full UTF-16 string.
+
+We tried three alternatives. Packing both the shared rows and incoming reply recovered the most capacity. Trying the new reply alone and then packing both recovered the same capacity. Both strategies made an otherwise hot first reply more expensive after collection. The shipped version **packs only the incoming reply when the tuple is shared**. It avoids that penalty and leaves the existing tuple, identity and cleanup charge untouched. If the row storage is independent, both can still be packed as before. Projected tuples with a deferred refund stay excluded.
+
+| Deficit and workload | Prior | Pack both | Prefer reply then both | Reply only on shared rows |
+| --- | ---: | ---: | ---: | ---: |
+| Fits already, balanced | 68 | 69 | 71 | 72 |
+| 1,696 bytes, balanced | 1,579 | 165 | 96 | **108** |
+| 8,192 bytes, balanced | 1,556 | 160 | 93 | **104** |
+| 8,192 bytes, first reply only after priming | 67 | 138 | 63 | **68** |
+| 8,192 bytes, 96% first | 184 | 147 | 70 | **83** |
+| 8,192 bytes, 4% first | 2,825 | 163 | 95 | **109** |
+| 1 MB, balanced | 1,513 | 168 | 158 | 1,505 |
+| 1 MB, first only after priming | 67 | 142 | 135 | **67** |
+| 1.9 MB, balanced | 1,556 | 1,489 | 1,522 | 1,473 |
+
+The table gives median main-thread **µs per request** across eight samples per cell. Each sample exercised 50 reads in one of two primer orders. All 19,200 measured strings matched. For both small deficits the balanced case reused 50/50 instead of 25/50. The 8 MiB allowance held synthetic reservations to produce exact deficits. The replay includes signature validation, complete string comparison and two simulated digests on a miss. Collections every eight requests run outside the timer. The comparison excludes the network, SQL and the frequency of these deficits in the field.
+
+**A remaining tradeoff.** At a 1 MB shortfall with 96% demand for the second reply, the shipped path still cost 2,944 µs and the two-stage option cost 168 µs. The same option approximately doubled cost for the first-only path. A traffic-aware policy needs evidence of sustained demand for both formats before changing shared storage. The two-stage prototype is preserved in `paired77/compare.mjs` for investigation.
+
+### Formatting Explorer cards · 63ab465683
+
+**Currency cards fell from 36.4–37.2 to 2.2–2.4 ms** for 500 records across three Chrome locale and time-zone pairs. A separate trial with only date reuse took 5.2–5.3 ms. The complete model exposes all computed field values, even when the template reads only one. We kept those values. A single rebuild now creates at most one formatter for calendar days, one for timestamps and one per requested numeric precision. The next synchronous pass uses fresh settings. The prior scope is restored even if a subclass throws.
+
+| Chrome card model | Before | Date reuse only | Date and number reuse | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| 500 mixed cards, currency | 36.4–37.2 ms | 5.2–5.3 | 2.2–2.4 | 33/33 |
+| 500 mixed cards, no metric | 31.9–34.2 | 1.9–2.0 | 1.8–2.1 | 33/33 |
+| 500 calendar dates | 5.3–5.6 | 0.3 | 0.3–0.4 | 33/33 |
+| 100 amount cards, number metric | 1.50–1.55 | 0.55 | 0.10–0.15 | 33/33 |
+| 100 mixed cards, compact metric | 6.25–6.70 | 0.40–0.45 | 0.40–0.45 | 30/33 |
+
+Ranges are per-locale medians in milliseconds. Chicago, Paris and Tokyo contexts each ran 11 interleaved comparisons. The offline harness extracts production methods and uses fixed helper values for keys, colors and thumbnails. It checks all synthetic card values before and after edits, including amounts on both sides of the currency precision threshold, missing values, invalid dates, escaped text and UTC midnight. These timings isolate model creation. They exclude paint, layout, change detection and database time. The package built, the test type check passed and 731 tests passed with no failures or skips. See `cards78/cards.cjs` in the evidence archive.
