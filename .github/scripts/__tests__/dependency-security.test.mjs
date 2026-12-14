@@ -533,6 +533,13 @@ describe('dependency security in this repository', () => {
         for (const scope of excluded) expect(GOVERNED_PACKAGES).toContain(scope);
     });
 
+    it('does not rewrite the whole lockfile in every update', () => {
+        // `pnpmDedupe` runs `pnpm dedupe` after each update. On this lockfile that moved about
+        // 2,300 lines in every pull request, whatever the pull request was for: unrelated packages
+        // changed version, the build broke, and the gate judged far more than the one fix.
+        expect(preset.postUpdateOptions ?? []).not.toContain('pnpmDedupe');
+    });
+
     it("has an exceptions file the weekly report accepts", () => {
         const { exceptions } = loadExceptions(join(REPO_ROOT, '.github', 'dependency-exceptions.json'));
         expect(validateExceptions(exceptions, new Date().toISOString().slice(0, 10)).problems).toEqual([]);
