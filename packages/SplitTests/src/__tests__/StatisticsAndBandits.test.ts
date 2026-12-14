@@ -1537,4 +1537,81 @@ describe('SelectBanditArm honors MinWeightFloor after burn-in', () => {
     }
     expect(control).toBe(0);
   });
+
+  it('uses batched per-variant count_only queries during burn-in and skips live assignment counts once snapshots clear burn-in (never scanning assignment rows)', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: new Date('2026-12-14T10:00:00.000Z') };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bandit Count Only Test',
+        Slug: 'bandit-count-only-test',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Upper Confidence Bound',
+        MinSampleSizePerVariant: 5,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'treat', Name: 'Treatment', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'Click', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize' }],
+      },
+      opts,
+    );
+
+    // 1. Burn-in Assign (no snapshots yet): MUST use count_only per active variant and zero unbounded simple/entity_object assignment scans
+    const beforeBurnInIdx = provider.RecordedRunViews.length;
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '56000001-0000-0000-0000-000000000001' },
+        RecordExposureImmediately: true,
+      },
+      opts,
+    );
+    const burnInQueries = provider.RecordedRunViews.slice(beforeBurnInIdx);
+    const burnInAssignmentQueries = burnInQueries.filter((q) => q.EntityName === 'MJ: Split Test Assignments');
+    const unboundedBurnInScans = burnInAssignmentQueries.filter(
+      (q) => q.ResultType !== 'count_only' && (q.MaxRows == null || q.MaxRows > 1),
+    );
+    expect(unboundedBurnInScans).toHaveLength(0);
+    const burnInCountOnlyQueries = burnInAssignmentQueries.filter((q) => q.ResultType === 'count_only');
+    expect(burnInCountOnlyQueries).toHaveLength(2);
+    for (const q of burnInCountOnlyQueries) {
+      expect(q.ExtraFilter).toContain('SplitTestVariantID =');
+      expect(q.ExtraFilter).toContain('ExposureCount > 0');
+    }
+
+    // 2. Seed latest snapshots showing every active arm past MinSampleSizePerVariant (ExposedCount = 10 >= 5)
+    const goalId = created.GoalIDsByName['Click'];
+    for (const variantKey of ['control', 'treat'] as const) {
+      provider.InsertRow('MJ: Split Test Snapshots', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: created.VariantIDsByKey[variantKey],
+        SplitTestGoalID: goalId,
+        AssignedCount: 10,
+        ExposedCount: 10,
+        ConversionsCount: variantKey === 'treat' ? 6 : 2,
+        ValueSum: 0,
+        ConversionRate: variantKey === 'treat' ? 0.6 : 0.2,
+        BayesianProbBeatBest: variantKey === 'treat' ? 0.95 : 0.05,
+        SnapshotAt: new Date('2026-12-14T10:30:00.000Z'),
+      });
+    }
+
+    // Post-burn-in Assign MUST skip live count_only queries completely and still issue zero unbounded scans
+    const beforePostBurnInIdx = provider.RecordedRunViews.length;
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '56000001-0000-0000-0000-000000000002' },
+      },
+      opts,
+    );
+    const postBurnInQueries = provider.RecordedRunViews.slice(beforePostBurnInIdx);
+    const postBurnInAssignmentQueries = postBurnInQueries.filter((q) => q.EntityName === 'MJ: Split Test Assignments');
+    expect(postBurnInAssignmentQueries.filter((q) => q.ResultType === 'count_only')).toHaveLength(0);
+    expect(
+      postBurnInAssignmentQueries.filter((q) => q.ResultType !== 'count_only' && (q.MaxRows == null || q.MaxRows > 1)),
+    ).toHaveLength(0);
+  });
 });

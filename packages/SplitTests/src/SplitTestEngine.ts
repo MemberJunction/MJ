@@ -2064,25 +2064,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private async loadLiveExposureCountsByVariant(
     rv: RunView,
     splitTestId: string,
+    activeVariants: readonly MJSplitTestVariantEntity[],
     options: SplitTestExecutionOptions,
   ): Promise<UUIDMap<number>> {
-    const res = await rv.RunView<{ SplitTestVariantID: string; ExposureCount: number | null }>(
-      {
-        EntityName: 'MJ: Split Test Assignments',
-        ExtraFilter: `SplitTestID = '${EscapeSQLString(splitTestId)}' AND ExposureCount > 0`,
-        Fields: ['SplitTestVariantID', 'ExposureCount'],
-        ResultType: 'simple',
-      },
-      options.ContextUser,
-    );
-    if (!res.Success) {
-      throw new Error(`Failed to load live exposure counts for split test '${splitTestId}': ${res.ErrorMessage}`);
-    }
     const counts = new UUIDMap<number>();
-    for (const row of res.Results) {
-      if (row.SplitTestVariantID && (row.ExposureCount ?? 0) > 0) {
-        counts.Set(row.SplitTestVariantID, (counts.Get(row.SplitTestVariantID) ?? 0) + 1);
+    if (activeVariants.length === 0) {
+      return counts;
+    }
+    const escapedTestId = EscapeSQLString(splitTestId);
+    const queries = activeVariants.map((variant) => ({
+      EntityName: 'MJ: Split Test Assignments',
+      ExtraFilter: `SplitTestID = '${escapedTestId}' AND SplitTestVariantID = '${EscapeSQLString(variant.ID)}' AND ExposureCount > 0`,
+      ResultType: 'count_only' as const,
+    }));
+    const results = await rv.RunViews(queries, options.ContextUser);
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      if (!res.Success) {
+        throw new Error(`Failed to load live exposure counts for split test '${splitTestId}': ${res.ErrorMessage}`);
       }
+      counts.Set(activeVariants[i].ID, res.TotalRowCount ?? 0);
     }
     return counts;
   }
@@ -2094,15 +2095,20 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestVariantEntity> {
-    const [goals, liveExposedByVariant] = await Promise.all([
-      this.loadBanditGoalProjections(rv, splitTest.ID, options),
-      this.loadLiveExposureCountsByVariant(rv, splitTest.ID, options),
-    ]);
+    const goals = await this.loadBanditGoalProjections(rv, splitTest.ID, options);
     const primaryGoal = goals.find((g) => g.GoalRole === 'Primary') ?? goals[0];
     const activeVariants = variants.filter((v) => !v.IsHoldout);
     const latestByVariant = primaryGoal
       ? await this.loadLatestBanditSnapshots(rv, splitTest.ID, primaryGoal.ID, activeVariants, options)
       : new UUIDMap<BanditSnapshotProjection>();
+
+    const minSample = Math.max(0, Math.floor(splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE));
+    const snapshotsClearBurnIn =
+      activeVariants.length > 0 &&
+      activeVariants.every((v) => (latestByVariant.Get(v.ID)?.ExposedCount ?? 0) >= minSample);
+    const liveExposedByVariant = snapshotsClearBurnIn
+      ? new UUIDMap<number>()
+      : await this.loadLiveExposureCountsByVariant(rv, splitTest.ID, activeVariants, options);
 
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = latestByVariant.Get(v.ID);
@@ -2123,7 +2129,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const chosen = SelectBanditArm(arms, {
       Strategy: splitTest.PartitionStrategy,
       Direction: primaryGoal?.Direction ?? 'Maximize',
-      MinSampleSizePerVariant: splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE,
+      MinSampleSizePerVariant: minSample,
       MinWeightFloor: this.parseSplitTestConfig(splitTest)?.BanditMinWeightFloor,
       Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${subjectKey}`),
     });
