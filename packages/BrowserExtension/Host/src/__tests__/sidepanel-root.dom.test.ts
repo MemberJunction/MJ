@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserContextEngine, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import { BrowserContextEngine, DomainPolicyPreferencesStore, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { ExtensionSidePanelRootComponent } from '../../sidepanel-app/sidepanel-root.component.js';
@@ -971,6 +971,120 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(controller2.LatestBraidedContext).toBeNull();
         } finally {
             engine.Configure({ ContextRules: rules });
+        }
+    });
+
+    it('preserves disabled support on the previous domain after a tab switch', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let active = 1;
+        const snap = (id: number): BrowserPageStateSnapshot => ({
+            Url: `https://tab${id}.example.org/`,
+            Hostname: `tab${id}.example.org`,
+            Title: 'Example',
+            ViewportWidth: 800,
+            ViewportHeight: 600,
+            InteractiveElements: [],
+            VisibleTextExcerpt: '',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: active, url: snap(active).Url }],
+                sendMessage: async (id: number) => snap(id),
+            },
+        });
+        const change = (value: string) => {
+            const input = document.createElement('input');
+            input.value = value;
+            input.onchange = (event) => panel.OnSupportPermissionChange(event);
+            input.dispatchEvent(new Event('change'));
+        };
+        try {
+            await panel.ScanActiveTab();
+            change('Disabled');
+            active = 2;
+            await panel.ScanActiveTab();
+            change('ActSupervised');
+            await panel.ScanActiveTab();
+            expect(
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab1.example.org')?.SupportPermissionLevel
+            ).toBe('Disabled');
+            expect(
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('tab2.example.org')?.SupportPermissionLevel
+            ).toBe('ActSupervised');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('preserves paused exposure on the previous domain after a tab switch (ADV-12)', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        let active = 1;
+        const snap = (id: number): BrowserPageStateSnapshot => ({
+            Url: `https://exp-tab${id}.example.org/`,
+            Hostname: `exp-tab${id}.example.org`,
+            Title: 'Example',
+            ViewportWidth: 800,
+            ViewportHeight: 600,
+            InteractiveElements: [],
+            VisibleTextExcerpt: '',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: async () => [{ id: active, url: snap(active).Url }],
+                sendMessage: async (id: number) => snap(id),
+            },
+        });
+        const changeExposure = (value: string) => {
+            const input = document.createElement('input');
+            input.value = value;
+            input.onchange = (event) => panel.OnExposureChange(event);
+            input.dispatchEvent(new Event('change'));
+        };
+        try {
+            await panel.ScanActiveTab();
+            changeExposure('none');
+            active = 2;
+            await panel.ScanActiveTab();
+            changeExposure('state');
+            await panel.ScanActiveTab();
+            expect(
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab1.example.org')?.Exposure
+            ).toBe('none');
+            expect(
+                DomainPolicyPreferencesStore.Instance.GetDomainPolicy('exp-tab2.example.org')?.Exposure
+            ).toBe('state');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
         }
     });
 });
