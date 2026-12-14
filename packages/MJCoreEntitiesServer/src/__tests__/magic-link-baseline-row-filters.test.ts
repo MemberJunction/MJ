@@ -14,6 +14,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const permissionsPath = join(repoRoot, 'metadata/entity-permissions/.entity-permissions.json');
 const cachingPath = join(repoRoot, 'metadata/entities/.agent-notes-and-user-metadata-rls-caching.json');
 const CACHING_OFF = ['MJ: Workspace Items', 'MJ: User Favorites'];
+const SEED_FILE = 'V202611161600__v6.3.x__Magic_Link_Workspace_Row_Filters';
 const LINE_SYNC_FILE = 'V202611161601__v6.3.x__Line_Metadata_Sync_Magic_Link_Workspace_Row_Filters';
 
 const ROLE_LOOKUP = '@lookup:MJ: Roles.Name=Magic Link Baseline';
@@ -106,6 +107,16 @@ describe('Magic Link Baseline grants on workspace entities', () => {
             const lookups = block!.split(`LOWER(${root === 'migrations' ? 'N' : ''}'${name}')`).length - 1;
             expect(lookups).toBe(OPERATIONS.length);
         }
+    });
+
+    it.each([
+        ['migrations', "[UserID] = ''{{UserID}}'' AND [UserID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''", "[WorkspaceID] IN (SELECT [w].[ID] FROM [${flyway:defaultSchema}].[Workspace] [w]"],
+        ['migrations-pg', `CAST("UserID" AS uuid) = ''{{UserID}}'' AND CAST("UserID" AS uuid) <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''`, 'CAST("WorkspaceID" AS uuid) IN (SELECT w."ID" FROM "__mj"."Workspace" w'],
+    ])('seeds the expected filter text (%s)', (root, ownRows, ownItems) => {
+        const seed = [...migrations(root).entries()].find(([file]) => file.startsWith(SEED_FILE));
+        expect(seed, `${SEED_FILE} in ${root}`).toBeDefined();
+        expect(seed![1]).toContain(ownRows);
+        expect(seed![1]).toContain(ownItems);
     });
 
     it('turns caching off for MJ: Workspace Items and MJ: User Favorites', () => {
